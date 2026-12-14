@@ -3,7 +3,8 @@ const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const path = require('node:path');
 
-module.exports = async ({ mwPage, sfPage, mwOrigin, sfOrigin, apiOrigin, psql, attachProxyRouting }) => {
+module.exports = async ({ mwPage, sfPage, mwOrigin, sfOrigin, apiOrigin, psql, attachProxyRouting, evidenceDir }) => {
+  const evidence = path.join(evidenceDir, 'mvp17.2');
   const pid = psql("SELECT id FROM public.catalog_products WHERE name='Pizza E2E'").trim();
   const tenant = psql(`SELECT tenant_id FROM public.catalog_products WHERE id='${pid}'`).trim();
   const [category, group, option] = Array.from({ length: 3 }, randomUUID);
@@ -113,7 +114,7 @@ module.exports = async ({ mwPage, sfPage, mwOrigin, sfOrigin, apiOrigin, psql, a
   assert.equal(await oldPrice.inputValue(), '51');
   assert.equal(await oldForm.getByLabel('Frango E2E disponível nesta unidade', { exact: true }).isChecked(), true);
   await oldForm.getByRole('alert').waitFor();
-  await oldForm.screenshot({ path: path.resolve(__dirname, '../docs/evidence/mvp17.2/review-store-conflict.png') });
+  await oldForm.screenshot({ path: path.join(evidence, 'review-store-conflict.png') });
   await oldForm.getByRole('button', { name: 'Carregar configuração atual', exact: true }).click();
   await oldForm.getByText('Configuração atual carregada. Revise os valores antes de salvar.', { exact: true }).waitFor();
   assert.equal(await oldPrice.inputValue(), '52');
@@ -126,7 +127,7 @@ module.exports = async ({ mwPage, sfPage, mwOrigin, sfOrigin, apiOrigin, psql, a
   modal = await openUnit();
   assert.equal(await modal.getByRole('group', { name: 'Grande', exact: true }).getByLabel('Calabresa E2E — preço nesta unidade (R$)', { exact: true }).inputValue(), '53');
   assert.equal(await modal.getByLabel('Frango E2E disponível nesta unidade', { exact: true }).isChecked(), false);
-  await modal.screenshot({ path: path.resolve(__dirname, '../docs/evidence/mvp17.2/review-store-cas.png') });
+  await modal.screenshot({ path: path.join(evidence, 'review-store-cas.png') });
   await modal.getByLabel('Frango E2E disponível nesta unidade', { exact: true }).check();
   await modal.getByRole('group', { name: 'Grande', exact: true }).getByLabel('Calabresa E2E — preço nesta unidade (R$)', { exact: true }).fill('50');
   await modal.getByRole('group', { name: 'Grande', exact: true }).getByLabel('Frango E2E — preço nesta unidade (R$)', { exact: true }).fill('60');

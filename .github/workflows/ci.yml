@@ -53,6 +53,7 @@ jobs:
           pnpm --filter @saas/merchant-mobile test
           node --experimental-strip-types --test apps/merchant-web/src/app/inventory/cost-calculation.test.cjs
           node --experimental-strip-types --test apps/storefront/src/lib/pwa-branding.test.ts apps/storefront/src/lib/pwa-icon-route.test.ts "apps/storefront/src/app/menu/[tenantSlug]/[storeSlug]/operating-status.test.ts"
+          node --experimental-strip-types --test apps/merchant-web/src/components/pwa/pwa-update-policy.test.ts
 
       - name: Validate native FCM isolation and fencing on disposable PostgreSQL 17.11
         run: node scripts/mvp21a-native-push-pg-test.cjs
@@ -65,6 +66,12 @@ jobs:
 
       - name: Validate systemic application RPC ACL on disposable PostgreSQL 17.11
         run: node scripts/mvp21a-systemic-acl-pg-test.cjs
+
+      - name: Validate MVP-18A and MVP-21B migration compatibility on disposable PostgreSQL 17.11
+        run: node scripts/mvp21b-minimum-order-pg-test.cjs
+
+      - name: Validate MVP-21B order cursor and source filtering on PostgreSQL and PostgREST
+        run: node scripts/mvp21b-orders-postgrest-test.cjs
 
       - name: Validate H6 on disposable PostgreSQL 17.11
         run: node scripts/h6-db-audit.cjs
@@ -110,6 +117,10 @@ jobs:
         run: node scripts/performance-navigation.cjs ci
         env:
           PERF_SAMPLES: '3'
+          MERCHANT_PERFORMANCE_EVIDENCE_DIR: /tmp/merchant-performance
+
+      - name: Verify geographic editor with isolated real Auth and PostGIS
+        run: GEO_ONLY=1 node scripts/postgis/run-http-integrated.cjs
 
       - name: Verify mobile operational flows and responsive layouts with synthetic HTTP fixtures
         run: node scripts/mvp21a-mobile-e2e.cjs
@@ -119,7 +130,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: merchant-performance
-          path: docs/evidence/mvp17.1.2/ci.json
+          path: /tmp/merchant-performance
           if-no-files-found: ignore
 
       - name: Verify reconciliation background refresh in browser
@@ -153,6 +164,8 @@ jobs:
 
       - name: Verify MVP-17 Combos, Pizzas, Showcases, Upsell Replace & Attribution E2E (PG 17.11 + Playwright)
         run: node scripts/mvp17-e2e.cjs
+        env:
+          MVP17_E2E_EVIDENCE_DIR: /tmp/mvp17-e2e-evidence
 
       - name: Verify fractional pizza transactions and isolation on disposable PostgreSQL 17.11
         run: node scripts/mvp17-2-pizza-pg-test.cjs
@@ -190,7 +203,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: mvp17-2-pizza-screenshots
-          path: docs/evidence/mvp17.2/*.png
+          path: /tmp/mvp17-e2e-evidence
           if-no-files-found: ignore
 
       - name: Upload MVP-16D.1 branding screenshots

@@ -31,6 +31,7 @@ async function main() {
         "--port",
         String(port),
         "--strictPort",
+        "--bypass-lock",
       ],
       {
         cwd: path.join(root, "apps/merchant-mobile"),
@@ -399,18 +400,13 @@ async function main() {
       path: path.join(evidence, "phone-order.png"),
       fullPage: true,
     });
-    await page
-      .getByRole("navigation")
-      .getByRole("link", { name: "Alertas", exact: true })
-      .click();
+    await page.getByRole("link", { name: /Central de alertas/ }).click();
     await page
       .getByRole("heading", { name: "Novo pedido", exact: true })
       .waitFor();
     await page.getByRole("button", { name: "Marcar lido" }).click();
-    await page
-      .getByRole("navigation")
-      .getByRole("link", { name: "Conta", exact: true })
-      .click();
+    await page.getByRole("navigation").getByRole("link", { name: "Mais", exact: true }).click();
+    await page.getByRole("link", { name: /Conta, tema e prefer/ }).click();
     await page.getByLabel("Tema", { exact: true }).selectOption("dark");
     await page
       .getByLabel("Alertas enquanto o aplicativo está aberto", { exact: true })
@@ -449,10 +445,10 @@ async function main() {
       0,
       "same event does not alert on repeated polling",
     );
-    await page
-      .getByRole("navigation")
-      .getByRole("link", { name: "Conta", exact: true })
-      .click();
+    await page.getByRole("navigation").getByRole("link", { name: "Mais", exact: true }).click();
+    await page.getByRole("link", { name: /Conta, tema e prefer/ }).click();
+    await page.getByLabel("Som de novos pedidos", { exact: true }).waitFor({ state: "visible" });
+    await page.waitForFunction(() => Array.from(document.querySelectorAll("label")).some((label) => label.textContent.includes("Som de novos pedidos") && label.querySelector("input")?.checked));
     assert.equal(
       await page
         .getByLabel("Som de novos pedidos", { exact: true })
@@ -518,10 +514,8 @@ async function main() {
         `overflow ${size.width}`,
       );
     }
-    await page
-      .getByRole("navigation")
-      .getByRole("link", { name: "Conta", exact: true })
-      .click();
+    await page.getByRole("navigation").getByRole("link", { name: "Mais", exact: true }).click();
+    await page.getByRole("link", { name: /Conta, tema e prefer/ }).click();
     const onlineLogoutResponse = page.waitForResponse(
       (r) =>
         new URL(r.url()).pathname.endsWith("/logout") &&
@@ -567,10 +561,8 @@ async function main() {
     await page.context().setOffline(true);
     const beforeOfflineLogout = remoteLogouts;
     await page.getByText("Sem conexão.", { exact: false }).waitFor();
-    await page
-      .getByRole("navigation")
-      .getByRole("link", { name: "Conta", exact: true })
-      .click();
+    await page.getByRole("navigation").getByRole("link", { name: "Mais", exact: true }).click();
+    await page.getByRole("link", { name: /Conta, tema e prefer/ }).click();
     await page
       .getByRole("button", { name: "Sair da conta", exact: true })
       .click();
@@ -587,10 +579,8 @@ async function main() {
     await page.getByLabel("Senha", { exact: true }).fill("demo-password");
     await page.getByRole("button", { name: "Entrar na minha conta" }).click();
     await page.getByRole("button", { name: "Unidade Centro" }).click();
-    await page
-      .getByRole("navigation")
-      .getByRole("link", { name: "Conta", exact: true })
-      .click();
+    await page.getByRole("navigation").getByRole("link", { name: "Mais", exact: true }).click();
+    await page.getByRole("link", { name: /Conta, tema e prefer/ }).click();
     assert.equal(
       await page
         .getByLabel("Alertas enquanto o aplicativo está aberto", {

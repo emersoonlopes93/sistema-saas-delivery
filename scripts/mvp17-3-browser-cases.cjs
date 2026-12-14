@@ -4,8 +4,8 @@ const { randomUUID } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 
-module.exports = async ({ mwPage, sfPage, mwOrigin, sfOrigin, apiOrigin, psql }) => {
-  const evidence = path.resolve(__dirname, '../docs/evidence/mvp17.3');
+module.exports = async ({ mwPage, sfPage, mwOrigin, sfOrigin, apiOrigin, psql, evidenceDir }) => {
+  const evidence = path.join(evidenceDir, 'mvp17.3');
   fs.mkdirSync(evidence, { recursive: true });
 
   const tenant = psql("SELECT id FROM public.tenants WHERE slug='e2e-grill'").trim();

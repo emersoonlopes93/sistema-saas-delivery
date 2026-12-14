@@ -1,0 +1,205 @@
+.adv-page {
+  display: grid;
+  gap: 0.9rem;
+  padding-bottom: 5rem;
+}
+
+.adv-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+
+.adv-header h1,
+.adv-header h2 {
+  margin: 0;
+  font-size: 1.25rem;
+}
+
+.adv-tabs {
+  display: flex;
+  gap: 0.4rem;
+  overflow-x: auto;
+  padding: 0.25rem 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.adv-tabs button {
+  min-height: 44px;
+  padding: 0.45rem 0.85rem;
+  border-radius: 0.65rem;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: inherit;
+  white-space: nowrap;
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+
+.adv-tabs button[aria-selected="true"] {
+  background: var(--accent);
+  color: #fff;
+  border-color: var(--accent);
+}
+
+.adv-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  align-items: center;
+}
+
+.adv-card-actions button,
+.adv-card-actions a {
+  min-height: 44px;
+  padding: 0 0.8rem;
+  font-size: 0.86rem;
+}
+
+.adv-check-row {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  min-height: 44px;
+  padding: 0.35rem 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 0.65rem;
+  background: var(--paper);
+  cursor: pointer;
+}
+
+.adv-check-row input[type="checkbox"] {
+  width: 22px;
+  height: 22px;
+  accent-color: var(--accent);
+  flex: none;
+}
+
+.adv-pill-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.adv-pill-btn {
+  min-height: 44px;
+  padding: 0.35rem 0.85rem;
+  border-radius: 99px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: inherit;
+  font-size: 0.86rem;
+  font-weight: 600;
+}
+
+.adv-pill-btn[aria-pressed="true"] {
+  background: var(--accent);
+  color: #fff;
+  border-color: var(--accent);
+}
+
+/* Mobile (<768px) vs Tablet (>=768px) Pizza Matrix */
+.adv-matrix-mobile {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.adv-matrix-tablet {
+  display: none;
+}
+
+@media (min-width: 768px) {
+  .adv-matrix-mobile {
+    display: none;
+  }
+
+  .adv-matrix-tablet {
+    display: block;
+    overflow-x: auto;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--paper);
+  }
+}
+
+.adv-matrix-table {
+  width: 100%;
+  border-collapse: collapse;
+  min-width: 540px;
+}
+
+.adv-matrix-table th,
+.adv-matrix-table td {
+  border-bottom: 1px solid var(--line);
+  border-right: 1px solid var(--line);
+  padding: 0.55rem 0.65rem;
+  text-align: left;
+  vertical-align: top;
+}
+
+.adv-matrix-table th {
+  background: rgb(0 0 0 / 0.03);
+  font-size: 0.85rem;
+}
+
+.adv-matrix-cell {
+  display: grid;
+  gap: 0.35rem;
+  min-width: 135px;
+}
+
+.adv-matrix-cell input[type="text"],
+.adv-matrix-cell input[inputmode="decimal"] {
+  min-height: 44px;
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 0.55rem;
+  padding: 0.35rem 0.55rem;
+  background: var(--paper);
+  color: inherit;
+  font: inherit;
+}
+
+.adv-price-inline {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.adv-price-inline > label {
+  flex: 1;
+}
+
+.adv-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  align-items: center;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
+.adv-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 0.6rem;
+}
+
+.adv-stat-box {
+  border: 1px solid var(--line);
+  border-radius: 0.65rem;
+  padding: 0.65rem 0.75rem;
+  background: var(--paper);
+  display: grid;
+  gap: 0.2rem;
+}
+
+.adv-stat-box small {
+  color: var(--muted);
+}
+
+.adv-stat-box strong {
+  font-size: 1.05rem;
+}

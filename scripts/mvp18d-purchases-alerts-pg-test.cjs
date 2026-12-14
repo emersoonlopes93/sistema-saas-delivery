@@ -1,6 +1,6 @@
 'use strict';
 const assert = require('node:assert/strict');
-const { execFileSync, spawn } = require('node:child_process');
+const { spawn } = require('node:child_process');
 const { createHash, randomUUID } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -45,39 +45,34 @@ async function main() {
   try {
     await startDisposable(container);
     const files = fs.readdirSync(migrationsDir).filter((f) => f.endsWith('.sql')).sort();
-    assert.ok(files.length >= 67, `Expected >= 67 migrations, found ${files.length}`);
-    const idx67 = files.indexOf('20261214020000_mvp18d_purchases_suppliers_and_alerts.sql');
-    assert.ok(idx67 >= 66, 'MVP-18D migration not found in expected position');
-
-    // 1. Instalação limpa e upgrade 66 -> 67
-    assert.equal(applyRepositoryMigrations(container, 'clean', { bootstrapSql }), files.length); checks++;
-    assert.equal(applyRepositoryMigrations(container, 'upgrade', { limit: idx67, bootstrapSql }), idx67); checks++;
-    sql('upgrade', fs.readFileSync(path.join(migrationsDir, files[idx67]), 'utf8')); checks++;
-
-    // 2. Coexistência nas duas ordens com migrations reservadas da PR #75 (MVP-21B)
-    const pr75Files = [
-      'supabase/migrations/20261211090100_mvp21b_storefront_minimum_order.sql',
-      'supabase/migrations/20261211090200_mvp21b_atomic_conversion_rule_stores.sql',
+    const mvp21bFiles = [
+      '20261211090100_mvp21b_storefront_minimum_order.sql',
+      '20261211090200_mvp21b_atomic_conversion_rule_stores.sql',
     ];
-    let hasPr75 = true;
-    const pr75Sqls = [];
-    for (const p of pr75Files) {
-      try {
-        pr75Sqls.push(execFileSync('git', ['show', `origin/feat/mvp21b-mobile-first-catalog-and-store-management:${p}`], { cwd: root, encoding: 'utf8' }));
-      } catch {
-        hasPr75 = false;
-      }
-    }
-    if (hasPr75) {
-      // Ordem A: 18D -> PR #75
-      applyRepositoryMigrations(container, 'order_a', { bootstrapSql });
-      for (const s of pr75Sqls) sql('order_a', s);
-      // Ordem B: base (sem 18D) -> PR #75 -> 18D
-      applyRepositoryMigrations(container, 'order_b', { limit: idx67, bootstrapSql });
-      for (const s of pr75Sqls) sql('order_b', s);
-      sql('order_b', fs.readFileSync(path.join(migrationsDir, files[idx67]), 'utf8'));
-      checks += 2;
-    }
+    const baseline67 = files.filter((file) => !mvp21bFiles.includes(file));
+    assert.equal(files.length, 69, 'Expected the reviewed 69 migrations, found ' + files.length);
+    assert.equal(baseline67.length, 67, 'Baseline must be exactly 67 migrations excluding the two MVP-21B migrations');
+    for (const file of mvp21bFiles) assert.ok(files.includes(file), 'Missing migration ' + file);
+    const migrationSql = new Map(files.map((file) => [file, fs.readFileSync(path.join(migrationsDir, file), 'utf8')]));
+
+    // Install chronological 69/69 and compare with an explicit 67/67 baseline
+    // upgraded by appending each exact migration from this worktree exactly once.
+    assert.equal(applyRepositoryMigrations(container, 'clean', { files, bootstrapSql }), 69); checks++;
+    assert.equal(applyRepositoryMigrations(container, 'upgrade', { files: baseline67, bootstrapSql }), 67); checks++;
+    for (const file of mvp21bFiles) sql('upgrade', migrationSql.get(file));
+    checks += 2;
+
+    const relevantShape = `SELECT string_agg(x, E'\\n' ORDER BY x) FROM (
+      SELECT 'F:'||p.oid::regprocedure::text||':'||md5(pg_get_functiondef(p.oid))||':'||coalesce(p.proacl::text,'')||':'||pg_get_userbyid(p.proowner) x FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND p.prokind IN ('f','p')
+      UNION ALL SELECT 'C:'||table_name||':'||column_name||':'||data_type||':'||is_nullable||':'||coalesce(column_default,'') FROM information_schema.columns WHERE table_schema='public'
+      UNION ALL SELECT 'R:'||c.relname||':'||c.relkind::text||':'||c.relrowsecurity||':'||c.relforcerowsecurity||':'||coalesce(c.relacl::text,'')||':'||pg_get_userbyid(c.relowner) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind IN ('r','p','S','v','m')
+      UNION ALL SELECT 'T:'||c.relname||':'||t.tgname||':'||pg_get_triggerdef(t.oid) FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND NOT t.tgisinternal
+      UNION ALL SELECT 'I:'||c.relname||':'||i.relname||':'||pg_get_indexdef(i.oid)||':'||pg_get_userbyid(i.relowner)||':'||coalesce(i.relacl::text,'') FROM pg_index x JOIN pg_class c ON c.oid=x.indrelid JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_class i ON i.oid=x.indexrelid WHERE n.nspname='public'
+      UNION ALL SELECT 'K:'||c.relname||':'||k.conname||':'||k.contype::text||':'||k.convalidated||':'||pg_get_constraintdef(k.oid) FROM pg_constraint k JOIN pg_class c ON c.oid=k.conrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public'
+      UNION ALL SELECT 'P:'||c.relname||':'||p.polname||':'||p.polcmd::text||':'||p.polpermissive||':'||p.polroles::text||':'||coalesce(pg_get_expr(p.polqual,p.polrelid), '')||':'||coalesce(pg_get_expr(p.polwithcheck,p.polrelid), '') FROM pg_policy p JOIN pg_class c ON c.oid=p.polrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public'
+      UNION ALL SELECT 'S:'||n.nspname||':'||coalesce(n.nspacl::text,'')||':'||pg_get_userbyid(n.nspowner) FROM pg_namespace n WHERE n.nspname='public'
+    ) objects`;
+    assert.equal(sql('upgrade', relevantShape), sql('clean', relevantShape), '67->69 upgrade must converge with clean 69/69: functions, triggers, constraints, ACLs, ownership, policies and structure'); checks++;
 
     const db = 'upgrade';
     const T = randomUUID();
@@ -438,7 +433,7 @@ async function main() {
     }
     ok(sql(db, `SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' AND p.proname IN ('inventory_suppliers_guard','inventory_purchases_guard','inventory_purchase_items_guard','finance_payables_purchase_guard','sync_inventory_stock_alert_item','trigger_sync_inventory_stock_alert','sync_print_job_operational_notification') AND NOT has_function_privilege('service_role',p.oid,'EXECUTE')`), '7', 'funções internas bloqueadas inclusive para service_role');
 
-    console.log(JSON.stringify({ result: 'PASS', postgres: '17.11', migrations: files.length, pr75CoexistenceTested: hasPr75, checks }));
+    console.log(JSON.stringify({ result: 'PASS', postgres: '17.11', cleanMigrations: 69, upgradeBaseline: 67, upgradeMigrations: 69, schemaConverged: true, checks }));
   } finally {
     stopDisposable(container);
   }

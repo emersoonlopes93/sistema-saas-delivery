@@ -3,8 +3,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-module.exports = async ({ mwPage, sfPage, mwOrigin, sfOrigin, apiOrigin, categoryId, psql, attachProxyRouting }) => {
-  const evidence = path.resolve(__dirname, '../docs/evidence/mvp17.2');
+module.exports = async ({ mwPage, sfPage, mwOrigin, sfOrigin, apiOrigin, categoryId, psql, attachProxyRouting, evidenceDir }) => {
+  const evidence = path.join(evidenceDir, 'mvp17.2');
   fs.mkdirSync(evidence, { recursive: true });
 
   await mwPage.goto(`${mwOrigin}/catalog/products?kind=pizza`, { waitUntil: 'domcontentloaded' });
@@ -172,6 +172,7 @@ module.exports = async ({ mwPage, sfPage, mwOrigin, sfOrigin, apiOrigin, categor
     apiOrigin,
     psql,
     attachProxyRouting,
+    evidenceDir,
   });
   await require('./mvp17-3-browser-cases.cjs')({
     mwPage,
@@ -182,6 +183,7 @@ module.exports = async ({ mwPage, sfPage, mwOrigin, sfOrigin, apiOrigin, categor
     categoryId,
     psql,
     attachProxyRouting,
+    evidenceDir,
   });
   console.log('MVP17_2_BROWSER_PASS merchant_publish storefront_checkout_snapshot pos_configuration responsive');
 };

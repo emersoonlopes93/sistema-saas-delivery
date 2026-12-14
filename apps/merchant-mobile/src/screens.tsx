@@ -20,7 +20,16 @@ import {
   ChevronRight,
   WifiOff,
   Search,
+  UtensilsCrossed,
+  BarChart3,
+  Menu,
+  Settings,
+  Eye,
+  EyeOff,
 } from "lucide-react";
+import { CatalogRoutes } from "./catalog";
+import { SettingsRoutes } from "./settings";
+import { AlertBell, More, Sales, UnitSwitcher } from "./shell-screens";
 import { Button } from "@saas/ui";
 import {
   ACTIVE_ORDER_STATUSES,
@@ -67,6 +76,15 @@ import { applyTheme } from "./theme";
 import type { Order } from "./order-types";
 import { App } from "@capacitor/app";
 import { printAgentGateway } from "./printing";
+import {
+  DataState,
+  Message,
+  money,
+  useCan,
+  useOnline,
+  useResource,
+} from "./ui/kit";
+import { collectActiveOrders } from "./order-list";
 
 const labels: Record<OrderOperationalStatus, string> = {
   pending: "Novos",
@@ -129,19 +147,6 @@ const translated = (
   value: string | null | undefined,
   map: Record<string, string>,
 ) => (value ? map[value] || "Não informado" : "Não informado");
-function useOnline() {
-  const [online, setOnline] = useState(navigator.onLine);
-  useEffect(() => {
-    const changed = () => setOnline(navigator.onLine);
-    window.addEventListener("online", changed);
-    window.addEventListener("offline", changed);
-    return () => {
-      window.removeEventListener("online", changed);
-      window.removeEventListener("offline", changed);
-    };
-  }, []);
-  return online;
-}
 const actions: Partial<Record<OrderOperationalStatus, string>> = {
   accepted: "Aceitar pedido",
   preparing: "Iniciar preparo",
@@ -149,71 +154,6 @@ const actions: Partial<Record<OrderOperationalStatus, string>> = {
   dispatched: "Despachar pedido",
   delivered: "Concluir pedido",
 };
-const money = (c: number) =>
-  new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(
-    c / 100,
-  );
-function useCan() {
-  const { scope } = useSession();
-  return (p: PermissionCode) => Boolean(scope && hasPermission(scope.role, p));
-}
-function useResource<T>(
-  key: string,
-  path: string,
-  enabled = true,
-  poll = false,
-) {
-  const { scope } = useSession();
-  return useQuery({
-    queryKey: [scope?.tenantId, scope?.storeId, key, path],
-    queryFn: ({ signal }) => api<T>(path, { signal }),
-    enabled: enabled && Boolean(scope),
-    refetchInterval: (q) =>
-      poll ? Math.min(30_000, 5000 * 2 ** q.state.fetchFailureCount) : false,
-    refetchIntervalInBackground: false,
-  });
-}
-function Message({
-  children,
-  error = false,
-}: {
-  children: ReactNode;
-  error?: boolean;
-}) {
-  return (
-    <div
-      className={error ? "message error" : "message"}
-      role={error ? "alert" : "status"}
-    >
-      {children}
-    </div>
-  );
-}
-function DataState({
-  query,
-  empty = false,
-  children,
-}: {
-  query: {
-    isPending: boolean;
-    isError: boolean;
-    error: Error | null;
-    refetch: () => unknown;
-  };
-  empty?: boolean;
-  children: ReactNode;
-}) {
-  if (query.isPending) return <Message>Carregando…</Message>;
-  if (query.isError)
-    return (
-      <Message error>
-        {query.error?.message}
-        <button onClick={() => query.refetch()}>Tentar novamente</button>
-      </Message>
-    );
-  if (empty) return <Message>Nenhum registro por aqui.</Message>;
-  return children;
-}
 export function MobileApp() {
   const { session, loading, scope, error } = useSession();
   const navigate = useNavigate();
@@ -293,16 +233,9 @@ export function MobileApp() {
   return (
     <>
       <header className="topbar">
-        <span className="brand-mark small">P</span>
-        <div>
-          <strong>
-            PedeHub <span>Gestor</span>
-          </strong>
-          <p>{scope.storeName}</p>
-        </div>
-        <NavLink to="/account" aria-label="Conta e unidade">
-          <UserRound size={22} />
-        </NavLink>
+        <span className="brand-mark small" aria-hidden="true">P</span>
+        <UnitSwitcher />
+        <AlertBell />
       </header>
       <OperationalAlerts
         key={`${session.user.id}:${scope.tenantId}:${scope.storeId}`}
@@ -322,6 +255,10 @@ export function MobileApp() {
           <Route path="/" element={<Dashboard />} />
           <Route path="/orders" element={<Orders />} />
           <Route path="/orders/:id" element={<OrderDetail />} />
+          <Route path="/catalog/*" element={<CatalogRoutes />} />
+          <Route path="/sales" element={<Sales />} />
+          <Route path="/more" element={<More />} />
+          <Route path="/settings/*" element={<SettingsRoutes />} />
           <Route path="/alerts" element={<Alerts />} />
           <Route path="/account" element={<Account />} />
           <Route path="/printing" element={<Printing />} />
@@ -332,8 +269,9 @@ export function MobileApp() {
         {[
           ["/", "Início", Home],
           ["/orders", "Pedidos", ClipboardList],
-          ["/alerts", "Alertas", Bell],
-          ["/account", "Conta", UserRound],
+          ["/catalog", "Cardápio", UtensilsCrossed],
+          ["/sales", "Vendas", BarChart3],
+          ["/more", "Mais", Menu],
         ].map(([path, title, Icon]) => {
           const I = Icon as typeof Home;
           return (
@@ -350,6 +288,7 @@ export function MobileApp() {
 function Login() {
   const [email, setEmail] = useState(""),
     [password, setPassword] = useState(""),
+    [showPassword, setShowPassword] = useState(false),
     [busy, setBusy] = useState(false),
     [message, setMessage] = useState("");
   const { error } = useSession();
@@ -409,13 +348,23 @@ function Login() {
         </label>
         <label>
           Senha
-          <input
-            type="password"
-            autoComplete="current-password"
-            required
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-          />
+          <div className="password-field">
+            <input
+              type={showPassword ? "text" : "password"}
+              autoComplete="current-password"
+              required
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+            />
+            <button
+              type="button"
+              className="ghost-btn"
+              aria-label={showPassword ? "Ocultar senha" : "Mostrar senha"}
+              onClick={() => setShowPassword((v) => !v)}
+            >
+              {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+            </button>
+          </div>
         </label>
         {(message || error) && <Message error>{message || error}</Message>}
         <Button
@@ -631,11 +580,18 @@ function Dashboard() {
               <small>nesta consulta</small>
             </article>
             {dashboard.data && (
-              <article>
-                <span>Pedidos hoje</span>
-                <strong>{dashboard.data.summary.totalOrders}</strong>
-                <small>resumo autorizado</small>
-              </article>
+              <>
+                <article>
+                  <span>Pedidos hoje</span>
+                  <strong>{dashboard.data.summary.totalOrders}</strong>
+                  <small>resumo autorizado</small>
+                </article>
+                <article>
+                  <span>Vendas hoje</span>
+                  <strong>{money(dashboard.data.summary.eligibleTotalCents)}</strong>
+                  <small>pedidos válidos</small>
+                </article>
+              </>
             )}
           </div>
           <div className="section-title">
@@ -661,16 +617,38 @@ function Dashboard() {
       ) : (
         <Message>Seu papel não possui acesso a pedidos.</Message>
       )}
-      {can(Permissions.PRINTING_VIEW) && (
-        <NavLink className="panel shortcut" to="/printing">
-          <Printer />
-          <div>
-            <strong>Central de impressão</strong>
-            <p>Fila do Print Agent da unidade</p>
-          </div>
-          <ChevronRight />
-        </NavLink>
-      )}
+      <div className="shortcut-grid">
+        {can(Permissions.CATALOG_VIEW) && (
+          <NavLink className="panel shortcut" to="/catalog">
+            <UtensilsCrossed />
+            <div>
+              <strong>Cardápio</strong>
+              <p>Produtos, preços e disponibilidade</p>
+            </div>
+            <ChevronRight />
+          </NavLink>
+        )}
+        {(can(Permissions.STORE_SETTINGS_MANAGE) || can(Permissions.STORE_VIEW)) && (
+          <NavLink className="panel shortcut" to="/settings">
+            <Settings />
+            <div>
+              <strong>Configurações da loja</strong>
+              <p>Horários, entrega, pagamento e visual</p>
+            </div>
+            <ChevronRight />
+          </NavLink>
+        )}
+        {can(Permissions.PRINTING_VIEW) && (
+          <NavLink className="panel shortcut" to="/printing">
+            <Printer />
+            <div>
+              <strong>Central de impressão</strong>
+              <p>Fila do Print Agent da unidade</p>
+            </div>
+            <ChevronRight />
+          </NavLink>
+        )}
+      </div>
     </>
   );
 }
@@ -709,21 +687,49 @@ function Orders() {
   const [search, setSearch] = useState(""),
     [status, setStatus] = useState("active"),
     [fulfillment, setFulfillment] = useState(""),
+    [source, setSource] = useState(""),
     [offset, setOffset] = useState(0);
   const can = useCan();
+  const { scope } = useSession();
+  const filters = {
+    ...(fulfillment ? { fulfillment } : {}),
+    ...(source ? { source } : {}),
+    ...(search ? { search } : {}),
+  };
   const params = new URLSearchParams({
     limit: "30",
     offset: String(offset),
-    ...(status === "active" ? { active: "true" } : status ? { status } : {}),
-    ...(fulfillment ? { fulfillment } : {}),
-    ...(search ? { search } : {}),
+    ...(status ? { status } : {}),
+    ...filters,
   });
-  const q = useResource<{ items: Order[]; total: number }>(
+  const isActive = status === "active";
+  const listed = useResource<{ items: Order[]; total: number }>(
     "orders",
     `/orders?${params}`,
-    can(Permissions.ORDERS_VIEW),
-    status === "active",
+    can(Permissions.ORDERS_VIEW) && !isActive,
   );
+  const activeKey = new URLSearchParams(filters).toString();
+  const activeQuery = useQuery({
+    queryKey: [scope?.tenantId, scope?.storeId, "orders-active", activeKey],
+    queryFn: ({ signal }) =>
+      collectActiveOrders<Order>((cursor, l) =>
+        api<{ items: Order[]; total: number }>(
+          `/orders?${new URLSearchParams({ limit: String(l), active: "true", ...filters, ...(cursor ? { beforeCreatedAt: cursor.createdAt, beforeId: cursor.id } : {}) })}`,
+          { signal },
+        ),
+      ),
+    enabled: isActive && can(Permissions.ORDERS_VIEW) && Boolean(scope),
+    refetchInterval: (q) =>
+      Math.min(30_000, 5000 * 2 ** q.state.fetchFailureCount),
+    refetchIntervalInBackground: false,
+  });
+  const q = (isActive ? activeQuery : listed) as {
+    data?: { items: Order[]; total: number; truncated?: boolean };
+    isPending: boolean;
+    isError: boolean;
+    error: Error | null;
+    refetch: () => unknown;
+  };
   return (
     <>
       <PageTitle title="Pedidos" subtitle="GESTOR DE PEDIDOS" />
@@ -756,6 +762,24 @@ function Orders() {
                 {labels[s]}
               </option>
             ))}
+          </select>
+        </label>
+        <label>
+          Origem
+          <select
+            aria-label="Origem do pedido"
+            value={source}
+            onChange={(e) => {
+              setSource(e.target.value);
+              setOffset(0);
+            }}
+          >
+            <option value="">Todas</option>
+            <option value="storefront">Cardápio digital</option>
+            <option value="pos">PDV</option>
+            <option value="marketplace">Marketplaces</option>
+            <option value="ifood">iFood</option>
+            <option value="99food">99Food</option>
           </select>
         </label>
         <label>
@@ -802,6 +826,13 @@ function Orders() {
           </div>
         </DataState>
       )}
+      {isActive && q.data?.truncated && (
+        <Message>
+          Exibindo {q.data.items.length} de {q.data.total} pedidos ativos. Use
+          os filtros para ver os demais.
+        </Message>
+      )}
+      {!isActive && (
       <div className="pagination">
         <button
           disabled={offset === 0}
@@ -820,6 +851,7 @@ function Orders() {
           Próxima
         </button>
       </div>
+      )}
     </>
   );
 }
