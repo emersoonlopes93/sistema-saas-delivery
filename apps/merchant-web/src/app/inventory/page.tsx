@@ -1,4 +1,7 @@
 'use client';
+import { PurchasesTab, type PurchaseDraftSeed } from './purchases-tab';
+import { SuppliersTab } from './suppliers-tab';
+import { ReplenishmentTab } from './replenishment-tab';
 import { Production } from './production';
 
 import * as React from 'react';
@@ -12,13 +15,16 @@ import {
   AlertTriangle,
   ArrowDownUp,
   Boxes,
+  Building2,
   ClipboardCheck,
   ClipboardList,
   Edit3,
   Package,
   Plus,
+  Receipt,
   RefreshCw,
   ShieldCheck,
+  ShoppingCart,
   Trash2,
 } from 'lucide-react';
 import { Permissions } from '@saas/permissions';
@@ -43,7 +49,16 @@ import {
 import { useMerchantAdmin } from '@/components/merchant-admin-shell';
 import { apiClient } from '@/lib/api-client';
 
-type TabKey = 'overview' | 'ingredients' | 'stock' | 'counts' | 'recipes' | 'production';
+type TabKey =
+  | 'overview'
+  | 'ingredients'
+  | 'purchases'
+  | 'suppliers'
+  | 'replenishment'
+  | 'stock'
+  | 'counts'
+  | 'recipes'
+  | 'production';
 
 type PresentationRow = {
   id: string;
@@ -53,6 +68,9 @@ type PresentationRow = {
   contentAmount: number;
   contentUnit: InventoryUnit;
   baseQtyMilli: number;
+  packCount?: number | null;
+  packUnitAmount?: number | null;
+  packUnit?: InventoryUnit | null;
   active: boolean;
   archivedAt: string | null;
 };
@@ -243,6 +261,8 @@ const MOVEMENT_LABELS: Record<
   production_consumption: { label: 'Consumo de produção', variant: 'outline' },
   production_output: { label: 'Entrada de preparo', variant: 'success' },
   production_correction: { label: 'Correção de produção', variant: 'outline' },
+  purchase_entry: { label: 'Entrada de compra', variant: 'success' },
+  purchase_correction: { label: 'Correção de compra', variant: 'outline' },
   valuation_correction: { label: 'Valorização', variant: 'outline' },
 };
 
@@ -251,11 +271,23 @@ function formatQty(qty: number, unit: InventoryUnit): string {
 }
 
 export default function InventoryPage() {
-  const { tenantId, storeId, stores, inventoryEnabled, loading: shellLoading, can } = useMerchantAdmin();
+  const { tenantId, storeId, stores, inventoryEnabled, financeEnabled, loading: shellLoading, can } = useMerchantAdmin();
   const selectedStore = stores.find((s) => s.id === storeId);
   const requestSeqRef = React.useRef(0);
 
   const [tab, setTab] = React.useState<TabKey>('overview');
+  const [purchaseDraftSeed, setPurchaseDraftSeed] = React.useState<PurchaseDraftSeed | null>(null);
+
+  React.useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const qp = new URLSearchParams(window.location.search).get('tab');
+    if (
+      qp &&
+      ['overview', 'ingredients', 'purchases', 'suppliers', 'replenishment', 'stock', 'counts', 'recipes', 'production'].includes(qp)
+    ) {
+      setTab(qp as TabKey);
+    }
+  }, []);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState('');
   const [feedback, setFeedback] = React.useState('');
@@ -298,6 +330,10 @@ export default function InventoryPage() {
   const [presKind, setPresKind] = React.useState<InventoryPresentationKind>('box');
   const [presAmount, setPresAmount] = React.useState('');
   const [presUnit, setPresUnit] = React.useState<InventoryUnit>('kg');
+  const [presNested, setPresNested] = React.useState(false);
+  const [presPackCount, setPresPackCount] = React.useState('');
+  const [presPackUnitAmount, setPresPackUnitAmount] = React.useState('');
+  const [presPackUnit, setPresPackUnit] = React.useState<InventoryUnit>('g');
   const [presSaving, setPresSaving] = React.useState(false);
 
   // Opening stock modal state
@@ -342,6 +378,7 @@ export default function InventoryPage() {
   const canView = can(Permissions.INVENTORY_VIEW);
   const canManage = can(Permissions.INVENTORY_MANAGE);
   const canAdjust = can(Permissions.INVENTORY_ADJUST);
+  const canFinanceManage = can(Permissions.FINANCE_MANAGE);
 
   // Clear store-scoped modals on store switch to avoid cross-store bleed
   React.useEffect(() => {
@@ -526,6 +563,10 @@ export default function InventoryPage() {
     setPresKind('box');
     setPresAmount('');
     setPresUnit(ing.unit);
+    setPresNested(false);
+    setPresPackCount('');
+    setPresPackUnitAmount('');
+    setPresPackUnit(ing.unit);
   }
 
   async function addPresentation(e: React.FormEvent) {
@@ -534,6 +575,14 @@ export default function InventoryPage() {
     setPresSaving(true);
     setError('');
     try {
+      const packCountNum = presNested ? Number(presPackCount.replace(',', '.')) : null;
+      const packUnitAmtNum = presNested ? Number(presPackUnitAmount.replace(',', '.')) : null;
+      const computedAmount =
+        presNested && packCountNum && packUnitAmtNum
+          ? packCountNum * packUnitAmtNum
+          : Number(presAmount.replace(',', '.'));
+      const effectiveUnit = presNested ? presPackUnit : presUnit;
+
       await apiClient(`/inventory/ingredients/${presIng.id}/presentations`, {
         method: 'POST',
         tenantId,
@@ -541,12 +590,22 @@ export default function InventoryPage() {
         body: JSON.stringify({
           name: presName.trim(),
           kind: presKind,
-          contentAmount: Number(presAmount.replace(',', '.')),
-          contentUnit: presUnit,
+          contentAmount: computedAmount,
+          contentUnit: effectiveUnit,
+          ...(presNested
+            ? {
+                packCount: packCountNum,
+                packUnitAmount: packUnitAmtNum,
+                packUnit: presPackUnit,
+              }
+            : {}),
         }),
       });
       setPresName('');
       setPresAmount('');
+      setPresPackCount('');
+      setPresPackUnitAmount('');
+      setPresNested(false);
       setFeedback('Apresentação cadastrada.');
       await loadAll();
       setPresIng((prev) => ingredients.find((i) => i.id === prev?.id) ?? null);
@@ -942,7 +1001,7 @@ export default function InventoryPage() {
       </div>
 
       {guideOpen && <Card className="space-y-2 p-4"><h2 className="font-semibold">Do insumo à venda</h2><ol className="list-decimal space-y-2 pl-5 text-sm"><li>Cadastre o insumo: farinha, queijo, açaí ou embalagens.</li><li>Escolha uma unidade de medida e cadastre embalagens de compra, como um balde de 10 kg.</li><li>Informe o estoque inicial uma única vez por insumo e loja. Isso não gera compra, despesa ou conta a pagar. Custo desconhecido não significa zero. Deixar para depois mantém a abertura pendente; declarar vazio registra uma abertura com quantidade zero.</li><li>Registre novas entradas com a quantidade recebida e o valor pago.</li><li>Vincule os insumos às fichas técnicas com a quantidade usada em cada produto.</li><li>As vendas geram baixas conforme as fichas técnicas e o fluxo operacional dos pedidos.</li><li>Conte o estoque em um inventário físico e revise diferenças antes de confirmar. A valorização corrige o custo sem alterar a quantidade.</li></ol></Card>}
-      <div className="text-sm text-muted-foreground">Orientações desta seção <ContextHelp label="Orientações da seção">{({ overview: 'Os indicadores mostram somente a loja selecionada. O valor do estoque considera a parcela de custo conhecida; custos desconhecidos ou parciais podem tornar a rentabilidade provisória.', ingredients: 'Insumos são itens usados no preparo ou na entrega, como queijo, açaí e tampas. Defina a unidade de referência; embalagens apenas convertem quantidades. O estoque mínimo é um alerta para reposição, não uma compra automática.', stock: 'Entrada aumenta o saldo; perda e saída manual reduzem a quantidade. Ajuste registra uma diferença com justificativa. Confira unidade, quantidade e custo antes de confirmar. O histórico preserva as operações já realizadas.', counts: 'Conte o que existe fisicamente na loja, inclusive itens com quantidade zero. Revise diferenças e motivos antes de encerrar: a confirmação ajusta os saldos. Se houver movimentação durante a contagem, atualize a referência e confira novamente.', production: 'Produzir baixa os componentes e registra o rendimento real no estoque do preparo.', recipes: 'Informe quanto de cada insumo é usado em uma unidade vendida do produto ou adicional. Ex.: 150 g de queijo por pizza. As fichas permitem baixas automáticas conforme o fluxo dos pedidos; custos desconhecidos deixam o custo da receita incompleto.' })[tab]}</ContextHelp></div>
+      <div className="text-sm text-muted-foreground">Orientações desta seção <ContextHelp label="Orientações da seção">{({ overview: 'Os indicadores mostram somente a loja selecionada. O valor do estoque considera a parcela de custo conhecida; custos desconhecidos ou parciais podem tornar a rentabilidade provisória.', ingredients: 'Insumos são itens usados no preparo ou na entrega, como queijo, açaí e tampas. Defina a unidade de referência; embalagens apenas convertem quantidades. O estoque mínimo é um alerta para reposição, não uma compra automática.', purchases: 'Salve rascunhos sem movimentar o estoque. Confirmar recebimento registra a entrada física, rateia frete e despesas e, quando autorizado e selecionado, cria a obrigação financeira correspondente.', suppliers: 'Cadastro compartilhado pela empresa, com compras, preços históricos e gastos acumulados isolados pela loja selecionada.', replenishment: 'Sugestões calculadas pelo estoque mínimo e estoque desejado da loja. Na ausência de estoque desejado, utiliza-se estimativa editável de 2× o mínimo. Preparos virtuais não são exibidos.', stock: 'Entrada aumenta o saldo; perda e saída manual reduzem a quantidade. Ajuste registra uma diferença com justificativa. Confira unidade, quantidade e custo antes de confirmar. O histórico preserva as operações já realizadas.', counts: 'Conte o que existe fisicamente na loja, inclusive itens com quantidade zero. Revise diferenças e motivos antes de encerrar: a confirmação ajusta os saldos. Se houver movimentação durante a contagem, atualize a referência e confira novamente.', production: 'Produzir baixa os componentes e registra o rendimento real no estoque do preparo.', recipes: 'Informe quanto de cada insumo é usado em uma unidade vendida do produto ou adicional. Ex.: 150 g de queijo por pizza. As fichas permitem baixas automáticas conforme o fluxo dos pedidos; custos desconhecidos deixam o custo da receita incompleto.' })[tab]}</ContextHelp></div>
       {error && <ErrorState message={error} onRetry={() => void loadAll()} />}
       {feedback && (
         <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-700 dark:text-emerald-300">
@@ -956,6 +1015,9 @@ export default function InventoryPage() {
           [
             { key: 'overview', label: 'Visão geral', icon: Boxes },
             { key: 'ingredients', label: 'Insumos', icon: ClipboardList },
+            { key: 'purchases', label: 'Compras', icon: Receipt },
+            { key: 'suppliers', label: 'Fornecedores', icon: Building2 },
+            { key: 'replenishment', label: 'Reposição', icon: ShoppingCart },
             { key: 'production', label: 'Produção', icon: Boxes },
             { key: 'stock', label: 'Movimentações', icon: ArrowDownUp },
             { key: 'counts', label: 'Inventários físicos', icon: ClipboardCheck },
@@ -1531,6 +1593,43 @@ export default function InventoryPage() {
         </div>
       )}
 
+      {tab === 'purchases' && (
+        <PurchasesTab
+          key={`pur:${tenantId}:${storeId}`}
+          tenantId={tenantId!}
+          storeId={storeId!}
+          ingredients={ingredients}
+          canAdjust={canAdjust}
+          canFinanceManage={canFinanceManage}
+          financeEnabled={financeEnabled}
+          seedDraft={purchaseDraftSeed}
+          onClearSeed={() => setPurchaseDraftSeed(null)}
+          onInventoryChanged={loadAll}
+        />
+      )}
+      {tab === 'suppliers' && (
+        <SuppliersTab
+          key={`sup:${tenantId}:${storeId}`}
+          tenantId={tenantId!}
+          storeId={storeId!}
+          canManage={canManage}
+          onChanged={loadAll}
+        />
+      )}
+      {tab === 'replenishment' && (
+        <ReplenishmentTab
+          key={`rep:${tenantId}:${storeId}`}
+          tenantId={tenantId!}
+          storeId={storeId!}
+          canAdjust={canAdjust}
+          onStartPurchaseDraft={(seed) => {
+            setPurchaseDraftSeed(seed);
+            setTab('purchases');
+          }}
+          onOpenProduction={() => setTab('production')}
+          onThresholdsUpdated={loadAll}
+        />
+      )}
       {tab === 'production' && <Production key={tenantId + ':' + storeId} tenantId={tenantId!} storeId={storeId!} ingredients={ingredients} canManage={canManage} canAdjust={canAdjust} onSaved={loadAll} onStock={name => { setSearch(name); setIngFilter('all'); setTab('ingredients'); }} onOpening={id => { const item = ingredients.find(i => i.id === id); if (item) openOpeningModal(item); }} />}
       {tab === 'recipes' && <AdvancedRecipes key={tenantId + ':' + storeId} tenantId={tenantId!} storeId={storeId!} ingredients={ingredients} targets={[...recipesData.variants,...recipesData.modifierOptions]} canManage={canManage} onSaved={loadAll} />}
 
@@ -1736,6 +1835,9 @@ export default function InventoryPage() {
                       </p>
                       <p className="text-xs text-muted-foreground">
                         Contém {p.contentAmount} {p.contentUnit === 'unit' ? 'un' : p.contentUnit}
+                        {p.packCount && p.packUnitAmount
+                          ? ` (${p.packCount}× de ${p.packUnitAmount} ${p.packUnit === 'unit' ? 'un' : p.packUnit})`
+                          : ''}
                       </p>
                     </div>
                     <Button variant="secondary" onClick={() => void togglePresentationActive(presIng.id, p)}>
@@ -1766,25 +1868,75 @@ export default function InventoryPage() {
                   ))}
                 </select>
               </div>
-              <div className="grid grid-cols-2 gap-3">
-                <Input
-                  required
-                  placeholder="Quantidade contida"
-                  value={presAmount}
-                  onChange={(e) => setPresAmount(e.target.value)}
+              <label className="flex cursor-pointer items-center gap-2 text-xs text-foreground">
+                <input
+                  type="checkbox"
+                  checked={presNested}
+                  onChange={(e) => setPresNested(e.target.checked)}
                 />
-                <select
-                  value={presUnit}
-                  onChange={(e) => setPresUnit(e.target.value as InventoryUnit)}
-                  className="rounded-lg border border-border bg-card px-3 py-2 text-sm"
-                >
-                  {COMPATIBLE_UNITS[presIng.unitFamily].map((u) => (
-                    <option key={u} value={u}>
-                      {u === 'unit' ? 'un' : u}
-                    </option>
-                  ))}
-                </select>
-              </div>
+                <span>Embalagem composta (ex.: caixa com 27 unidades de 395 g)</span>
+              </label>
+
+              {presNested ? (
+                <div className="space-y-2 rounded-lg border border-border bg-muted/20 p-3">
+                  <div className="grid grid-cols-3 gap-2">
+                    <Input
+                      required
+                      placeholder="Qtd subunidades"
+                      value={presPackCount}
+                      onChange={(e) => setPresPackCount(e.target.value)}
+                    />
+                    <Input
+                      required
+                      placeholder="Conteúdo cada"
+                      value={presPackUnitAmount}
+                      onChange={(e) => setPresPackUnitAmount(e.target.value)}
+                    />
+                    <select
+                      value={presPackUnit}
+                      onChange={(e) => setPresPackUnit(e.target.value as InventoryUnit)}
+                      className="rounded-lg border border-border bg-card px-3 py-2 text-sm"
+                    >
+                      {COMPATIBLE_UNITS[presIng.unitFamily].map((u) => (
+                        <option key={u} value={u}>
+                          {u === 'unit' ? 'un' : u}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  {Number(presPackCount.replace(',', '.')) > 0 &&
+                    Number(presPackUnitAmount.replace(',', '.')) > 0 && (
+                      <p className="text-xs font-medium text-primary">
+                        Equivalência física:{' '}
+                        {(
+                          Number(presPackCount.replace(',', '.')) *
+                          Number(presPackUnitAmount.replace(',', '.'))
+                        ).toLocaleString('pt-BR', { maximumFractionDigits: 3 })}{' '}
+                        {presPackUnit === 'unit' ? 'un' : presPackUnit}
+                      </p>
+                    )}
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 gap-3">
+                  <Input
+                    required
+                    placeholder="Quantidade contida"
+                    value={presAmount}
+                    onChange={(e) => setPresAmount(e.target.value)}
+                  />
+                  <select
+                    value={presUnit}
+                    onChange={(e) => setPresUnit(e.target.value as InventoryUnit)}
+                    className="rounded-lg border border-border bg-card px-3 py-2 text-sm"
+                  >
+                    {COMPATIBLE_UNITS[presIng.unitFamily].map((u) => (
+                      <option key={u} value={u}>
+                        {u === 'unit' ? 'un' : u}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
               <div className="flex justify-end gap-2">
                 <Button type="button" variant="secondary" onClick={() => setPresIng(null)}>
                   Fechar

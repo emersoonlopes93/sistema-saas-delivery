@@ -3,6 +3,10 @@ const fs = require('node:fs');
 const assert = require('node:assert/strict');
 const { startDisposable, stopDisposable, psql, docker, applyRepositoryMigrations } = require('./lib/disposable-db.cjs');
 const bootstrapSql = require('./lib/supabase-reference-bootstrap.cjs');
+const migFiles = fs.readdirSync('supabase/migrations').filter((f) => f.endsWith('.sql')).sort();
+const mvp18bIdx = migFiles.indexOf('20261212142239_mvp18b_advanced_recipes.sql');
+const mvp18cIdx = migFiles.indexOf('20261213055928_mvp18c_production_and_prepared_stock.sql');
+assert.ok(mvp18bIdx > 0 && mvp18cIdx > mvp18bIdx, 'MVP-18B/18C migrations must exist');
 const name = 'pedehub-mvp18c-compat-' + process.pid;
 const migration = fs.readFileSync('supabase/migrations/20261213055928_mvp18c_production_and_prepared_stock.sql', 'utf8');
 const preparation = fs.readFileSync('supabase/migrations/20261212142239_mvp18b_advanced_recipes.sql', 'utf8');
@@ -15,7 +19,7 @@ const state = `SELECT string_agg(x,E'\n' ORDER BY x) FROM (
 ) objects`;
 (async () => { try {
   await startDisposable(name);
-  applyRepositoryMigrations(name, 'upgrade', { limit: 64, bootstrapSql });
+  applyRepositoryMigrations(name, 'upgrade', { limit: mvp18bIdx, bootstrapSql });
   psql(name, 'upgrade', preparation);
   psql(name, 'upgrade', 'ALTER FUNCTION public.apply_order_inventory_consumption(uuid,uuid,uuid,uuid) OWNER TO postgres;');
   const owners = psql(name,'upgrade',"SELECT proname||':'||pg_get_userbyid(proowner) FROM pg_proc WHERE oid IN ('public.apply_order_inventory_consumption(uuid,uuid,uuid,uuid)'::regprocedure,'public.quote_inventory_components(uuid,uuid,jsonb)'::regprocedure) ORDER BY proname");
@@ -30,7 +34,7 @@ const state = `SELECT string_agg(x,E'\n' ORDER BY x) FROM (
   for (const sql of fixtures) psql(name,'upgrade',sql);
   assert.equal(psql(name,'restored',state),psql(name,'upgrade',state),'both orders of parallel migrations converge');
   assert.equal(psql(name,'upgrade',"SELECT proname||':'||pg_get_userbyid(proowner) FROM pg_proc WHERE oid IN ('public.apply_order_inventory_consumption(uuid,uuid,uuid,uuid)'::regprocedure,'public.quote_inventory_components(uuid,uuid,jsonb)'::regprocedure) ORDER BY proname"), owners);
-  applyRepositoryMigrations(name,'clean',{bootstrapSql});
+  applyRepositoryMigrations(name,'clean',{limit: mvp18cIdx + 1, bootstrapSql});
   psql(name,'clean','ALTER FUNCTION public.apply_order_inventory_consumption(uuid,uuid,uuid,uuid) OWNER TO postgres;');
   for (const sql of fixtures) psql(name,'clean',sql);
   assert.equal(psql(name,'clean',state),psql(name,'upgrade',state),'clean install matches upgrade');

@@ -26,6 +26,7 @@ import {
   type RecordInventoryMovementInput,
   type UpdateIngredientInput,
   type UpdateStoreIngredientMinQtyInput,
+  type UpdateStoreIngredientThresholdsInput,
   type UpdateStoreInventorySettingsInput,
   type UpsertPresentationInput,
   type UpsertRecipeInput,
@@ -96,6 +97,15 @@ function mapInventoryRpcError(error: { message?: string; code?: string } | null 
   }
   if (msg.includes('inexact_conversion')) {
     throw new BadRequestException('A quantidade informada não pode ser convertida exatamente sem perda de precisão.');
+  }
+  if (msg.includes('desired_qty_must_exceed_min')) {
+    throw new BadRequestException('O estoque desejado deve ser maior que o estoque mínimo.');
+  }
+  if (msg.includes('invalid_pack_equivalence')) {
+    throw new BadRequestException('O conteúdo total da apresentação não equivale às embalagens internas informadas.');
+  }
+  if (msg.includes('presentation_content_locked')) {
+    throw new BadRequestException('Esta apresentação já foi utilizada em movimentações ou compras e seu conteúdo não pode ser alterado. Arquive-a e crie uma nova.');
   }
   if (msg.includes('count_incomplete')) {
     throw new BadRequestException('Informe a contagem física de todos os insumos selecionados antes de encerrar.');
@@ -220,13 +230,13 @@ export class InventoryService {
       this.db
         .from('inventory_store_balances')
         .select(
-          'ingredient_id, current_qty_milli, min_qty_milli, known_cost_qty_milli, known_value_cents, version, legacy_global_unit_cost_cents, valuation_updated_at, updated_at',
+          'ingredient_id, current_qty_milli, min_qty_milli, desired_qty_milli, known_cost_qty_milli, known_value_cents, version, legacy_global_unit_cost_cents, valuation_updated_at, updated_at',
         )
         .eq('tenant_id', tenantId)
         .eq('store_id', storeId),
       this.db
         .from('inventory_ingredient_presentations')
-        .select('id, ingredient_id, name, kind, content_amount, content_unit, base_qty_milli, active, archived_at')
+        .select('id, ingredient_id, name, kind, content_amount, content_unit, base_qty_milli, pack_count, pack_unit_amount, pack_unit, active, archived_at')
         .eq('tenant_id', tenantId)
         .order('active', { ascending: false })
         .order('name', { ascending: true }),
@@ -260,6 +270,9 @@ export class InventoryService {
         contentAmount: Number(row.content_amount),
         contentUnit: row.content_unit as InventoryUnit,
         baseQtyMilli: Number(row.base_qty_milli),
+        packCount: row.pack_count != null ? Number(row.pack_count) : null,
+        packUnitAmount: row.pack_unit_amount != null ? Number(row.pack_unit_amount) : null,
+        packUnit: (row.pack_unit as InventoryUnit | null) ?? null,
         active: Boolean(row.active),
         archivedAt: row.archived_at ?? null,
       });
@@ -295,10 +308,14 @@ export class InventoryService {
         const bal = balanceMap.get(ing.id);
         const currentQtyMilli = Number(bal?.current_qty_milli ?? 0);
         const minQtyMilli = Number(bal?.min_qty_milli ?? 0);
+        const desiredQtyMilli =
+          bal?.desired_qty_milli != null ? Number(bal.desired_qty_milli) : null;
         const knownCostQtyMilli = Number(bal?.known_cost_qty_milli ?? 0);
         const rawKnownValueCents = Number(bal?.known_value_cents ?? 0);
         const currentQty = convertMilliToInventoryUnit(currentQtyMilli, unit);
         const minQty = convertMilliToInventoryUnit(minQtyMilli, unit);
+        const desiredQty =
+          desiredQtyMilli != null ? convertMilliToInventoryUnit(desiredQtyMilli, unit) : null;
         const isOutOfStock = currentQtyMilli <= 0;
         const isLowStock = minQtyMilli > 0 ? currentQtyMilli <= minQtyMilli : currentQtyMilli <= 0;
         const val = computeStoreValuationSummary(
@@ -337,6 +354,8 @@ export class InventoryService {
           currentQty,
           minQtyMilli,
           minQty,
+          desiredQtyMilli,
+          desiredQty,
           isOutOfStock,
           isLowStock,
           hasOpening: Boolean(opening),
@@ -586,7 +605,7 @@ export class InventoryService {
       throw new BadRequestException(err instanceof Error ? err.message : 'Apresentação inválida.');
     }
 
-    const { data, error } = await this.db.rpc('upsert_inventory_presentation', {
+    const { data, error } = await this.db.rpc('upsert_inventory_presentation_v2', {
       p_tenant_id: tenantId,
       p_ingredient_id: ingredientId,
       p_presentation_id: presentationId,
@@ -594,6 +613,9 @@ export class InventoryService {
       p_kind: input.kind ?? 'other',
       p_content_amount: input.contentAmount,
       p_content_unit: input.contentUnit,
+      p_pack_count: input.packCount ?? null,
+      p_pack_unit_amount: input.packUnitAmount ?? null,
+      p_pack_unit: input.packUnit ?? null,
       p_actor: actorId,
     });
 
@@ -786,6 +808,52 @@ export class InventoryService {
     };
   }
 
+  async updateStoreIngredientThresholds(
+    tenantId: string,
+    storeId: string,
+    ingredientId: string,
+    input: UpdateStoreIngredientThresholdsInput,
+  ) {
+    const { data: ing, error: ingError } = await this.db
+      .from('inventory_ingredients')
+      .select('id, unit')
+      .eq('id', ingredientId)
+      .eq('tenant_id', tenantId)
+      .maybeSingle();
+
+    if (ingError || !ing) {
+      throw new NotFoundException('Ingrediente não encontrado.');
+    }
+
+    const baseUnit = ing.unit as InventoryUnit;
+    const minQtyMilli = convertInventoryUnitToMilli(input.minQty, baseUnit);
+    const desiredQtyMilli =
+      input.desiredQty !== null && input.desiredQty !== undefined
+        ? convertInventoryUnitToMilli(input.desiredQty, baseUnit)
+        : null;
+
+    const { data, error } = await this.db.rpc('set_inventory_store_thresholds', {
+      p_tenant_id: tenantId,
+      p_store_id: storeId,
+      p_ingredient_id: ingredientId,
+      p_min_qty_milli: minQtyMilli,
+      p_desired_qty_milli: desiredQtyMilli,
+    });
+
+    if (error) {
+      mapInventoryRpcError(error, 'Não foi possível atualizar os parâmetros de estoque da loja');
+    }
+
+    return {
+      ingredientId,
+      minQtyMilli,
+      minQty: convertMilliToInventoryUnit(minQtyMilli, baseUnit),
+      desiredQtyMilli,
+      desiredQty: desiredQtyMilli != null ? convertMilliToInventoryUnit(desiredQtyMilli, baseUnit) : null,
+      version: Number((data as any)?.version ?? 1),
+    };
+  }
+
   async recordMovement(
     tenantId: string,
     storeId: string,
@@ -869,7 +937,7 @@ export class InventoryService {
     let dbQuery = this.db
       .from('inventory_movements')
       .select(
-        'id, ingredient_id, movement_type, qty_delta_milli, qty_before_milli, balance_after_milli, unit_cost_cents, total_cost_cents, cost_status, value_delta_cents, value_after_cents, known_qty_after_milli, covered_qty_milli, presentation_id, presentation_qty, count_session_id, source, reason, order_id, actor_user_id, created_at, inventory_ingredients!inventory_movements_ingredient_id_fkey!inner(name, unit)',
+        'id, ingredient_id, movement_type, qty_delta_milli, qty_before_milli, balance_after_milli, unit_cost_cents, total_cost_cents, cost_status, value_delta_cents, value_after_cents, known_qty_after_milli, covered_qty_milli, presentation_id, presentation_qty, count_session_id, purchase_id, source, reason, order_id, actor_user_id, created_at, inventory_ingredients!inventory_movements_ingredient_id_fkey!inner(name, unit)',
       )
       .eq('tenant_id', tenantId)
       .eq('store_id', storeId)
@@ -921,6 +989,7 @@ export class InventoryService {
         presentationId: row.presentation_id ?? null,
         presentationQty: row.presentation_qty != null ? Number(row.presentation_qty) : null,
         countSessionId: row.count_session_id ?? null,
+        purchaseId: row.purchase_id ?? null,
         source: row.source ?? null,
         reason: row.reason ?? null,
         orderId: row.order_id ?? null,

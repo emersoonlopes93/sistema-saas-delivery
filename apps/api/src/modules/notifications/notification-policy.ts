@@ -5,22 +5,50 @@ export const ALL_NOTIFICATION_EVENTS: readonly OperationalNotificationEventType[
   'order.created',
   'order.canceled',
   'order.ready',
+  'order.acceptance_delayed',
+  'order.preparation_delayed',
   'courier.arrived_at_store',
+  'courier.waiting_pickup_delayed',
   'integration.degraded',
   'integration.recovered',
+  'inventory.low_stock',
+  'inventory.out_of_stock',
+  'inventory.negative_stock',
+  'inventory.production_needed',
+  'printing.job_failed',
 ];
 
 export const OPERATOR_ORDER_EVENTS: readonly OperationalNotificationEventType[] = [
   'order.created',
   'order.canceled',
   'order.ready',
+  'order.acceptance_delayed',
+  'order.preparation_delayed',
   'courier.arrived_at_store',
+  'courier.waiting_pickup_delayed',
 ];
 
 export const KITCHEN_ORDER_EVENTS: readonly OperationalNotificationEventType[] = [
   'order.created',
   'order.canceled',
   'order.ready',
+  'order.preparation_delayed',
+];
+
+export const INTEGRATION_EVENTS: readonly OperationalNotificationEventType[] = [
+  'integration.degraded',
+  'integration.recovered',
+];
+
+export const INVENTORY_EVENTS: readonly OperationalNotificationEventType[] = [
+  'inventory.low_stock',
+  'inventory.out_of_stock',
+  'inventory.negative_stock',
+  'inventory.production_needed',
+];
+
+export const PRINTING_EVENTS: readonly OperationalNotificationEventType[] = [
+  'printing.job_failed',
 ];
 
 export const DRIVER_EVENTS: readonly OperationalNotificationEventType[] = ['order.ready'];
@@ -33,6 +61,8 @@ export const ALLOWED_OPERATIONAL_TARGET_PATHS: ReadonlySet<string> = new Set([
   '/kds',
   '/integrations',
   '/integrations/99food',
+  '/inventory',
+  '/settings/printing',
 ]);
 
 export function resolveSafeOperationalTargetPath(
@@ -51,6 +81,12 @@ export function resolveSafeOperationalTargetPath(
   if (eventType === 'integration.degraded' || eventType === 'integration.recovered') {
     return '/integrations';
   }
+  if (eventType?.startsWith('inventory.')) {
+    return '/inventory';
+  }
+  if (eventType === 'printing.job_failed') {
+    return '/settings/printing';
+  }
   return '/orders';
 }
 
@@ -60,24 +96,42 @@ export function getRequiredModulesForNotificationEvent(
   if (eventType === 'integration.degraded' || eventType === 'integration.recovered') {
     return ['catalog', 'integrations'];
   }
+  if (eventType.startsWith('inventory.')) {
+    return ['catalog', 'inventory'];
+  }
   return ['catalog', 'orders'];
 }
 
-export function getAllowedEventTypesForRole(role: RoleCode | null | undefined): OperationalNotificationEventType[] {
+export function getAllowedEventTypesForRole(
+  role: RoleCode | null | undefined,
+  activeModules?: ReadonlySet<string> | null,
+): OperationalNotificationEventType[] {
   if (!role) return [];
   if (role === 'driver') {
     return [...DRIVER_EVENTS];
   }
+  const allowed = new Set<OperationalNotificationEventType>();
   if (role === 'kitchen') {
-    return [...KITCHEN_ORDER_EVENTS];
+    for (const ev of KITCHEN_ORDER_EVENTS) allowed.add(ev);
+  } else if (hasPermission(role, Permissions.ORDERS_VIEW)) {
+    for (const ev of OPERATOR_ORDER_EVENTS) allowed.add(ev);
   }
-  if (hasPermission(role, Permissions.INTEGRATIONS_VIEW)) {
-    return [...ALL_NOTIFICATION_EVENTS];
+  if (
+    hasPermission(role, Permissions.INTEGRATIONS_VIEW) &&
+    (!activeModules || activeModules.has('integrations'))
+  ) {
+    for (const ev of INTEGRATION_EVENTS) allowed.add(ev);
   }
-  if (hasPermission(role, Permissions.ORDERS_VIEW)) {
-    return [...OPERATOR_ORDER_EVENTS];
+  if (
+    hasPermission(role, Permissions.INVENTORY_VIEW) &&
+    (!activeModules || activeModules.has('inventory'))
+  ) {
+    for (const ev of INVENTORY_EVENTS) allowed.add(ev);
   }
-  return [];
+  if (hasPermission(role, Permissions.PRINTING_VIEW)) {
+    for (const ev of PRINTING_EVENTS) allowed.add(ev);
+  }
+  return ALL_NOTIFICATION_EVENTS.filter((ev) => allowed.has(ev));
 }
 
 export function isRowVisibleForActor(

@@ -41,3 +41,4 @@ export * from './native-push.js';
 export * from './advanced-recipes.js';
 
 export * from './production.js';
+export * from './purchases.js';

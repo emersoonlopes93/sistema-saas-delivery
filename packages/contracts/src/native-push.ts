@@ -18,7 +18,7 @@ export const registerNativeDeviceSchema = nativeInstallationSchema
     consent: z.literal(true),
     sound: z.boolean(),
     vibration: z.boolean(),
-    categories: z.array(operationalNotificationEventTypeSchema).min(1).max(6),
+    categories: z.array(operationalNotificationEventTypeSchema).min(1).max(16),
   })
   .strict();
 export type RegisterNativeDevice = z.infer<typeof registerNativeDeviceSchema>;

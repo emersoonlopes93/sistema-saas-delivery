@@ -3,6 +3,7 @@
 import * as React from 'react';
 import { Bell, BellOff, Smartphone, Trash2 } from 'lucide-react';
 import {
+  OPERATIONAL_NOTIFICATION_EVENT_LABELS,
   WEB_PUSH_DEFAULT_CATEGORIES,
   type OperationalNotificationEventType,
   type WebPushPublicConfig,
@@ -10,14 +11,8 @@ import {
 } from '@saas/contracts';
 import { apiClient } from '@/lib/api-client';
 
-const CATEGORY_LABELS: Record<OperationalNotificationEventType, string> = {
-  'order.created': 'Novo pedido',
-  'order.canceled': 'Pedido cancelado',
-  'order.ready': 'Pedido pronto',
-  'courier.arrived_at_store': 'Entregador na loja',
-  'integration.degraded': 'Integração degradada',
-  'integration.recovered': 'Integração recuperada',
-};
+const CATEGORY_LABELS: Record<OperationalNotificationEventType, string> =
+  OPERATIONAL_NOTIFICATION_EVENT_LABELS;
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
   const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
