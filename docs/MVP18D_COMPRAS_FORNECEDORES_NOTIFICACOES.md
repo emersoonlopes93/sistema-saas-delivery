@@ -11,7 +11,7 @@
 - **Branch:** `feat/mvp18d-purchases-suppliers-and-operational-alerts`
 - **Base oficial (`origin/main`):** `f2de478d3a7d53346859019b817aa599c0126b61` (árvore `89fe90747c606bff392743703e68cd91a762445d`)
 - **Migration candidata (`#67`):** `supabase/migrations/20261214020000_mvp18d_purchases_suppliers_and_alerts.sql`
-- **SHA-256 da migration:** `a296492d3f9941e89bd1cf99a8c362fb3e8007a2cc7bbf586be493ae4a7c7992`
+- **SHA-256 da migration:** `31816b2bd6ab4cacea3aeb32443c855fb72a32b9c0a62f73f565f39444ec9449`
 - **Self-Hosted DEV:** preservado em `66/66` migrations até autorização formal de promoção coordenada.
 - **Preservação paralela:** `C:\Projetos\Sistema-SaaS-MVP21B` e Draft PR `#75` preservados integralmente; testes comprovaram coexistência em ambas as ordens de aplicação das migrations paralelas (`20261211090100`, `20261211090200`).
 
@@ -61,7 +61,7 @@
 | `pnpm.cmd test` | PASS | `@saas/contracts`: 119/119; `@saas/api`: 501/501; raiz (env, headers, migration gate, segurança): 39/39 |
 | `node scripts/check-env-docs.cjs` | PASS | `ENV_DOCS_CHECK_PASS files=6 dynamic_accesses=0` |
 | `git diff --check` | PASS | Exit 0 |
-| `node scripts/mvp18d-purchases-alerts-pg-test.cjs` | PASS | PG 17.11, 67 migrations, 84 checks (inclui P1: correção exata, multi-linha, lock financeiro, >200 pedidos e corridas), clean + upgrade `66→67` + PR `#75` 2 ordens |
+| `node scripts/mvp18d-purchases-alerts-pg-test.cjs` | PASS | PG 17.11, 67 migrations, 89 checks (inclui P1 + concorrência real simultânea multi-sessão `balance -> queue`, `FOR SHARE` e aceitação concorrente), clean + upgrade `66→67` + PR `#75` 2 ordens |
 | `node scripts/mvp21a-systemic-acl-pg-test.cjs` | PASS | `clean: 67`, `upgrade: 60->61->62->63->67`, 198 assinaturas, 159 relações, fail-closed |
 | `node scripts/db-security-audit.cjs` | PASS | `DB_SECURITY_AUDIT_PASS PostgreSQL 17.11, 67 migrations`, `newFindings: []` |
 | `node scripts/mvp18a-inventory-pg-test.cjs` | PASS | 270 checks, 67 migrations |

@@ -1252,11 +1252,12 @@ BEGIN
     END IF;
   END IF;
 
-  -- Revalidação sob lock de fornecedor, insumos e apresentações (política de arquivamento)
+  -- Revalidação sob lock compartilhado (FOR SHARE) em ordem determinística para impedir arquivamento concorrente
   IF v_purchase.supplier_id IS NOT NULL THEN
     SELECT active INTO v_sup_active
     FROM public.inventory_suppliers
-    WHERE tenant_id = p_tenant_id AND id = v_purchase.supplier_id;
+    WHERE tenant_id = p_tenant_id AND id = v_purchase.supplier_id
+    FOR SHARE;
     IF NOT FOUND OR NOT COALESCE(v_sup_active, false) THEN
       RAISE EXCEPTION 'supplier_not_found' USING ERRCODE = 'P0001';
     END IF;
@@ -1265,11 +1266,12 @@ BEGIN
   FOR v_item IN
     SELECT * FROM public.inventory_purchase_items
     WHERE purchase_id = p_purchase_id
-    ORDER BY sort_order ASC, id ASC
+    ORDER BY ingredient_id ASC, presentation_id ASC NULLS LAST, id ASC
   LOOP
     SELECT active, item_kind INTO v_ing_active, v_ing_kind
     FROM public.inventory_ingredients
-    WHERE tenant_id = p_tenant_id AND id = v_item.ingredient_id;
+    WHERE tenant_id = p_tenant_id AND id = v_item.ingredient_id
+    FOR SHARE;
     IF NOT FOUND OR NOT COALESCE(v_ing_active, false) THEN
       RAISE EXCEPTION 'ingredient_not_found' USING ERRCODE = 'P0001';
     END IF;
@@ -1279,7 +1281,8 @@ BEGIN
     IF v_item.presentation_id IS NOT NULL THEN
       SELECT active INTO v_pres_active
       FROM public.inventory_ingredient_presentations
-      WHERE tenant_id = p_tenant_id AND ingredient_id = v_item.ingredient_id AND id = v_item.presentation_id;
+      WHERE tenant_id = p_tenant_id AND ingredient_id = v_item.ingredient_id AND id = v_item.presentation_id
+      FOR SHARE;
       IF NOT FOUND OR NOT COALESCE(v_pres_active, false) THEN
         RAISE EXCEPTION 'presentation_not_found' USING ERRCODE = 'P0001';
       END IF;
@@ -2258,7 +2261,7 @@ BEGIN
     RETURN pg_catalog.jsonb_build_object('skipped', true, 'reason', 'lock_busy');
   END IF;
 
-  -- 1. Reconciliação de alertas de estoque pendentes sem perder atualizações concorrentes
+  -- 1. Reconciliação de alertas de estoque na mesma ordem de locks do trigger (balance -> queue) e sem bloqueio de movimentações
   FOR v_q IN
     SELECT tenant_id, store_id, ingredient_id, updated_at
     FROM public.inventory_alert_reconcile_queue
@@ -2266,12 +2269,30 @@ BEGIN
       AND (p_store_id IS NULL OR store_id = p_store_id)
     ORDER BY updated_at ASC
     LIMIT v_batch_limit
-    FOR UPDATE SKIP LOCKED
   LOOP
     PERFORM 1
     FROM public.inventory_store_balances
-    WHERE tenant_id = v_q.tenant_id AND store_id = v_q.store_id AND ingredient_id = v_q.ingredient_id
-    FOR UPDATE;
+    WHERE tenant_id = v_q.tenant_id AND store_id = v_q.store_id AND ingredient_id = v_q.ingredient_id;
+    IF FOUND THEN
+      PERFORM 1
+      FROM public.inventory_store_balances
+      WHERE tenant_id = v_q.tenant_id AND store_id = v_q.store_id AND ingredient_id = v_q.ingredient_id
+      FOR UPDATE SKIP LOCKED;
+      IF NOT FOUND THEN
+        CONTINUE;
+      END IF;
+    END IF;
+
+    PERFORM 1
+    FROM public.inventory_alert_reconcile_queue
+    WHERE tenant_id = v_q.tenant_id
+      AND store_id = v_q.store_id
+      AND ingredient_id = v_q.ingredient_id
+      AND updated_at = v_q.updated_at
+    FOR UPDATE SKIP LOCKED;
+    IF NOT FOUND THEN
+      CONTINUE;
+    END IF;
 
     PERFORM public.sync_inventory_stock_alert_item(v_q.tenant_id, v_q.store_id, v_q.ingredient_id);
 

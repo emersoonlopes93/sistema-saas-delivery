@@ -1,6 +1,6 @@
 'use strict';
 const assert = require('node:assert/strict');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawn } = require('node:child_process');
 const { createHash, randomUUID } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -15,6 +15,24 @@ const hash = (v) => createHash('sha256').update(typeof v === 'string' ? v : JSON
 
 const container = `pedehub-mvp18d-${process.pid}`;
 const sql = (db, s) => psql(container, db, s).trim();
+const sqlAsync = (db, s) =>
+  new Promise((resolve, reject) => {
+    const child = spawn(
+      'docker',
+      ['exec', '-i', container, 'psql', '-X', '-At', '-q', '-v', 'ON_ERROR_STOP=1', '-U', 'supabase_admin', '-d', db],
+      { stdio: ['pipe', 'pipe', 'pipe'] },
+    );
+    let out = '';
+    let err = '';
+    child.stdout.on('data', (c) => (out += c.toString()));
+    child.stderr.on('data', (c) => (err += c.toString()));
+    child.on('error', reject);
+    child.on('close', (code) => {
+      if (code === 0) resolve(out.trim());
+      else reject(new Error(err || `psql exited with ${code}`));
+    });
+    child.stdin.end(s);
+  });
 const json = (db, s) => JSON.parse(sql(db, s));
 const fails = (db, s, msg) => assert.throws(() => sql(db, s), (e) => String(e.stderr || e.message).includes(msg), `Expected error containing "${msg}"`);
 let checks = 0;
@@ -361,6 +379,45 @@ async function main() {
     ok(sql(db, `SELECT count(*) FROM public.inventory_alert_reconcile_queue WHERE tenant_id=${q(T)} AND store_id=${q(S1)} AND ingredient_id=${q(ingExact)}`), '1', 'reconciliação com timestamp antigo não remove alteração mais recente');
     sql(db, `SELECT public.evaluate_store_operational_alerts(${q(T)},${q(S1)},now() + interval '10 minutes',200)`);
     ok(sql(db, `SELECT count(*) FROM public.inventory_alert_reconcile_queue WHERE tenant_id=${q(T)} AND store_id=${q(S1)} AND ingredient_id=${q(ingExact)}`), '0', 'avaliador processa e limpa fila no timestamp exato');
+
+    // 8C. Regressão real com sessões PostgreSQL simultâneas (sem substituição por execuções sequenciais)
+    const ingConc = json(db, `SELECT public.create_inventory_ingredient(${q(T)},${q(S1)},${q(A)},${lit({ name: 'Insumo Concorrente', unit: 'kg', itemKind: 'raw', minQtyMilli: 2000000 })},${q(randomUUID())},${q(hash('ing-conc'))})`).ingredientId;
+    sql(db, `SELECT public.open_inventory_stock(${q(T)},${q(S1)},${q(ingConc)},3000000,true,3000,NULL,NULL,'Abertura conc',NULL,${q(A)},${q(randomUUID())},${q(hash('open-conc'))})`);
+    sql(db, `INSERT INTO public.inventory_alert_reconcile_queue (tenant_id, store_id, ingredient_id, attempts, updated_at) VALUES (${q(T)},${q(S1)},${q(ingConc)},1,now()) ON CONFLICT (tenant_id, store_id, ingredient_id) DO UPDATE SET updated_at=now()`);
+
+    // Ordem simultânea 1: Sessão A segura lock no saldo enquanto Sessão B executa evaluate_store_operational_alerts
+    const sessA1 = sqlAsync(db, `
+      BEGIN;
+      SELECT 1 FROM public.inventory_store_balances WHERE tenant_id=${q(T)} AND store_id=${q(S1)} AND ingredient_id=${q(ingConc)} FOR UPDATE;
+      SELECT pg_sleep(0.5);
+      SELECT public.record_inventory_movement(${q(T)},${q(S1)},${q(ingConc)},'manual_out',-3000000,'baixa concorrente',NULL,NULL,${q(A)},${q(randomUUID())},${q(hash('conc-out'))},NULL);
+      COMMIT;
+    `);
+    await new Promise((r) => setTimeout(r, 80));
+    const sessB1 = sqlAsync(db, `SELECT public.evaluate_store_operational_alerts(${q(T)},${q(S1)},now() + interval '10 minutes',200)`);
+    await Promise.all([sessA1, sessB1]);
+    // Reconcilia eventual item restante após liberação do lock de saldo
+    sql(db, `SELECT public.evaluate_store_operational_alerts(${q(T)},${q(S1)},now() + interval '10 minutes',200)`);
+    ok(sql(db, `SELECT current_qty_milli FROM public.inventory_store_balances WHERE store_id=${q(S1)} AND ingredient_id=${q(ingConc)}`), '0', 'movimentação concorrente não é perdida');
+    ok(sql(db, `SELECT event_type FROM public.operational_notifications WHERE store_id=${q(S1)} AND ingredient_id=${q(ingConc)} AND operational_state='active'`), 'inventory.out_of_stock', 'alerta reflete saldo autoritativo final');
+
+    // Ordem simultânea 2: Sessão A segura lock no pedido (e aceita) enquanto Sessão B avalia alertas e Sessão C repõe estoque
+    const ordConc = json(db, `SELECT public.create_public_order(${q(T)},${q(S1)},${q(randomUUID())},${q(hash('ord-conc'))},${lit({ customerName: 'Cliente Conc', customerPhone: '11999999999', fulfillmentType: 'pickup', paymentMethod: 'card', items: [{ productId: PROD, productName: 'Lanche', variantId: VAR, variantName: 'Padrão', quantity: 1, unitPriceCents: 2500, extrasCents: 0, totalCents: 2500, modifiers: [] }] })})`);
+    const sessA2 = sqlAsync(db, `
+      BEGIN;
+      SELECT 1 FROM public.orders WHERE id=${q(ordConc.id)} FOR UPDATE;
+      SELECT pg_sleep(0.5);
+      SELECT public.transition_order_status(${q(T)},${q(S1)},${q(ordConc.id)},'pending','accepted',${q(A)},NULL);
+      COMMIT;
+    `);
+    await new Promise((r) => setTimeout(r, 80));
+    const sessB2 = sqlAsync(db, `SELECT public.evaluate_store_operational_alerts(${q(T)},${q(S1)},now() + interval '10 minutes',200)`);
+    const sessC2 = sqlAsync(db, `SELECT public.record_inventory_movement(${q(T)},${q(S1)},${q(ingConc)},'entry',5000000,'reposicao concorrente',NULL,NULL,${q(A)},${q(randomUUID())},${q(hash('conc-in'))},NULL)`);
+    await Promise.all([sessA2, sessB2, sessC2]);
+    sql(db, `SELECT public.evaluate_store_operational_alerts(${q(T)},${q(S1)},now() + interval '10 minutes',200)`);
+    ok(sql(db, `SELECT count(*) FROM public.operational_notifications WHERE order_id=${q(ordConc.id)} AND event_type='order.acceptance_delayed' AND operational_state='active'`), '0', 'aceitação concorrente não deixa alerta obsoleto ativo');
+    ok(sql(db, `SELECT current_qty_milli FROM public.inventory_store_balances WHERE store_id=${q(S1)} AND ingredient_id=${q(ingConc)}`), '5000000', 'reposição concorrente preservada');
+    ok(sql(db, `SELECT count(*) FROM public.operational_notifications WHERE store_id=${q(S1)} AND ingredient_id=${q(ingConc)} AND operational_state='active'`), '0', 'alerta de estoque resolvido após reposição concorrente');
 
     // 9. RLS, ACL fail-closed e search_path seguro
     for (const t of ['inventory_suppliers', 'inventory_purchases', 'inventory_purchase_items', 'store_operational_alert_settings', 'inventory_alert_reconcile_queue']) {
