@@ -36,7 +36,8 @@ O MVP-18E entrega a **Central de Precificação Inteligente & CMV por Canal** re
 ## 2. Banco de Dados — Migration `#68`
 
 - **Arquivo:** `supabase/migrations/20261214100000_mvp18e_cmv_and_smart_pricing.sql`
-- **SHA-256:** `de856ccf3359519e910b69cfc866f78b5d90fe66bf7b6424eb911e45836c9200`
+- **SHA-256:** `764feba2e5f82c3aa0ea61ffef225b4c725043258920872cc1b9c356fe538ddc`
+- **Ajustes residuais finais (PR #87):** fórmula unificada do worker (`evaluate_store_pricing_margin_alerts`) com cursor persistente (`pricing_margin_cursor_variant_id`), reutilização de `calculateCatalogPrice` para complementos (`A->B` = `B->A`), pós-condições monetárias estritas em `calculateSmartPricing`, predicado único de cobertura de contribuição em `get_profitability_analytics` (resumo, canal, modalidade e produto), revalidação de perfil/custo em `apply_catalog_price` e paginação determinística em `inventory_expanded_recipe_items`.
 - **Compatibilidade:** Aditiva em relação ao DEV `67/67` e coexistente nas duas ordens com as migrations reservadas da PR `#75` (MVP-21B).
 - **Segurança:** RLS fail-closed e `REVOKE ALL` para `PUBLIC`/`anon`/`authenticated` em todas as tabelas novas (`pricing_channel_profiles`, `pricing_product_settings`, `pricing_simulations`, `pricing_price_applications`) e RPC `sync_pricing_margin_alert`; funções de trigger sem `EXECUTE` para `service_role`.
 

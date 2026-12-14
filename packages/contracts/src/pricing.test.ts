@@ -190,3 +190,82 @@ test('calculateSmartPricing: cenário P1.5 de arredondamento independente (1004 
   assert.ok((res.suggestedEvaluation?.contributionCents ?? -1) >= 0);
 });
 
+test('calculateSmartPricing enforces monetary post-conditions: rejects max-price cap & commercial rounding overflow', () => {
+  // Denominador minúsculo que ultrapassa MAX_SAFE_PRICE_CENTS (100_000_000) no preço sugerido
+  const overflowCap = calculateSmartPricing({
+    directCostCents: 1_000_000,
+    costCoverage: 'complete',
+    currentPriceCents: 20_000_000,
+    rates: {
+      commissionBps: 5000,
+      commissionBase: 'gross_price',
+      paymentFeeBps: 4500,
+      paymentFeeBase: 'gross_price',
+      estimatedTaxBps: 0,
+      taxBase: 'gross_price',
+      otherVariableBps: 0,
+      merchantDiscountBps: 0,
+      fixedFeePerOrderCents: 0,
+      merchantDeliverySubsidyCents: 0,
+      otherFixedPerOrderCents: 0,
+      targetContributionMarginBps: 450,
+    },
+  });
+  assert.equal(overflowCap.valid, false);
+  assert.equal(overflowCap.errorCode, 'invalid_target_margin');
+  assert.equal(overflowCap.suggestedPriceCents, null);
+
+  // Arredondamento comercial (,90) que ultrapassa MAX_SAFE_PRICE_CENTS
+  const roundingOverflow = calculateSmartPricing({
+    directCostCents: 99_999_995,
+    costCoverage: 'complete',
+    currentPriceCents: 99_999_995,
+    roundingMode: 'ending_90',
+    rates: {
+      commissionBps: 0,
+      commissionBase: 'gross_price',
+      paymentFeeBps: 0,
+      paymentFeeBase: 'gross_price',
+      estimatedTaxBps: 0,
+      taxBase: 'gross_price',
+      otherVariableBps: 0,
+      merchantDiscountBps: 0,
+      fixedFeePerOrderCents: 0,
+      merchantDeliverySubsidyCents: 0,
+      otherFixedPerOrderCents: 0,
+      targetContributionMarginBps: 0,
+    },
+  });
+  assert.equal(roundingOverflow.valid, false);
+  assert.equal(roundingOverflow.errorCode, 'invalid_target_margin');
+});
+
+test('calculateSmartPricing central/worker parity regression: 2000 price, 1000 cost, 200 packaging, 1000 bps fee, 3500 bps target', () => {
+  const res = calculateSmartPricing({
+    directCostCents: 1000,
+    costCoverage: 'complete',
+    extraVariableUnitCents: 200,
+    currentPriceCents: 2000,
+    rates: {
+      commissionBps: 1000,
+      commissionBase: 'gross_price',
+      paymentFeeBps: 0,
+      paymentFeeBase: 'gross_price',
+      estimatedTaxBps: 0,
+      taxBase: 'gross_price',
+      otherVariableBps: 0,
+      merchantDiscountBps: 0,
+      fixedFeePerOrderCents: 0,
+      merchantDeliverySubsidyCents: 0,
+      otherFixedPerOrderCents: 0,
+      targetContributionMarginBps: 3500,
+    },
+  });
+  assert.equal(res.valid, true);
+  assert.equal(res.currentEvaluation?.contributionCents, 600);
+  assert.equal(res.currentEvaluation?.contributionMarginBps, 3000);
+  assert.equal(res.currentEvaluation?.contributionMarginPercent, 30);
+  assert.ok((res.suggestedEvaluation?.contributionMarginBps ?? 0) >= 3500);
+  assert.equal(res.suggestedEvaluation?.priceCents, res.suggestedPriceCents);
+});
+

@@ -718,6 +718,7 @@ export class OrderProjectionAndProfitabilityService {
     const byChannel: ChannelProfitabilityRow[] = (Array.isArray(analytics.byChannel) ? analytics.byChannel : []).map((c: any) => {
       const ordersCount = Number(c.orders_count ?? 0);
       const cmvKnownOrdersCount = Number(c.cmv_known_orders_count ?? 0);
+      const contributionCoveredOrdersCount = Number(c.contribution_covered_orders_count ?? cmvKnownOrdersCount);
       const netReceivableCents = Number(c.net_receivable_cents ?? 0);
       const coveredNetReceivableCents = Number(c.covered_net_receivable_cents ?? netReceivableCents);
       const contribCents = Number(c.contribution_after_cmv_cents ?? 0);
@@ -738,13 +739,14 @@ export class OrderProjectionAndProfitabilityService {
         coveredNetReceivableCents,
         confirmedBankReceiptCents: Number(c.confirmed_bank_receipt_cents ?? 0),
         historicalCmvCents: cmvKnownOrdersCount > 0 ? Number(c.historical_cmv_cents ?? 0) : null,
-        contributionAfterCmvCents: cmvKnownOrdersCount > 0 ? contribCents : null,
+        contributionAfterCmvCents: contributionCoveredOrdersCount > 0 ? contribCents : null,
         contributionMarginPercent:
-          cmvKnownOrdersCount > 0 && coveredNetReceivableCents > 0
+          contributionCoveredOrdersCount > 0 && coveredNetReceivableCents > 0
             ? Number(((contribCents / coveredNetReceivableCents) * 100).toFixed(2))
             : null,
         financialKnownOrdersCount: Number(c.financial_known_orders_count ?? 0),
         cmvKnownOrdersCount,
+        contributionCoveredOrdersCount,
         cmvCoveragePercent: ordersCount > 0 ? Math.round((cmvKnownOrdersCount / ordersCount) * 100) : 100,
       };
     });
@@ -752,6 +754,8 @@ export class OrderProjectionAndProfitabilityService {
     const byDeliveryMode: DeliveryModeProfitabilityRow[] = (Array.isArray(analytics.byDeliveryMode) ? analytics.byDeliveryMode : []).map((m: any) => {
       const mKey = String(m.delivery_mode);
       const hasKnownCmv = Boolean(m.has_known_cmv);
+      const hasContributionCoverage =
+        m.has_contribution_coverage !== undefined ? Boolean(m.has_contribution_coverage) : hasKnownCmv;
       return {
         deliveryMode: mKey,
         label:
@@ -763,9 +767,11 @@ export class OrderProjectionAndProfitabilityService {
         ordersCount: Number(m.orders_count ?? 0),
         effectiveGrossSaleCents: Number(m.effective_gross_sale_cents ?? 0),
         netReceivableCents: Number(m.net_receivable_cents ?? 0),
+        coveredNetReceivableCents: Number(m.covered_net_receivable_cents ?? 0),
         logisticsCostsCents: Number(m.logistics_costs_cents ?? 0),
         historicalCmvCents: hasKnownCmv ? Number(m.historical_cmv_cents ?? 0) : null,
-        contributionAfterCmvCents: hasKnownCmv ? Number(m.contribution_after_cmv_cents ?? 0) : null,
+        contributionAfterCmvCents: hasContributionCoverage ? Number(m.contribution_after_cmv_cents ?? 0) : null,
+        hasContributionCoverage,
       };
     });
 
@@ -773,6 +779,7 @@ export class OrderProjectionAndProfitabilityService {
       const directCount = Number(p.direct_orders_count ?? 0);
       const multiCount = Number(p.multi_item_allocated_orders_count ?? 0);
       const cmvKnownCount = Number(p.cmv_known_count ?? 0);
+      const contributionCoveredCount = Number(p.contribution_covered_count ?? cmvKnownCount);
       const totalAppearances = Number(p.total_appearances ?? 0);
       return {
         productId: String(p.product_id),
@@ -795,7 +802,8 @@ export class OrderProjectionAndProfitabilityService {
         estimatedNetReceivableCents: Number(p.estimated_net_receivable_cents ?? 0),
         coveredNetReceivableCents: Number(p.covered_net_receivable_cents ?? 0),
         historicalCmvCents: cmvKnownCount > 0 ? Number(p.historical_cmv_cents ?? 0) : null,
-        postCmvContributionCents: cmvKnownCount > 0 ? Number(p.post_cmv_contribution_cents ?? 0) : null,
+        postCmvContributionCents: contributionCoveredCount > 0 ? Number(p.post_cmv_contribution_cents ?? 0) : null,
+        contributionCoveredCount,
         cmvCoveragePercent: totalAppearances > 0 ? Math.round((cmvKnownCount / totalAppearances) * 100) : 100,
       };
     });
@@ -836,6 +844,7 @@ export class OrderProjectionAndProfitabilityService {
         unrecoverableCancelledCmvCents: unrecoverableCancelledCmvTotal,
         grossMarginBeforeChannelFeesCents: Number(aggSummary.grossMarginBeforeChannelFeesCents ?? 0),
         contributionMarginAfterCmvCents: contributionAfterCmvTotal,
+        contributionCoveredOrdersCount: Number(aggSummary.contributionCoveredOrdersCount ?? 0),
         fixedOperatingExpensesCents,
         estimatedOperatingResultCents,
       },

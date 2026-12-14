@@ -613,6 +613,7 @@ export interface ChannelProfitabilityRow {
   contributionAfterCmvCents: number | null;
   contributionMarginPercent: number | null;
   cmvKnownOrdersCount: number;
+  contributionCoveredOrdersCount?: number;
   cmvCoveragePercent: number;
   financialKnownOrdersCount: number;
 }
@@ -634,6 +635,7 @@ export interface ProductProfitabilityRow {
   coveredNetReceivableCents?: number | null;
   historicalCmvCents: number | null;
   postCmvContributionCents: number | null;
+  contributionCoveredCount?: number;
   cmvCoveragePercent: number;
 }
 
@@ -643,9 +645,11 @@ export interface DeliveryModeProfitabilityRow {
   ordersCount: number;
   effectiveGrossSaleCents: number;
   netReceivableCents: number;
+  coveredNetReceivableCents?: number;
   logisticsCostsCents: number;
   historicalCmvCents: number | null;
   contributionAfterCmvCents: number | null;
+  hasContributionCoverage?: boolean;
 }
 
 export interface MultichannelProfitabilityResponse {
@@ -674,6 +678,7 @@ export interface MultichannelProfitabilityResponse {
     unrecoverableCancelledCmvCents: number;
     grossMarginBeforeChannelFeesCents: number;
     contributionMarginAfterCmvCents: number;
+    contributionCoveredOrdersCount?: number;
     fixedOperatingExpensesCents: number;
     estimatedOperatingResultCents: number;
   };

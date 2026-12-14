@@ -115,6 +115,8 @@ export class PricingCostEngineService {
             p_tenant: tenantId,
             p_store: storeId,
           })
+          .order('recipe_id', { ascending: true })
+          .order('ingredient_id', { ascending: true })
           .range(from, to),
       ),
       this.fetchAllPages<any>('histórico de compras confirmadas', (from, to) =>

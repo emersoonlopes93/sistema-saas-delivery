@@ -394,6 +394,147 @@ async function main() {
     const p2OpenAlerts = Number(sql(db, `SELECT count(*) FROM public.operational_notifications WHERE tenant_id = ${q(T)} AND store_id = ${q(S1)} AND product_id = ${q(P2)} AND resolved_at IS NULL`));
     ok(p2OpenAlerts, 0, 'archived product alert auto-resolved by worker');
 
+    // P1.8: Worker fórmula unificada (preço 2000, custo 1000, embalagem 200, taxa 1000 bps, meta 3500 bps => contrib 600 / 30% => below_target) + desconto lojista + cursor > 200 variantes
+    const P_PARITY = '00000000-0000-0000-0000-000000000310';
+    const V_PARITY = '00000000-0000-0000-0000-000000000311';
+    sql(
+      db,
+      `UPDATE public.pricing_channel_profiles
+       SET commission_bps = 1000, payment_fee_bps = 0, estimated_tax_bps = 0, fixed_fee_per_order_cents = 0,
+           merchant_discount_bps = 0, target_contribution_margin_bps = 3500
+       WHERE tenant_id = ${q(T)} AND store_id = ${q(S1)} AND channel = 'storefront';
+       INSERT INTO public.catalog_products(id, tenant_id, category_id, name, status, product_kind)
+       VALUES (${q(P_PARITY)}, ${q(T)}, (SELECT id FROM public.catalog_categories WHERE tenant_id = ${q(T)} LIMIT 1), 'Paridade Worker', 'active', 'simple');
+       INSERT INTO public.catalog_variants(id, tenant_id, product_id, name, price_cents, active) VALUES (${q(V_PARITY)}, ${q(T)}, ${q(P_PARITY)}, 'Padrão', 2000, true);
+       INSERT INTO public.pricing_product_settings(tenant_id, store_id, product_id, variant_id, extra_packaging_cents, estimated_loss_bps, other_variable_unit_cents)
+       VALUES (${q(T)}, ${q(S1)}, ${q(P_PARITY)}, ${q(V_PARITY)}, 200, 0, 0);
+       INSERT INTO public.inventory_recipes(tenant_id, target_type, variant_id) VALUES (${q(T)}, 'variant', ${q(V_PARITY)});
+       INSERT INTO public.inventory_recipe_items(tenant_id, recipe_id, ingredient_id, quantity_milli, unit)
+       SELECT ${q(T)}, id, ${q(ingAcai)}, 500000, 'g' FROM public.inventory_recipes WHERE tenant_id=${q(T)} AND variant_id=${q(V_PARITY)};
+       UPDATE public.store_operational_alert_settings SET pricing_margin_cursor_variant_id = NULL WHERE tenant_id = ${q(T)} AND store_id = ${q(S1)};`,
+    );
+    const parityEval = json(db, `SELECT public.evaluate_store_pricing_margin_alerts(${q(T)}, ${q(S1)}, 100)`);
+    ok(parityEval.enabled, true, 'parity worker run enabled');
+    const parityAlertMeta = json(
+      db,
+      `SELECT metadata_sanitized FROM public.operational_notifications WHERE tenant_id = ${q(T)} AND store_id = ${q(S1)} AND metadata_sanitized->>'variantId' = ${q(V_PARITY)} AND resolved_at IS NULL LIMIT 1`,
+    );
+    ok(Number(parityAlertMeta.contributionCents), 600, 'worker unified formula computes contribution=600 cents');
+    ok(Number(parityAlertMeta.marginBps), 3000, 'worker unified formula computes margin=3000 bps (30%)');
+
+    // Desconto financiado pelo lojista (1000 bps sobre 2000 => receita efetiva 1800) com taxa sobre net_after_merchant_discount
+    sql(
+      db,
+      `UPDATE public.pricing_channel_profiles
+       SET merchant_discount_bps = 1000, commission_base = 'net_after_merchant_discount'
+       WHERE tenant_id = ${q(T)} AND store_id = ${q(S1)} AND channel = 'storefront';
+       UPDATE public.store_operational_alert_settings SET pricing_margin_cursor_variant_id = NULL WHERE tenant_id = ${q(T)} AND store_id = ${q(S1)};`,
+    );
+    json(db, `SELECT public.evaluate_store_pricing_margin_alerts(${q(T)}, ${q(S1)}, 100)`);
+    const discAlertMeta = json(
+      db,
+      `SELECT metadata_sanitized FROM public.operational_notifications WHERE tenant_id = ${q(T)} AND store_id = ${q(S1)} AND metadata_sanitized->>'variantId' = ${q(V_PARITY)} AND resolved_at IS NULL LIMIT 1`,
+    );
+    // 1800 - (1000 + 200 + 180) = 420; round(420*10000/1800) = 2333 bps
+    ok(Number(discAlertMeta.contributionCents), 420, 'worker discount formula computes contribution=420 cents');
+    ok(Number(discAlertMeta.marginBps), 2333, 'worker discount formula computes margin=2333 bps on net revenue');
+
+    // Cursor persistente para > 200 variantes elegíveis (205 variantes adicionais)
+    sql(
+      db,
+      `WITH gen AS (
+         SELECT i,
+                ('00000000-0000-0000-1000-' || lpad(i::text, 12, '0'))::uuid AS pid,
+                ('00000000-0000-0000-2000-' || lpad(i::text, 12, '0'))::uuid AS vid
+         FROM generate_series(1, 205) AS s(i)
+       ),
+       ins_p AS (
+         INSERT INTO public.catalog_products(id, tenant_id, category_id, name, status, product_kind)
+         SELECT pid, ${q(T)}, (SELECT id FROM public.catalog_categories WHERE tenant_id = ${q(T)} LIMIT 1), 'Bulk ' || i, 'active', 'simple' FROM gen
+       )
+       INSERT INTO public.catalog_variants(id, tenant_id, product_id, name, price_cents, active)
+       SELECT vid, ${q(T)}, pid, 'Padrao', 3000, true FROM gen;
+       UPDATE public.store_operational_alert_settings SET pricing_margin_cursor_variant_id = NULL WHERE tenant_id = ${q(T)} AND store_id = ${q(S1)};`,
+    );
+    const c1 = json(db, `SELECT public.evaluate_store_pricing_margin_alerts(${q(T)}, ${q(S1)}, 100)`);
+    const c2 = json(db, `SELECT public.evaluate_store_pricing_margin_alerts(${q(T)}, ${q(S1)}, 100)`);
+    const c3 = json(db, `SELECT public.evaluate_store_pricing_margin_alerts(${q(T)}, ${q(S1)}, 100)`);
+    ok(c1.processed, 100, 'worker cursor cycle 1 processed 100');
+    ok(Boolean(c1.nextCursorVariantId), true, 'worker cursor cycle 1 set nextCursorVariantId');
+    ok(c2.processed, 100, 'worker cursor cycle 2 processed 100');
+    ok(c3.processed >= 5 && c3.processed < 100, true, 'worker cursor cycle 3 processed tail');
+    ok(c3.nextCursorVariantId, null, 'worker cursor cycle 3 reset cursor to null at end');
+
+    // P1.9: Coerência de cobertura financeira em resumo, canal, modalidade e produto (cmv_state='known' com financial_state='unavailable')
+    const ORD_UNAVAIL_FIN = mkOrder(909, false);
+    sql(
+      db,
+      `INSERT INTO public.order_financial_projections(
+         tenant_id, store_id, order_id, competence_date, sales_channel, delivery_mode, operational_status,
+         effective_gross_sale_cents, calculated_receivable_cents, historical_cmv_cents, cmv_state, financial_state, facts_sha256
+       ) VALUES (
+         ${q(T)}, ${q(S1)}, ${q(ORD_UNAVAIL_FIN)}, '2026-12-12', 'ifood', 'marketplace_delivery', 'completed',
+         3000, NULL, 1200, 'known', 'unavailable', 'sha256-test-unavail-fin'
+       );`,
+    );
+    const profUnavailFin = json(
+      db,
+      `SELECT public.get_profitability_analytics(${q(T)}, ${q(S1)}, '2026-12-12'::date, '2026-12-12'::date, 'ifood', NULL, NULL, 20, 0)`,
+    );
+    ok(Number(profUnavailFin.summary.contributionCoveredOrdersCount), 0, 'summary contributionCoveredOrdersCount=0 when financial_state=unavailable');
+    ok(Number(profUnavailFin.byChannel[0].contribution_covered_orders_count), 0, 'byChannel contribution_covered_orders_count=0 when financial_state=unavailable');
+    ok(profUnavailFin.byDeliveryMode[0].has_contribution_coverage, false, 'byDeliveryMode has_contribution_coverage=false when financial_state=unavailable');
+    ok(Number(profUnavailFin.byProduct[0].contribution_covered_count), 0, 'byProduct contribution_covered_count=0 when financial_state=unavailable');
+
+    // P1.10: apply_catalog_price rejeita simulação incompleta/hipotética e simulação desatualizada após mudança de perfil ou compra
+    const simIncomplete = sql(
+      db,
+      `INSERT INTO public.pricing_simulations(tenant_id, store_id, simulation_kind, channel, channel_profile_snapshot, cost_reference_mode, is_incomplete_or_hypothetical, input_snapshot, result_snapshot)
+       VALUES (${q(T)}, ${q(S1)}, 'unit', 'storefront', '{}'::jsonb, 'manual_simulation', true,
+               ${q(JSON.stringify({ productId: P1, variantId: V1 }))}::jsonb, '{}'::jsonb)
+       RETURNING id`,
+    );
+    fails(
+      db,
+      `SELECT public.apply_catalog_price(${q(T)}, ${q(S1)}, ${q(U1)}, ${q(JSON.stringify({ productId: P1, variantId: V1, channel: 'storefront', scope: 'store_override', newPriceCents: 3390, expectedCurrentPriceCents: 3190, simulationId: simIncomplete }))}::jsonb)`,
+      'pricing_simulation_incomplete_or_hypothetical',
+    );
+    const profS1Id = sql(
+      db,
+      `SELECT id FROM public.pricing_channel_profiles WHERE tenant_id = ${q(T)} AND store_id = ${q(S1)} AND channel = 'storefront' LIMIT 1`,
+    );
+    const simStaleProf = sql(
+      db,
+      `INSERT INTO public.pricing_simulations(tenant_id, store_id, simulation_kind, channel, channel_profile_id, channel_profile_revision, channel_profile_snapshot, cost_reference_mode, is_incomplete_or_hypothetical, input_snapshot, result_snapshot, created_at)
+       VALUES (${q(T)}, ${q(S1)}, 'unit', 'storefront', ${q(profS1Id)}, 1, '{}'::jsonb, 'store_average_cost', false,
+               ${q(JSON.stringify({ productId: P1, variantId: V1 }))}::jsonb,
+               ${q(JSON.stringify({ cost: { components: [{ ingredientId: ingAcai }] } }))}::jsonb,
+               now() + interval '1 second')
+       RETURNING id`,
+    );
+    // Perfil já foi editado acima (revision > 1) => pricing_simulation_stale
+    fails(
+      db,
+      `SELECT public.apply_catalog_price(${q(T)}, ${q(S1)}, ${q(U1)}, ${q(JSON.stringify({ productId: P1, variantId: V1, channel: 'storefront', scope: 'store_override', newPriceCents: 3390, expectedCurrentPriceCents: 3190, simulationId: simStaleProf }))}::jsonb)`,
+      'pricing_simulation_stale',
+    );
+    const curProfRev = Number(sql(db, `SELECT revision FROM public.pricing_channel_profiles WHERE id = ${q(profS1Id)}`));
+    const simStaleCost = sql(
+      db,
+      `INSERT INTO public.pricing_simulations(tenant_id, store_id, simulation_kind, channel, channel_profile_id, channel_profile_revision, channel_profile_snapshot, cost_reference_mode, is_incomplete_or_hypothetical, input_snapshot, result_snapshot, created_at)
+       VALUES (${q(T)}, ${q(S1)}, 'unit', 'storefront', ${q(profS1Id)}, ${curProfRev}, '{}'::jsonb, 'store_average_cost', false,
+               ${q(JSON.stringify({ productId: P1, variantId: V1 }))}::jsonb,
+               ${q(JSON.stringify({ cost: { components: [{ ingredientId: ingAcai }] } }))}::jsonb,
+               now() - interval '1 hour')
+       RETURNING id`,
+    );
+    sql(db, `UPDATE public.inventory_store_balances SET valuation_updated_at = now() WHERE tenant_id = ${q(T)} AND store_id = ${q(S1)} AND ingredient_id = ${q(ingAcai)}`);
+    fails(
+      db,
+      `SELECT public.apply_catalog_price(${q(T)}, ${q(S1)}, ${q(U1)}, ${q(JSON.stringify({ productId: P1, variantId: V1, channel: 'storefront', scope: 'store_override', newPriceCents: 3390, expectedCurrentPriceCents: 3190, simulationId: simStaleCost }))}::jsonb)`,
+      'pricing_simulation_stale',
+    );
+
     // 7. RLS e ACL fail-closed
     const rlsTables = [
       'pricing_channel_profiles',

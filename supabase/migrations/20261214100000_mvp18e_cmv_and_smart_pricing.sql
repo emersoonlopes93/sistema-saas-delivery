@@ -390,6 +390,12 @@ BEGIN
       WHERE id = v_existing.id;
       RETURN pg_catalog.jsonb_build_object('action', 'escalated', 'id', v_existing.id, 'eventType', v_event);
     END IF;
+    IF v_existing.metadata_sanitized IS DISTINCT FROM v_meta THEN
+      UPDATE public.operational_notifications
+      SET metadata_sanitized = v_meta,
+          updated_at = v_now
+      WHERE id = v_existing.id;
+    END IF;
     RETURN pg_catalog.jsonb_build_object('action', 'deduplicated', 'id', v_existing.id, 'eventType', v_existing.event_type);
   END IF;
 
@@ -499,6 +505,59 @@ BEGIN
        OR v_sim.channel IS DISTINCT FROM v_channel THEN
       RAISE EXCEPTION 'pricing_simulation_context_mismatch' USING ERRCODE = 'P0001';
     END IF;
+    IF COALESCE(v_sim.is_incomplete_or_hypothetical, true) THEN
+      RAISE EXCEPTION 'pricing_simulation_incomplete_or_hypothetical' USING ERRCODE = 'P0001';
+    END IF;
+    IF v_sim.channel_profile_id IS NOT NULL THEN
+      IF NOT EXISTS (
+        SELECT 1
+        FROM public.pricing_channel_profiles cp
+        WHERE cp.tenant_id = p_tenant_id
+          AND cp.store_id = p_store_id
+          AND cp.id = v_sim.channel_profile_id
+          AND cp.active = true
+          AND cp.revision = v_sim.channel_profile_revision
+        FOR SHARE
+      ) THEN
+        RAISE EXCEPTION 'pricing_simulation_stale' USING ERRCODE = 'P0001';
+      END IF;
+    END IF;
+    IF v_sim.cost_reference_mode = 'store_average_cost' THEN
+      IF EXISTS (
+        SELECT 1
+        FROM jsonb_array_elements(COALESCE(v_sim.result_snapshot->'cost'->'components', '[]'::jsonb)) comp
+        LEFT JOIN public.inventory_store_balances b
+          ON b.tenant_id = p_tenant_id
+         AND b.store_id = p_store_id
+         AND b.ingredient_id = NULLIF(comp->>'ingredientId', '')::uuid
+        WHERE NULLIF(comp->>'ingredientId', '') IS NOT NULL
+          AND (
+            b.ingredient_id IS NULL
+            OR COALESCE(b.current_qty_milli, 0) <= 0
+            OR COALESCE(b.known_cost_qty_milli, 0) < b.current_qty_milli
+            OR (b.valuation_updated_at IS NOT NULL AND b.valuation_updated_at > v_sim.created_at)
+          )
+      ) THEN
+        RAISE EXCEPTION 'pricing_simulation_stale' USING ERRCODE = 'P0001';
+      END IF;
+    ELSIF v_sim.cost_reference_mode = 'latest_purchase_replacement' THEN
+      IF EXISTS (
+        SELECT 1
+        FROM jsonb_array_elements(COALESCE(v_sim.result_snapshot->'cost'->'components', '[]'::jsonb)) comp
+        JOIN public.inventory_purchase_items ipi
+          ON ipi.tenant_id = p_tenant_id
+         AND ipi.store_id = p_store_id
+         AND ipi.ingredient_id = NULLIF(comp->>'ingredientId', '')::uuid
+        JOIN public.inventory_purchases ip
+          ON ip.tenant_id = p_tenant_id
+         AND ip.id = ipi.purchase_id
+         AND ip.status = 'confirmed'
+        WHERE NULLIF(comp->>'ingredientId', '') IS NOT NULL
+          AND GREATEST(ipi.created_at, COALESCE(ip.confirmed_at, ipi.created_at)) > v_sim.created_at
+      ) THEN
+        RAISE EXCEPTION 'pricing_simulation_stale' USING ERRCODE = 'P0001';
+      END IF;
+    END IF;
   END IF;
 
   PERFORM pg_catalog.pg_advisory_xact_lock(
@@ -564,6 +623,7 @@ BEGIN
     'productId', v_product_id,
     'variantId', v_variant_id,
     'scope', v_scope,
+    'applicationMode', CASE WHEN v_simulation_id IS NULL THEN 'manual_approved' ELSE 'simulation_validated' END,
     'previousPriceCents', v_current_price,
     'appliedPriceCents', v_new_price,
     'affectedStoreCount', v_affected_stores
@@ -572,8 +632,11 @@ END;
 $$;
 
 -- ============================================================================
--- 4C. Avaliação autônoma de alertas de margem pelo OperationalAlertsWorker (sem depender da UI)
+-- 4C. Avaliação autônoma de alertas de margem pelo OperationalAlertsWorker (fórmula unificada + cursor persistente)
 -- ============================================================================
+ALTER TABLE public.store_operational_alert_settings
+  ADD COLUMN IF NOT EXISTS pricing_margin_cursor_variant_id uuid NULL;
+
 CREATE OR REPLACE FUNCTION public.evaluate_store_pricing_margin_alerts(
   p_tenant_id uuid,
   p_store_id uuid,
@@ -587,23 +650,45 @@ DECLARE
   v_settings public.store_operational_alert_settings%ROWTYPE;
   v_prof public.pricing_channel_profiles%ROWTYPE;
   v_rec record;
+  v_limit integer := LEAST(GREATEST(COALESCE(p_limit, 100), 1), 500);
+  v_cursor uuid := NULL;
+  v_last_variant_id uuid := NULL;
   v_processed integer := 0;
   v_resolved integer := 0;
   v_opened integer := 0;
-  v_eff_rate numeric;
   v_direct_cost bigint;
-  v_fee_cents bigint;
+  v_loss_bps integer;
+  v_loss_cents bigint;
+  v_extra_var_unit bigint;
+  v_disc_cents bigint;
+  v_eff_rev bigint;
+  v_comm_base_val bigint;
+  v_pay_base_val bigint;
+  v_tax_base_val bigint;
+  v_comm_cents bigint;
+  v_pay_cents bigint;
+  v_tax_cents bigint;
+  v_other_var_cents bigint;
+  v_fixed_order_cents bigint;
   v_contrib bigint;
   v_margin_bps integer;
+  v_target_bps integer;
   v_alert_status text;
   v_res jsonb;
 BEGIN
   SELECT * INTO v_settings
   FROM public.store_operational_alert_settings
-  WHERE tenant_id = p_tenant_id AND store_id = p_store_id;
+  WHERE tenant_id = p_tenant_id AND store_id = p_store_id
+  FOR UPDATE;
 
-  -- Se opt-in desligado na loja, resolve pendências ativas de precificação e sai
+  -- Se opt-in desligado na loja, resolve pendências ativas de precificação e reseta cursor
   IF NOT COALESCE(v_settings.margin_alerts_enabled, false) THEN
+    IF FOUND THEN
+      UPDATE public.store_operational_alert_settings
+      SET pricing_margin_cursor_variant_id = NULL,
+          updated_at = now()
+      WHERE tenant_id = p_tenant_id AND store_id = p_store_id;
+    END IF;
     UPDATE public.operational_notifications
     SET operational_state = 'resolved',
         resolved_at = COALESCE(resolved_at, now()),
@@ -617,20 +702,45 @@ BEGIN
     RETURN pg_catalog.jsonb_build_object('enabled', false, 'resolved', v_resolved);
   END IF;
 
-  -- Auto-resolve alertas de produtos que foram arquivados
+  v_cursor := v_settings.pricing_margin_cursor_variant_id;
+
+  -- Auto-resolve alertas obsoletos (produto arquivado/inativo/não-simples ou variante indisponível)
   UPDATE public.operational_notifications n
   SET operational_state = 'resolved',
       resolved_at = COALESCE(n.resolved_at, now()),
-      resolved_reason = 'product_archived',
+      resolved_reason = CASE
+        WHEN EXISTS (
+          SELECT 1 FROM public.catalog_products p
+          WHERE p.tenant_id = p_tenant_id AND p.id = n.product_id AND p.status = 'archived'
+        ) THEN 'product_archived'
+        ELSE 'variant_inactive_or_unavailable'
+      END,
       updated_at = now()
   WHERE n.tenant_id = p_tenant_id
     AND n.store_id = p_store_id
     AND n.module_key = 'pricing'
     AND n.resolved_at IS NULL
     AND n.product_id IS NOT NULL
-    AND EXISTS (
-      SELECT 1 FROM public.catalog_products p
-      WHERE p.tenant_id = p_tenant_id AND p.id = n.product_id AND p.status = 'archived'
+    AND (
+      NOT EXISTS (
+        SELECT 1 FROM public.catalog_products p
+        WHERE p.tenant_id = p_tenant_id
+          AND p.id = n.product_id
+          AND p.status = 'active'
+          AND p.product_kind = 'simple'
+      )
+      OR (
+        NULLIF(n.metadata_sanitized->>'variantId', '') IS NOT NULL AND NOT EXISTS (
+          SELECT 1
+          FROM public.catalog_variants v
+          LEFT JOIN public.catalog_store_variants csv
+            ON csv.tenant_id = p_tenant_id AND csv.store_id = p_store_id AND csv.variant_id = v.id
+          WHERE v.tenant_id = p_tenant_id
+            AND v.id = (n.metadata_sanitized->>'variantId')::uuid
+            AND COALESCE(v.active, true) = true
+            AND COALESCE(csv.available, true) = true
+        )
+      )
     );
 
   -- Seleciona perfil autoritativo determinístico para o canal storefront (padrão any/any primeiro)
@@ -656,6 +766,15 @@ BEGIN
      OR v_prof.estimated_tax_bps IS NULL
      OR v_prof.fixed_fee_per_order_cents IS NULL
      OR v_prof.target_contribution_margin_bps IS NULL THEN
+    UPDATE public.operational_notifications
+    SET operational_state = 'resolved',
+        resolved_at = COALESCE(resolved_at, now()),
+        resolved_reason = 'profile_unavailable',
+        updated_at = now()
+    WHERE tenant_id = p_tenant_id
+      AND store_id = p_store_id
+      AND module_key = 'pricing'
+      AND resolved_at IS NULL;
     RETURN pg_catalog.jsonb_build_object('enabled', true, 'skipped', 'incomplete_authoritative_profile');
   END IF;
 
@@ -692,47 +811,98 @@ BEGIN
       v.id AS variant_id,
       COALESCE(csv.price_override_cents, v.price_cents) AS price_cents,
       vc.cost_complete,
-      vc.direct_cost_cents
+      vc.direct_cost_cents,
+      EXISTS (
+        SELECT 1
+        FROM public.catalog_product_groups cpg
+        JOIN public.catalog_modifier_groups cmg
+          ON cmg.tenant_id = p_tenant_id AND cmg.id = cpg.group_id
+        WHERE cpg.tenant_id = p_tenant_id
+          AND cpg.product_id = p.id
+          AND COALESCE(cmg.active, true) = true
+          AND COALESCE(cmg.min_quantity, 0) > 0
+      ) AS has_required_modifier,
+      COALESCE(ps_var.packaging_already_in_recipe, ps_prod.packaging_already_in_recipe, false) AS packaging_already_in_recipe,
+      COALESCE(ps_var.extra_packaging_cents, ps_prod.extra_packaging_cents, 0) AS extra_packaging_cents,
+      COALESCE(ps_var.loss_already_in_yield, ps_prod.loss_already_in_yield, false) AS loss_already_in_yield,
+      COALESCE(ps_var.estimated_loss_bps, ps_prod.estimated_loss_bps, 0) AS estimated_loss_bps,
+      COALESCE(ps_var.other_variable_unit_cents, ps_prod.other_variable_unit_cents, 0) AS other_variable_unit_cents,
+      COALESCE(ps_var.target_margin_override_bps, ps_prod.target_margin_override_bps) AS target_margin_override_bps
     FROM public.catalog_products p
     JOIN public.catalog_variants v ON v.tenant_id = p_tenant_id AND v.product_id = p.id
     LEFT JOIN public.catalog_store_variants csv
       ON csv.tenant_id = p_tenant_id AND csv.store_id = p_store_id AND csv.variant_id = v.id
     LEFT JOIN variant_costs vc ON vc.variant_id = v.id
+    LEFT JOIN public.pricing_product_settings ps_var
+      ON ps_var.tenant_id = p_tenant_id AND ps_var.store_id = p_store_id AND ps_var.product_id = p.id AND ps_var.variant_id = v.id
+    LEFT JOIN public.pricing_product_settings ps_prod
+      ON ps_prod.tenant_id = p_tenant_id AND ps_prod.store_id = p_store_id AND ps_prod.product_id = p.id AND ps_prod.variant_id IS NULL
     WHERE p.tenant_id = p_tenant_id
       AND p.status = 'active'
       AND p.product_kind = 'simple'
       AND COALESCE(v.active, true) = true
       AND COALESCE(csv.available, true) = true
-    ORDER BY p.id ASC, v.id ASC
-    LIMIT LEAST(GREATEST(COALESCE(p_limit, 100), 1), 500)
+      AND (v_cursor IS NULL OR v.id > v_cursor)
+    ORDER BY v.id ASC
+    LIMIT v_limit
   LOOP
     v_processed := v_processed + 1;
-    IF NOT COALESCE(v_rec.cost_complete, false) OR v_rec.direct_cost_cents IS NULL OR COALESCE(v_rec.price_cents, 0) <= 0 THEN
+    v_last_variant_id := v_rec.variant_id;
+
+    -- Produto com complemento obrigatório sem configuração única determinável: não emite alerta definitivo de margem
+    IF v_rec.has_required_modifier THEN
       v_res := public.sync_pricing_margin_alert(
         p_tenant_id, p_store_id, v_rec.product_id, v_rec.variant_id, 'storefront',
-        v_rec.product_name, 'cost_coverage_lost', NULL, v_prof.target_contribution_margin_bps, NULL
+        v_rec.product_name, 'cost_coverage_lost', NULL, COALESCE(v_rec.target_margin_override_bps, v_prof.target_contribution_margin_bps), NULL
       );
+      IF v_res->>'action' = 'resolved' THEN
+        v_resolved := v_resolved + 1;
+      END IF;
       CONTINUE;
     END IF;
 
-    v_direct_cost := v_rec.direct_cost_cents;
-    v_eff_rate := (
-      COALESCE(v_prof.commission_bps, 0) +
-      COALESCE(v_prof.payment_fee_bps, 0) +
-      COALESCE(v_prof.estimated_tax_bps, 0) +
-      COALESCE(v_prof.other_variable_bps, 0) +
-      COALESCE(v_prof.merchant_discount_bps, 0)
-    )::numeric / 10000.0;
-    v_fee_cents := ROUND(v_rec.price_cents::numeric * v_eff_rate)::bigint
-      + COALESCE(v_prof.fixed_fee_per_order_cents, 0)
-      + COALESCE(v_prof.merchant_delivery_subsidy_cents, 0)
-      + COALESCE(v_prof.other_fixed_per_order_cents, 0);
-    v_contrib := v_rec.price_cents - v_direct_cost - v_fee_cents;
-    v_margin_bps := ROUND((v_contrib::numeric / v_rec.price_cents::numeric) * 10000.0)::integer;
+    v_target_bps := COALESCE(v_rec.target_margin_override_bps, v_prof.target_contribution_margin_bps);
+
+    IF NOT COALESCE(v_rec.cost_complete, false) OR v_rec.direct_cost_cents IS NULL OR COALESCE(v_rec.price_cents, 0) <= 0 THEN
+      v_res := public.sync_pricing_margin_alert(
+        p_tenant_id, p_store_id, v_rec.product_id, v_rec.variant_id, 'storefront',
+        v_rec.product_name, 'cost_coverage_lost', NULL, v_target_bps, NULL
+      );
+      IF v_res->>'action' = 'resolved' THEN
+        v_resolved := v_resolved + 1;
+      END IF;
+      CONTINUE;
+    END IF;
+
+    -- Fórmula unificada com calculateSmartPricing / evaluatePriceExact (packages/contracts/src/pricing.ts)
+    v_direct_cost := GREATEST(0, v_rec.direct_cost_cents);
+    v_loss_bps := CASE WHEN v_rec.loss_already_in_yield THEN 0 ELSE LEAST(9000, GREATEST(0, COALESCE(v_rec.estimated_loss_bps, 0))) END;
+    v_loss_cents := ROUND((v_direct_cost::numeric * v_loss_bps::numeric) / 10000.0)::bigint;
+    v_extra_var_unit := (CASE WHEN v_rec.packaging_already_in_recipe THEN 0 ELSE GREATEST(0, COALESCE(v_rec.extra_packaging_cents, 0)) END)
+                      + GREATEST(0, COALESCE(v_rec.other_variable_unit_cents, 0));
+
+    v_disc_cents := ROUND((v_rec.price_cents::numeric * COALESCE(v_prof.merchant_discount_bps, 0)::numeric) / 10000.0)::bigint;
+    v_eff_rev := v_rec.price_cents - v_disc_cents;
+
+    v_comm_base_val := CASE WHEN v_prof.commission_base = 'net_after_merchant_discount' THEN v_eff_rev ELSE v_rec.price_cents END;
+    v_pay_base_val  := CASE WHEN v_prof.payment_fee_base = 'net_after_merchant_discount' THEN v_eff_rev ELSE v_rec.price_cents END;
+    v_tax_base_val  := CASE WHEN v_prof.tax_base = 'net_after_merchant_discount' THEN v_eff_rev ELSE v_rec.price_cents END;
+
+    v_comm_cents := CASE WHEN COALESCE(v_prof.commission_bps, 0) > 0 THEN ROUND((v_comm_base_val::numeric * v_prof.commission_bps::numeric) / 10000.0)::bigint ELSE 0 END;
+    v_pay_cents  := CASE WHEN COALESCE(v_prof.payment_fee_bps, 0) > 0 THEN ROUND((v_pay_base_val::numeric * v_prof.payment_fee_bps::numeric) / 10000.0)::bigint ELSE 0 END;
+    v_tax_cents  := CASE WHEN COALESCE(v_prof.estimated_tax_bps, 0) > 0 THEN ROUND((v_tax_base_val::numeric * v_prof.estimated_tax_bps::numeric) / 10000.0)::bigint ELSE 0 END;
+    v_other_var_cents := CASE WHEN COALESCE(v_prof.other_variable_bps, 0) > 0 THEN ROUND((v_eff_rev::numeric * v_prof.other_variable_bps::numeric) / 10000.0)::bigint ELSE 0 END;
+
+    v_fixed_order_cents := COALESCE(v_prof.fixed_fee_per_order_cents, 0)
+                         + COALESCE(v_prof.merchant_delivery_subsidy_cents, 0)
+                         + COALESCE(v_prof.other_fixed_per_order_cents, 0);
+
+    v_contrib := v_eff_rev - (v_direct_cost + v_loss_cents + v_extra_var_unit + v_comm_cents + v_pay_cents + v_tax_cents + v_other_var_cents + v_fixed_order_cents);
+    v_margin_bps := CASE WHEN v_eff_rev > 0 THEN ROUND((v_contrib::numeric * 10000.0) / v_eff_rev::numeric)::integer ELSE NULL END;
 
     IF v_contrib < 0 THEN
       v_alert_status := 'negative_contribution';
-    ELSIF v_margin_bps < v_prof.target_contribution_margin_bps THEN
+    ELSIF v_margin_bps IS NULL OR v_margin_bps < v_target_bps THEN
       v_alert_status := 'below_target';
     ELSE
       v_alert_status := 'ok';
@@ -740,7 +910,7 @@ BEGIN
 
     v_res := public.sync_pricing_margin_alert(
       p_tenant_id, p_store_id, v_rec.product_id, v_rec.variant_id, 'storefront',
-      v_rec.product_name, v_alert_status, v_margin_bps, v_prof.target_contribution_margin_bps, v_contrib::integer
+      v_rec.product_name, v_alert_status, v_margin_bps, v_target_bps, v_contrib::integer
     );
     IF v_res->>'action' IN ('opened', 'escalated') THEN
       v_opened := v_opened + 1;
@@ -749,7 +919,18 @@ BEGIN
     END IF;
   END LOOP;
 
-  RETURN pg_catalog.jsonb_build_object('enabled', true, 'processed', v_processed, 'opened', v_opened, 'resolved', v_resolved);
+  UPDATE public.store_operational_alert_settings
+  SET pricing_margin_cursor_variant_id = CASE WHEN v_processed < v_limit THEN NULL ELSE v_last_variant_id END,
+      updated_at = now()
+  WHERE tenant_id = p_tenant_id AND store_id = p_store_id;
+
+  RETURN pg_catalog.jsonb_build_object(
+    'enabled', true,
+    'processed', v_processed,
+    'opened', v_opened,
+    'resolved', v_resolved,
+    'nextCursorVariantId', CASE WHEN v_processed < v_limit THEN NULL ELSE v_last_variant_id END
+  );
 END;
 $$;
 
@@ -871,12 +1052,28 @@ BEGIN
       COALESCE(SUM(COALESCE(payment_fees_cents, 0)), 0)::bigint AS payment_fees_cents,
       COALESCE(SUM(COALESCE(logistics_costs_cents, 0)), 0)::bigint AS logistics_costs_cents,
       COALESCE(SUM(COALESCE(calculated_receivable_cents, estimated_receivable_cents, 0)), 0)::bigint AS net_receivable_cents,
-      COALESCE(SUM(COALESCE(calculated_receivable_cents, estimated_receivable_cents, 0)) FILTER (WHERE operational_status <> 'canceled' AND cmv_state = 'known'), 0)::bigint AS covered_net_receivable_cents,
+      COALESCE(SUM(COALESCE(calculated_receivable_cents, estimated_receivable_cents, 0)) FILTER (
+        WHERE operational_status <> 'canceled'
+          AND cmv_state = 'known'
+          AND financial_state IN ('known', 'estimated')
+          AND COALESCE(calculated_receivable_cents, estimated_receivable_cents) IS NOT NULL
+      ), 0)::bigint AS covered_net_receivable_cents,
       COALESCE(SUM(COALESCE(confirmed_bank_receipt_cents, 0)), 0)::bigint AS confirmed_bank_receipt_cents,
       count(*) FILTER (WHERE operational_status <> 'canceled' AND cmv_state = 'known')::integer AS cmv_known_orders_count,
+      count(*) FILTER (
+        WHERE operational_status <> 'canceled'
+          AND cmv_state = 'known'
+          AND financial_state IN ('known', 'estimated')
+          AND COALESCE(calculated_receivable_cents, estimated_receivable_cents) IS NOT NULL
+      )::integer AS contribution_covered_orders_count,
       count(*) FILTER (WHERE operational_status <> 'canceled' AND financial_state = 'known')::integer AS financial_known_orders_count,
       COALESCE(SUM(COALESCE(historical_cmv_cents, 0)) FILTER (WHERE operational_status <> 'canceled' AND cmv_state = 'known'), 0)::bigint AS historical_cmv_cents,
-      COALESCE(SUM(COALESCE(calculated_receivable_cents, estimated_receivable_cents, 0) - COALESCE(historical_cmv_cents, 0)) FILTER (WHERE operational_status <> 'canceled' AND cmv_state = 'known'), 0)::bigint AS contribution_after_cmv_cents
+      COALESCE(SUM(COALESCE(calculated_receivable_cents, estimated_receivable_cents) - COALESCE(historical_cmv_cents, 0)) FILTER (
+        WHERE operational_status <> 'canceled'
+          AND cmv_state = 'known'
+          AND financial_state IN ('known', 'estimated')
+          AND COALESCE(calculated_receivable_cents, estimated_receivable_cents) IS NOT NULL
+      ), 0)::bigint AS contribution_after_cmv_cents
     FROM filtered
     GROUP BY sales_channel
   ),
@@ -886,11 +1083,27 @@ BEGIN
       count(*) FILTER (WHERE operational_status <> 'canceled')::integer AS orders_count,
       COALESCE(SUM(COALESCE(effective_gross_sale_cents, 0)) FILTER (WHERE operational_status <> 'canceled'), 0)::bigint AS effective_gross_sale_cents,
       COALESCE(SUM(COALESCE(calculated_receivable_cents, estimated_receivable_cents, 0)), 0)::bigint AS net_receivable_cents,
-      COALESCE(SUM(COALESCE(calculated_receivable_cents, estimated_receivable_cents, 0)) FILTER (WHERE operational_status <> 'canceled' AND cmv_state = 'known'), 0)::bigint AS covered_net_receivable_cents,
+      COALESCE(SUM(COALESCE(calculated_receivable_cents, estimated_receivable_cents, 0)) FILTER (
+        WHERE operational_status <> 'canceled'
+          AND cmv_state = 'known'
+          AND financial_state IN ('known', 'estimated')
+          AND COALESCE(calculated_receivable_cents, estimated_receivable_cents) IS NOT NULL
+      ), 0)::bigint AS covered_net_receivable_cents,
       COALESCE(SUM(COALESCE(logistics_costs_cents, 0)), 0)::bigint AS logistics_costs_cents,
       bool_or(operational_status <> 'canceled' AND cmv_state = 'known') AS has_known_cmv,
+      bool_or(
+        operational_status <> 'canceled'
+        AND cmv_state = 'known'
+        AND financial_state IN ('known', 'estimated')
+        AND COALESCE(calculated_receivable_cents, estimated_receivable_cents) IS NOT NULL
+      ) AS has_contribution_coverage,
       COALESCE(SUM(COALESCE(historical_cmv_cents, 0)) FILTER (WHERE operational_status <> 'canceled' AND cmv_state = 'known'), 0)::bigint AS historical_cmv_cents,
-      COALESCE(SUM(COALESCE(calculated_receivable_cents, estimated_receivable_cents, 0) - COALESCE(historical_cmv_cents, 0)) FILTER (WHERE operational_status <> 'canceled' AND cmv_state = 'known'), 0)::bigint AS contribution_after_cmv_cents
+      COALESCE(SUM(COALESCE(calculated_receivable_cents, estimated_receivable_cents) - COALESCE(historical_cmv_cents, 0)) FILTER (
+        WHERE operational_status <> 'canceled'
+          AND cmv_state = 'known'
+          AND financial_state IN ('known', 'estimated')
+          AND COALESCE(calculated_receivable_cents, estimated_receivable_cents) IS NOT NULL
+      ), 0)::bigint AS contribution_after_cmv_cents
     FROM filtered
     GROUP BY delivery_mode
   ),
@@ -970,6 +1183,7 @@ BEGIN
       SUM(CASE WHEN cmv_known THEN COALESCE(alloc_cmv_cents, 0) ELSE 0 END)::bigint AS historical_cmv_cents,
       SUM(CASE WHEN cmv_known AND fin_known THEN COALESCE(alloc_net_cents, 0) - COALESCE(alloc_cmv_cents, 0) ELSE 0 END)::bigint AS post_cmv_contribution_cents,
       count(*) FILTER (WHERE cmv_known)::integer AS cmv_known_count,
+      count(*) FILTER (WHERE cmv_known AND fin_known)::integer AS contribution_covered_count,
       count(*)::integer AS total_appearances
     FROM order_items_enriched
     GROUP BY COALESCE(product_id::text, 'unmapped:' || product_name)
@@ -1002,7 +1216,8 @@ BEGIN
       'partialCmvKnownSubtotalCents', agg.partial_cmv_known_subtotal,
       'unrecoverableCancelledCmvCents', agg.unrec_cmv_total,
       'grossMarginBeforeChannelFeesCents', (agg.covered_effective_gross_total - agg.historical_cmv_total),
-      'contributionMarginAfterCmvCents', agg.contribution_total
+      'contributionMarginAfterCmvCents', agg.contribution_total,
+      'contributionCoveredOrdersCount', agg.contribution_covered_count
     ),
     pg_catalog.jsonb_build_object(
       'totalOrdersCount', agg.active_orders_count,

@@ -26,6 +26,12 @@ import {
 import { hasPermission, Permissions } from '@saas/permissions';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import {
+  calculateCatalogPrice,
+  InvalidCatalogSelection,
+  type PricedGroup,
+  type Selection,
+} from '../catalog/catalog-pricing.js';
+import {
   PricingCostEngineService,
   type ResolvedProductCost,
   type StoreCostContext,
@@ -480,12 +486,12 @@ export class PricingService {
             optionCosts.sort((a, b) => a - b);
             const minPick = Math.max(0, Number(g.min_quantity ?? 1));
             const maxPick = Math.max(minPick, Number(g.max_quantity ?? minPick));
-            // Respeita min_quantity para mínimo e max_quantity para máximo (sem usar min_quantity no máximo)
             const cheapest = optionCosts[0]!;
             const priciest = optionCosts[optionCosts.length - 1]!;
             minChoiceCents += cheapest * minPick;
             maxChoiceCents += priciest * maxPick;
-            if (maxPick > optionCosts.length || minPick > optionCosts.length) {
+            // Sem seleção explícita de componentes, extremos por cheapest*minPick / priciest*maxPick não comprovam combinação válida (repetição/distinção/disponibilidade)
+            if (!(minPick === maxPick && optionCosts.length === 1)) {
               exactBounds = false;
             }
           } else {
@@ -525,13 +531,14 @@ export class PricingService {
 
       const baseFixed = fixedResolved.directCostCents ?? 0;
       const canCalcComplete = !missingAny && fixedResolved.costCoverage === 'complete';
+      const hasResolvedSingleCost = canCalcComplete && (!hasChoiceGroups || exactBounds);
       return {
         ...fixedResolved,
-        directCostCents: canCalcComplete ? baseFixed + maxChoiceCents : null,
-        costCoverage: canCalcComplete ? 'complete' : fixedResolved.components.length > 0 ? 'partial' : 'unavailable',
+        directCostCents: hasResolvedSingleCost ? baseFixed + maxChoiceCents : null,
+        costCoverage: hasResolvedSingleCost ? 'complete' : fixedResolved.components.length > 0 || canCalcComplete ? 'partial' : 'unavailable',
         missingRecipe: false,
         configurableWarning: hasChoiceGroups
-          ? 'Combo com grupos de escolha: o custo varia conforme as seleções do cliente (cenário conservador exibido).'
+          ? 'Combo com grupos de escolha sem configuração resolvida: faixa representativa exibida (não exata), sem recomendação definitiva de preço.'
           : null,
         costRangeCents: canCalcComplete
           ? { minCents: baseFixed + minChoiceCents, maxCents: baseFixed + maxChoiceCents, exactBounds }
@@ -644,23 +651,22 @@ export class PricingService {
 
       const minCents = Math.min(...flavorCosts);
       const maxCents = Math.max(...flavorCosts);
-      const exactBounds = !anyMissing && distinctSizes.size <= 1;
       return {
-        directCostCents: anyMissing ? null : maxCents,
-        costCoverage: anyMissing ? 'partial' : 'complete',
+        directCostCents: null,
+        costCoverage: 'partial',
         missingRecipe: false,
         hasPackagingInRecipe: false,
         referenceMode: mode,
         referenceDate: null,
-        referenceSourceLabel: 'Faixa representativa entre sabores publicados (cenário conservador)',
+        referenceSourceLabel: 'Faixa representativa entre sabores publicados (use o simulador para combinação exata)',
         components: [],
         configurableWarning:
           'Pizza configurável: uma única margem não representa todas as frações, tamanhos e sabores; use o simulador para a combinação exata.',
-        costRangeCents: { minCents, maxCents, exactBounds },
+        costRangeCents: { minCents, maxCents, exactBounds: false },
       };
     }
 
-    // Produto simples: valida pertencimento de complementos, regra de gratuidade e grupos obrigatórios quando solicitado
+    // Produto simples: reutiliza o resolvedor autoritativo calculateCatalogPrice (gratuidade pelo menor preço, max_per_option, max_quantity e grupos obrigatórios)
     let modifierExtraPriceCents = 0;
     let missingRequiredModifier = false;
     const selectedOptIds = options?.selectedModifierOptionIds ?? [];
@@ -675,19 +681,18 @@ export class PricingService {
       }
 
       const groupIds = Array.from(new Set((prodModLinks ?? []).map((l: any) => String(l.group_id))));
-      const allowedOptionInfo = new Map<string, { groupId: string; priceCents: number }>();
-      const groupList: Array<{ id: string; minSelect: number; maxSelect: number | null; freeLimit: number }> = [];
+      const pricedGroups: PricedGroup[] = [];
 
       if (groupIds.length > 0) {
         const [groupsRes, optionsRes] = await Promise.all([
           this.db
             .from('catalog_modifier_groups')
-            .select('id, min_quantity, max_quantity, free_quantity, active')
+            .select('id, min_quantity, max_quantity, free_quantity, max_per_option, active')
             .eq('tenant_id', ctx.tenantId)
             .in('id', groupIds),
           this.db
             .from('catalog_modifier_options')
-            .select('id, group_id, price_cents, active')
+            .select('id, group_id, price_cents, max_quantity, active')
             .eq('tenant_id', ctx.tenantId)
             .in('group_id', groupIds),
         ]);
@@ -695,51 +700,62 @@ export class PricingService {
           throw new BadRequestException('Falha ao validar opções de complementos do produto.');
         }
 
-        const activeGroupIds = new Set<string>();
-        for (const grp of groupsRes.data ?? []) {
-          if (grp.active === false) continue;
-          const gid = String(grp.id);
-          activeGroupIds.add(gid);
-          groupList.push({
-            id: gid,
-            minSelect: Number(grp.min_quantity ?? 0),
-            maxSelect: grp.max_quantity !== null && grp.max_quantity !== undefined ? Number(grp.max_quantity) : null,
-            freeLimit: Math.max(0, Number(grp.free_quantity ?? 0)),
-          });
-        }
+        const optionsByGroup = new Map<string, PricedGroup['options']>();
         for (const opt of optionsRes.data ?? []) {
-          if (opt.active === false) continue;
           const gid = String(opt.group_id);
-          if (!activeGroupIds.has(gid)) continue;
-          allowedOptionInfo.set(String(opt.id), {
-            groupId: gid,
-            priceCents: Math.max(0, Number(opt.price_cents ?? 0)),
+          const list = optionsByGroup.get(gid) ?? [];
+          list.push({
+            id: String(opt.id),
+            price_cents: Math.max(0, Number(opt.price_cents ?? 0)),
+            max_quantity: opt.max_quantity !== null && opt.max_quantity !== undefined ? Number(opt.max_quantity) : null,
+            active: opt.active !== false,
+          });
+          optionsByGroup.set(gid, list);
+        }
+
+        for (const grp of groupsRes.data ?? []) {
+          const gid = String(grp.id);
+          const minQ = Math.max(0, Number(grp.min_quantity ?? 0));
+          const maxQ = grp.max_quantity !== null && grp.max_quantity !== undefined ? Math.max(minQ, Number(grp.max_quantity)) : 9999;
+          pricedGroups.push({
+            id: gid,
+            min_quantity: minQ,
+            max_quantity: maxQ,
+            free_quantity: Math.max(0, Number(grp.free_quantity ?? 0)),
+            max_per_option: grp.max_per_option !== null && grp.max_per_option !== undefined ? Math.max(1, Number(grp.max_per_option)) : maxQ,
+            active: grp.active !== false,
+            options: optionsByGroup.get(gid) ?? [],
           });
         }
       }
 
-      const selectedByGroup = new Map<string, number[]>();
+      const selectionCounts = new Map<string, number>();
       for (const optId of selectedOptIds) {
-        const info = allowedOptionInfo.get(optId);
-        if (!info) {
-          throw new BadRequestException('Complemento selecionado não pertence a este produto ou está inativo.');
-        }
-        const prices = selectedByGroup.get(info.groupId) ?? [];
-        prices.push(info.priceCents);
-        selectedByGroup.set(info.groupId, prices);
+        selectionCounts.set(optId, (selectionCounts.get(optId) ?? 0) + 1);
       }
+      const selections: Selection[] = Array.from(selectionCounts.entries()).map(([optionId, quantity]) => ({
+        optionId,
+        quantity,
+      }));
 
-      for (const grp of groupList) {
-        const picked = selectedByGroup.get(grp.id) ?? [];
-        if (picked.length < grp.minSelect) {
-          missingRequiredModifier = true;
+      try {
+        const catalogRes = calculateCatalogPrice(0, pricedGroups, selections);
+        modifierExtraPriceCents = catalogRes.extrasCents;
+      } catch (err) {
+        if (err instanceof InvalidCatalogSelection) {
+          // Se falhou apenas por grupo obrigatório sem seleção suficiente (cenário de catálogo/pré-seleção), marca incompleto sem lançar erro;
+          // para opções inválidas, estrangeiras, inativas ou acima do máximo, falha fechado com BadRequestException.
+          const relaxedGroups = pricedGroups.map((g) => ({ ...g, min_quantity: 0 }));
+          try {
+            const relaxedRes = calculateCatalogPrice(0, relaxedGroups, selections);
+            modifierExtraPriceCents = relaxedRes.extrasCents;
+            missingRequiredModifier = true;
+          } catch {
+            throw new BadRequestException(err.message);
+          }
+        } else {
+          throw err;
         }
-        if (grp.maxSelect !== null && picked.length > grp.maxSelect) {
-          throw new BadRequestException('Quantidade de complementos selecionados excede o máximo permitido no grupo.');
-        }
-        // Regra determinística de gratuidade (primeiras freeLimit unidades gratuitas, ordenadas por menor preço ou ordem de seleção)
-        const paid = picked.slice(grp.freeLimit);
-        modifierExtraPriceCents += paid.reduce((s, c) => s + c, 0);
       }
     }
 
@@ -764,7 +780,7 @@ export class PricingService {
   }
 
   async getCatalogProfitability(tenantId: string, storeId: string, query: ListPricingCatalogQuery) {
-    const [ctx, profile, prodRows, storeVarRows, settingsRows, comboGroupRows, pizzaSfRows] = await Promise.all([
+    const [ctx, profile, prodRows, storeVarRows, settingsRows, comboGroupRows, pizzaSfRows, prodGroupRows, modGroupRows] = await Promise.all([
       this.costEngine.loadStoreCostContext(tenantId, storeId),
       this.resolveChannelProfile(tenantId, storeId, query.channel, query.channelProfileId),
       this.fetchAllPages<any>('produtos do catálogo', (from, to) =>
@@ -811,7 +827,36 @@ export class PricingService {
           .order('product_id', { ascending: true })
           .range(from, to),
       ),
+      this.fetchAllPages<any>('vínculos produto-grupo de complementos', (from, to) =>
+        this.db
+          .from('catalog_product_groups')
+          .select('product_id, group_id')
+          .eq('tenant_id', tenantId)
+          .order('product_id', { ascending: true })
+          .range(from, to),
+      ),
+      this.fetchAllPages<any>('grupos de complementos', (from, to) =>
+        this.db
+          .from('catalog_modifier_groups')
+          .select('id, min_quantity, active')
+          .eq('tenant_id', tenantId)
+          .order('id', { ascending: true })
+          .range(from, to),
+      ),
     ]);
+
+    const requiredGroupIds = new Set<string>();
+    for (const mg of modGroupRows) {
+      if (mg.active !== false && Number(mg.min_quantity ?? 0) > 0) {
+        requiredGroupIds.add(String(mg.id));
+      }
+    }
+    const requiredModifierProductIds = new Set<string>();
+    for (const pg of prodGroupRows) {
+      if (requiredGroupIds.has(String(pg.group_id))) {
+        requiredModifierProductIds.add(String(pg.product_id));
+      }
+    }
 
     const storeVarMap = new Map<string, { available: boolean; priceOverrideCents: number | null }>();
     for (const sv of storeVarRows) {
@@ -897,6 +942,7 @@ export class PricingService {
             preloadedComboGroups: comboGroupsByProduct.get(String(prod.id)),
             preloadedPizzaSizeFlavors: pizzaSfByProduct.get(String(prod.id)),
             preloadedStoreVariants: storeVarMap,
+            enforceModifierValidation: requiredModifierProductIds.has(String(prod.id)),
           },
         );
 
@@ -1520,6 +1566,16 @@ export class PricingService {
       if (msg.includes('pricing_simulation_not_found') || msg.includes('pricing_simulation_context_mismatch')) {
         throw new BadRequestException('Simulação referenciada é incompatível com este produto, variante, canal ou loja.');
       }
+      if (msg.includes('pricing_simulation_incomplete_or_hypothetical')) {
+        throw new BadRequestException(
+          'Simulação incompleta ou hipotética não pode ser utilizada como base para aplicação de preço. Informe um preço manual ou gere uma simulação completa.',
+        );
+      }
+      if (msg.includes('pricing_simulation_stale')) {
+        throw new ConflictException(
+          'A simulação referenciada ficou desatualizada após alteração de perfil de taxas ou custo de estoque. Gere uma nova simulação antes de aplicar.',
+        );
+      }
       if (msg.includes('pricing_variant_stale_version') || msg.includes('pricing_price_stale_conflict')) {
         throw new ConflictException(
           'O preço ou versão da variante foi alterado concorrentemente. Recarregue e simule novamente antes de aplicar.',
@@ -1533,6 +1589,7 @@ export class PricingService {
       productId: string;
       variantId: string;
       scope: 'store_override' | 'tenant_global';
+      applicationMode: 'manual_approved' | 'simulation_validated';
       previousPriceCents: number;
       appliedPriceCents: number;
       affectedStoreCount: number;

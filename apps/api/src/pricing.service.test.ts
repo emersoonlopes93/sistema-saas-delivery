@@ -372,3 +372,126 @@ test('notification-policy gates pricing alerts by INVENTORY_VIEW + inventory mod
 
   assert.equal(DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES.pricingSoundEnabled, false);
 });
+
+test('PricingService.resolveProductCostForEntity reuses calculateCatalogPrice: free lowest-priced unit regardless of A->B vs B->A order, and combo exactBounds=false', async () => {
+  const optA = '00000000-0000-0000-0000-0000000000a1'; // 200 cents
+  const optB = '00000000-0000-0000-0000-0000000000b2'; // 500 cents
+  const grpId = '00000000-0000-0000-0000-0000000000g1';
+  const prodId = '00000000-0000-0000-0000-0000000000p1';
+
+  const makeTableQuery = (table: string) => {
+    const chain: any = {
+      select: () => chain,
+      eq: () => chain,
+      in: () => chain,
+      then: (resolve: any) => {
+        if (table === 'catalog_product_groups') {
+          return resolve({ data: [{ group_id: grpId }], error: null });
+        }
+        if (table === 'catalog_modifier_groups') {
+          return resolve({
+            data: [{ id: grpId, min_quantity: 1, max_quantity: 4, free_quantity: 1, max_per_option: 2, active: true }],
+            error: null,
+          });
+        }
+        if (table === 'catalog_modifier_options') {
+          return resolve({
+            data: [
+              { id: optA, group_id: grpId, price_cents: 200, max_quantity: 2, active: true },
+              { id: optB, group_id: grpId, price_cents: 500, max_quantity: 2, active: true },
+            ],
+            error: null,
+          });
+        }
+        return resolve({ data: [], error: null });
+      },
+    };
+    return chain;
+  };
+
+  const supabaseMock = { getAdminClient: () => ({ from: makeTableQuery }) } as any;
+  const costEngineMock = {
+    resolveSimpleVariantCost: (_ctx: any, _vId: string, selectedIds: string[]) => ({
+      directCostCents: 1000 + selectedIds.length * 100,
+      costCoverage: 'complete' as const,
+      missingRecipe: false,
+      hasPackagingInRecipe: false,
+      referenceMode: 'store_average_cost' as const,
+      referenceDate: null,
+      referenceSourceLabel: 'test',
+      components: [],
+      configurableWarning: null,
+      costRangeCents: null,
+    }),
+  } as any;
+  const service = new PricingService(supabaseMock, costEngineMock);
+  const ctx = { tenantId: 't1', storeId: 's1' } as any;
+
+  // A->B e B->A devem resultar no mesmo adicional de 500 centavos (200 gratuito!) e mesmo custo
+  const resAB = await (service as any).resolveProductCostForEntity(
+    ctx,
+    { id: prodId, product_kind: 'simple', name: 'Lanche' },
+    'v1',
+    'store_average_cost',
+    { enforceModifierValidation: true, selectedModifierOptionIds: [optA, optB] },
+  );
+  const resBA = await (service as any).resolveProductCostForEntity(
+    ctx,
+    { id: prodId, product_kind: 'simple', name: 'Lanche' },
+    'v1',
+    'store_average_cost',
+    { enforceModifierValidation: true, selectedModifierOptionIds: [optB, optA] },
+  );
+  assert.equal(resAB.modifierExtraPriceCents, 500);
+  assert.equal(resBA.modifierExtraPriceCents, 500);
+  assert.equal(resAB.directCostCents, resBA.directCostCents);
+
+  // Grupo obrigatório sem seleção não declara configuração completa
+  const resMissing = await (service as any).resolveProductCostForEntity(
+    ctx,
+    { id: prodId, product_kind: 'simple', name: 'Lanche' },
+    'v1',
+    'store_average_cost',
+    { enforceModifierValidation: true, selectedModifierOptionIds: [] },
+  );
+  assert.equal(resMissing.directCostCents, null);
+  assert.notEqual(resMissing.costCoverage, 'complete');
+
+  // Exceder max_per_option (2) rejeita com BadRequestException
+  await assert.rejects(
+    () =>
+      (service as any).resolveProductCostForEntity(
+        ctx,
+        { id: prodId, product_kind: 'simple', name: 'Lanche' },
+        'v1',
+        'store_average_cost',
+        { enforceModifierValidation: true, selectedModifierOptionIds: [optA, optA, optA] },
+      ),
+    BadRequestException,
+  );
+
+  // Combo com grupo de escolha sem seleção explícita marca exactBounds=false e não recomenda preço definitivo
+  const comboRes = await (service as any).resolveProductCostForEntity(
+    ctx,
+    { id: 'combo-1', product_kind: 'combo', name: 'Combo' },
+    'cv-1',
+    'store_average_cost',
+    {
+      preloadedComboGroups: [
+        {
+          id: 'cg-1',
+          kind: 'choice',
+          min_quantity: 1,
+          max_quantity: 1,
+          catalog_combo_group_items: [
+            { component_variant_id: 'cv-a', quantity: 1, is_default: true },
+            { component_variant_id: 'cv-b', quantity: 1, is_default: false },
+          ],
+        },
+      ],
+    },
+  );
+  assert.equal(comboRes.costRangeCents?.exactBounds, false);
+  assert.equal(comboRes.directCostCents, null);
+  assert.equal(comboRes.costCoverage, 'partial');
+});

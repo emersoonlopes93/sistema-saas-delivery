@@ -536,8 +536,10 @@ export function calculateSmartPricing(input: SmartPricingInput): SmartPricingRes
   }
 
   let breakEvenPriceCents = Number(rawBreakEvenBig);
+  let breakEvenFound = false;
   // Avaliação monetária exata após arredondamento independente das taxas: garante contribuição >= 0
   for (let step = 0; step < 1000; step += 1) {
+    if (breakEvenPriceCents > MAX_SAFE_PRICE_CENTS) break;
     const evalBe = evaluatePriceExact({
       priceCents: breakEvenPriceCents,
       directCostCents,
@@ -548,24 +550,28 @@ export function calculateSmartPricing(input: SmartPricingInput): SmartPricingRes
       rates: input.rates,
       optionalFixedAllocationCents,
     });
-    if (evalBe.contributionCents >= 0) break;
-    breakEvenPriceCents += 1;
-    if (breakEvenPriceCents > MAX_SAFE_PRICE_CENTS) {
-      return {
-        valid: false,
-        errorCode: 'invalid_denominator',
-        missingProfileFields: [],
-        isSingleItemOrderScenario,
-        effectiveRateBpsOnGross,
-        breakEvenPriceCents: null,
-        suggestedPriceRawCents: null,
-        suggestedPriceCents: null,
-        targetMarginBps,
-        currentEvaluation: null,
-        suggestedEvaluation: null,
-        priceDifferenceCents: null,
-      };
+    if (evalBe.contributionCents >= 0) {
+      breakEvenFound = true;
+      break;
     }
+    breakEvenPriceCents += 1;
+  }
+
+  if (!breakEvenFound || breakEvenPriceCents > MAX_SAFE_PRICE_CENTS) {
+    return {
+      valid: false,
+      errorCode: 'invalid_denominator',
+      missingProfileFields: [],
+      isSingleItemOrderScenario,
+      effectiveRateBpsOnGross,
+      breakEvenPriceCents: null,
+      suggestedPriceRawCents: null,
+      suggestedPriceCents: null,
+      targetMarginBps,
+      currentEvaluation: null,
+      suggestedEvaluation: null,
+      priceDifferenceCents: null,
+    };
   }
 
   const currentEvaluation =
@@ -636,8 +642,17 @@ export function calculateSmartPricing(input: SmartPricingInput): SmartPricingRes
     };
   }
 
+  const meetsExactTargetMargin = (evalObj: SmartPricingBreakdown, targetBps: number): boolean => {
+    if (evalObj.contributionCents < 0) return false;
+    if (targetBps === 0) return evalObj.effectiveRevenueCents >= 0;
+    if (evalObj.effectiveRevenueCents <= 0) return false;
+    return BigInt(evalObj.contributionCents) * BPS_SCALE >= BigInt(targetBps) * BigInt(evalObj.effectiveRevenueCents);
+  };
+
   let suggestedPriceRawCents = Number(rawSuggestedBig);
+  let rawFound = false;
   for (let step = 0; step < 1000; step += 1) {
+    if (suggestedPriceRawCents > MAX_SAFE_PRICE_CENTS) break;
     const evalRaw = evaluatePriceExact({
       priceCents: suggestedPriceRawCents,
       directCostCents,
@@ -648,36 +663,39 @@ export function calculateSmartPricing(input: SmartPricingInput): SmartPricingRes
       rates: input.rates,
       optionalFixedAllocationCents,
     });
-    const marginOk =
-      evalRaw.contributionCents >= 0 &&
-      (evalRaw.effectiveRevenueCents === 0 || (evalRaw.contributionMarginBps ?? -1) >= targetMarginBps);
-    if (marginOk) break;
+    if (meetsExactTargetMargin(evalRaw, targetMarginBps)) {
+      rawFound = true;
+      break;
+    }
     suggestedPriceRawCents += 1;
+  }
+
+  if (!rawFound || suggestedPriceRawCents > MAX_SAFE_PRICE_CENTS) {
+    return {
+      valid: false,
+      errorCode: 'invalid_target_margin',
+      missingProfileFields: [],
+      isSingleItemOrderScenario,
+      effectiveRateBpsOnGross,
+      breakEvenPriceCents,
+      suggestedPriceRawCents: null,
+      suggestedPriceCents: null,
+      targetMarginBps,
+      currentEvaluation,
+      suggestedEvaluation: null,
+      priceDifferenceCents: null,
+    };
   }
 
   const roundingMode = input.roundingMode ?? 'none';
   let suggestedPriceCents = applyCommercialRounding(suggestedPriceRawCents, roundingMode);
-  let suggestedEvaluation = evaluatePriceExact({
-    priceCents: suggestedPriceCents,
-    directCostCents,
-    lossCostCents,
-    extraVariableUnitCents,
-    customerDeliveryFeeCents,
-    fixedOrderCostsCents,
-    rates: input.rates,
-    optionalFixedAllocationCents,
-  });
+  let suggestedEvaluation: SmartPricingBreakdown | null = null;
+  let roundedFound = false;
 
-  // Garante que o arredondamento comercial não derrube a margem abaixo da meta
+  // Garante que o arredondamento comercial não ultrapasse o teto nem derrube a margem exata abaixo da meta
   for (let step = 0; step < 100; step += 1) {
-    const ok =
-      suggestedEvaluation.contributionCents >= 0 &&
-      (suggestedEvaluation.effectiveRevenueCents === 0 ||
-        (suggestedEvaluation.contributionMarginBps ?? -1) >= targetMarginBps);
-    if (ok) break;
-    suggestedPriceCents += roundingMode === 'none' ? 1 : 100;
     if (suggestedPriceCents > MAX_SAFE_PRICE_CENTS) break;
-    suggestedEvaluation = evaluatePriceExact({
+    const evalCand = evaluatePriceExact({
       priceCents: suggestedPriceCents,
       directCostCents,
       lossCostCents,
@@ -687,6 +705,32 @@ export function calculateSmartPricing(input: SmartPricingInput): SmartPricingRes
       rates: input.rates,
       optionalFixedAllocationCents,
     });
+    if (
+      evalCand.priceCents === suggestedPriceCents &&
+      meetsExactTargetMargin(evalCand, targetMarginBps)
+    ) {
+      suggestedEvaluation = evalCand;
+      roundedFound = true;
+      break;
+    }
+    suggestedPriceCents += roundingMode === 'none' ? 1 : 100;
+  }
+
+  if (!roundedFound || !suggestedEvaluation || suggestedPriceCents > MAX_SAFE_PRICE_CENTS) {
+    return {
+      valid: false,
+      errorCode: 'invalid_target_margin',
+      missingProfileFields: [],
+      isSingleItemOrderScenario,
+      effectiveRateBpsOnGross,
+      breakEvenPriceCents,
+      suggestedPriceRawCents: null,
+      suggestedPriceCents: null,
+      targetMarginBps,
+      currentEvaluation,
+      suggestedEvaluation: null,
+      priceDifferenceCents: null,
+    };
   }
 
   const priceDifferenceCents =
