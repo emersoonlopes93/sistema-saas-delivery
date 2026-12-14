@@ -1,6 +1,6 @@
 # MVP-18D — Compras, Fornecedores, Reposição e Central de Notificações
 
-**Status:** Implementado e validado localmente (branch `feat/mvp18d-purchases-suppliers-and-operational-alerts`; CI remota em validação via PR; merge na `main`, migration remota `#67` no Self-Hosted DEV e deploys permanecem gates independentes pendentes de autorização).
+**Status:** Homologado (14/14 itens aprovados pelo responsável em 14/12/2026), integrado na `main` (`1ccb4924c37e41ea7ec0837be8f47c499a707cee`, PR `#85`), publicado no Self-Hosted DEV (`67/67`), API Dokploy (`76gZMzgNE91jL716Qo9hk`) com `OPERATIONAL_ALERTS_WORKER_ENABLED=true` (`30000 ms`), Merchant Web Vercel (`dpl_J3ptZMx4ompqZeJb1AKvA2te76DD`, domínio `pedehub.vercel.app`) e Trello concluído (`https://trello.com/c/7SqXkJ22`).
 
 ---
 
@@ -12,7 +12,7 @@
 - **Base oficial (`origin/main`):** `f2de478d3a7d53346859019b817aa599c0126b61` (árvore `89fe90747c606bff392743703e68cd91a762445d`)
 - **Migration candidata (`#67`):** `supabase/migrations/20261214020000_mvp18d_purchases_suppliers_and_alerts.sql`
 - **SHA-256 da migration:** `31816b2bd6ab4cacea3aeb32443c855fb72a32b9c0a62f73f565f39444ec9449`
-- **Self-Hosted DEV:** preservado em `66/66` migrations até autorização formal de promoção coordenada.
+- **Self-Hosted DEV:** sincronizado em `67/67` migrations após backup, ensaio e aplicação atômica como `supabase_admin`.
 - **Preservação paralela:** `C:\Projetos\Sistema-SaaS-MVP21B` e Draft PR `#75` preservados integralmente; testes comprovaram coexistência em ambas as ordens de aplicação das migrations paralelas (`20261211090100`, `20261211090200`).
 
 ---
@@ -80,12 +80,13 @@
 
 ---
 
-## 4. Plano de Promoção e Limites Atuais
+## 4. Encerramento DEV, Contingência e Homologação (14/12/2026)
 
-1. Revisão independente da PR na CI Linux (incluindo `mvp18d-purchases-alerts-pg-test.cjs` e `mvp18d-purchases-alerts-e2e.cjs`).
-2. Gates independentes futuros (ainda não autorizados):
-   - Merge na `main`.
-   - Backup lógico cifrado + restauração de validação + `scripts/migration-gate.cjs` + aplicação da migration `#67` como `supabase_admin` no Self-Hosted DEV.
-   - Deploy coordenado da API (Dokploy) e Merchant Web (Vercel).
-   - Decisão posterior explícita para ativar `OPERATIONAL_ALERTS_WORKER_ENABLED=true` conforme janela operacional (mantendo `INTEGRATIONS_WORKER_ENABLED`, `FINANCE_LEDGER_POSTING_ENABLED` e bandeiras financeiras desligadas).
-- **Resumo para sincronização futura do Trello:** adicionar card ou atualização no quadro oficial do PedeHub somente após autorização humana, referenciando a PR e o SHA-256 da migration `#67`, sem registrar segredos ou URLs autenticadas.
+- **Integração:** PR `#85` integrada por squash na `main` em `1ccb4924c37e41ea7ec0837be8f47c499a707cee` (árvore `67402d5a082b0c9b9ad57af474cc7249a85cd88e`, blob da migration `64eb73bef7156cfb69e4fb71edcaa9f243c9ea81`, CIs pré-merge `49233937289`/`49233937480` e CI pós-merge `49238342341` — `SUCCESS`).
+- **Backup e restauração fiel:** checkpoint cifrado `infra-dev01_20261214T075052Z.tar.gz.gpg` (`4.940.119` bytes, SHA-256 `dad1cc3551210e889c4b73ca26534d00273b692025126953d3a1bb20a17be970`, verificado externamente) restaurado com validação de `SHA256SUMS` na imagem `supabase/postgres:17.6.1.136` em container isolado (`--network none`), com ensaio completo da migration `#67` como `supabase_admin` (`67` migrations, `REHEARSAL_PASSED=true`).
+- **Migration `#67` e contenção:** aplicada atomicamente como `supabase_admin` com parada da API Dokploy e pausa breve de `rest-1` e `storage-1`; gate final `67/67` (`pendingCount: 0`, `untrackedCount: 0`), PostgREST recarregado e fingerprints MD5 dos dados existentes 100% preservados.
+- **Lacuna de contingência de webhooks:** durante a janela curta de aplicação da migration `#67`, o receptor temporário `pedehub-dev-inbox` não foi roteado/acionado; não há evidência de eventos externos capturados ou perdidos nesse intervalo, ficando registrada essa lacuna operacional para janelas futuras com tráfego externo ativo.
+- **Publicação efetiva:** API Dokploy (`76gZMzgNE91jL716Qo9hk`, container `projeto-saas-delivery-dev-backend-api-oihlpm.1.wcrl63syaj5as1jjk4k9zdb6q`, `/api/health/ready` `200`, `/api/inventory/purchases` `401`) e Merchant Web Vercel (`dpl_J3ptZMx4ompqZeJb1AKvA2te76DD`, domínio `pedehub.vercel.app` confirmado no SHA funcional `1ccb4924c37e41ea7ec0837be8f47c499a707cee`).
+- **Worker interno de alertas operacionais:** ativado exclusivamente `OPERATIONAL_ALERTS_WORKER_ENABLED=true` e `OPERATIONAL_ALERTS_SCAN_INTERVAL_MS=30000` (`0.13%` CPU, `88.95MiB / 5GiB`, zero deadlocks/erros, `0` alertas retroativos sobre pedidos legados), mantendo workers externos e bandeiras financeiras desligados.
+- **Smoke e homologação humana:** smoke transacional controlado com rollback no Self-Hosted DEV aprovado (`SMOKE_ROLLBACK_PASSED=true`); homologação humana autenticada aprovada pelo responsável em 14/12/2026 com **14/14** itens do checklist.
+- **Trello:** card oficial atualizado e marcado como concluído (`https://trello.com/c/7SqXkJ22`).
