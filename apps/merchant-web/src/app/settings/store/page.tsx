@@ -62,6 +62,7 @@ interface StoreData {
   status: string;
   created_at: string;
   updated_at: string;
+  settings?: { minOrderAmount?: number; defaultPrepTimeMinutes?: number } | null;
 }
 
 const ADDRESS_KEYS = ['street', 'number', 'complement', 'neighborhood', 'city', 'state', 'zipCode'] as const;
@@ -90,6 +91,8 @@ export default function StoreSettingsPage() {
   const [city, setCity] = React.useState('');
   const [state, setState] = React.useState('');
   const [zipCode, setZipCode] = React.useState('');
+  const [minOrder, setMinOrder] = React.useState('0');
+  const [prepMinutes, setPrepMinutes] = React.useState('30');
 
   // Monotonic request counters and AbortControllers to reject out-of-order / stale responses
   const activeTenantIdRef = React.useRef<string>('');
@@ -114,6 +117,8 @@ export default function StoreSettingsPage() {
     setCity(data.address?.city || '');
     setState(data.address?.state || '');
     setZipCode(data.address?.zipCode || '');
+    setMinOrder(String(data.settings?.minOrderAmount ?? 0));
+    setPrepMinutes(String(data.settings?.defaultPrepTimeMinutes ?? 30));
   }, []);
 
   const resetFormFields = React.useCallback(() => {
@@ -128,6 +133,8 @@ export default function StoreSettingsPage() {
     setCity('');
     setState('');
     setZipCode('');
+    setMinOrder('0');
+    setPrepMinutes('30');
   }, []);
 
   const loadData = React.useCallback(
@@ -268,14 +275,20 @@ export default function StoreSettingsPage() {
       name.trim() !== originalStore.name ||
       phone.trim() !== (originalStore.phone || '') ||
       document.trim() !== origDoc ||
+      Number(minOrder) !== (originalStore.settings?.minOrderAmount ?? 0) ||
+      Number(prepMinutes) !== (originalStore.settings?.defaultPrepTimeMinutes ?? 30) ||
       addressChanged
     );
-  }, [originalStore, storeId, name, phone, document, currentAddressFields]);
+  }, [originalStore, storeId, name, phone, document, currentAddressFields, minOrder, prepMinutes]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canEdit || !isDirty || saving || !originalStore) return;
     if (originalStore.id !== storeId || (tenantId && originalStore.tenant_id !== tenantId)) return;
+    const minValue = Number(minOrder), prepValue = Number(prepMinutes);
+    if (!minOrder.trim() || !Number.isFinite(minValue) || minValue < 0 || minValue > 1000000 || Math.abs(minValue * 100 - Math.round(minValue * 100)) > 1e-7 || !prepMinutes.trim() || !Number.isInteger(prepValue) || prepValue < 1 || prepValue > 1440) {
+      setError('Informe um pedido mínimo válido e preparo entre 1 e 1440 minutos.'); return;
+    }
 
     const trimmedName = name.trim();
     const nameChanged = trimmedName !== originalStore.name;
@@ -330,6 +343,7 @@ export default function StoreSettingsPage() {
     const payload: Record<string, unknown> = {
       expectedUpdatedAt: originalStore.updated_at,
     };
+    if (minValue !== (originalStore.settings?.minOrderAmount ?? 0) || prepValue !== (originalStore.settings?.defaultPrepTimeMinutes ?? 30)) payload.settings = { minOrderAmount: minValue, defaultPrepTimeMinutes: prepValue };
 
     if (nameChanged) {
       payload.name = trimmedName;
@@ -525,6 +539,10 @@ export default function StoreSettingsPage() {
           </CardHeader>
 
           <CardContent className="space-y-6">
+            <div className="grid gap-6 md:grid-cols-2">
+              <div><Label htmlFor="min-order">Pedido mínimo em reais (zero desativa)</Label><Input id="min-order" type="number" min="0" max="1000000" step="0.01" value={minOrder} onChange={(e) => setMinOrder(e.target.value)} disabled={!canEdit || saving} /></div>
+              <div><Label htmlFor="prep-minutes">Tempo padrão de preparo (minutos)</Label><Input id="prep-minutes" type="number" min="1" max="1440" step="1" value={prepMinutes} onChange={(e) => setPrepMinutes(e.target.value)} disabled={!canEdit || saving} /></div>
+            </div>
             <div className="grid gap-6 md:grid-cols-2">
               <div className="space-y-2">
                 <Label htmlFor="store-name" className="text-sm font-semibold">

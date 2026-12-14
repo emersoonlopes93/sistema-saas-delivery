@@ -11,10 +11,12 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
 const net = require('node:net');
+const os = require('node:os');
 const path = require('node:path');
 const { chromium } = require('@playwright/test');
 
 const root = path.resolve(__dirname, '..');
+const evidenceDir = process.env.MVP17_E2E_EVIDENCE_DIR || path.join(os.tmpdir(), `mvp17-e2e-${process.pid}`);
 const JWT_SECRET = 'mvp17-e2e-jwt-secret-minimum-32-characters';
 const { publicKey: rsaPub, privateKey: rsaPriv } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
 const jwkPub = { ...rsaPub.export({ format: 'jwk' }), kid: 'e2e-key', alg: 'RS256', use: 'sig' };
@@ -70,6 +72,7 @@ async function main() {
   const PORT_API = await getFreePort();
   const PORT_MW = await getFreePort();
   const PORT_SF = await getFreePort();
+  const PORT_MOBILE = await getFreePort();
 
   const netName = `mvp17-e2e-net-${process.pid}`;
   const pgContainer = `mvp17-e2e-pg-${process.pid}`;
@@ -101,7 +104,8 @@ async function main() {
     for (let i = 0; i < 60; i++) {
       try {
         const r = exec('docker', ['exec', pgContainer, 'pg_isready', '-U', 'supabase_admin', '-d', 'postgres']);
-        if (r.includes('accepting connections') && psql('SELECT 1;', 'postgres').trim() === '1') {
+        const health = exec('docker', ['inspect', '--format', '{{.State.Health.Status}}', pgContainer]).trim();
+        if (health === 'healthy' && r.includes('accepting connections') && psql('SELECT 1;', 'postgres').trim() === '1') {
           stable += 1;
           if (stable >= 3) break;
         }
@@ -150,6 +154,8 @@ async function main() {
     const S1 = '22222222-2222-4222-8222-222222222221';
     const S2 = '22222222-2222-4222-8222-222222222222';
     const OWNER = '33333333-3333-4333-8333-333333333333';
+    const ATTENDANT = '33333333-3333-4333-8333-333333333334';
+    const MOBILE_SESSION = '33333333-3333-4333-8333-333333333334';
     const CAT = '44444444-4444-4444-8444-444444444444';
     const P_CLASSIC = '55555555-5555-4555-8555-555555555551';
     const P_FRIES = '55555555-5555-4555-8555-555555555552';
@@ -161,8 +167,12 @@ async function main() {
     const MO_BACON = '88888888-8888-4888-8888-888888888881';
 
     psql(`
+      CREATE TABLE IF NOT EXISTS auth.sessions(id uuid PRIMARY KEY,user_id uuid NOT NULL,not_after timestamptz);
       INSERT INTO auth.users(id, email) VALUES ('${OWNER}', 'owner@e2e.local');
+      INSERT INTO auth.users(id, email) VALUES ('${ATTENDANT}', 'attendant@e2e.local');
+      INSERT INTO auth.sessions(id,user_id,not_after) VALUES ('${MOBILE_SESSION}','${OWNER}',now()+interval '2 hours');
       INSERT INTO public.profiles(id, full_name, email) VALUES ('${OWNER}', 'Owner E2E', 'owner@e2e.local');
+      INSERT INTO public.profiles(id, full_name, email) VALUES ('${ATTENDANT}', 'Attendant E2E', 'attendant@e2e.local');
       INSERT INTO public.tenants(id, name, slug, status) VALUES ('${T}', 'E2E Grill', 'e2e-grill', 'active');
       INSERT INTO public.subscriptions(tenant_id, plan_id, status)
       VALUES ('${T}', 'c0000000-0000-0000-0000-000000000003', 'active');
@@ -171,6 +181,10 @@ async function main() {
         ('${S2}', '${T}', 'Loja Jardins', 'jardins', 'active');
       INSERT INTO public.tenant_memberships(tenant_id, user_id, role_id, status)
       SELECT '${T}', '${OWNER}', id, 'active' FROM public.roles WHERE code = 'owner';
+      INSERT INTO public.tenant_memberships(tenant_id, user_id, role_id, status)
+      SELECT '${T}', '${ATTENDANT}', id, 'active' FROM public.roles WHERE code = 'attendant';
+      INSERT INTO public.store_memberships(store_id, user_id, role_id, status)
+      SELECT '${S1}', '${ATTENDANT}', id, 'active' FROM public.roles WHERE code = 'attendant';
       INSERT INTO public.store_order_settings(tenant_id, store_id, delivery_enabled, pickup_enabled, cash_enabled, card_enabled, pix_enabled) VALUES
         ('${T}', '${S1}', false, true, true, true, true),
         ('${T}', '${S2}', false, true, true, true, true)
@@ -206,12 +220,42 @@ async function main() {
 
     const serviceJwt = signJwt({ role: 'service_role', iss: 'supabase', iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 3600 });
     const ownerJwt = signJwt({ sub: OWNER, aud: 'authenticated', role: 'authenticated', email: 'owner@e2e.local', iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 3600 });
+    const mobileJwt = signJwt({ sub: OWNER, session_id: MOBILE_SESSION, aud: 'authenticated', role: 'authenticated', email: 'owner@e2e.local', iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 3600 });
+    const attendantJwt = signJwt({ sub: ATTENDANT, aud: 'authenticated', role: 'authenticated', email: 'attendant@e2e.local', iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 3600 });
 
+    const syntheticStorage = new Map();
     proxyServer = http.createServer(async (req, res) => {
       const url = new URL(req.url, `http://127.0.0.1:${PORT_PROXY}`);
       const chunks = [];
       for await (const ch of req) chunks.push(ch);
       const body = Buffer.concat(chunks);
+
+      // Storage emulator is process-local; it never connects to an external service.
+      if (url.pathname.startsWith('/storage/v1/object/')) {
+        const key = decodeURIComponent(url.pathname.slice('/storage/v1/object/'.length));
+        res.setHeader('content-type', 'application/json');
+        if (req.method === 'POST' && key.startsWith('list/')) {
+          const bucket = key.slice(5);
+          const data = JSON.parse(body.toString('utf8'));
+          const prefix = `${bucket}/${data.prefix}/`;
+          const files = [...syntheticStorage.keys()].filter(item => item.startsWith(prefix)).map(item => ({name:item.slice(prefix.length)}));
+          return res.end(JSON.stringify(files.filter(item => !data.search || item.name.includes(data.search))));
+        }
+        if (req.method === 'POST' && key.startsWith('sign/')) {
+          return res.end(JSON.stringify({ signedURL: `/object/sign/${key.slice(5)}?token=synthetic` }));
+        }
+        if (req.method === 'POST') { syntheticStorage.set(key, body); return res.end(JSON.stringify({Key:key})); }
+        if (req.method === 'DELETE') {
+          const data = JSON.parse(body.toString('utf8')); for (const item of data.prefixes || []) syntheticStorage.delete(`${key}/${item}`);
+          return res.end('[]');
+        }
+        if (req.method === 'GET') {
+          const actual = key.replace(/^(?:public|authenticated|sign)\//, '');
+          const content = syntheticStorage.get(actual);
+          if (!content) { res.statusCode=404; return res.end('{}'); }
+          res.setHeader('content-type','image/png'); return res.end(content);
+        }
+      }
 
       if (url.pathname === '/auth/v1/.well-known/jwks.json' || url.pathname === '/.well-known/jwks.json') {
         res.setHeader('content-type', 'application/json');
@@ -233,6 +277,7 @@ async function main() {
 
       if (url.pathname === '/auth/v1/user' && req.method === 'GET') {
         res.setHeader('content-type', 'application/json');
+        if (req.headers.authorization === `Bearer ${attendantJwt}`) return res.end(JSON.stringify({ id: ATTENDANT, email: 'attendant@e2e.local', email_confirmed_at: new Date().toISOString(), role: 'authenticated', aud: 'authenticated' }));
         return res.end(JSON.stringify({ id: OWNER, email: 'owner@e2e.local', email_confirmed_at: new Date().toISOString(), role: 'authenticated', aud: 'authenticated' }));
       }
 
@@ -248,7 +293,7 @@ async function main() {
         NODE_ENV: 'test',
         APP_ENV: 'test',
         PORT: String(PORT_API),
-        CORS_ORIGINS: `http://127.0.0.1:${PORT_MW},http://127.0.0.1:${PORT_SF}`,
+        CORS_ORIGINS: `http://127.0.0.1:${PORT_MW},http://127.0.0.1:${PORT_SF},http://127.0.0.1:${PORT_MOBILE}`,
         SUPABASE_URL: `http://127.0.0.1:${PORT_PROXY}`,
         SUPABASE_ANON_KEY: serviceJwt,
         SUPABASE_PUBLISHABLE_KEY: serviceJwt,
@@ -258,6 +303,9 @@ async function main() {
         ALLOW_NON_TRANSACTIONAL_CATALOG_PUBLISH: 'false',
         WEB_PUSH_ENABLED: 'false',
         WEB_PUSH_WORKER_ENABLED: 'false',
+        NATIVE_PUSH_ENABLED: 'false',
+        NATIVE_PUSH_WORKER_ENABLED: 'false',
+        INTEGRATIONS_WORKER_ENABLED: 'false',
         FINANCE_LEDGER_POSTING_ENABLED: 'false',
         RATE_LIMIT_ONBOARDING_PER_MIN: '600',
         RATE_LIMIT_PUBLIC_ORDER_PER_MIN: '300',
@@ -276,6 +324,12 @@ async function main() {
     });
     const utBody = await utRes.json().catch(() => null);
     assert.ok(utRes.ok && Array.isArray(utBody) && utBody.length === 1, `Expected 1 tenant from user-tenants, got ${utRes.status}: ${JSON.stringify(utBody)}`);
+
+    if (process.env.MVP21B_MOBILE_ONLY === '1') {
+      browser = await chromium.launch({ headless: true });
+      await require('./mvp21b-mobile-real-api.cjs')({ browser, root, port: PORT_MOBILE, apiPort: PORT_API, proxyPort: PORT_PROXY, token: mobileJwt, attendantToken: attendantJwt, secondStoreId: S2, userId: OWNER, tenantId: T, storeId: S1, categoryId: CAT, productId: P_CLASSIC, variantId: V_CLASSIC, groupId: MG_ADD, psql });
+      return;
+    }
 
     const nextEnv = {
       ...process.env,
@@ -306,6 +360,11 @@ async function main() {
     await waitReady(async () => (await fetch(`http://127.0.0.1:${PORT_SF}/menu/e2e-grill/centro`, { redirect: 'manual' })).status === 200, () => `SF (${sfLogs.slice(-400)})`, 90000);
 
     browser = await chromium.launch({ headless: true });
+
+    await require('./mvp21b-mobile-real-api.cjs')({
+      browser, root, port: PORT_MOBILE, apiPort: PORT_API, proxyPort: PORT_PROXY, token: mobileJwt, attendantToken: attendantJwt, secondStoreId: S2,
+      userId: OWNER, tenantId: T, storeId: S1, categoryId: CAT, productId: P_CLASSIC, variantId: V_CLASSIC, groupId: MG_ADD, psql,
+    });
 
     // Helper to forward browser API/Auth calls to our local NestJS API + Proxy
     const attachProxyRouting = async (page, originToKeep) => {
@@ -385,7 +444,7 @@ async function main() {
       const pizzaSfPage=await browser.newPage({viewport:{width:390,height:844}});
       pizzaSfPage.on('pageerror',(err)=>console.error('[PIZZA pageerror]',err.message));
       await attachProxyRouting(pizzaSfPage,pizzaSfOrigin);
-      await require('./mvp17-2-browser-cases.cjs')({mwPage,sfPage:pizzaSfPage,mwOrigin,sfOrigin:pizzaSfOrigin,apiOrigin:`http://127.0.0.1:${PORT_API}`,categoryId:CAT,psql,attachProxyRouting});
+      await require('./mvp17-2-browser-cases.cjs')({mwPage,sfPage:pizzaSfPage,mwOrigin,sfOrigin:pizzaSfOrigin,apiOrigin:`http://127.0.0.1:${PORT_API}`,categoryId:CAT,psql,attachProxyRouting,evidenceDir});
       return;
     }
     mwPage.on('response', (res) => {
@@ -455,13 +514,13 @@ async function main() {
     await mwPage.unroute('**/api/catalog/products');
 
     // Capturar evidências desktop light e mobile dark do novo fluxo sem rascunho obrigatório
-    fs.mkdirSync(path.join(root,'docs/evidence/mvp17d1_1'), { recursive: true });
+    fs.mkdirSync(path.join(evidenceDir,'mvp17d1_1'), { recursive: true });
     await mwPage.setViewportSize({ width: 1440, height: 900 });
-    await mwPage.screenshot({ path: path.join(root,'docs/evidence/mvp17d1_1/product-create-desktop-light.png') });
+    await mwPage.screenshot({ path: path.join(evidenceDir,'mvp17d1_1/product-create-desktop-light.png') });
     await mwPage.setViewportSize({ width: 390, height: 844 });
     await mwPage.evaluate(() => document.documentElement.classList.add('dark'));
     assert.equal(await mwPage.evaluate(() => document.documentElement.scrollWidth > innerWidth + 2), false);
-    await mwPage.screenshot({ path: path.join(root,'docs/evidence/mvp17d1_1/product-create-mobile-390-dark.png') });
+    await mwPage.screenshot({ path: path.join(evidenceDir,'mvp17d1_1/product-create-mobile-390-dark.png') });
     await mwPage.evaluate(() => document.documentElement.classList.remove('dark'));
     await mwPage.setViewportSize({ width: 1280, height: 860 });
 
@@ -495,11 +554,11 @@ async function main() {
     await mwPage.locator('#variant-name').waitFor({ state: 'hidden' });
     assert.equal(psql("SELECT count(*) FROM public.catalog_variants WHERE product_id=(SELECT id FROM public.catalog_products WHERE name='Burger Classico (cópia)')").trim(), '2');
     assert.equal(psql(`SELECT count(*) FROM public.catalog_variants WHERE product_id='${P_CLASSIC}'`), '1');
-    fs.mkdirSync(path.join(root,'docs/evidence/mvp17d1'), { recursive: true });
-    await mwPage.screenshot({ path: path.join(root,'docs/evidence/mvp17d1/product-desktop.png') });
+    fs.mkdirSync(path.join(evidenceDir,'mvp17d1'), { recursive: true });
+    await mwPage.screenshot({ path: path.join(evidenceDir,'mvp17d1/product-desktop.png') });
     await mwPage.setViewportSize({ width: 390, height: 844 });
     assert.equal(await mwPage.evaluate(() => document.documentElement.scrollWidth > innerWidth + 2), false);
-    await mwPage.screenshot({ path: path.join(root,'docs/evidence/mvp17d1/product-mobile.png') });
+    await mwPage.screenshot({ path: path.join(evidenceDir,'mvp17d1/product-mobile.png') });
     await mwPage.getByRole('dialog').getByRole('button', { name: /Fechar/i }).first().click();
     await mwPage.setViewportSize({ width: 1280, height: 860 });
 
@@ -643,15 +702,15 @@ async function main() {
       assert.equal(overflow, false, `Combo items modal must not overflow at ${w}px`);
     }
     await mwPage.setViewportSize({ width: 1440, height: 900 });
-    await mwPage.screenshot({ path: path.join(root,'docs/evidence/mvp17d1_1/combo-items-desktop-light.png') });
+    await mwPage.screenshot({ path: path.join(evidenceDir,'mvp17d1_1/combo-items-desktop-light.png') });
     await mwPage.evaluate(() => document.documentElement.classList.add('dark'));
-    await mwPage.screenshot({ path: path.join(root,'docs/evidence/mvp17d1_1/combo-items-desktop-dark.png') });
+    await mwPage.screenshot({ path: path.join(evidenceDir,'mvp17d1_1/combo-items-desktop-dark.png') });
     await mwPage.setViewportSize({ width: 390, height: 844 });
     await mwPage.evaluate(() => document.documentElement.classList.remove('dark'));
-    await mwPage.screenshot({ path: path.join(root,'docs/evidence/mvp17d1_1/combo-items-mobile-390-light.png') });
+    await mwPage.screenshot({ path: path.join(evidenceDir,'mvp17d1_1/combo-items-mobile-390-light.png') });
     await mwPage.setViewportSize({ width: 360, height: 800 });
     await mwPage.evaluate(() => document.documentElement.classList.add('dark'));
-    await mwPage.screenshot({ path: path.join(root,'docs/evidence/mvp17d1_1/combo-items-mobile-360-dark.png') });
+    await mwPage.screenshot({ path: path.join(evidenceDir,'mvp17d1_1/combo-items-mobile-360-dark.png') });
     await mwPage.evaluate(() => document.documentElement.classList.remove('dark'));
     await mwPage.setViewportSize({ width: 1280, height: 860 });
 
@@ -782,6 +841,7 @@ async function main() {
     await attachProxyRouting(sfPage, sfOrigin);
 
     await sfPage.goto(`${sfOrigin}/menu/e2e-grill/centro`, { waitUntil: 'load', timeout: 120000 });
+    await sfPage.getByText('Produto Mobile Sintetico', {exact:true}).first().waitFor({state:'visible',timeout:90000});
     await sfPage.getByText('Destaques E2E').waitFor({ state: 'visible', timeout: 90000 });
     await sfPage.getByText('Combo Duplo E2E').first().waitFor({ state: 'visible' });
     await sfPage.waitForTimeout(800);
@@ -809,7 +869,7 @@ async function main() {
     await casalDlg.getByRole('button',{name:/Adicionar combo.*35,00/}).waitFor({state:'visible'});
     await casalDlg.getByTestId('combo-real-savings').filter({hasText:/45,00/}).waitFor({state:'visible'});
     assert.match(await casalDlg.getByTestId('combo-real-savings').innerText(),/10,00/);
-    await sfPage.screenshot({path:path.join(root,'docs/evidence/mvp17d1/combo-casal.png')});
+    await sfPage.screenshot({path:path.join(evidenceDir,'mvp17d1/combo-casal.png')});
     await casalDlg.getByRole('button',{name:/Adicionar combo/}).click();
     await casalDlg.waitFor({state:'hidden'});
     // Same combo, different composition: must become another cart line.
@@ -837,7 +897,7 @@ async function main() {
     assert.equal(await componentCards.nth(1).getByText('0 escolha(s)', { exact: false }).count() > 0, true);
     await componentCards.nth(1).getByRole('button', { name: /Aumentar Bacon Extra/i }).click();
     await componentCards.nth(1).getByRole('button', { name: /Diminuir Bacon Extra/i }).click();
-    await sfPage.screenshot({ path: path.join(root,'docs/evidence/mvp17d1/combo-mobile.png') });
+    await sfPage.screenshot({ path: path.join(evidenceDir,'mvp17d1/combo-mobile.png') });
     await sfPage.waitForTimeout(350);
     await comboDlg.getByRole('button', { name: /Adicionar/i }).click();
     await comboDlg.waitFor({ state: 'hidden' });
@@ -936,7 +996,7 @@ async function main() {
     const orderEventsCount = Number(psql(`SELECT count(*) FROM public.conversion_events WHERE tenant_id = '${T}' AND store_id = '${S1}' AND event_type = 'order_confirmed';`).trim());
     assert.equal(orderEventsCount, 2, `Expected 2 order_confirmed events, got ${orderEventsCount}`);
 
-    await require('./mvp17-2-browser-cases.cjs')({mwPage,sfPage,mwOrigin,sfOrigin:`http://127.0.0.1:${PORT_SF}`,apiOrigin:`http://127.0.0.1:${PORT_API}`,categoryId:CAT,psql,attachProxyRouting});
+    await require('./mvp17-2-browser-cases.cjs')({mwPage,sfPage,mwOrigin,sfOrigin:`http://127.0.0.1:${PORT_SF}`,apiOrigin:`http://127.0.0.1:${PORT_API}`,categoryId:CAT,psql,attachProxyRouting,evidenceDir});
     console.log(`MVP17_PLAYWRIGHT_E2E_PASS orders=2 attributed_items=${attrCount}`);
   } finally {
     if (browser) await browser.close().catch(() => {});

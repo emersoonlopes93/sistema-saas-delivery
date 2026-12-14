@@ -55,6 +55,7 @@ export default defineConfig(({ command, mode }) => {
           import.meta.dirname,
           "../../packages/ui/src/index.ts",
         ),
+        "@saas/utils": resolve(import.meta.dirname, "../../packages/utils/src/index.ts"),
       },
     },
     build: { sourcemap: false, target: "chrome109" },

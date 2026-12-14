@@ -51,5 +51,7 @@ const java=path.join(process.env.JAVA_HOME || (process.platform==='win32'?'C:/Pr
 const signing=execFileSync(java,['-jar',path.join(tools,'lib/apksigner.jar'),'verify','--verbose','--print-certs',apk],{encoding:'utf8'});
 assert.match(signing,/Signer #1 certificate DN: [^\r\n]*CN=Android Debug/);
 assert.match(signing,/Verified using v2 scheme \(APK Signature Scheme v2\): true/);
-const report={apk,size:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex'),version:'0.1.0-dev',packageId:'com.pedehub.gestor.dev',minSdk:26,targetSdk:37,signature:'Android Debug; development only',certificateSha256:signing.match(/Signer #1 certificate SHA-256 digest: ([a-f0-9]+)/i)?.[1],publicConfigurationPresent:info.configured,fcmConfigured:false,permissions,assetsChecked:files.size};
+const resources=run(process.platform==='win32'?'aapt2.exe':'aapt2',['dump','resources',apk]);
+const fcmConfigured=/string\/google_app_id\s*\r?\n\s*\(\) "[^"]+"/.test(resources) && /string\/gcm_defaultSenderId\s*\r?\n\s*\(\) "[^"]+"/.test(resources) && /string\/project_id\s*\r?\n\s*\(\) "pedehub"/.test(resources);
+const report={apk,size:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex'),version:'0.1.0-dev',packageId:'com.pedehub.gestor.dev',minSdk:26,targetSdk:37,signature:'Android Debug; development only',certificateSha256:signing.match(/Signer #1 certificate SHA-256 digest: ([a-f0-9]+)/i)?.[1],publicConfigurationPresent:info.configured,fcmConfigured,permissions,assetsChecked:files.size};
 const destination=path.join(root,'apps/merchant-mobile/android/app/build/apk-inspection.json');fs.writeFileSync(destination,JSON.stringify(report,null,2)+'\n');console.log(JSON.stringify(report,null,2));

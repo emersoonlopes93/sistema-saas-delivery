@@ -481,6 +481,14 @@ test('OrdersService preserves legacy requestHash when conversion context is pass
 
 test('Multi-store CommercialScope enforces tenant-wide permissions for conversion rules and store-only for applicability', async () => {
   const mockDb = {
+    rpc: async (name: string, args: any) => {
+      if (name !== 'set_conversion_rule_store_applicability') throw new Error(`Unexpected RPC ${name}`);
+      assert.equal(args.p_tenant_id, T);
+      assert.equal(args.p_rule_id, RULE_CROSS);
+      assert.equal(args.p_store_id, S1);
+      assert.equal(args.p_applies, true);
+      return { data: {}, error: null };
+    },
     from: (table: string) =>
       createTableBuilder((filters) => {
         if (table === 'stores') return [{ id: S1 }, { id: S2 }];

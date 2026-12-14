@@ -1,6 +1,6 @@
 # MVP-16D.2 — Correção PWA White-label (Ícone, Manifest e Cache por Loja)
 
-> **Estado:** **Implementado, corrigido (revisão P1/P2) e validado localmente** na branch `fix/mvp16d2-pwa-white-label` (worktree isolada `C:\Projetos\Sistema-SaaS-MVP16D2`, baseline `main@e504e6b006bf7ea44df8122ad09623cf8701654a`, Draft PR `#76`). Aguarda revisão independente, gate de configuração na Vercel, merge, publicação e homologação física em Android/iOS pelo proprietário.
+> **Estado em 11/12/2026:** **Integrado, publicado exclusivamente no Storefront e homologado funcionalmente em DEV.** PR #76 encerrada por squash; CI verde. Homologação Chrome de duas lojas relatada pelo proprietário; confirmação explícita do dispositivo iOS permanece uma ressalva. Sem ativação comercial. Fechamento documental em branch separada, sem merge.
 
 ---
 
@@ -68,14 +68,14 @@ Para que o proxy `/menu/[tenantSlug]/[storeSlug]/pwa-icon/[kind]` autorize e bus
 - `scripts/mvp16d2-pwa-whitelabel-e2e.cjs`:
   - Sobe o servidor compilado do `apps/storefront` (`next start`), valida HTML SSR (`<link rel="manifest">`, `<link rel="icon">`, `<link rel="apple-touch-icon">`), `manifest.webmanifest` por loja (`id`, `name`, `short_name`, `start_url`, `scope`, `Cache-Control`), fallback padrão e invalidação `?v=` após update de branding.
 
-### Homologação Física (pendente — a ser executada pelo proprietário após publicação e validação de env na Vercel)
+### Roteiro de homologação física originalmente planejado (histórico; resultado efetivo na seção 6)
 1. **Android (Chrome):** instalar 2 lojas com ícones distintos, confirmar ícones/nomes independentes na tela inicial, atualizar ícone no painel e confirmar atualização, e validar fallback em loja sem ícone próprio.
 2. **iOS (Safari):** "Adicionar à Tela de Início" e confirmar `apple-touch-icon` 180×180 personalizado e nome curto da loja.
 3. **Regressão funcional:** navegar no cardápio, adicionar ao carrinho e concluir pedido no checkout sem regressão.
 
 ---
 
-## 5. Snippets Preparados para Reconciliação Pós-Merge
+## 5. Snippets históricos preparados antes do merge (substituídos pelo encerramento da seção 6)
 
 > Para evitar conflitos com a PR #75, `STATUS_DO_PROJETO.md`, `docs/ROADMAP.md` e `docs/MATRIZ_FUNCIONALIDADES.md` não foram alterados nesta branch.
 
@@ -86,3 +86,51 @@ Para que o proxy `/menu/[tenantSlug]/[storeSlug]/pwa-icon/[kind]` autorize e bus
 
 ### `docs/ROADMAP.md` / `docs/MATRIZ_FUNCIONALIDADES.md`
 - Atualizar o item **PWA White-label por loja (manifest e ícones dinâmicos)** registrando a correção **MVP-16D.2** (autonomia completa pelo celular sem duplicação administrativa nativa obrigatória; validação automatizada multi-loja concluída e integrada à CI, homologação física Android/iOS pendente pós-deploy).
+
+---
+
+## 6. Encerramento funcional e evidências — 11/12/2026
+
+### Git, revisão e CI
+
+| Evidência | Resultado |
+|---|---|
+| PR funcional | [#76](https://github.com/emersoonlopes93/sistema-saas-delivery/pull/76) — MERGED |
+| HEAD aprovado | `960678af2c08dc4774a01fd9cd3143f889f2fe63` |
+| Main funcional | `85aae5246978f1ba04cbabf4271ad79caf763ec9` |
+| Árvore Git idêntica ao HEAD aprovado | `48aeae456103ec46725543a1a408310bfde6a884` |
+| CI PR | [48740325775](https://github.com/emersoonlopes93/sistema-saas-delivery/actions/runs/48740325775) — SUCCESS, tentativa 2 |
+| CI pós-merge | [48746400444](https://github.com/emersoonlopes93/sistema-saas-delivery/actions/runs/48746400444) — SUCCESS |
+| Migration | Nenhuma nova; baseline DEV 63/63 de MVP-21A não reauditada neste incremento |
+| PR #75 | Draft, HEAD `11947779de3fc30d38595b417714137e292c7f31` preservado |
+
+Revisão independente residual aprovou P1 (allowlist estrita sem bypass; identidade e segmento exato da loja) e P2 (testes incorporados à CI). Primeira tentativa da CI PR falhou apenas no instalador Windows: o script registrou geração do EXE, mas `Get-FileHash` não encontrou o arquivo segundos depois. Reexecução exclusiva do job Windows foi aprovada, sem alteração de código; a causa exata não foi comprovada. Build Linux e regressão MVP-16D.2 aprovados; CI pós-merge integralmente verde. A revisão foi estática, com consulta aos resultados/logs da CI, não uma nova execução local.
+
+### Configuração e publicação autorizadas
+
+- Vercel: projeto `sistema-saas-delivery-storefront`, target Production do ambiente DEV do produto, `STOREFRONT_BRANDING_STORAGE_ORIGIN=https://supabase-dev.kigula.dpdns.org` (origem confirmada em `SUPABASE_URL` e `EXPECTED_SUPABASE_URL` do backend e nas URLs públicas de branding da Xeque Mate). Não incluir tokens ou chaves nesta documentação. A variável existente foi atualizada preservando seu tipo sensível e escopo Production. `NEXT_PUBLIC_SUPABASE_URL` apareceu posteriormente na listagem do projeto; alteração externa à ação autorizada, valor não verificado. Nenhuma outra variável foi alterada por esta operação.
+- Merge realizado com promoção automática bloqueada após alterações aceitas pela Vercel; os três domínios oficiais permaneceram no SHA anterior após os builds automáticos. O conector não expôs o valor persistido de `autoAssignCustomDomains`; a retenção efetiva dos domínios foi verificada.
+- Novo build exclusivo do Storefront com configuração atualizada: `dpl_7Mto9U1y8HeADRu6T2Yw33HJcC4z` em `85aae5246978f1ba04cbabf4271ad79caf763ec9`, READY, promovido ao domínio oficial [cardapio-pedehub.vercel.app](https://cardapio-pedehub.vercel.app) após pré-checks. Confirmação do domínio pelo ID e SHA após promoção.
+- Merchant Web (`dpl_Cbp1cjwu8tEipWox4G6mhhNJDi7t`) e Platform Admin (`dpl_NHSzfL7C5ZqBcmdrhFrLSs1GjYhR`) permaneceram em `e504e6b006bf7ea44df8122ad09623cf8701654a`; API Dokploy `autoDeploy=false`, estado done, sem novo deploy. Nenhuma migration, alteração de banco, credenciais ou ativação comercial.
+- Deployment anterior do Storefront, para referência de rollback sujeito a autorização própria: `dpl_EUa6DqMkz3iC7wLmemVo6r1WDs8D` em `e504e6b`. Não foi solicitado rollback.
+
+### Verificação HTTP no ambiente real
+
+| Verificação | Kigula Delivery | Xeque Mate |
+|---|---|---|
+| Página pública e manifest, antes/depois da promoção | HTTP 200 | HTTP 200 |
+| Identidade do manifest | id/start_url/scope próprios | id/start_url/scope próprios |
+| Ícones 192/512/maskable/apple antes da promoção | HTTP 200 PNG, padrão legítimo | HTTP 200 PNG, personalizados e diferentes do fallback |
+| Ícone 192 após promoção | HTTP 200 PNG | HTTP 200 PNG |
+| Cache do manifest | `public, max-age=0, must-revalidate` | `public, max-age=0, must-revalidate` |
+| Cache do ícone | `public, max-age=0, must-revalidate` | `public, max-age=300, must-revalidate`, URL versionada |
+
+Os testes HTTP foram somente leitura. O conector retorna corpo PNG convertido em texto; foram comparadas respostas e cabeçalhos, não uma inspeção binária independente de todas as dimensões. Testes automatizados verificam dimensões e atualização de branding. Não houve criação de pedidos reais.
+
+### Homologação física pelo proprietário
+
+Em 11/12/2026 o responsável informou **8/8 itens do checklist como APROVADO**, abrangendo remoção do PWA antigo, acesso via Chrome, instalação de Xeque Mate, nome e ícone personalizado, abertura do cardápio correto, repetição em Kigula Delivery e duas instalações independentes. O oitavo item era “Repetir no Safari do iPhone, quando disponível”; não houve identificação explícita de iPhone ou versão de iOS. Portanto, registrar aprovação humana do checklist e confirmação de Android/Chrome no escopo relatado, sem afirmar execução iOS inequívoca. Confirmação física iOS fica como ressalva de compatibilidade pré-piloto, quando aparelho disponível. Atualização de ícone já instalado e checkout real não foram explicitamente reportados nesse checklist; as respectivas regressões automatizadas anteriores continuam válidas no escopo coberto.
+
+### Encerramento administrativo e limites
+
+Fechamento exclusivamente documental na branch `docs/mvp16d2-pwa-closeout`, baseada no SHA funcional, com histórico preservado. STATUS, ROADMAP, MATRIZ e inventário de ambiente reconciliados neste escopo; integração documental à main não autorizada. Não repetir build/testes locais nesta operação via conector; validações funcionais são as já executadas e o diff documental é verificado separadamente. Trello deve registrar as evidências no cartão MVP-16D e no roadmap mestre sem encerrar as demais prioridades. MVP-21B continua na PR #75; não iniciar MVP-14B neste fechamento. Promoção automática dos demais projetos permanece sob controle temporário e eventual restauração exige autorização específica. Nenhuma liberação comercial ou de PROD do produto decorre desta entrega.

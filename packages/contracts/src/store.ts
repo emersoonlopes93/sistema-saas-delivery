@@ -23,10 +23,10 @@ export const storeSettingsSchema = z.object({
   allowDelivery: z.boolean().default(true),
   allowTakeout: z.boolean().default(true),
   allowDineIn: z.boolean().default(false),
-  minOrderAmount: z.number().nonnegative().default(0),
+  minOrderAmount: z.number().finite().min(0).max(1_000_000).refine((n) => Math.abs(n * 100 - Math.round(n * 100)) < 1e-7, 'Use no máximo duas casas decimais').default(0),
   deliveryFeeType: z.enum(['fixed', 'by_neighborhood', 'by_distance']).default('fixed'),
   defaultDeliveryFee: z.number().nonnegative().default(5.0),
-  defaultPrepTimeMinutes: z.number().int().positive().default(30),
+  defaultPrepTimeMinutes: z.number().int().min(1).max(1440).default(30),
 });
 
 export type StoreSettings = z.infer<typeof storeSettingsSchema>;
@@ -105,7 +105,7 @@ export type StoreAddressPatch = z.infer<typeof addressPatchSchema>;
  * - `phone`: opcional; quando enviado, exige telefone BR com DDD (não pode ser limpo).
  * - `document`: opcional; null/'' limpa; valor exige CPF/CNPJ válido.
  * - `address`: opcional; null limpa o endereço inteiro; objeto aplica merge por chave.
- * - Campos desconhecidos (slug, status, tenant_id, settings...) são rejeitados com HTTP 400.
+ * - Campos desconhecidos são rejeitados com HTTP 400; settings aceita apenas os campos operacionais abaixo.
  */
 export const updateStoreInputSchema = z
   .object({
@@ -130,6 +130,10 @@ export const updateStoreInputSchema = z
       .transform((value) => (value === undefined ? undefined : normalizeBrazilianPhone(value)!)),
     document: optionalBrazilianDocumentSchema,
     address: addressPatchSchema.nullable().optional(),
+    settings: z.object({
+      minOrderAmount: z.number().finite().min(0).max(1_000_000).refine((n) => Math.abs(n * 100 - Math.round(n * 100)) < 1e-7, 'Use no máximo duas casas decimais').optional(),
+      defaultPrepTimeMinutes: z.number().int().min(1).max(1440).optional(),
+    }).strict().refine((s) => Object.keys(s).length > 0, 'Informe uma configuração').optional(),
     expectedUpdatedAt: expectedUpdatedAtSchema,
   })
   .strict()
@@ -138,7 +142,7 @@ export const updateStoreInputSchema = z
       input.name !== undefined ||
       input.phone !== undefined ||
       input.document !== undefined ||
-      input.address !== undefined,
+      input.address !== undefined || input.settings !== undefined,
     { message: 'Informe ao menos um campo para atualizar', path: ['name'] }
   );
 

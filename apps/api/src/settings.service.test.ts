@@ -194,6 +194,15 @@ test('Zod Contracts: updateStoreInputSchema enforces partial semantics, never in
   assert.equal(badUf.success, false);
 });
 
+test('store settings accept bounded minimum and preparation without unrelated fields', () => {
+  const parse = (settings: unknown) => updateStoreInputSchema.safeParse({ expectedUpdatedAt: VALID_TS, settings });
+  assert.equal(parse({ minOrderAmount: 0, defaultPrepTimeMinutes: 30 }).success, true);
+  assert.equal(parse({ minOrderAmount: 12.34 }).success, true);
+  for (const settings of [{ minOrderAmount: -1 }, { minOrderAmount: 1.001 }, { defaultPrepTimeMinutes: 0 }, { defaultPrepTimeMinutes: 1441 }, { timezone: 'UTC' }, {}]) {
+    assert.equal(parse(settings).success, false);
+  }
+});
+
 test('TenantsService.updateTenant: partial update preserves existing document and masks PII in audit log', async () => {
   const auditLogs: any[] = [];
   let capturedPatch: any = null;

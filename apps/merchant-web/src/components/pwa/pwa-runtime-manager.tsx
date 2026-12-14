@@ -5,25 +5,14 @@ import { usePathname } from 'next/navigation';
 import { Download, RefreshCw, WifiOff, X } from 'lucide-react';
 import { apiClient } from '@/lib/api-client';
 import { getSupabaseBrowserClient } from '@/lib/supabase';
+import { isSensitiveRouteForAutoReload } from './pwa-update-policy';
 
 const INSTALL_DISMISSED_KEY = 'pedehub_pwa_install_dismissed_v1';
 const PWA_BROADCAST_CHANNEL = 'pedehub-pwa';
-const SENSITIVE_UPDATE_ROUTES = ['/pos', '/cash', '/orders', '/checkout', '/payments'];
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
-}
-
-export function isSensitiveRouteForAutoReload(pathname: string | null): boolean {
-  if (!pathname) return false;
-  if (SENSITIVE_UPDATE_ROUTES.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`))) {
-    return true;
-  }
-  if (typeof document !== 'undefined') {
-    return Boolean(document.querySelector('form[data-dirty="true"], [data-unsaved-changes="true"]'));
-  }
-  return false;
 }
 
 export function isIosSafari(): boolean {
@@ -130,7 +119,8 @@ export function PwaRuntimeManager() {
     const onControllerChange = () => {
       if (refreshing) return;
       refreshing = true;
-      if (!isSensitiveRouteForAutoReload(window.location.pathname)) {
+      const hasDirtyForm = Boolean(document.querySelector('form[data-dirty="true"], [data-unsaved-changes="true"]'));
+      if (!isSensitiveRouteForAutoReload(window.location.pathname, hasDirtyForm)) {
         window.location.reload();
       }
     };
@@ -216,7 +206,8 @@ export function PwaRuntimeManager() {
   };
 
   const applyUpdate = () => {
-    if (!waitingWorker || isSensitiveRouteForAutoReload(pathname)) return;
+    const hasDirtyForm = Boolean(document.querySelector('form[data-dirty="true"], [data-unsaved-changes="true"]'));
+    if (!waitingWorker || isSensitiveRouteForAutoReload(pathname, hasDirtyForm)) return;
     waitingWorker.postMessage({ type: 'SKIP_WAITING' });
     setWaitingWorker(null);
   };

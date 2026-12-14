@@ -1,0 +1,431 @@
+import { useEffect, useState } from "react";
+import { Permissions } from "@saas/permissions";
+import { useSession } from "../session";
+import {
+  DataState,
+  Field,
+  Message,
+  Sheet,
+  useApiMutation,
+  useCan,
+  useOnline,
+  useResource,
+} from "../ui/kit";
+import {
+  BR_UFS,
+  buildStorePatch,
+  mergeServerDraft,
+  normalizeBrPhone,
+  normalizeCep,
+  onlyDigits,
+  type DraftSyncState,
+  type StoreDraft,
+} from "./settings-logic";
+import {
+  NoPermission,
+  OfflineBanner,
+  Section,
+  SettingsHeader,
+  StaleDraftBanner,
+} from "./SettingsShell";
+
+interface StoreRow {
+  id: string;
+  name: string;
+  slug: string;
+  phone?: string | null;
+  document?: string | null;
+  address?: Partial<StoreDraft["address"]> | null;
+  status: string;
+  updated_at?: string;
+  updatedAt?: string;
+  settings?: { minOrderAmount?: number; defaultPrepTimeMinutes?: number } | null;
+}
+
+const EMPTY_STORE_DRAFT: StoreDraft = {
+  name: "",
+  phone: "",
+  document: "",
+  minOrderAmount: 0,
+  defaultPrepTimeMinutes: 30,
+  address: {
+    street: "",
+    number: "",
+    complement: "",
+    neighborhood: "",
+    city: "",
+    state: "",
+    zipCode: "",
+  },
+};
+
+function toStoreDraft(row: StoreRow): StoreDraft {
+  return {
+    name: row.name ?? "",
+    phone: row.phone ?? "",
+    document: row.document ?? "",
+    minOrderAmount: row.settings?.minOrderAmount ?? 0,
+    defaultPrepTimeMinutes: row.settings?.defaultPrepTimeMinutes ?? 30,
+    address: {
+      street: row.address?.street ?? "",
+      number: row.address?.number ?? "",
+      complement: row.address?.complement ?? "",
+      neighborhood: row.address?.neighborhood ?? "",
+      city: row.address?.city ?? "",
+      state: row.address?.state ?? "",
+      zipCode: row.address?.zipCode ?? "",
+    },
+  };
+}
+
+export function StoreSettings() {
+  const { scope, reload: reloadSession } = useSession();
+  const can = useCan();
+  const online = useOnline();
+  const canView = can(Permissions.STORE_VIEW);
+  const canEdit = can(Permissions.STORE_UPDATE);
+  const canCreate = can(Permissions.STORE_CREATE);
+
+  const storeId = scope?.storeId ?? "";
+  const storeQuery = useResource<StoreRow>(
+    "store-detail",
+    `/stores/${storeId}`,
+    canView && Boolean(storeId),
+  );
+  const storesListQuery = useResource<StoreRow[]>("stores-list", "/stores", canView);
+  const updateMutation = useApiMutation<Record<string, unknown>, StoreRow>(
+    `/stores/${storeId}`,
+    "PATCH",
+  );
+  const createMutation = useApiMutation<Record<string, unknown>, StoreRow>("/stores", "POST");
+
+  const [sync, setSync] = useState<DraftSyncState<StoreDraft>>({
+    draft: EMPTY_STORE_DRAFT,
+    dirty: false,
+    loadedVersion: null,
+    staleInBackground: false,
+  });
+  const [feedback, setFeedback] = useState<{ error?: string; ok?: string }>({});
+
+  const [createOpen, setCreateOpen] = useState(false);
+  const [newStore, setNewStore] = useState({
+    name: "",
+    slug: "",
+    phone: "",
+    city: "",
+    state: "SP",
+    zipCode: "",
+  });
+  const [createError, setCreateError] = useState("");
+
+  useEffect(() => {
+    if (!storeQuery.data) return;
+    const version = storeQuery.data.updated_at ?? storeQuery.data.updatedAt ?? "";
+    setSync((prev) => mergeServerDraft(prev, toStoreDraft(storeQuery.data!), version));
+  }, [storeQuery.data]);
+
+  if (!canView) return <NoPermission title="Dados da unidade" />;
+
+  const serverData = storeQuery.data;
+  const serverVersion = serverData?.updated_at ?? serverData?.updatedAt ?? "";
+  const initialDraft = serverData ? toStoreDraft(serverData) : EMPTY_STORE_DRAFT;
+
+  function updateField<K extends keyof StoreDraft>(key: K, value: StoreDraft[K]) {
+    setSync((p) => ({ ...p, dirty: true, draft: { ...p.draft, [key]: value } }));
+  }
+
+  function updateAddr<K extends keyof StoreDraft["address"]>(key: K, value: string) {
+    setSync((p) => ({
+      ...p,
+      dirty: true,
+      draft: { ...p.draft, address: { ...p.draft.address, [key]: value } },
+    }));
+  }
+
+  async function save(e: React.FormEvent) {
+    e.preventDefault();
+    setFeedback({});
+    const built = buildStorePatch(sync.draft, initialDraft, serverVersion);
+    if (!built.ok) {
+      setFeedback({ error: built.error });
+      return;
+    }
+    try {
+      const updated = await updateMutation.mutateAsync(built.payload);
+      const nextVer = updated.updated_at ?? updated.updatedAt ?? serverVersion;
+      setSync({
+        draft: toStoreDraft(updated),
+        dirty: false,
+        loadedVersion: nextVer,
+        staleInBackground: false,
+      });
+      setFeedback({ ok: "Dados da unidade atualizados." });
+    } catch (err) {
+      setFeedback({ error: err instanceof Error ? err.message : "Erro ao salvar unidade." });
+    }
+  }
+
+  async function handleCreateStore(e: React.FormEvent) {
+    e.preventDefault();
+    setCreateError("");
+    const name = newStore.name.trim();
+    const slug = newStore.slug.trim().toLowerCase();
+    const phone = normalizeBrPhone(newStore.phone);
+    if (name.length < 2) return setCreateError("Nome deve ter pelo menos 2 caracteres.");
+    if (!/^[a-z0-9-]{2,}$/.test(slug)) {
+      return setCreateError("Slug deve conter apenas letras minúsculas, números e traços.");
+    }
+    if (!phone) return setCreateError("Telefone com DDD obrigatório (10 ou 11 dígitos).");
+
+    const city = newStore.city.trim();
+    const state = newStore.state.trim().toUpperCase();
+    const zip = newStore.zipCode.trim() ? normalizeCep(newStore.zipCode) : null;
+    if (newStore.zipCode.trim() && !zip) return setCreateError("CEP deve conter 8 dígitos.");
+
+    const payload: Record<string, unknown> = { name, slug, phone };
+    if (city && state.length === 2) {
+      payload.address = { city, state, ...(zip ? { zipCode: zip } : {}) };
+    }
+    try {
+      await createMutation.mutateAsync(payload);
+      await reloadSession();
+      setCreateOpen(false);
+      setNewStore({ name: "", slug: "", phone: "", city: "", state: "SP", zipCode: "" });
+      setFeedback({ ok: "Nova unidade criada. Você pode alternar para ela no seletor de unidade." });
+    } catch (err) {
+      setCreateError(err instanceof Error ? err.message : "Erro ao criar unidade.");
+    }
+  }
+
+  return (
+    <div className="settings-page">
+      <SettingsHeader title="Dados da unidade" subtitle={scope?.storeName} />
+      <OfflineBanner />
+      <StaleDraftBanner
+        visible={sync.staleInBackground}
+        onReload={() => {
+          if (!serverData) return;
+          setSync({
+            draft: toStoreDraft(serverData),
+            dirty: false,
+            loadedVersion: serverVersion,
+            staleInBackground: false,
+          });
+          setFeedback({});
+        }}
+      />
+
+      <DataState query={storeQuery}>
+        {serverData && (
+          <form onSubmit={save} className="settings-menu-grid">
+            <Section title="Identificação da unidade">
+              <Field label="Slug da unidade">
+                <input value={serverData.slug} disabled readOnly />
+              </Field>
+              <Field label="Nome da unidade">
+                <input
+                  value={sync.draft.name}
+                  disabled={!canEdit || updateMutation.isPending}
+                  maxLength={120}
+                  onChange={(e) => updateField("name", e.target.value)}
+                />
+              </Field>
+              <Field label="Pedido mínimo em reais (zero desativa)">
+                <input type="number" min="0" max="1000000" step="0.01" value={sync.draft.minOrderAmount ?? 0} disabled={!canEdit || updateMutation.isPending} onChange={(e) => updateField("minOrderAmount", e.target.value === "" ? NaN : Number(e.target.value))} />
+              </Field>
+              <Field label="Tempo padrão de preparo (minutos)">
+                <input type="number" min="1" max="1440" step="1" value={sync.draft.defaultPrepTimeMinutes ?? 30} disabled={!canEdit || updateMutation.isPending} onChange={(e) => updateField("defaultPrepTimeMinutes", e.target.value === "" ? NaN : Number(e.target.value))} />
+              </Field>
+              <Field label="Telefone de contato (com DDD)">
+                <input
+                  value={sync.draft.phone}
+                  disabled={!canEdit || updateMutation.isPending}
+                  inputMode="tel"
+                  placeholder="11999998888"
+                  onChange={(e) => updateField("phone", onlyDigits(e.target.value).slice(0, 11))}
+                />
+              </Field>
+              <Field label="CNPJ / CPF da unidade (opcional)">
+                <input
+                  value={sync.draft.document}
+                  disabled={!canEdit || updateMutation.isPending}
+                  inputMode="numeric"
+                  maxLength={18}
+                  onChange={(e) => updateField("document", e.target.value)}
+                />
+              </Field>
+            </Section>
+
+            <Section title="Endereço e localização">
+              <div className="two-col">
+                <Field label="CEP">
+                  <input
+                    value={sync.draft.address.zipCode}
+                    disabled={!canEdit || updateMutation.isPending}
+                    inputMode="numeric"
+                    maxLength={9}
+                    onChange={(e) => updateAddr("zipCode", e.target.value)}
+                  />
+                </Field>
+                <Field label="UF">
+                  <select
+                    value={sync.draft.address.state.toUpperCase()}
+                    disabled={!canEdit || updateMutation.isPending}
+                    onChange={(e) => updateAddr("state", e.target.value)}
+                  >
+                    <option value="">Selecione</option>
+                    {BR_UFS.map((uf) => (
+                      <option key={uf} value={uf}>
+                        {uf}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+              </div>
+              <Field label="Cidade">
+                <input
+                  value={sync.draft.address.city}
+                  disabled={!canEdit || updateMutation.isPending}
+                  maxLength={120}
+                  onChange={(e) => updateAddr("city", e.target.value)}
+                />
+              </Field>
+              <Field label="Bairro">
+                <input
+                  value={sync.draft.address.neighborhood}
+                  disabled={!canEdit || updateMutation.isPending}
+                  maxLength={120}
+                  onChange={(e) => updateAddr("neighborhood", e.target.value)}
+                />
+              </Field>
+              <div className="two-col">
+                <Field label="Logradouro">
+                  <input
+                    value={sync.draft.address.street}
+                    disabled={!canEdit || updateMutation.isPending}
+                    maxLength={160}
+                    onChange={(e) => updateAddr("street", e.target.value)}
+                  />
+                </Field>
+                <Field label="Número">
+                  <input
+                    value={sync.draft.address.number}
+                    disabled={!canEdit || updateMutation.isPending}
+                    maxLength={20}
+                    onChange={(e) => updateAddr("number", e.target.value)}
+                  />
+                </Field>
+              </div>
+              <Field label="Complemento">
+                <input
+                  value={sync.draft.address.complement}
+                  disabled={!canEdit || updateMutation.isPending}
+                  maxLength={120}
+                  onChange={(e) => updateAddr("complement", e.target.value)}
+                />
+              </Field>
+            </Section>
+
+            {feedback.error && <Message error>{feedback.error}</Message>}
+            {feedback.ok && <Message>{feedback.ok}</Message>}
+
+            {canEdit && (
+              <button
+                type="submit"
+                className="primary-btn"
+                disabled={!online || updateMutation.isPending}
+              >
+                {updateMutation.isPending ? "Salvando..." : "Salvar unidade"}
+              </button>
+            )}
+          </form>
+        )}
+      </DataState>
+
+      <Section title="Unidades da empresa">
+        <DataState query={storesListQuery}>
+          <div className="settings-menu-grid">
+            {(storesListQuery.data ?? []).map((st) => (
+              <div key={st.id} className="list-card">
+                <div>
+                  <strong>{st.name}</strong>
+                  <p style={{ color: "var(--muted)", fontSize: "0.84rem" }}>
+                    /{st.slug} · {st.status === "active" ? "Ativa" : "Inativa"}
+                  </p>
+                </div>
+                {st.id === scope?.storeId && <span className="badge ok">Atual</span>}
+              </div>
+            ))}
+            {canCreate && (
+              <button
+                type="button"
+                className="ghost-btn"
+                disabled={!online}
+                onClick={() => setCreateOpen(true)}
+              >
+                + Nova unidade
+              </button>
+            )}
+          </div>
+        </DataState>
+      </Section>
+
+      <Sheet open={createOpen} title="Nova unidade" onClose={() => setCreateOpen(false)}>
+        <form onSubmit={handleCreateStore} className="settings-menu-grid">
+          <Field label="Nome da unidade">
+            <input
+              value={newStore.name}
+              onChange={(e) => setNewStore((p) => ({ ...p, name: e.target.value }))}
+              required
+            />
+          </Field>
+          <Field label="Slug (URL)" hint="Apenas letras minúsculas, números e traços">
+            <input
+              value={newStore.slug}
+              onChange={(e) => setNewStore((p) => ({ ...p, slug: e.target.value }))}
+              required
+            />
+          </Field>
+          <Field label="Telefone com DDD">
+            <input
+              inputMode="tel"
+              value={newStore.phone}
+              onChange={(e) =>
+                setNewStore((p) => ({ ...p, phone: onlyDigits(e.target.value).slice(0, 11) }))
+              }
+              required
+            />
+          </Field>
+          <div className="two-col">
+            <Field label="Cidade (opcional)">
+              <input
+                value={newStore.city}
+                onChange={(e) => setNewStore((p) => ({ ...p, city: e.target.value }))}
+              />
+            </Field>
+            <Field label="UF">
+              <select
+                value={newStore.state}
+                onChange={(e) => setNewStore((p) => ({ ...p, state: e.target.value }))}
+              >
+                {BR_UFS.map((uf) => (
+                  <option key={uf} value={uf}>
+                    {uf}
+                  </option>
+                ))}
+              </select>
+            </Field>
+          </div>
+          {createError && <Message error>{createError}</Message>}
+          <button
+            type="submit"
+            className="primary-btn"
+            disabled={!online || createMutation.isPending}
+          >
+            {createMutation.isPending ? "Criando..." : "Criar unidade"}
+          </button>
+        </form>
+      </Sheet>
+    </div>
+  );
+}

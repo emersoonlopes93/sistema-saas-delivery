@@ -7,6 +7,7 @@ const { createRequire } = require('node:module');
 const assert = require('node:assert/strict');
 const root = path.resolve(__dirname, '..');
 const app = path.join(root, 'apps/merchant-web');
+const evidenceDir = process.env.MERCHANT_PERFORMANCE_EVIDENCE_DIR || path.join(root, 'docs/evidence/mvp17.1.2');
 const appRequire = createRequire(path.join(app, 'package.json'));
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const port = 3192;
@@ -111,15 +112,15 @@ async function main() {
         }
         if (stage !== 'before' && n === 0) {
           assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'horizontal overflow');
-          fs.mkdirSync(path.join(root, 'docs/evidence/mvp17.1.2'), { recursive: true });
-          await page.screenshot({ path: path.join(root, `docs/evidence/mvp17.1.2/${mobile ? 'mobile' : 'desktop'}.png`), fullPage: true });
+          fs.mkdirSync(evidenceDir, { recursive: true });
+          await page.screenshot({ path: path.join(evidenceDir, `${mobile ? 'mobile' : 'desktop'}.png`), fullPage: true });
           if (mobile) {
             await page.getByRole('button', { name: 'Abrir navegação' }).click();
             await page.getByRole('dialog').getByRole('link', { name: 'Complementos', exact: true }).click();
             await page.getByText(modifierGroup.name, { exact: true }).first().waitFor();
             await page.getByRole('dialog').waitFor({ state: 'hidden' });
           }
-          fs.writeFileSync(path.join(root, `docs/evidence/mvp17.1.2/resources-${mobile ? 'mobile' : 'desktop'}.json`), JSON.stringify(resources, null, 2) + '\n');
+          fs.writeFileSync(path.join(evidenceDir, `resources-${mobile ? 'mobile' : 'desktop'}.json`), JSON.stringify(resources, null, 2) + '\n');
           if (!mobile) await verifyPosContext(browser);
         }
         await context.close();
@@ -141,8 +142,8 @@ async function main() {
       if (!sequences.has(key)) { sequences.set(key, result.waterfalls.length); result.waterfalls.push(row.waterfall); }
       row.waterfallIndex = sequences.get(key); delete row.waterfall;
     }
-    fs.mkdirSync(path.join(root, 'docs/evidence/mvp17.1.2'), { recursive: true });
-    fs.writeFileSync(path.join(root, `docs/evidence/mvp17.1.2/${stage}.json`), JSON.stringify(result, null, 2) + '\n');
+    fs.mkdirSync(evidenceDir, { recursive: true });
+    fs.writeFileSync(path.join(evidenceDir, `${stage}.json`), JSON.stringify(result, null, 2) + '\n');
     console.log(JSON.stringify(summary, null, 2));
   } finally { await browser?.close(); server.kill(); }
 }
