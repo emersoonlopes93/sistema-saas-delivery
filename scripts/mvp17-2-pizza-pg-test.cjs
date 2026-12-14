@@ -173,6 +173,26 @@ async function main() {
     const fractionalOrder=JSON.parse(sql(`SELECT public.create_pos_order('${tenant}','${store}','${actor}','${randomUUID()}','${hash}',${lit({...posPayload,items:fractionalItems})})`));
     equal(balance(),'759998'); // 4*60000 + round(1/3+1/3+1/3+1/2) = 240002 milli-units.
     sql(`SELECT public.reverse_order_inventory_consumption('${tenant}','${store}','${fractionalOrder.id}','${actor}','Teste de precisão')`);equal(balance(),'1000000');
+    // MVP-18B: a reusable preparation follows the same rational flavor resolver.
+    const reusable = sql(`SELECT public.save_inventory_preparation('${tenant}',${lit({name:'Queijo preparado',yieldQuantity:1000,yieldUnit:'g',components:[{ingredientId:ingredient,quantity:120,unit:'g'}]})})`);
+    sql(`SELECT public.save_inventory_advanced_sheet('${tenant}',${lit({targetType:'variant',variantId:recipeVariant,items:[{preparationId:reusable,quantity:1000,unit:'g'}]})})`);
+    const reusableOrder=JSON.parse(sql(`SELECT public.create_pos_order('${tenant}','${store}','${actor}','${randomUUID()}','${hash}',${lit(stockPayload)})`));
+    equal(balance(),'580000');
+    sql(`SELECT public.reverse_order_inventory_consumption('${tenant}','${store}','${reusableOrder.id}','${actor}','Preparo na pizza')`);equal(balance(),'1000000');
+    // MVP-18C: physical flavor consumes prepared stock; size still consumes its raw recipe.
+    sql(`BEGIN;
+      UPDATE public.inventory_store_balances SET known_cost_qty_milli=current_qty_milli,known_value_cents=10000 WHERE store_id='${store}' AND ingredient_id='${ingredient}';
+      DO $physical$ DECLARE output uuid; sale jsonb; BEGIN
+        output:=public.configure_inventory_preparation_stock('${tenant}','${store}','${reusable}','physical');
+        PERFORM public.confirm_inventory_production('${tenant}','${store}','${actor}','${randomUUID()}',${lit({preparationId:reusable,expectedVersion:1,batches:3,actualYield:3000})});
+        sale:=public.create_pos_order('${tenant}','${store}','${actor}','${randomUUID()}','${hash}',${lit(stockPayload)});
+        IF (SELECT current_qty_milli FROM public.inventory_store_balances WHERE store_id='${store}' AND ingredient_id='${ingredient}')<>460000 THEN RAISE EXCEPTION 'physical_pizza_double_raw_deduction'; END IF;
+        IF (SELECT current_qty_milli FROM public.inventory_store_balances WHERE store_id='${store}' AND ingredient_id=output)<>1000000 THEN RAISE EXCEPTION 'physical_pizza_fractional_quantity'; END IF;
+        PERFORM public.reverse_order_inventory_consumption('${tenant}','${store}',(sale->>'id')::uuid,'${actor}','Cancelamento pizza física');
+        IF (SELECT current_qty_milli FROM public.inventory_store_balances WHERE store_id='${store}' AND ingredient_id=output)<>3000000 THEN RAISE EXCEPTION 'physical_pizza_snapshot_reversal'; END IF;
+      END $physical$;
+      ROLLBACK;`);
+    sql(`SELECT public.save_inventory_advanced_sheet('${tenant}',${lit({targetType:'variant',variantId:recipeVariant,items:[{ingredientId:ingredient,quantity:0.001,unit:'g'}]})})`);
     fails(`DELETE FROM public.catalog_pizza_flavors WHERE id='${b}'`,'foreign key constraint');
     fails(`DELETE FROM public.catalog_variants WHERE id='${recipeVariant}'`,'foreign key constraint');
     // A real second session cannot change availability while a sale resolves under lock.

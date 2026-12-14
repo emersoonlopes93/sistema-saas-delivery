@@ -31,6 +31,34 @@ function createSupabaseMock(overrides: {
   } as any;
 }
 
+test('store stock list hides prepared items in virtual or unconfigured stores, without false zero alerts', async () => {
+  const rows: Record<string, any[]> = {
+    inventory_ingredients: [
+      { id: 'raw', name: 'Insumo', unit: 'g', unit_family: 'mass', active: true, item_kind: 'raw' },
+      { id: 'prepared', name: 'Preparo', unit: 'g', unit_family: 'mass', active: true, item_kind: 'prepared' },
+    ],
+    inventory_preparation_stock_items: [{ preparation_id: 'recipe', ingredient_id: 'prepared' }],
+    inventory_preparation_store_modes: [{ preparation_id: 'recipe', store_id: 'A', mode: 'physical' }],
+    inventory_store_balances: [], inventory_ingredient_presentations: [], inventory_openings: [],
+  };
+  const from = (table: string) => {
+    const filters: Array<[string, unknown]> = [];
+    const q: any = {
+      select: () => q, eq: (field: string, value: unknown) => { filters.push([field, value]); return q; },
+      order: () => q,
+      maybeSingle: async () => ({ data: null, error: null }),
+      then: (resolve: (v: any) => void) => resolve({ data: (rows[table] ?? []).filter(row => filters.every(([k,v]) => row[k] === undefined || row[k] === v)), error: null }),
+    };
+    return q;
+  };
+  const service = new InventoryService(createSupabaseMock({ from }));
+  const a = await service.listIngredients('tenant', 'A');
+  const b = await service.listIngredients('tenant', 'B');
+  assert.deepEqual(a.items.map((i: any) => i.id), ['raw', 'prepared']);
+  assert.deepEqual(b.items.map((i: any) => i.id), ['raw']);
+  assert.equal(b.items.some((i: any) => i.id === 'prepared' && i.isOutOfStock), false);
+});
+
 test('InventoryService.recordMovement converts compatible units and negates loss/manual_out', async () => {
   const rpcCalls: Array<{ fn: string; args: any }> = [];
   const supabase = createSupabaseMock({

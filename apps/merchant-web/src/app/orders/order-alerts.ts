@@ -141,6 +141,36 @@ const EVENT_SPECIFIC_TONES: Record<
     { frequency: 659.25, offsetSec: 0.12, durationSec: 0.14, type: 'sine', gainScale: 0.9 },
     { frequency: 783.99, offsetSec: 0.24, durationSec: 0.24, type: 'sine', gainScale: 0.95 },
   ],
+  'order.acceptance_delayed': [
+    { frequency: 880, offsetSec: 0, durationSec: 0.16, type: 'triangle', gainScale: 1 },
+    { frequency: 987.77, offsetSec: 0.18, durationSec: 0.22, type: 'triangle', gainScale: 1 },
+  ],
+  'order.preparation_delayed': [
+    { frequency: 740, offsetSec: 0, durationSec: 0.16, type: 'triangle', gainScale: 0.95 },
+    { frequency: 880, offsetSec: 0.18, durationSec: 0.22, type: 'triangle', gainScale: 0.95 },
+  ],
+  'courier.waiting_pickup_delayed': [
+    { frequency: 659.25, offsetSec: 0, durationSec: 0.16, type: 'sine', gainScale: 0.95 },
+    { frequency: 880, offsetSec: 0.16, durationSec: 0.24, type: 'sine', gainScale: 1 },
+  ],
+  'printing.job_failed': [
+    { frequency: 392, offsetSec: 0, durationSec: 0.18, type: 'square', gainScale: 0.45 },
+    { frequency: 311.13, offsetSec: 0.2, durationSec: 0.24, type: 'square', gainScale: 0.45 },
+  ],
+  'inventory.low_stock': [
+    { frequency: 523.25, offsetSec: 0, durationSec: 0.16, type: 'sine', gainScale: 0.8 },
+  ],
+  'inventory.out_of_stock': [
+    { frequency: 440, offsetSec: 0, durationSec: 0.16, type: 'triangle', gainScale: 0.9 },
+    { frequency: 440, offsetSec: 0.2, durationSec: 0.2, type: 'triangle', gainScale: 0.9 },
+  ],
+  'inventory.negative_stock': [
+    { frequency: 349.23, offsetSec: 0, durationSec: 0.18, type: 'square', gainScale: 0.45 },
+    { frequency: 293.66, offsetSec: 0.2, durationSec: 0.24, type: 'square', gainScale: 0.45 },
+  ],
+  'inventory.production_needed': [
+    { frequency: 587.33, offsetSec: 0, durationSec: 0.18, type: 'sine', gainScale: 0.85 },
+  ],
 };
 
 export function getAlertToneSequence(
@@ -317,6 +347,18 @@ export function normalizeUserOperationalAlertPreferences(raw: unknown): UserOper
       typeof obj.integrationDegradedSoundEnabled === 'boolean'
         ? obj.integrationDegradedSoundEnabled
         : DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES.integrationDegradedSoundEnabled,
+    inventorySoundEnabled:
+      typeof obj.inventorySoundEnabled === 'boolean'
+        ? obj.inventorySoundEnabled
+        : DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES.inventorySoundEnabled,
+    orderDelaySoundEnabled:
+      typeof obj.orderDelaySoundEnabled === 'boolean'
+        ? obj.orderDelaySoundEnabled
+        : DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES.orderDelaySoundEnabled,
+    printingFailedSoundEnabled:
+      typeof obj.printingFailedSoundEnabled === 'boolean'
+        ? obj.printingFailedSoundEnabled
+        : DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES.printingFailedSoundEnabled,
     repeatNewOrderUntilAccepted:
       typeof obj.repeatNewOrderUntilAccepted === 'boolean'
         ? obj.repeatNewOrderUntilAccepted
@@ -397,6 +439,9 @@ export function isEventSoundEnabled(
     | 'orderReadySoundEnabled'
     | 'courierArrivedSoundEnabled'
     | 'integrationDegradedSoundEnabled'
+    | 'inventorySoundEnabled'
+    | 'orderDelaySoundEnabled'
+    | 'printingFailedSoundEnabled'
   >,
   eventType: OperationalNotificationEventType,
 ): boolean {
@@ -412,8 +457,19 @@ export function isEventSoundEnabled(
     case 'integration.degraded':
     case 'integration.recovered':
       return prefs.integrationDegradedSoundEnabled;
+    case 'order.acceptance_delayed':
+    case 'order.preparation_delayed':
+    case 'courier.waiting_pickup_delayed':
+      return prefs.orderDelaySoundEnabled;
+    case 'printing.job_failed':
+      return prefs.printingFailedSoundEnabled;
+    case 'inventory.low_stock':
+    case 'inventory.out_of_stock':
+    case 'inventory.negative_stock':
+    case 'inventory.production_needed':
+      return prefs.inventorySoundEnabled;
     default:
-      return true;
+      return false;
   }
 }
 

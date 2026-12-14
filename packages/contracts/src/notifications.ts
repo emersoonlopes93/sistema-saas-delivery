@@ -9,6 +9,14 @@ export const OPERATIONAL_NOTIFICATION_EVENT_TYPES = [
   'courier.arrived_at_store',
   'integration.degraded',
   'integration.recovered',
+  'inventory.low_stock',
+  'inventory.out_of_stock',
+  'inventory.negative_stock',
+  'inventory.production_needed',
+  'order.acceptance_delayed',
+  'order.preparation_delayed',
+  'courier.waiting_pickup_delayed',
+  'printing.job_failed',
 ] as const;
 
 export const operationalNotificationEventTypeSchema = z.enum(OPERATIONAL_NOTIFICATION_EVENT_TYPES);
@@ -20,10 +28,26 @@ export const OPERATIONAL_NOTIFICATION_ORIGINS = [
   '99food',
   'ifood',
   'system',
+  'inventory',
+  'printing',
 ] as const;
 
 export const operationalNotificationOriginSchema = z.enum(OPERATIONAL_NOTIFICATION_ORIGINS);
 export type OperationalNotificationOrigin = z.infer<typeof operationalNotificationOriginSchema>;
+
+export const OPERATIONAL_NOTIFICATION_MODULES = [
+  'orders',
+  'inventory',
+  'integrations',
+  'printing',
+] as const;
+
+export const operationalNotificationModuleSchema = z.enum(OPERATIONAL_NOTIFICATION_MODULES);
+export type OperationalNotificationModule = z.infer<typeof operationalNotificationModuleSchema>;
+
+export const OPERATIONAL_NOTIFICATION_VIEWS = ['pending', 'history', 'events'] as const;
+export const operationalNotificationViewSchema = z.enum(OPERATIONAL_NOTIFICATION_VIEWS);
+export type OperationalNotificationView = z.infer<typeof operationalNotificationViewSchema>;
 
 export const OPERATIONAL_NOTIFICATION_PRIORITIES = ['critical', 'high', 'medium', 'low'] as const;
 export const operationalNotificationPrioritySchema = z.enum(OPERATIONAL_NOTIFICATION_PRIORITIES);
@@ -60,6 +84,14 @@ export const OPERATIONAL_NOTIFICATION_EVENT_LABELS: Record<
   'courier.arrived_at_store': 'Entregador chegou',
   'integration.degraded': 'Integração instável',
   'integration.recovered': 'Integração recuperada',
+  'inventory.low_stock': 'Estoque baixo',
+  'inventory.out_of_stock': 'Estoque zerado',
+  'inventory.negative_stock': 'Saldo negativo no estoque',
+  'inventory.production_needed': 'Necessidade de produção',
+  'order.acceptance_delayed': 'Pedido aguardando aceite',
+  'order.preparation_delayed': 'Preparo atrasado',
+  'courier.waiting_pickup_delayed': 'Entregador aguardando retirada',
+  'printing.job_failed': 'Falha na impressão',
 };
 
 export const userOperationalAlertPreferencesSchema = z
@@ -72,6 +104,9 @@ export const userOperationalAlertPreferencesSchema = z
     orderReadySoundEnabled: z.boolean().default(true),
     courierArrivedSoundEnabled: z.boolean().default(true),
     integrationDegradedSoundEnabled: z.boolean().default(true),
+    inventorySoundEnabled: z.boolean().default(false),
+    orderDelaySoundEnabled: z.boolean().default(true),
+    printingFailedSoundEnabled: z.boolean().default(true),
     repeatNewOrderUntilAccepted: z.boolean().default(false),
     repeatIntervalSeconds: z.number().int().min(15).max(120).default(25),
     maxRepeatCount: z.number().int().min(1).max(6).default(3),
@@ -96,6 +131,9 @@ export const updateUserOperationalAlertPreferencesSchema = z
     orderReadySoundEnabled: z.boolean().optional(),
     courierArrivedSoundEnabled: z.boolean().optional(),
     integrationDegradedSoundEnabled: z.boolean().optional(),
+    inventorySoundEnabled: z.boolean().optional(),
+    orderDelaySoundEnabled: z.boolean().optional(),
+    printingFailedSoundEnabled: z.boolean().optional(),
     repeatNewOrderUntilAccepted: z.boolean().optional(),
     repeatIntervalSeconds: z.number().int().min(15).max(120).optional(),
     maxRepeatCount: z.number().int().min(1).max(6).optional(),
@@ -119,6 +157,9 @@ export const DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES: UserOperationalAlertPre
   orderReadySoundEnabled: true,
   courierArrivedSoundEnabled: true,
   integrationDegradedSoundEnabled: true,
+  inventorySoundEnabled: false,
+  orderDelaySoundEnabled: true,
+  printingFailedSoundEnabled: true,
   repeatNewOrderUntilAccepted: false,
   repeatIntervalSeconds: 25,
   maxRepeatCount: 3,
@@ -147,6 +188,22 @@ export function getOperationalVoiceAnnouncement(
       return 'Atenção: integração precisa de verificação.';
     case 'integration.recovered':
       return 'Integração recuperada.';
+    case 'order.acceptance_delayed':
+      return 'Atenção: pedido aguardando aceite além do limite.';
+    case 'order.preparation_delayed':
+      return 'Atenção: preparo em atraso.';
+    case 'courier.waiting_pickup_delayed':
+      return 'Entregador aguardando retirada.';
+    case 'printing.job_failed':
+      return 'Atenção: falha na impressão de pedido.';
+    case 'inventory.negative_stock':
+      return 'Alerta crítico de saldo negativo no estoque.';
+    case 'inventory.out_of_stock':
+      return 'Alerta: item de estoque zerado.';
+    case 'inventory.low_stock':
+      return 'Alerta de estoque baixo.';
+    case 'inventory.production_needed':
+      return 'Necessidade de produção no estoque.';
     default:
       return null;
   }
@@ -154,6 +211,10 @@ export function getOperationalVoiceAnnouncement(
 
 export const listNotificationsQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(40),
+  offset: z.coerce.number().int().min(0).default(0),
+  view: operationalNotificationViewSchema.optional(),
+  module: z.enum(['all', ...OPERATIONAL_NOTIFICATION_MODULES]).optional(),
+  origin: z.enum(['all', ...OPERATIONAL_NOTIFICATION_ORIGINS]).optional(),
   unreadOnly: z
     .enum(['true', 'false'])
     .optional()
@@ -186,6 +247,10 @@ export interface OperationalNotificationRecord {
   orderNumber: number | null;
   connectionId: string | null;
   provider: string | null;
+  ingredientId?: string | null;
+  printJobId?: string | null;
+  moduleKey?: OperationalNotificationModule | null;
+  isBellPending?: boolean;
   title: string;
   message: string;
   targetPath: string;
@@ -208,11 +273,43 @@ export interface OperationalNotificationRecord {
 
 export interface OperationalNotificationsFeedResponse {
   items: OperationalNotificationRecord[];
+  realtimeEvents: OperationalNotificationRecord[];
   unreadCount: number;
   activeActionableCount: number;
+  inboxPendingCount: number;
+  inboxHistoryCount: number;
+  totalMatchingCount: number;
   preferences: UserOperationalAlertPreferences;
   serverTime: string;
 }
+
+export interface StoreOperationalAlertSettings {
+  acceptanceDelayMinutes: number;
+  courierPickupDelayMinutes: number;
+  preparationDelayToleranceMinutes: number;
+  defaultPreparationMinutes: number;
+  inventoryAlertsEnabled: boolean;
+  delayAlertsEnabled: boolean;
+  printingAlertsEnabled: boolean;
+  delaysMonitoringStartedAt: string;
+  updatedAt: string | null;
+}
+
+export const updateStoreOperationalAlertSettingsSchema = z
+  .object({
+    acceptanceDelayMinutes: z.coerce.number().int().min(1).max(120).optional(),
+    courierPickupDelayMinutes: z.coerce.number().int().min(1).max(180).optional(),
+    preparationDelayToleranceMinutes: z.coerce.number().int().min(0).max(120).optional(),
+    defaultPreparationMinutes: z.coerce.number().int().min(5).max(240).optional(),
+    inventoryAlertsEnabled: z.boolean().optional(),
+    delayAlertsEnabled: z.boolean().optional(),
+    printingAlertsEnabled: z.boolean().optional(),
+  })
+  .strict();
+
+export type UpdateStoreOperationalAlertSettingsInput = z.infer<
+  typeof updateStoreOperationalAlertSettingsSchema
+>;
 
 export const notificationIdParamSchema = z.object({
   id: uuid,
@@ -239,7 +336,7 @@ export const registerWebPushSubscriptionSchema = z
       })
       .strict(),
     userAgentLabel: z.string().trim().min(1).max(120).optional(),
-    categories: z.array(operationalNotificationEventTypeSchema).min(1).max(10).optional(),
+    categories: z.array(operationalNotificationEventTypeSchema).min(1).max(16).optional(),
   })
   .strict();
 
@@ -274,7 +371,7 @@ export interface WebPushSubscriptionSummary {
 
 export const updateWebPushSubscriptionCategoriesSchema = z
   .object({
-    categories: z.array(operationalNotificationEventTypeSchema).min(1).max(6),
+    categories: z.array(operationalNotificationEventTypeSchema).min(1).max(16),
   })
   .strict();
 

@@ -1,15 +1,27 @@
 import type {
+  OperationalNotificationEventType,
   OperationalNotificationRecord,
   UserOperationalAlertPreferences,
 } from "@saas/contracts";
-const categoryPreference = {
+const categoryPreference: Record<
+  OperationalNotificationEventType,
+  keyof UserOperationalAlertPreferences
+> = {
   "order.created": "newOrderSoundEnabled",
   "order.canceled": "orderCanceledSoundEnabled",
   "order.ready": "orderReadySoundEnabled",
+  "order.acceptance_delayed": "orderDelaySoundEnabled",
+  "order.preparation_delayed": "orderDelaySoundEnabled",
   "courier.arrived_at_store": "courierArrivedSoundEnabled",
+  "courier.waiting_pickup_delayed": "orderDelaySoundEnabled",
   "integration.degraded": "integrationDegradedSoundEnabled",
   "integration.recovered": "integrationDegradedSoundEnabled",
-} as const;
+  "inventory.low_stock": "inventorySoundEnabled",
+  "inventory.out_of_stock": "inventorySoundEnabled",
+  "inventory.negative_stock": "inventorySoundEnabled",
+  "inventory.production_needed": "inventorySoundEnabled",
+  "printing.job_failed": "printingFailedSoundEnabled",
+};
 export function alertAllowed(
   n: OperationalNotificationRecord,
   p: UserOperationalAlertPreferences,

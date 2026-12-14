@@ -139,6 +139,11 @@ async function main() {
       ON CONFLICT (store_id) DO UPDATE SET schedule_enforced = false, manual_override = 'open', is_paused = false;
     `);
 
+    const recipeCategory=crypto.randomUUID(), recipeProduct=crypto.randomUUID(), recipeSmall=crypto.randomUUID(), recipeLarge=crypto.randomUUID();
+    psql(`INSERT INTO public.catalog_categories(id,tenant_id,name,slug,active) VALUES('${recipeCategory}','${T}','Sobremesas','receitas-e2e',true);
+      INSERT INTO public.catalog_products(id,tenant_id,category_id,name,status) VALUES('${recipeProduct}','${T}','${recipeCategory}','Taça de teste','active');
+      INSERT INTO public.catalog_variants(id,tenant_id,product_id,name,price_cents,active) VALUES('${recipeSmall}','${T}','${recipeProduct}','Pequena',1000,true),('${recipeLarge}','${T}','${recipeProduct}','Grande',1500,true);`);
+
     const serviceJwt = signJwt({ role: 'service_role', iss: 'supabase', iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 3600 });
     const ownerJwt = signJwt({ sub: OWNER, aud: 'authenticated', role: 'authenticated', email: 'owner@e2e.local', iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 3600 });
 
@@ -284,6 +289,10 @@ async function main() {
     await page.getByText('Loja: Loja Centro').waitFor();
     await page.screenshot({ path: path.join(screenshotDir, '01-overview-light-desktop.png'), fullPage: true });
 
+    await page.getByRole('button', { name: 'Como funciona o estoque?' }).click();
+    await page.getByRole('heading', { name: 'Do insumo à venda' }).waitFor();
+    await page.getByRole('button', { name: 'Como funciona o estoque?' }).click();
+
     // 2. Cadastro de insumo com apresentação de compra
     await page.getByRole('button', { name: 'Novo insumo' }).click();
     await page.getByPlaceholder('Ex.: Farinha de trigo').fill('Farinha de trigo');
@@ -308,11 +317,14 @@ async function main() {
     // 3 & 4 & 5. Abertura de 6,5 kg provenientes de 10 kg adquiridos por R$ 120 -> R$ 78 e custo R$ 12/kg
     await page.getByRole('button', { name: 'Abrir estoque' }).first().click();
     await page.getByText('Abertura de estoque — Farinha de trigo').waitFor();
-    await page.getByPlaceholder('Ex.: 6.5').fill('6.5');
-    await page.getByPlaceholder('Qtd adquirida (kg)').fill('10');
-    await page.getByPlaceholder('Valor pago (R$)').fill('120');
-    const calcVal = await page.getByPlaceholder('Ex.: 78.00').inputValue();
-    assert.equal(calcVal, '78.00');
+    await page.getByLabel('Unidade ou embalagem').selectOption({label: 'Balde 10 kg (10 kg)'});
+    await page.getByLabel('Quantidade disponível atualmente', { exact: true }).fill('0,65');
+    await page.getByLabel('Método de cálculo').selectOption('purchase');
+    const purchased = page.locator('fieldset').filter({ has: page.locator('legend', { hasText: 'Quantidade originalmente comprada' }) }).last();
+    await purchased.getByLabel('Unidade ou embalagem').selectOption({label:'Balde 10 kg (10 kg)'});
+    await page.getByLabel('Quantidade originalmente comprada', { exact: true }).fill('1');
+    await page.getByLabel('Valor pago pela compra original (R$)').fill('120');
+    await page.getByText('Valor a registrar: R$ 78,00').waitFor();
     await page.screenshot({ path: path.join(screenshotDir, '04-opening-stock-modal.png') });
     await page.getByRole('button', { name: 'Confirmar abertura' }).click();
     await page.getByText('Estoque inicial registrado com sucesso.').waitFor();
@@ -332,7 +344,7 @@ async function main() {
     await oilRow.getByRole('button', { name: 'Abrir estoque' }).click();
     await page.getByText('Abertura de estoque — Óleo de soja').waitFor();
     await page.locator('form select').first().selectOption('unknown');
-    await page.getByPlaceholder('Ex.: 6.5').fill('2');
+    await page.getByLabel('Quantidade disponível atualmente', { exact: true }).fill('2');
     await page.getByRole('button', { name: 'Confirmar abertura' }).click();
     await page.getByText('Estoque inicial registrado com sucesso.').waitFor();
     await oilRow.getByText('Desconhecido').waitFor();
@@ -340,7 +352,7 @@ async function main() {
     // 7. Valorização posterior auditável do Óleo de soja
     await oilRow.getByRole('button', { name: 'Valorizar' }).click();
     await page.getByText('Valorizar saldo — Óleo de soja').waitFor();
-    await page.getByPlaceholder('Ex.: 78.00').fill('18.00');
+    await page.getByLabel('Valor total do estoque restante (R$)').fill('18,00');
     await page.getByPlaceholder('Ex.: Nota fiscal anterior localizada').fill('Nota fiscal localizada');
     await page.screenshot({ path: path.join(screenshotDir, '05-valuation-modal.png') });
     await page.getByRole('button', { name: 'Confirmar valorização' }).click();
@@ -394,6 +406,186 @@ async function main() {
     await page.getByRole('button', { name: 'Insumos', exact: true }).click();
     await page.getByText('6,2 kg').waitFor();
 
+    await page.getByRole('button', { name: 'Cadastrar insumo' }).click();
+    await page.getByPlaceholder('Ex.: Farinha de trigo').fill('Tampas E2E');
+    await page.locator('form select').first().selectOption('unit');
+    await page.getByRole('button', { name: '+ Embalagem' }).click();
+    await page.getByPlaceholder('Ex.: Balde 10 kg').fill('Caixa 1000 tampas');
+    await page.getByPlaceholder('Qtd', { exact: true }).fill('1000');
+    await page.getByLabel('Informar estoque inicial nesta loja agora').check();
+    await page.getByLabel('Quantidade disponível atualmente', { exact: true }).fill('450');
+    await page.getByLabel('Método de cálculo').selectOption('purchase');
+    const original = page.locator('fieldset').filter({ has: page.locator('legend', { hasText: 'Quantidade originalmente comprada' }) }).last();
+    await original.getByLabel('Unidade ou embalagem').selectOption({label:'Caixa 1000 tampas (1000 unit)'});
+    await page.getByLabel('Quantidade originalmente comprada', { exact: true }).fill('1');
+    await page.getByLabel('Valor pago pela compra original (R$)').fill('120');
+    await page.getByText('Valor a registrar: R$ 54,00').waitFor();
+    await page.getByLabel('Valor pago pela compra original (R$)').fill('-1');
+    assert.equal(await page.getByText('Valor a registrar: R$ 54,00').count(), 0);
+    assert.equal(await page.locator('form').evaluate(form => form.checkValidity()), false);
+    await page.getByLabel('Método de cálculo').selectOption('unit');
+    await page.getByLabel('Custo por unidade (R$)').fill('0,12');
+    await page.getByText('Valor a registrar: R$ 54,00').waitFor();
+    for (const theme of ['light', 'dark']) {
+      await page.evaluate(theme => document.documentElement.classList.toggle('dark', theme === 'dark'), theme);
+      for (const width of [390, 768, 1440]) {
+        await page.setViewportSize({ width, height: 900 });
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 2));
+        await page.screenshot({ path: path.join(screenshotDir, 'assistant-' + theme + '-' + width + '.png') });
+      }
+    }
+    await page.getByRole('button', { name: 'Salvar', exact: true }).click();
+    await page.getByText('Ingrediente cadastrado com sucesso.').waitFor();
+    await page.locator('tr', { hasText: 'Tampas E2E' }).getByText('R$ 54,00').waitFor();
+    // MVP-18B.1: a change of unit family must invalidate the old presentation unit.
+    await page.getByRole('button', { name: 'Cadastrar insumo' }).click();
+    await page.getByPlaceholder('Ex.: Farinha de trigo').fill('Leite Condensado E2E');
+    await page.locator('#ingredient-reference-unit').selectOption('ml');
+    await page.getByRole('button', { name: '+ Embalagem' }).click();
+    await page.getByPlaceholder('Ex.: Balde 10 kg').first().fill('Embalagem removida');
+    await page.getByPlaceholder('Qtd', { exact: true }).first().fill('10');
+    await page.getByRole('button', { name: '+ Embalagem' }).click();
+    await page.getByPlaceholder('Ex.: Balde 10 kg').last().fill('Mistura láctea Mococa');
+    await page.getByPlaceholder('Qtd', { exact: true }).last().fill('395');
+    await page.locator('#ingredient-reference-unit').selectOption('g');
+    assert.equal(await page.getByLabel('Unidade da embalagem 1').inputValue(), '');
+    await page.getByLabel('Informar estoque inicial nesta loja agora').check();
+    const minField = page.locator('fieldset').filter({ has: page.locator('legend', { hasText: 'Estoque mínimo na loja' }) }).last();
+    const availableField = page.locator('fieldset').filter({ has: page.locator('legend', { hasText: 'Quantidade disponível atualmente' }) }).last();
+    assert.equal(await availableField.getByLabel('Unidade ou embalagem').locator('option', { hasText: 'Mistura láctea Mococa' }).count(), 0);
+    await page.getByLabel('Unidade da embalagem 2').selectOption('g');
+    await availableField.getByLabel('Unidade ou embalagem').selectOption({label:'Mistura láctea Mococa (395 g)'});
+    await page.getByLabel('Quantidade disponível atualmente', { exact: true }).fill('2');
+    await page.getByRole('button', { name: 'Remover apresentação' }).first().click();
+    await page.getByText('Quantidade: 790 g').waitFor();
+    await minField.getByLabel('Unidade ou embalagem').selectOption({label:'Mistura láctea Mococa (395 g)'});
+    await page.getByLabel('Estoque mínimo na loja', { exact: true }).fill('4');
+    await minField.getByText('Quantidade: 1.580 g').waitFor();
+    await page.getByLabel('Método de cálculo').selectOption('purchase');
+    const milkPurchase = page.locator('fieldset').filter({ has: page.locator('legend', { hasText: 'Quantidade originalmente comprada' }) }).last();
+    await milkPurchase.getByLabel('Unidade ou embalagem').selectOption({label:'Mistura láctea Mococa (395 g)'});
+    await page.getByLabel('Quantidade originalmente comprada', { exact: true }).fill('5');
+    await page.getByText('Preencha quantidades e valores válidos, usando unidades compatíveis.').waitFor();
+    assert.equal(await page.getByText('A quantidade restante não pode superar a compra original.').count(), 0);
+    await page.getByLabel('Valor pago pela compra original (R$)').fill('24,95');
+    await page.getByText('Valor a registrar: R$ 9,98').waitFor();
+    await page.getByLabel('Quantidade disponível atualmente', { exact: true }).fill('6');
+    await page.getByText('A quantidade restante não pode superar a compra original.').waitFor();
+    await page.getByLabel('Quantidade disponível atualmente', { exact: true }).fill('2');
+    await page.getByLabel('Valor pago pela compra original (R$)').fill('4,99');
+    await page.getByText('Valor a registrar: R$ 2,00').waitFor();
+    await page.getByLabel('Valor pago pela compra original (R$)').fill('24,95');
+    await page.getByText('Valor a registrar: R$ 9,98').waitFor();
+    await page.getByRole('button', { name: 'Ajuda: Unidade de referência' }).focus();
+    await page.getByRole('tooltip').waitFor();
+    await page.keyboard.press('Escape');
+    assert.equal(await page.getByRole('tooltip').count(), 0);
+    await page.getByRole('button', { name: 'Ajuda: Unidade de referência' }).click();
+    await page.getByRole('tooltip').waitFor();
+    assert.ok(await page.getByRole('tooltip').evaluate(el => { const r=el.getBoundingClientRect(); return r.left>=0 && r.right<=innerWidth && r.top>=0 && r.bottom<=innerHeight; }));
+    await page.getByPlaceholder('Ex.: Farinha de trigo').click();
+    assert.equal(await page.getByRole('tooltip').count(), 0);
+    for (const theme of ['light', 'dark']) for (const width of [390, 1920]) {
+      await page.evaluate(theme => document.documentElement.classList.toggle('dark', theme === 'dark'), theme);
+      await page.setViewportSize({ width, height: 900 });
+      await page.waitForTimeout(350); // Let the shared card's color transition finish.
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 2));
+      await page.screenshot({ path: path.join(screenshotDir, `mvp18b1-ingredient-${theme}-${width}.png`) });
+      if (width === 390) {
+        await page.getByRole('button', { name: 'Ajuda: Unidade de referência' }).click();
+        const help = page.getByRole('tooltip'); await help.waitFor();
+        assert.ok(await help.evaluate(el => { const r=el.getBoundingClientRect(); return r.left>=0 && r.right<=innerWidth && r.top>=0 && r.bottom<=innerHeight; }));
+        await page.screenshot({ path: path.join(screenshotDir, `mvp18b1-help-${theme}-390.png`) });
+        await page.getByPlaceholder('Ex.: Farinha de trigo').click();
+      }
+    }
+    await page.getByRole('button', { name: 'Salvar', exact: true }).click();
+    await page.getByText('Ingrediente cadastrado com sucesso.').waitFor();
+    const milkRow = page.locator('tr', { hasText: 'Leite Condensado E2E' });
+    await milkRow.getByText('R$ 9,98').waitFor();
+    await milkRow.getByText('Mín: 1.580 g').waitFor();
+    await milkRow.getByRole('button', { name: 'Editar', exact: true }).click();
+    await page.getByLabel('Estoque mínimo na loja', { exact: true }).fill('0');
+    await page.getByRole('button', { name: 'Salvar', exact: true }).click();
+    await milkRow.getByText('Mín: 0 g').waitFor();
+    await milkRow.getByRole('button', { name: 'Editar', exact: true }).click();
+    const editMin = page.locator('fieldset').filter({ has: page.locator('legend', { hasText: 'Estoque mínimo na loja' }) }).last();
+    await editMin.getByLabel('Unidade ou embalagem').selectOption({label:'Mistura láctea Mococa (395 g)'});
+    await page.getByLabel('Estoque mínimo na loja', { exact: true }).fill('4');
+    await editMin.getByText('Quantidade: 1.580 g').waitFor();
+    await page.getByRole('button', { name: 'Salvar', exact: true }).click();
+    await milkRow.getByText('Mín: 1.580 g').waitFor();
+    await milkRow.getByRole('button', { name: 'Embalagens' }).click();
+    await page.getByText('Mistura láctea Mococa (Caixa)', { exact: true }).locator('..').locator('..').getByRole('button', { name: 'Arquivar', exact: true }).click();
+    await page.getByRole('heading', { name: 'Embalagens — Leite Condensado E2E' }).waitFor({ state: 'hidden' });
+    await milkRow.getByText('Mín: 1.580 g').waitFor();
+    await milkRow.getByRole('button', { name: 'Editar', exact: true }).click();
+    assert.equal(await page.getByLabel('Estoque mínimo na loja', { exact: true }).inputValue(), '1580');
+    await page.getByRole('button', { name: 'Cancelar', exact: true }).click();
+    await page.getByRole('button', { name: 'Cadastrar insumo' }).click();
+    await page.getByPlaceholder('Ex.: Farinha de trigo').fill('Embalagem vazia E2E');
+    await page.getByLabel('Informar estoque inicial nesta loja agora').check();
+    await page.getByLabel('Custo inicial', { exact: true }).selectOption('zero');
+    await page.getByRole('button', { name: 'Salvar', exact: true }).click();
+    await page.getByText('Ingrediente cadastrado com sucesso.').waitFor();
+    await page.setViewportSize({ width: 1440, height: 900 });
+
+    // MVP-18B: biblioteca, sub-receitas, fichas, duplicação e arquivamento reais.
+    await page.getByRole('button',{name:'Fichas técnicas',exact:true}).click();
+    await page.getByRole('button',{name:'Nova receita',exact:true}).click();
+    await page.getByLabel('Nome da receita').fill('Creme de teste');
+    await page.getByRole('button',{name:'Adicionar componente'}).click();
+    await page.getByLabel('Componente 1',{exact:true}).selectOption({label:'Farinha de trigo'});
+    await page.getByLabel('Quantidade',{exact:true}).fill('600');
+    await page.getByLabel('Unidade',{exact:true}).selectOption('g');
+    await page.getByText('R$ 7,20',{exact:true}).first().waitFor();
+    await page.getByRole('button',{name:'Salvar receita',exact:true}).click();
+    await page.getByRole('region',{name:'Receita Creme de teste',exact:true}).waitFor();
+    const preparationRegion=()=>page.getByRole('region',{name:'Receita Creme de teste',exact:true});
+    await preparationRegion().getByRole('button',{name:'Duplicar receita',exact:true}).click();
+    await page.getByLabel('Nome da receita').fill('Cópia preservada');
+    await page.getByRole('button',{name:'Salvar receita',exact:true}).click();
+    const copy=page.getByRole('region',{name:'Receita Cópia preservada',exact:true});await copy.waitFor();
+    await copy.getByRole('button',{name:'Arquivar receita'}).click();
+    await page.getByLabel('Mostrar receitas arquivadas').check();
+    await copy.getByText('Arquivada',{exact:true}).waitFor();
+    await page.getByRole('button',{name:'Nova receita',exact:true}).click();
+    await page.getByLabel('Nome da receita').fill('Receita composta');
+    await page.getByRole('button',{name:'Adicionar componente'}).click();
+    await page.getByLabel('Componente 1',{exact:true}).selectOption({label:'Receita: Creme de teste'});
+    await page.getByLabel('Quantidade',{exact:true}).fill('90');
+    await page.getByText('R$ 0,65',{exact:true}).first().waitFor();
+    for(const theme of ['light','dark']){
+      await page.evaluate(t=>document.documentElement.classList.toggle('dark',t==='dark'),theme);
+      for(const width of [390,768,1440]){
+        await page.setViewportSize({width,height:900});
+        assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+2));
+        await page.screenshot({path:path.join(screenshotDir,'recipes-'+theme+'-'+width+'.png')});
+      }
+    }
+    await page.getByRole('button',{name:'Salvar receita',exact:true}).click();
+    await page.getByRole('region',{name:'Receita Receita composta',exact:true}).waitFor();
+    await page.getByRole('button',{name:'Fichas dos produtos',exact:true}).click();
+    const small=page.getByRole('region',{name:'Ficha Taça de teste — Pequena',exact:true});
+    await small.getByRole('button',{name:'Configurar ficha'}).click();
+    await page.getByRole('button',{name:'Adicionar componente'}).click();
+    await page.getByLabel('Componente 1',{exact:true}).selectOption({label:'Receita: Creme de teste'});
+    await page.getByLabel('Quantidade',{exact:true}).fill('90');
+    await page.getByText('R$ 0,65',{exact:true}).first().waitFor();
+    await page.getByRole('button',{name:'Salvar ficha técnica',exact:true}).click();
+    await small.getByRole('button',{name:'Duplicar ficha'}).click();
+    await page.getByLabel('Destino da cópia').selectOption(recipeLarge);
+    await page.getByRole('button',{name:'Salvar ficha técnica',exact:true}).click();
+    await page.getByRole('region',{name:'Ficha Taça de teste — Grande',exact:true}).getByRole('button',{name:'Duplicar ficha'}).waitFor();
+    await page.getByRole('button',{name:'Biblioteca de receitas',exact:true}).click();
+    await preparationRegion().getByRole('button',{name:'Consultar / editar'}).click();
+    await page.getByLabel('Rendimento final',{exact:true}).fill('500');
+    await page.getByRole('button',{name:'Salvar receita',exact:true}).click();
+    await preparationRegion().getByText('Rendimento: 500',{exact:false}).waitFor();
+    assert.equal(psql('SELECT count(*) FROM public.inventory_sheet_preparations'),'2');
+    await page.setViewportSize({width:1440,height:900});
+    await page.getByRole('button',{name:'Insumos',exact:true}).click();
+
     // 12. Troca de loja pela UI e confirmação de isolamento de saldos e custos
     await page.locator('header select').first().selectOption(S2);
     await page.getByText('Loja: Loja Jardins').waitFor();
@@ -418,11 +610,29 @@ async function main() {
       await page.screenshot({ path: path.join(screenshotDir, `09-overview-${vp.name}.png`), fullPage: true });
     }
 
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await page.goto(`${mwOrigin}/orders`, { waitUntil: 'domcontentloaded' });
+    const board = page.getByTestId('orders-kanban-board');
+    await board.waitFor({ timeout: 60000 });
+    const hideClosed = page.getByRole('button', { name: 'Ocultar finalizados' });
+    if (await hideClosed.isVisible()) await hideClosed.click();
+    await page.getByRole('button', { name: 'Mostrar finalizados' }).waitFor();
+    assert.ok(await board.evaluate(el => el.scrollWidth <= el.parentElement.clientWidth + 2), 'five order columns fit on Full HD');
+    await page.screenshot({ path: path.join(screenshotDir, 'mvp18b1-orders-1920.png') });
+    await page.getByRole('button', { name: 'Mostrar finalizados' }).click();
+    await page.getByRole('button', { name: 'Ocultar finalizados' }).waitFor();
+    await page.waitForFunction(() => {
+      const el = document.querySelector('[data-testid="orders-kanban-board"]');
+      return el && el.parentElement && el.scrollWidth > el.parentElement.clientWidth;
+    }, null, { timeout: 10000 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 2), 'no page-wide overflow');
+    await page.setViewportSize({ width: 1024, height: 800 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 2), 'no page-wide overflow on smaller screens');
     assert.equal(consoleErrors.length, 0, `Console errors: ${consoleErrors.join('; ')}`);
     console.log(JSON.stringify({
       result: 'PASS',
       postgres: '17.11',
-      migrations: 64,
+      migrations: fs.readdirSync(path.join(root, 'supabase/migrations')).filter(f=>f.endsWith('.sql')).length,
       screenshotDir,
       screenshots: fs.readdirSync(screenshotDir).sort(),
       financeRows: finCounts,

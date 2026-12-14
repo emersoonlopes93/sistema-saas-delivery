@@ -68,9 +68,17 @@ const GENERIC_LOCK_SCREEN_MESSAGES: Record<OperationalNotificationEventType, { t
   'order.created': { title: 'PedeHub', body: 'Você tem um novo pedido.' },
   'order.canceled': { title: 'PedeHub', body: 'Há um cancelamento de pedido para conferir.' },
   'order.ready': { title: 'PedeHub', body: 'Há um pedido pronto aguardando atenção.' },
+  'order.acceptance_delayed': { title: 'PedeHub', body: 'Há pedido aguardando aceite além do limite.' },
+  'order.preparation_delayed': { title: 'PedeHub', body: 'Há pedido com preparo em atraso.' },
   'courier.arrived_at_store': { title: 'PedeHub', body: 'Há um entregador aguardando na loja.' },
+  'courier.waiting_pickup_delayed': { title: 'PedeHub', body: 'Há pedido pronto aguardando retirada.' },
   'integration.degraded': { title: 'PedeHub', body: 'Há um alerta operacional de integração.' },
   'integration.recovered': { title: 'PedeHub', body: 'Uma integração operacional foi restabelecida.' },
+  'inventory.low_stock': { title: 'PedeHub', body: 'Há um alerta de atenção no estoque da loja.' },
+  'inventory.out_of_stock': { title: 'PedeHub', body: 'Há um alerta de atenção no estoque da loja.' },
+  'inventory.negative_stock': { title: 'PedeHub', body: 'Há um alerta crítico de estoque para conferir.' },
+  'inventory.production_needed': { title: 'PedeHub', body: 'Há uma recomendação de produção na loja.' },
+  'printing.job_failed': { title: 'PedeHub', body: 'Há uma falha de impressão para verificar.' },
 };
 
 const MAX_ATTEMPTS = 5;

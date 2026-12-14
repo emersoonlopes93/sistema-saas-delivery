@@ -16,6 +16,11 @@ export const INVENTORY_MOVEMENT_TYPES = [
   'opening',
   'physical_count',
   'valuation_correction',
+  'production_consumption',
+  'production_output',
+  'production_correction',
+  'purchase_entry',
+  'purchase_correction',
 ] as const;
 export type InventoryMovementType = (typeof INVENTORY_MOVEMENT_TYPES)[number];
 
@@ -147,12 +152,45 @@ export function calculateRecipeItemCostCents(
   return Math.round((quantityMilli * ingredientUnitCostCents) / factor);
 }
 
-export const PresentationInputSchema = z.object({
-  name: z.string().trim().min(1, 'Informe o nome da apresentação').max(80),
-  kind: z.enum(INVENTORY_PRESENTATION_KINDS).default('other'),
-  contentAmount: z.number().finite().positive('A quantidade contida deve ser maior que zero.'),
-  contentUnit: InventoryUnitSchema,
-});
+export const PresentationInputSchema = z
+  .object({
+    name: z.string().trim().min(1, 'Informe o nome da apresentação').max(80),
+    kind: z.enum(INVENTORY_PRESENTATION_KINDS).default('other'),
+    contentAmount: z.number().finite().positive('A quantidade contida deve ser maior que zero.'),
+    contentUnit: InventoryUnitSchema,
+    packCount: z.number().finite().positive('A quantidade de embalagens internas deve ser maior que zero.').max(100_000).optional().nullable(),
+    packUnitAmount: z.number().finite().positive('O conteúdo de cada embalagem interna deve ser maior que zero.').max(1_000_000).optional().nullable(),
+    packUnit: InventoryUnitSchema.optional().nullable(),
+  })
+  .superRefine((data, ctx) => {
+    const hasPackFields = data.packCount != null || data.packUnitAmount != null || data.packUnit != null;
+    if (!hasPackFields) return;
+    if (data.packCount == null || data.packUnitAmount == null || data.packUnit == null) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['packCount'],
+        message: 'Informe quantidade de pacotes, conteúdo por pacote e unidade em conjunto.',
+      });
+      return;
+    }
+    if (UNIT_FAMILY_MAP[data.packUnit] !== UNIT_FAMILY_MAP[data.contentUnit]) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['packUnit'],
+        message: 'A unidade do pacote interno deve pertencer à mesma família da apresentação.',
+      });
+      return;
+    }
+    const contentMilli = convertInventoryAmountExactMilli(data.contentAmount, data.contentUnit);
+    const packMilli = Math.round(data.packCount * data.packUnitAmount * UNIT_FACTOR_MILLI[data.packUnit]);
+    if (Math.abs(packMilli - contentMilli) > 1) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['contentAmount'],
+        message: 'O conteúdo total da apresentação deve equivaler exatamente ao produto das embalagens internas.',
+      });
+    }
+  });
 export type PresentationInput = z.infer<typeof PresentationInputSchema>;
 
 export const UpsertPresentationSchema = PresentationInputSchema;
@@ -245,6 +283,7 @@ export const CreateIngredientSchema = z.object({
 export type CreateIngredientInput = z.infer<typeof CreateIngredientSchema>;
 
 export const UpdateIngredientSchema = z.object({
+  itemKind: z.enum(['raw', 'packaging']).optional(),
   name: z.string().trim().min(1).max(120).optional(),
   internalCode: z.string().trim().max(40).optional().nullable(),
   unit: InventoryUnitSchema.optional(),
@@ -338,6 +377,28 @@ export const UpdateStoreIngredientMinQtySchema = z.object({
   minQty: z.number().min(0).max(1_000_000),
 });
 export type UpdateStoreIngredientMinQtyInput = z.infer<typeof UpdateStoreIngredientMinQtySchema>;
+
+export const UpdateStoreIngredientThresholdsSchema = z
+  .object({
+    minQty: z.number().finite().min(0, 'O estoque mínimo não pode ser negativo.').max(1_000_000_000),
+    desiredQty: z
+      .number()
+      .finite()
+      .positive('O estoque desejado deve ser maior que zero.')
+      .max(1_000_000_000)
+      .optional()
+      .nullable(),
+  })
+  .superRefine((data, ctx) => {
+    if (data.desiredQty !== null && data.desiredQty !== undefined && data.desiredQty <= data.minQty) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['desiredQty'],
+        message: 'O estoque desejado deve ser maior que o estoque mínimo.',
+      });
+    }
+  });
+export type UpdateStoreIngredientThresholdsInput = z.infer<typeof UpdateStoreIngredientThresholdsSchema>;
 
 export const RecipeItemInputSchema = z.object({
   ingredientId: z.string().uuid(),

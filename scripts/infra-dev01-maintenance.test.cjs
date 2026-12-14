@@ -1,12 +1,32 @@
 const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path'),crypto=require('node:crypto');
 const {spawnSync}=require('node:child_process');
-const {Inbox,serve,MP}=require('./infra-dev01-inbox.cjs');
+const {Inbox,serve,MP,foodReplayInput}=require('./infra-dev01-inbox.cjs');
 const food='/api/public/integrations/99food/webhook';
 function fixture(){const dir=fs.mkdtempSync(path.join(os.tmpdir(),'infra-inbox-'));const key=crypto.randomBytes(32),config={mercadoPagoSecret:'test-mp',foodPlatformSecret:'test-food'};return {dir,key,config,open(){return new Inbox(dir,key,config)},clean(){fs.rmSync(dir,{recursive:true,force:true})}};}
 function event(id='1',resource='same-payment'){
   const body=JSON.stringify({id,action:'payment.updated',data:{id:resource,status:'approved'}}),ts=Math.floor(Date.now()/1000),request='request';
   return {body,query:{'data.id':resource},headers:{'x-request-id':request,'x-signature':`ts=${ts},v1=${crypto.createHmac('sha256','test-mp').update(`id:${resource};request-id:${request};ts:${ts};`).digest('hex')}`}};
 }
+test('99Food HTTP receipt survives restart and duplicates; external detail remains for reconciliation',async()=>{
+ const f=fixture();let q=f.open(),server=serve(q,0);
+ const signed=body=>({'didi-header-sign':crypto.createHash('md5').update(body+'test-food').digest('hex')});
+ try{
+  await new Promise(r=>server.once('listening',r));let url=`http://127.0.0.1:${server.address().port}${food}`;
+  const body=JSON.stringify({type:'orderNew',data:{order_id:'123'}});
+  let r=await fetch(url,{method:'POST',body,headers:signed(body)});assert.equal(r.status,200);const receipt=await r.json();
+  assert.equal(receipt.errno,0);assert.equal(receipt.errmsg,'ok');assert.equal(receipt.received,true);
+  r=await fetch(url,{method:'POST',body,headers:signed(body)});assert.equal((await r.json()).receipt,receipt.receipt);
+  r=await fetch(url,{method:'POST',body,headers:{'didi-header-sign':'bad'}});assert.equal(r.status,503);assert.equal((await r.json()).errno,undefined);
+  const heartbeat=JSON.stringify({type:'heartbeat'});r=await fetch(url,{method:'POST',body:heartbeat,headers:signed(heartbeat)});assert.equal((await r.json()).heartbeat,true);
+  const mp=event('mp-contract');const mpUrl=new URL(`http://127.0.0.1:${server.address().port}${MP}`);for(const[k,v]of Object.entries(mp.query))mpUrl.searchParams.set(k,v);
+  r=await fetch(mpUrl,{method:'POST',body:mp.body,headers:mp.headers});const mpResponse=await r.json();assert.equal(r.status,200);assert.equal(mpResponse.received,true);assert.equal(mpResponse.errno,undefined);
+  await new Promise(resolve=>server.close(resolve));server=null;q.close();q=f.open();
+  assert.equal(q.db.prepare('SELECT count(*) n FROM events').get().n,3);
+  let called=0;await q.replay(async e=>{if(e.provider==='99food')foodReplayInput(e);called++;return {errno:0}},true);
+  assert.equal(called,2);assert.equal(q.db.prepare('SELECT status FROM events WHERE id=?').get(receipt.receipt).status,'failed');
+  assert.equal(q.db.prepare("SELECT count(*) n FROM events WHERE status='processed'").get().n,2);
+ }finally{if(server)await new Promise(r=>server.close(r));q.close();f.clean()}
+});
 test('durable receipt survives restart, preserves distinct events of the same resource and encrypts payload',async()=>{
   const f=fixture();let q=f.open();try{
     const a=event('1'),b=event('2');assert.equal(q.capture(MP,a.body,a.headers,a.query).accepted,true);q.capture(MP,a.body,a.headers,a.query);q.capture(MP,b.body,b.headers,b.query);
@@ -41,6 +61,14 @@ test('invalid signature quarantines durably; invalid JSON/persistence failures n
  const a=event();let response=await fetch(base+MP,{method:'POST',body:a.body,headers:{'Content-Type':'application/json'}});assert.equal(response.status,503);assert.equal(q.db.prepare("SELECT count(*) n FROM events WHERE status='quarantine'").get().n,1);
  response=await fetch(base+MP,{method:'POST',body:'not-json'});assert.equal(response.status,503);
  q.close();response=await fetch(base+MP,{method:'POST',body:a.body,headers:a.headers});assert.equal(response.status,503);
+ }finally{await new Promise(r=>server.close(r));f.clean()}
+});
+test('99Food signed events never receive success when durable storage fails',async()=>{
+ const f=fixture(),q=f.open(),server=serve(q,0);try{
+  await new Promise(r=>server.once('listening',r));q.close();
+  const body=JSON.stringify({type:'heartbeat'}),signature=crypto.createHash('md5').update(body+'test-food').digest('hex');
+  const r=await fetch(`http://127.0.0.1:${server.address().port}${food}`,{method:'POST',body,headers:{'didi-header-sign':signature}});
+  assert.equal(r.status,503);
  }finally{await new Promise(r=>server.close(r));f.clean()}
 });
 test('socket policy blocks direct provider IPs, arbitrary hosts and Unix sockets after restart',()=>{

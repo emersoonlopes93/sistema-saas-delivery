@@ -1,23 +1,34 @@
 'use client';
+import { PurchasesTab, type PurchaseDraftSeed } from './purchases-tab';
+import { SuppliersTab } from './suppliers-tab';
+import { ReplenishmentTab } from './replenishment-tab';
+import { Production } from './production';
 
 import * as React from 'react';
+import { CostAssistant } from './cost-assistant';
+import { AdvancedRecipes } from './advanced-recipes';
+import { StockStatusBadge, stockStatus, type StockStatus } from './stock-status';
+import { QuantityInput } from './quantity-input';
+import { ContextHelp } from '@/components/context-help';
+import { convertQuantity, decimal } from './cost-calculation';
 import {
   AlertTriangle,
   ArrowDownUp,
   Boxes,
+  Building2,
   ClipboardCheck,
   ClipboardList,
   Edit3,
   Package,
   Plus,
+  Receipt,
   RefreshCw,
   ShieldCheck,
+  ShoppingCart,
   Trash2,
 } from 'lucide-react';
 import { Permissions } from '@saas/permissions';
 import {
-  calculateRecipeItemCostCents,
-  convertInventoryUnitToMilli,
   getInventoryUnitFamily,
   type InventoryCostStatus,
   type InventoryMovementType,
@@ -38,7 +49,16 @@ import {
 import { useMerchantAdmin } from '@/components/merchant-admin-shell';
 import { apiClient } from '@/lib/api-client';
 
-type TabKey = 'overview' | 'ingredients' | 'stock' | 'counts' | 'recipes';
+type TabKey =
+  | 'overview'
+  | 'ingredients'
+  | 'purchases'
+  | 'suppliers'
+  | 'replenishment'
+  | 'stock'
+  | 'counts'
+  | 'recipes'
+  | 'production';
 
 type PresentationRow = {
   id: string;
@@ -48,11 +68,15 @@ type PresentationRow = {
   contentAmount: number;
   contentUnit: InventoryUnit;
   baseQtyMilli: number;
+  packCount?: number | null;
+  packUnitAmount?: number | null;
+  packUnit?: InventoryUnit | null;
   active: boolean;
   archivedAt: string | null;
 };
 
 type IngredientRow = {
+  itemKind?: 'raw' | 'packaging' | 'prepared';
   id: string;
   name: string;
   internalCode: string | null;
@@ -234,6 +258,11 @@ const MOVEMENT_LABELS: Record<
   order_reversal: { label: 'Estorno pedido', variant: 'success' },
   opening: { label: 'Abertura', variant: 'success' },
   physical_count: { label: 'Inventário físico', variant: 'outline' },
+  production_consumption: { label: 'Consumo de produção', variant: 'outline' },
+  production_output: { label: 'Entrada de preparo', variant: 'success' },
+  production_correction: { label: 'Correção de produção', variant: 'outline' },
+  purchase_entry: { label: 'Entrada de compra', variant: 'success' },
+  purchase_correction: { label: 'Correção de compra', variant: 'outline' },
   valuation_correction: { label: 'Valorização', variant: 'outline' },
 };
 
@@ -242,11 +271,23 @@ function formatQty(qty: number, unit: InventoryUnit): string {
 }
 
 export default function InventoryPage() {
-  const { tenantId, storeId, stores, inventoryEnabled, loading: shellLoading, can } = useMerchantAdmin();
+  const { tenantId, storeId, stores, inventoryEnabled, financeEnabled, loading: shellLoading, can } = useMerchantAdmin();
   const selectedStore = stores.find((s) => s.id === storeId);
   const requestSeqRef = React.useRef(0);
 
   const [tab, setTab] = React.useState<TabKey>('overview');
+  const [purchaseDraftSeed, setPurchaseDraftSeed] = React.useState<PurchaseDraftSeed | null>(null);
+
+  React.useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const qp = new URLSearchParams(window.location.search).get('tab');
+    if (
+      qp &&
+      ['overview', 'ingredients', 'purchases', 'suppliers', 'replenishment', 'stock', 'counts', 'recipes', 'production'].includes(qp)
+    ) {
+      setTab(qp as TabKey);
+    }
+  }, []);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState('');
   const [feedback, setFeedback] = React.useState('');
@@ -260,18 +301,20 @@ export default function InventoryPage() {
   const [activeCountSession, setActiveCountSession] = React.useState<CountSessionDetail | null>(null);
 
   const [search, setSearch] = React.useState('');
-  const [ingFilter, setIngFilter] = React.useState<'all' | 'active' | 'archived' | 'low' | 'unknown_cost'>('active');
+  const [ingFilter, setIngFilter] = React.useState<'all' | 'active' | 'unknown_cost' | StockStatus>('active');
   const [movementFilterIng, setMovementFilterIng] = React.useState('');
 
+  const [guideOpen, setGuideOpen] = React.useState(false);
   // Ingredient create/edit modal state
   const [ingFormOpen, setIngFormOpen] = React.useState(false);
   const [editingIng, setEditingIng] = React.useState<IngredientRow | null>(null);
+  const [ingKind, setIngKind] = React.useState<'raw' | 'packaging'>('raw');
   const [ingName, setIngName] = React.useState('');
   const [ingCode, setIngCode] = React.useState('');
   const [ingUnit, setIngUnit] = React.useState<InventoryUnit>('kg');
   const [ingMinQty, setIngMinQty] = React.useState('0');
   const [ingPresDrafts, setIngPresDrafts] = React.useState<
-    Array<{ name: string; kind: InventoryPresentationKind; contentAmount: string; contentUnit: InventoryUnit }>
+    Array<{ id: string; name: string; kind: InventoryPresentationKind; contentAmount: string; contentUnit: InventoryUnit | '' }>
   >([]);
   const [ingWithOpening, setIngWithOpening] = React.useState(false);
   const [ingOpenQty, setIngOpenQty] = React.useState('');
@@ -287,17 +330,18 @@ export default function InventoryPage() {
   const [presKind, setPresKind] = React.useState<InventoryPresentationKind>('box');
   const [presAmount, setPresAmount] = React.useState('');
   const [presUnit, setPresUnit] = React.useState<InventoryUnit>('kg');
+  const [presNested, setPresNested] = React.useState(false);
+  const [presPackCount, setPresPackCount] = React.useState('');
+  const [presPackUnitAmount, setPresPackUnitAmount] = React.useState('');
+  const [presPackUnit, setPresPackUnit] = React.useState<InventoryUnit>('g');
   const [presSaving, setPresSaving] = React.useState(false);
 
   // Opening stock modal state
   const [openingIng, setOpeningIng] = React.useState<IngredientRow | null>(null);
-  const [openPresId, setOpenPresId] = React.useState('');
-  const [openPresQty, setOpenPresQty] = React.useState('');
+  const [openPresentation, setOpenPresentation] = React.useState<{ id: string; quantity: number } | null>(null);
   const [openQty, setOpenQty] = React.useState('');
   const [openCostMode, setOpenCostMode] = React.useState<'known' | 'unknown' | 'zero'>('known');
   const [openTotalReais, setOpenTotalReais] = React.useState('');
-  const [openAcqQty, setOpenAcqQty] = React.useState('');
-  const [openAcqPaidReais, setOpenAcqPaidReais] = React.useState('');
   const [openNotes, setOpenNotes] = React.useState('');
   const [openIdemKey, setOpenIdemKey] = React.useState('');
   const [openSaving, setOpenSaving] = React.useState(false);
@@ -331,17 +375,10 @@ export default function InventoryPage() {
   >({});
   const [countActionBusy, setCountActionBusy] = React.useState(false);
 
-  // Recipe editor modal state
-  const [editingTarget, setEditingTarget] = React.useState<RecipeTarget | null>(null);
-  const [recipeNotes, setRecipeNotes] = React.useState('');
-  const [recipeItems, setRecipeItems] = React.useState<
-    Array<{ ingredientId: string; quantity: string; unit: InventoryUnit }>
-  >([]);
-  const [recipeSaving, setRecipeSaving] = React.useState(false);
-
   const canView = can(Permissions.INVENTORY_VIEW);
   const canManage = can(Permissions.INVENTORY_MANAGE);
   const canAdjust = can(Permissions.INVENTORY_ADJUST);
+  const canFinanceManage = can(Permissions.FINANCE_MANAGE);
 
   // Clear store-scoped modals on store switch to avoid cross-store bleed
   React.useEffect(() => {
@@ -350,6 +387,7 @@ export default function InventoryPage() {
     setValIng(null);
     setMovFormOpen(false);
     setCountModalOpen(false);
+    setIngFormOpen(false);
   }, [storeId]);
 
   const loadAll = React.useCallback(async () => {
@@ -415,6 +453,7 @@ export default function InventoryPage() {
   function openEditIngredient(ing: IngredientRow) {
     setEditingIng(ing);
     setIngName(ing.name);
+    setIngKind(ing.itemKind === 'packaging' ? 'packaging' : 'raw');
     setIngCode(ing.internalCode ?? '');
     setIngUnit(ing.unit);
     setIngMinQty(String(ing.minQty));
@@ -430,13 +469,16 @@ export default function InventoryPage() {
     setError('');
     setFeedback('');
     try {
-      const minQty = Math.max(0, Number(ingMinQty.replace(',', '.') || 0));
+      const parsedMin = decimal(ingMinQty);
+      if (parsedMin === null) throw new Error('Informe um estoque mínimo válido, maior ou igual a zero.');
+      const minQty = Number(parsedMin) / 1000000;
       if (editingIng) {
         await apiClient(`/inventory/ingredients/${editingIng.id}`, {
           method: 'PATCH',
           tenantId,
           storeId,
           body: JSON.stringify({
+            ...(editingIng && editingIng.itemKind !== 'prepared' ? { itemKind: ingKind } : {}),
             name: ingName.trim(),
             internalCode: ingCode.trim() || null,
             minQty,
@@ -444,16 +486,18 @@ export default function InventoryPage() {
         });
         setFeedback('Ingrediente atualizado com sucesso.');
       } else {
+        if (ingPresDrafts.some(p => !p.name.trim() || decimal(p.contentAmount) === null || (decimal(p.contentAmount) ?? 0n) <= 0n || !p.contentUnit || getInventoryUnitFamily(p.contentUnit) !== getInventoryUnitFamily(ingUnit))) throw new Error('Informe nome, conteúdo positivo e uma unidade compatível para cada embalagem.');
         const presentations = ingPresDrafts
-          .filter((p) => p.name.trim() && Number(p.contentAmount.replace(',', '.')) > 0)
+          .filter((p) => p.name.trim() && (decimal(p.contentAmount) ?? 0n) > 0n)
           .map((p) => ({
             name: p.name.trim(),
             kind: p.kind,
-            contentAmount: Number(p.contentAmount.replace(',', '.')),
+            contentAmount: Number(decimal(p.contentAmount)) / 1000000,
             contentUnit: p.contentUnit,
           }));
         let opening: Record<string, unknown> | null = null;
         if (ingWithOpening) {
+          if (ingOpenCostMode === 'known' && !ingOpenTotalReais) throw new Error('Preencha o cálculo de custo.');
           const qty = ingOpenCostMode === 'zero' ? 0 : Number(ingOpenQty.replace(',', '.'));
           const costKnown = ingOpenCostMode !== 'unknown';
           const totalCostCents =
@@ -519,6 +563,10 @@ export default function InventoryPage() {
     setPresKind('box');
     setPresAmount('');
     setPresUnit(ing.unit);
+    setPresNested(false);
+    setPresPackCount('');
+    setPresPackUnitAmount('');
+    setPresPackUnit(ing.unit);
   }
 
   async function addPresentation(e: React.FormEvent) {
@@ -527,6 +575,14 @@ export default function InventoryPage() {
     setPresSaving(true);
     setError('');
     try {
+      const packCountNum = presNested ? Number(presPackCount.replace(',', '.')) : null;
+      const packUnitAmtNum = presNested ? Number(presPackUnitAmount.replace(',', '.')) : null;
+      const computedAmount =
+        presNested && packCountNum && packUnitAmtNum
+          ? packCountNum * packUnitAmtNum
+          : Number(presAmount.replace(',', '.'));
+      const effectiveUnit = presNested ? presPackUnit : presUnit;
+
       await apiClient(`/inventory/ingredients/${presIng.id}/presentations`, {
         method: 'POST',
         tenantId,
@@ -534,12 +590,22 @@ export default function InventoryPage() {
         body: JSON.stringify({
           name: presName.trim(),
           kind: presKind,
-          contentAmount: Number(presAmount.replace(',', '.')),
-          contentUnit: presUnit,
+          contentAmount: computedAmount,
+          contentUnit: effectiveUnit,
+          ...(presNested
+            ? {
+                packCount: packCountNum,
+                packUnitAmount: packUnitAmtNum,
+                packUnit: presPackUnit,
+              }
+            : {}),
         }),
       });
       setPresName('');
       setPresAmount('');
+      setPresPackCount('');
+      setPresPackUnitAmount('');
+      setPresNested(false);
       setFeedback('Apresentação cadastrada.');
       await loadAll();
       setPresIng((prev) => ingredients.find((i) => i.id === prev?.id) ?? null);
@@ -568,26 +634,12 @@ export default function InventoryPage() {
 
   function openOpeningModal(ing: IngredientRow) {
     setOpeningIng(ing);
-    setOpenPresId('');
-    setOpenPresQty('');
+    setOpenPresentation(null);
     setOpenQty('');
     setOpenCostMode('known');
     setOpenTotalReais('');
-    setOpenAcqQty('');
-    setOpenAcqPaidReais('');
     setOpenNotes('');
     setOpenIdemKey(crypto.randomUUID());
-  }
-
-  // Proportional helper for opening stock (e.g., bought 10 kg for R$ 120, has 6.5 kg -> R$ 78)
-  function applyProportionalOpeningHelper(nextRemainingQty: string, nextAcqQty: string, nextPaid: string) {
-    const rem = Number(nextRemainingQty.replace(',', '.'));
-    const acq = Number(nextAcqQty.replace(',', '.'));
-    const paid = Number(nextPaid.replace(',', '.'));
-    if (Number.isFinite(rem) && rem > 0 && Number.isFinite(acq) && acq > 0 && Number.isFinite(paid) && paid >= 0) {
-      const proportional = (rem / acq) * paid;
-      setOpenTotalReais(proportional.toFixed(2));
-    }
   }
 
   async function saveOpeningStock(e: React.FormEvent) {
@@ -597,6 +649,7 @@ export default function InventoryPage() {
     setError('');
     setFeedback('');
     try {
+      if (openCostMode === 'known' && !openTotalReais) throw new Error('Preencha o cálculo de custo.');
       const qty = openCostMode === 'zero' ? 0 : Number(openQty.replace(',', '.'));
       const costKnown = openCostMode !== 'unknown';
       const totalCostCents =
@@ -612,8 +665,8 @@ export default function InventoryPage() {
         body: JSON.stringify({
           quantity: qty,
           unit: openingIng.unit,
-          presentationId: openPresId || null,
-          presentationQty: openPresId && openPresQty ? Number(openPresQty.replace(',', '.')) : null,
+          presentationId: openCostMode === 'zero' ? null : openPresentation?.id ?? null,
+          presentationQty: openCostMode === 'zero' ? null : openPresentation?.quantity ?? null,
           costKnown,
           totalCostCents,
           notes: openNotes.trim() || null,
@@ -644,7 +697,8 @@ export default function InventoryPage() {
     setError('');
     setFeedback('');
     try {
-      const totalValueCents = Math.round(Number(valTotalReais.replace(',', '.') || 0) * 100);
+      if (!valTotalReais) throw new Error('Preencha o cálculo de custo.');
+      const totalValueCents = Math.round(Number(valTotalReais.replace(',', '.')) * 100);
       await apiClient(`/inventory/ingredients/${valIng.id}/valuation`, {
         method: 'POST',
         tenantId,
@@ -670,7 +724,7 @@ export default function InventoryPage() {
     const first = ingredients.find((i) => i.id === preselectedIngId) ?? ingredients[0];
     if (!first) return;
     setMovIngId(first.id);
-    setMovType(defaultType);
+    setMovType(first.itemKind === 'prepared' && defaultType === 'entry' ? 'loss' : defaultType);
     setMovUnit(first.unit);
     setMovQty('');
     setMovTotalCostReais('');
@@ -871,83 +925,6 @@ export default function InventoryPage() {
     }
   }
 
-  function openRecipeEditor(target: RecipeTarget) {
-    setEditingTarget(target);
-    setRecipeNotes(target.recipe?.notes ?? '');
-    if (target.recipe && target.recipe.items.length > 0) {
-      setRecipeItems(
-        target.recipe.items.map((item) => ({
-          ingredientId: item.ingredientId,
-          quantity: String(item.quantity),
-          unit: item.unit,
-        })),
-      );
-    } else if (ingredients[0]) {
-      const firstIng = ingredients[0];
-      setRecipeItems([{ ingredientId: firstIng.id, quantity: '1', unit: firstIng.unit }]);
-    } else {
-      setRecipeItems([]);
-    }
-  }
-
-  function addRecipeLine() {
-    const usedIds = new Set(recipeItems.map((i) => i.ingredientId));
-    const candidate = ingredients.find((i) => !usedIds.has(i.id)) ?? ingredients[0];
-    if (!candidate) return;
-    setRecipeItems((prev) => [...prev, { ingredientId: candidate.id, quantity: '1', unit: candidate.unit }]);
-  }
-
-  async function saveRecipe(e: React.FormEvent) {
-    e.preventDefault();
-    if (!editingTarget || recipeSaving) return;
-    setRecipeSaving(true);
-    setError('');
-    setFeedback('');
-    try {
-      await apiClient('/inventory/recipes', {
-        method: 'PUT',
-        tenantId,
-        storeId,
-        body: JSON.stringify({
-          targetType: editingTarget.targetType,
-          variantId: editingTarget.targetType === 'variant' ? editingTarget.targetId : null,
-          modifierOptionId:
-            editingTarget.targetType === 'modifier_option' ? editingTarget.targetId : null,
-          notes: recipeNotes.trim() || null,
-          items: recipeItems.map((item) => ({
-            ingredientId: item.ingredientId,
-            quantity: Number(item.quantity.replace(',', '.')),
-            unit: item.unit,
-          })),
-        }),
-      });
-      setEditingTarget(null);
-      setFeedback('Ficha técnica salva com sucesso.');
-      await loadAll();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao salvar ficha técnica.');
-    } finally {
-      setRecipeSaving(false);
-    }
-  }
-
-  async function deleteRecipe(recipeId: string) {
-    setError('');
-    setFeedback('');
-    try {
-      await apiClient(`/inventory/recipes/${recipeId}`, {
-        method: 'DELETE',
-        tenantId,
-        storeId,
-      });
-      setEditingTarget(null);
-      setFeedback('Ficha técnica removida.');
-      await loadAll();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao remover ficha técnica.');
-    }
-  }
-
   if (shellLoading || loading) {
     return <LoadingState message="Carregando controle de estoque e fichas técnicas..." />;
   }
@@ -977,7 +954,7 @@ export default function InventoryPage() {
   const filteredIngredients = ingredients.filter((ing) => {
     if (ingFilter === 'active' && !ing.active) return false;
     if (ingFilter === 'archived' && ing.active) return false;
-    if (ingFilter === 'low' && (!ing.active || !ing.isLowStock)) return false;
+    if (['normal', 'low', 'zero', 'negative'].includes(ingFilter) && stockStatus(ing.active, ing.currentQtyMilli, ing.minQtyMilli) !== ingFilter) return false;
     if (ingFilter === 'unknown_cost' && (!ing.active || (ing.costStatus !== 'unknown' && ing.costStatus !== 'partial'))) {
       return false;
     }
@@ -992,14 +969,6 @@ export default function InventoryPage() {
   const ingMap = new Map(ingredients.map((i) => [i.id, i]));
   const selectedMovIng = ingMap.get(movIngId);
 
-  const liveRecipeCostCents = recipeItems.reduce((sum, item) => {
-    const ing = ingMap.get(item.ingredientId);
-    const qty = Number(item.quantity.replace(',', '.'));
-    if (!ing || !Number.isFinite(qty) || qty <= 0) return sum;
-    if (getInventoryUnitFamily(item.unit) !== ing.unitFamily) return sum;
-    const milli = convertInventoryUnitToMilli(qty, item.unit);
-    return sum + calculateRecipeItemCostCents(milli, ing.unit, ing.unitCostCents);
-  }, 0);
 
   return (
     <div className="space-y-6">
@@ -1014,6 +983,7 @@ export default function InventoryPage() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
+          <Button variant="secondary" onClick={() => setGuideOpen(!guideOpen)} aria-expanded={guideOpen}>Como funciona o estoque?</Button>
           <Button variant="secondary" onClick={() => void loadAll()}>
             <RefreshCw className="mr-2 h-4 w-4" /> Atualizar
           </Button>
@@ -1030,6 +1000,8 @@ export default function InventoryPage() {
         </div>
       </div>
 
+      {guideOpen && <Card className="space-y-2 p-4"><h2 className="font-semibold">Do insumo à venda</h2><ol className="list-decimal space-y-2 pl-5 text-sm"><li>Cadastre o insumo: farinha, queijo, açaí ou embalagens.</li><li>Escolha uma unidade de medida e cadastre embalagens de compra, como um balde de 10 kg.</li><li>Informe o estoque inicial uma única vez por insumo e loja. Isso não gera compra, despesa ou conta a pagar. Custo desconhecido não significa zero. Deixar para depois mantém a abertura pendente; declarar vazio registra uma abertura com quantidade zero.</li><li>Registre novas entradas com a quantidade recebida e o valor pago.</li><li>Vincule os insumos às fichas técnicas com a quantidade usada em cada produto.</li><li>As vendas geram baixas conforme as fichas técnicas e o fluxo operacional dos pedidos.</li><li>Conte o estoque em um inventário físico e revise diferenças antes de confirmar. A valorização corrige o custo sem alterar a quantidade.</li></ol></Card>}
+      <div className="text-sm text-muted-foreground">Orientações desta seção <ContextHelp label="Orientações da seção">{({ overview: 'Os indicadores mostram somente a loja selecionada. O valor do estoque considera a parcela de custo conhecida; custos desconhecidos ou parciais podem tornar a rentabilidade provisória.', ingredients: 'Insumos são itens usados no preparo ou na entrega, como queijo, açaí e tampas. Defina a unidade de referência; embalagens apenas convertem quantidades. O estoque mínimo é um alerta para reposição, não uma compra automática.', purchases: 'Salve rascunhos sem movimentar o estoque. Confirmar recebimento registra a entrada física, rateia frete e despesas e, quando autorizado e selecionado, cria a obrigação financeira correspondente.', suppliers: 'Cadastro compartilhado pela empresa, com compras, preços históricos e gastos acumulados isolados pela loja selecionada.', replenishment: 'Sugestões calculadas pelo estoque mínimo e estoque desejado da loja. Na ausência de estoque desejado, utiliza-se estimativa editável de 2× o mínimo. Preparos virtuais não são exibidos.', stock: 'Entrada aumenta o saldo; perda e saída manual reduzem a quantidade. Ajuste registra uma diferença com justificativa. Confira unidade, quantidade e custo antes de confirmar. O histórico preserva as operações já realizadas.', counts: 'Conte o que existe fisicamente na loja, inclusive itens com quantidade zero. Revise diferenças e motivos antes de encerrar: a confirmação ajusta os saldos. Se houver movimentação durante a contagem, atualize a referência e confira novamente.', production: 'Produzir baixa os componentes e registra o rendimento real no estoque do preparo.', recipes: 'Informe quanto de cada insumo é usado em uma unidade vendida do produto ou adicional. Ex.: 150 g de queijo por pizza. As fichas permitem baixas automáticas conforme o fluxo dos pedidos; custos desconhecidos deixam o custo da receita incompleto.' })[tab]}</ContextHelp></div>
       {error && <ErrorState message={error} onRetry={() => void loadAll()} />}
       {feedback && (
         <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-700 dark:text-emerald-300">
@@ -1043,6 +1015,10 @@ export default function InventoryPage() {
           [
             { key: 'overview', label: 'Visão geral', icon: Boxes },
             { key: 'ingredients', label: 'Insumos', icon: ClipboardList },
+            { key: 'purchases', label: 'Compras', icon: Receipt },
+            { key: 'suppliers', label: 'Fornecedores', icon: Building2 },
+            { key: 'replenishment', label: 'Reposição', icon: ShoppingCart },
+            { key: 'production', label: 'Produção', icon: Boxes },
             { key: 'stock', label: 'Movimentações', icon: ArrowDownUp },
             { key: 'counts', label: 'Inventários físicos', icon: ClipboardCheck },
             { key: 'recipes', label: 'Fichas técnicas', icon: Edit3 },
@@ -1087,7 +1063,7 @@ export default function InventoryPage() {
               </p>
             </Card>
             <Card className="p-5">
-              <p className="text-xs font-medium uppercase text-muted-foreground">Valor conhecido (loja)</p>
+              <p className="text-xs font-medium uppercase text-muted-foreground">Valor do estoque</p>
               <p className="mt-2 text-2xl font-bold">
                 {formatCurrencyBRL(overview.summary.totalStockValueCents / 100)}
               </p>
@@ -1117,6 +1093,13 @@ export default function InventoryPage() {
             </Card>
           </div>
 
+          <div className="flex flex-wrap gap-2" aria-label="Consultar estoque por situa??o">
+            {(['normal', 'low', 'zero', 'negative', 'archived'] as const).map((status) => (
+              <button key={status} type="button" className="rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary" onClick={() => { setSearch(''); setIngFilter(status); setTab('ingredients'); }}>
+                <StockStatusBadge status={status} /> <span className="px-1 text-sm font-semibold">{ingredients.filter(i => stockStatus(i.active, i.currentQtyMilli, i.minQtyMilli) === status).length}</span>
+              </button>
+            ))}
+          </div>
           <div className="grid gap-6 lg:grid-cols-2">
             <Card className="p-5">
               <div className="mb-4 flex items-center justify-between">
@@ -1139,11 +1122,9 @@ export default function InventoryPage() {
                         </p>
                       </div>
                       <div className="flex items-center gap-3">
-                        <Badge variant={item.isOutOfStock ? 'destructive' : 'secondary'}>
-                          {formatQty(item.currentQty, item.unit)}
-                        </Badge>
+                        <span>{formatQty(item.currentQty, item.unit)}</span><StockStatusBadge status={stockStatus(true, item.currentQty, item.minQty)} />
                         {canAdjust && (
-                          <Button variant="secondary" onClick={() => openMovementModal(item.id, 'entry')}>
+                          <Button variant="secondary" onClick={() => item.itemKind === 'prepared' ? setTab('production') : openMovementModal(item.id, 'entry')}>
                             Repor
                           </Button>
                         )}
@@ -1207,7 +1188,10 @@ export default function InventoryPage() {
                 className="rounded-lg border border-border bg-card px-3 py-2 text-sm"
               >
                 <option value="active">Ativos</option>
+                <option value="normal">Normal</option>
                 <option value="low">Estoque baixo</option>
+                <option value="zero">Estoque zerado</option>
+                <option value="negative">Saldo negativo</option>
                 <option value="unknown_cost">Custo desconhecido / parcial</option>
                 <option value="archived">Arquivados</option>
                 <option value="all">Todos</option>
@@ -1233,7 +1217,7 @@ export default function InventoryPage() {
                     <th className="py-3 pr-4">Insumo</th>
                     <th className="py-3 pr-4">Saldo físico</th>
                     <th className="py-3 pr-4">Custo médio</th>
-                    <th className="py-3 pr-4">Valor conhecido</th>
+                    <th className="py-3 pr-4">Valorização</th>
                     <th className="py-3 pr-4">Apresentações</th>
                     <th className="py-3 pr-4">Status</th>
                     <th className="py-3 text-right">Ações</th>
@@ -1243,7 +1227,7 @@ export default function InventoryPage() {
                   {filteredIngredients.map((ing) => (
                     <tr key={ing.id} className="border-b border-border/60">
                       <td className="py-3 pr-4">
-                        <p className="font-medium">{ing.name}</p>
+                        <p className="font-medium">{ing.name}</p><span className="text-xs text-muted-foreground">{ing.itemKind === 'prepared' ? 'Preparo produzido' : ing.itemKind === 'packaging' ? 'Embalagem' : 'Matéria-prima'}</span>
                         <p className="text-xs text-muted-foreground">
                           {UNIT_LABELS[ing.unit]}
                           {ing.internalCode ? ` · Cód: ${ing.internalCode}` : ''}
@@ -1287,15 +1271,7 @@ export default function InventoryPage() {
                           : 'Padrão'}
                       </td>
                       <td className="py-3 pr-4">
-                        {!ing.active ? (
-                          <Badge variant="outline">Arquivado</Badge>
-                        ) : ing.isOutOfStock ? (
-                          <Badge variant="destructive">Sem estoque</Badge>
-                        ) : ing.isLowStock ? (
-                          <Badge variant="secondary">Baixo</Badge>
-                        ) : (
-                          <Badge variant="success">OK</Badge>
-                        )}
+                        <StockStatusBadge status={stockStatus(ing.active, ing.currentQtyMilli, ing.minQtyMilli)} />
                       </td>
                       <td className="py-3 text-right">
                         <div className="inline-flex flex-wrap justify-end gap-1.5">
@@ -1322,7 +1298,7 @@ export default function InventoryPage() {
                               <Button variant="secondary" onClick={() => openEditIngredient(ing)}>
                                 Editar
                               </Button>
-                              <Button variant="secondary" onClick={() => void toggleIngredientActive(ing)}>
+                              <Button variant="secondary" disabled={ing.itemKind === 'prepared'} onClick={() => void toggleIngredientActive(ing)}>
                                 {ing.active ? 'Arquivar' : 'Reativar'}
                               </Button>
                             </>
@@ -1617,130 +1593,45 @@ export default function InventoryPage() {
         </div>
       )}
 
-      {/* ABA 5: FICHAS TÉCNICAS */}
-      {tab === 'recipes' && (
-        <div className="space-y-6">
-          <Card className="p-5 space-y-4">
-            <h2 className="text-base font-semibold">Produtos e Variações</h2>
-            {recipesData.variants.length === 0 ? (
-              <p className="text-sm text-muted-foreground">Nenhuma variação de produto cadastrada no catálogo.</p>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-sm">
-                  <thead>
-                    <tr className="border-b border-border text-xs uppercase text-muted-foreground">
-                      <th className="py-3 pr-4">Produto / Variação</th>
-                      <th className="py-3 pr-4">Preço de venda</th>
-                      <th className="py-3 pr-4">Custo ficha</th>
-                      <th className="py-3 pr-4">Margem</th>
-                      <th className="py-3 pr-4">Composição</th>
-                      <th className="py-3 text-right">Ação</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {recipesData.variants.map((target) => (
-                      <tr key={target.targetId} className="border-b border-border/60">
-                        <td className="py-3 pr-4 font-medium">{target.label}</td>
-                        <td className="py-3 pr-4">
-                          {target.priceFromComposition
-                            ? 'Conforme composição'
-                            : formatCurrencyBRL(target.salePriceCents / 100)}
-                        </td>
-                        <td className="py-3 pr-4">
-                          {target.recipe ? (
-                            target.recipe.hasUnknownCost ? (
-                              <Badge variant="outline">Custo incompleto</Badge>
-                            ) : (
-                              formatCurrencyBRL(target.recipe.totalCostCents / 100)
-                            )
-                          ) : (
-                            '—'
-                          )}
-                        </td>
-                        <td className="py-3 pr-4">
-                          {target.recipe && target.marginCents != null ? (
-                            <span>
-                              {formatCurrencyBRL(target.marginCents / 100)} ({target.marginPercent}%)
-                            </span>
-                          ) : (
-                            '—'
-                          )}
-                        </td>
-                        <td className="py-3 pr-4 text-xs text-muted-foreground">
-                          {target.recipe
-                            ? target.recipe.items
-                                .map((i) => `${i.ingredientName} (${formatQty(i.quantity, i.unit)})`)
-                                .join(', ')
-                            : 'Sem ficha técnica'}
-                        </td>
-                        <td className="py-3 text-right">
-                          {canManage && (
-                            <Button variant="secondary" onClick={() => openRecipeEditor(target)}>
-                              {target.recipe ? 'Editar ficha' : 'Criar ficha'}
-                            </Button>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </Card>
-
-          {recipesData.modifierOptions.length > 0 && (
-            <Card className="p-5 space-y-4">
-              <h2 className="text-base font-semibold">Opções de Adicionais</h2>
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-sm">
-                  <thead>
-                    <tr className="border-b border-border text-xs uppercase text-muted-foreground">
-                      <th className="py-3 pr-4">Adicional</th>
-                      <th className="py-3 pr-4">Preço adicional</th>
-                      <th className="py-3 pr-4">Custo ficha</th>
-                      <th className="py-3 pr-4">Composição</th>
-                      <th className="py-3 text-right">Ação</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {recipesData.modifierOptions.map((target) => (
-                      <tr key={target.targetId} className="border-b border-border/60">
-                        <td className="py-3 pr-4 font-medium">{target.label}</td>
-                        <td className="py-3 pr-4">{formatCurrencyBRL(target.salePriceCents / 100)}</td>
-                        <td className="py-3 pr-4">
-                          {target.recipe ? (
-                            target.recipe.hasUnknownCost ? (
-                              <Badge variant="outline">Custo incompleto</Badge>
-                            ) : (
-                              formatCurrencyBRL(target.recipe.totalCostCents / 100)
-                            )
-                          ) : (
-                            '—'
-                          )}
-                        </td>
-                        <td className="py-3 pr-4 text-xs text-muted-foreground">
-                          {target.recipe
-                            ? target.recipe.items
-                                .map((i) => `${i.ingredientName} (${formatQty(i.quantity, i.unit)})`)
-                                .join(', ')
-                            : 'Sem ficha técnica'}
-                        </td>
-                        <td className="py-3 text-right">
-                          {canManage && (
-                            <Button variant="secondary" onClick={() => openRecipeEditor(target)}>
-                              {target.recipe ? 'Editar ficha' : 'Criar ficha'}
-                            </Button>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </Card>
-          )}
-        </div>
+      {tab === 'purchases' && (
+        <PurchasesTab
+          key={`pur:${tenantId}:${storeId}`}
+          tenantId={tenantId!}
+          storeId={storeId!}
+          ingredients={ingredients}
+          canAdjust={canAdjust}
+          canFinanceManage={canFinanceManage}
+          financeEnabled={financeEnabled}
+          seedDraft={purchaseDraftSeed}
+          onClearSeed={() => setPurchaseDraftSeed(null)}
+          onInventoryChanged={loadAll}
+        />
       )}
+      {tab === 'suppliers' && (
+        <SuppliersTab
+          key={`sup:${tenantId}:${storeId}`}
+          tenantId={tenantId!}
+          storeId={storeId!}
+          canManage={canManage}
+          onChanged={loadAll}
+        />
+      )}
+      {tab === 'replenishment' && (
+        <ReplenishmentTab
+          key={`rep:${tenantId}:${storeId}`}
+          tenantId={tenantId!}
+          storeId={storeId!}
+          canAdjust={canAdjust}
+          onStartPurchaseDraft={(seed) => {
+            setPurchaseDraftSeed(seed);
+            setTab('purchases');
+          }}
+          onOpenProduction={() => setTab('production')}
+          onThresholdsUpdated={loadAll}
+        />
+      )}
+      {tab === 'production' && <Production key={tenantId + ':' + storeId} tenantId={tenantId!} storeId={storeId!} ingredients={ingredients} canManage={canManage} canAdjust={canAdjust} onSaved={loadAll} onStock={name => { setSearch(name); setIngFilter('all'); setTab('ingredients'); }} onOpening={id => { const item = ingredients.find(i => i.id === id); if (item) openOpeningModal(item); }} />}
+      {tab === 'recipes' && <AdvancedRecipes key={tenantId + ':' + storeId} tenantId={tenantId!} storeId={storeId!} ingredients={ingredients} targets={[...recipesData.variants,...recipesData.modifierOptions]} canManage={canManage} onSaved={loadAll} />}
 
       {/* MODAL: CRIAR / EDITAR INSUMO */}
       {ingFormOpen && (
@@ -1752,13 +1643,9 @@ export default function InventoryPage() {
             <form onSubmit={(e) => void saveIngredient(e)} className="mt-4 space-y-4">
               <div>
                 <label className="mb-1 block text-xs font-medium">Nome do insumo</label>
-                <Input
-                  required
-                  value={ingName}
-                  onChange={(e) => setIngName(e.target.value)}
-                  placeholder="Ex.: Farinha de trigo"
-                />
+                <Input required value={ingName} onChange={(e) => setIngName(e.target.value)} placeholder="Ex.: Farinha de trigo" />
               </div>
+              {editingIng && editingIng.itemKind !== 'prepared' && <label className="block text-sm">Tipo de item<select className="w-full rounded-lg border border-border bg-card p-2" value={ingKind} onChange={e => setIngKind(e.target.value as 'raw' | 'packaging')}><option value="raw">Matéria-prima</option><option value="packaging">Embalagem</option></select></label>}
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="mb-1 block text-xs font-medium">Código interno</label>
@@ -1769,11 +1656,12 @@ export default function InventoryPage() {
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-medium">Unidade de referência</label>
+                  <label htmlFor="ingredient-reference-unit" className="mb-1 flex items-center gap-1 text-xs font-medium">Unidade de referência <ContextHelp label="Unidade de referência">Escolha como deseja acompanhar o saldo: kg para farinha, l para óleo ou unidades para tampas. As embalagens de compra serão convertidas para esta unidade.</ContextHelp></label>
                   <select
+                    id="ingredient-reference-unit"
                     disabled={Boolean(editingIng)}
                     value={ingUnit}
-                    onChange={(e) => setIngUnit(e.target.value as InventoryUnit)}
+                    onChange={(e) => { const next = e.target.value as InventoryUnit; setIngMinQty(convertQuantity(ingMinQty, ingUnit, next, '1', true) || '0'); setIngUnit(next); setIngPresDrafts(prev => prev.map(p => p.contentUnit && getInventoryUnitFamily(p.contentUnit) !== getInventoryUnitFamily(next) ? { ...p, contentUnit: '' } : p)); setIngOpenQty(''); setIngOpenTotalReais(''); }}
                     className="w-full rounded-lg border border-border bg-card px-3 py-2 text-sm disabled:opacity-60"
                   >
                     {Object.entries(UNIT_LABELS).map(([k, label]) => (
@@ -1784,19 +1672,12 @@ export default function InventoryPage() {
                   </select>
                 </div>
               </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium">
-                  Estoque mínimo na loja ({ingUnit === 'unit' ? 'un' : ingUnit})
-                </label>
-                <Input value={ingMinQty} onChange={(e) => setIngMinQty(e.target.value)} placeholder="0" />
-              </div>
-
               {!editingIng && (
                 <>
                   <div className="space-y-2 rounded-lg border border-border p-3">
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-semibold uppercase text-muted-foreground">
-                        Apresentações de compra (opcional)
+                        Apresentações de compra (opcional) <ContextHelp label="Embalagens de compra">Cadastre o conteúdo de cada embalagem: uma caixa com 1000 tampas ou um balde com 10 kg. Isso facilita os cálculos e não movimenta o estoque.</ContextHelp>
                       </span>
                       <Button
                         type="button"
@@ -1804,7 +1685,7 @@ export default function InventoryPage() {
                         onClick={() =>
                           setIngPresDrafts((prev) => [
                             ...prev,
-                            { name: '', kind: 'box', contentAmount: '', contentUnit: ingUnit },
+                            { id: crypto.randomUUID(), name: '', kind: 'box', contentAmount: '', contentUnit: ingUnit },
                           ])
                         }
                       >
@@ -1812,7 +1693,7 @@ export default function InventoryPage() {
                       </Button>
                     </div>
                     {ingPresDrafts.map((p, idx) => (
-                      <div key={idx} className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                      <div key={p.id} className="flex flex-col gap-2 sm:flex-row sm:items-center">
                         <div className="min-w-0 flex-1">
                           <Input
                             placeholder="Ex.: Balde 10 kg"
@@ -1839,6 +1720,8 @@ export default function InventoryPage() {
                             />
                           </div>
                           <select
+                            aria-label={`Unidade da embalagem ${idx + 1}`}
+                            required
                             className="rounded-lg border border-border bg-card px-2 py-2 text-sm"
                             value={p.contentUnit}
                             onChange={(e) =>
@@ -1849,6 +1732,7 @@ export default function InventoryPage() {
                               )
                             }
                           >
+                            <option value="" disabled>Selecione a unidade</option>
                             {COMPATIBLE_UNITS[getInventoryUnitFamily(ingUnit)].map((u) => (
                               <option key={u} value={u}>
                                 {u === 'unit' ? 'un' : u}
@@ -1868,6 +1752,8 @@ export default function InventoryPage() {
                     ))}
                   </div>
 
+                  <QuantityInput key={`minimum-new-${ingUnit}`} label="Estoque mínimo na loja" unit={ingUnit} presentations={ingPresDrafts} allowZero initialAmount={ingMinQty} onChange={setIngMinQty} help={<ContextHelp label="Estoque mínimo">Define o alerta de reposição nesta loja. Informe zero para desativar o mínimo; a quantidade convertida é salva na unidade de referência, mesmo que a embalagem seja alterada depois.</ContextHelp>} />
+
                   {canAdjust && (
                     <div className="space-y-3 rounded-lg border border-border p-3">
                       <label className="flex items-center gap-2 text-sm font-medium">
@@ -1878,48 +1764,27 @@ export default function InventoryPage() {
                         />
                         Informar estoque inicial nesta loja agora
                       </label>
+                      <div className="text-xs">Sobre o estoque inicial <ContextHelp label="Estoque inicial">A abertura é única por insumo e loja e não gera compra, despesa ou conta a pagar. Desmarcado: você poderá abrir depois. Declarar vazio agora registra uma abertura com quantidade zero.</ContextHelp></div>
                       {ingWithOpening && (
                         <div className="space-y-3">
-                          <div className="grid grid-cols-2 gap-3">
+                          <p className="text-xs text-muted-foreground">{ingOpenCostMode === 'unknown' ? 'O saldo será registrado sem custo apurado. Isso não significa custo zero; você poderá informar o valor depois.' : ingOpenCostMode === 'zero' ? 'Registra uma abertura inicial vazia. Novas compras devem ser lançadas como entradas.' : 'Confira o valor correspondente apenas à quantidade que ainda está na loja.'}</p>
+                          <div className="grid gap-3">
                             <div>
-                              <label className="mb-1 block text-xs font-medium">Custo inicial</label>
+                              <label htmlFor="ingredient-opening-cost-mode" className="mb-1 block text-xs font-medium">Custo inicial</label>
                               <select
+                                id="ingredient-opening-cost-mode"
                                 value={ingOpenCostMode}
                                 onChange={(e) => setIngOpenCostMode(e.target.value as any)}
                                 className="w-full rounded-lg border border-border bg-card px-3 py-2 text-sm"
                               >
-                                <option value="known">Valor conhecido</option>
-                                <option value="unknown">Custo desconhecido</option>
-                                <option value="zero">Saldo zero conhecido</option>
+                                <option value="known">Tenho estoque e conheço o custo</option>
+                                <option value="unknown">Tenho estoque, mas não sei quanto custou</option>
+                                <option value="zero">Ainda não tenho estoque deste insumo</option>
                               </select>
                             </div>
-                            {ingOpenCostMode !== 'zero' && (
-                              <div>
-                                <label className="mb-1 block text-xs font-medium">
-                                  Qtd inicial ({ingUnit === 'unit' ? 'un' : ingUnit})
-                                </label>
-                                <Input
-                                  required
-                                  value={ingOpenQty}
-                                  onChange={(e) => setIngOpenQty(e.target.value)}
-                                  placeholder="Ex.: 6.5"
-                                />
-                              </div>
-                            )}
+                            {ingOpenCostMode !== 'zero' && <QuantityInput key={ingUnit} label="Quantidade disponível atualmente" unit={ingUnit} presentations={ingPresDrafts} onChange={setIngOpenQty} />}
                           </div>
-                          {ingOpenCostMode === 'known' && (
-                            <div>
-                              <label className="mb-1 block text-xs font-medium">
-                                Valor total da quantidade inicial (R$)
-                              </label>
-                              <Input
-                                required
-                                value={ingOpenTotalReais}
-                                onChange={(e) => setIngOpenTotalReais(e.target.value)}
-                                placeholder="Ex.: 78.00"
-                              />
-                            </div>
-                          )}
+                          {ingOpenCostMode === 'known' && <CostAssistant key={ingUnit} quantity={ingOpenQty} unit={ingUnit} presentations={ingPresDrafts} onChange={setIngOpenTotalReais} />}
                           <Input
                             value={ingOpenNotes}
                             onChange={(e) => setIngOpenNotes(e.target.value)}
@@ -1931,6 +1796,8 @@ export default function InventoryPage() {
                   )}
                 </>
               )}
+
+              {editingIng && <QuantityInput key={`minimum-${editingIng.id}`} label="Estoque mínimo na loja" unit={ingUnit} presentations={editingIng.presentations} allowZero initialAmount={ingMinQty} onChange={setIngMinQty} help={<ContextHelp label="Estoque mínimo">Define o alerta de reposição nesta loja. Informe zero para desativar o mínimo; a quantidade convertida é salva na unidade de referência, mesmo que a embalagem seja alterada depois.</ContextHelp>} />}
 
               <div className="flex justify-end gap-2 pt-2">
                 <Button type="button" variant="secondary" onClick={() => setIngFormOpen(false)}>
@@ -1951,7 +1818,7 @@ export default function InventoryPage() {
           <Card className="max-h-[92dvh] w-full max-w-lg overflow-y-auto rounded-t-2xl p-5 sm:rounded-2xl sm:p-6">
             <h2 className="text-lg font-semibold">Embalagens — {presIng.name}</h2>
             <p className="mt-1 text-xs text-muted-foreground">
-              Unidade base: {UNIT_LABELS[presIng.unit]}.
+              Unidade base: {UNIT_LABELS[presIng.unit]}. Uma embalagem descreve seu conteúdo: por exemplo, um balde com 10 kg ou uma caixa com 1.000 tampas. Cadastrar a embalagem não altera o saldo.
             </p>
             <div className="mt-4 space-y-2">
               {presIng.presentations.length === 0 ? (
@@ -1968,6 +1835,9 @@ export default function InventoryPage() {
                       </p>
                       <p className="text-xs text-muted-foreground">
                         Contém {p.contentAmount} {p.contentUnit === 'unit' ? 'un' : p.contentUnit}
+                        {p.packCount && p.packUnitAmount
+                          ? ` (${p.packCount}× de ${p.packUnitAmount} ${p.packUnit === 'unit' ? 'un' : p.packUnit})`
+                          : ''}
                       </p>
                     </div>
                     <Button variant="secondary" onClick={() => void togglePresentationActive(presIng.id, p)}>
@@ -1998,25 +1868,75 @@ export default function InventoryPage() {
                   ))}
                 </select>
               </div>
-              <div className="grid grid-cols-2 gap-3">
-                <Input
-                  required
-                  placeholder="Quantidade contida"
-                  value={presAmount}
-                  onChange={(e) => setPresAmount(e.target.value)}
+              <label className="flex cursor-pointer items-center gap-2 text-xs text-foreground">
+                <input
+                  type="checkbox"
+                  checked={presNested}
+                  onChange={(e) => setPresNested(e.target.checked)}
                 />
-                <select
-                  value={presUnit}
-                  onChange={(e) => setPresUnit(e.target.value as InventoryUnit)}
-                  className="rounded-lg border border-border bg-card px-3 py-2 text-sm"
-                >
-                  {COMPATIBLE_UNITS[presIng.unitFamily].map((u) => (
-                    <option key={u} value={u}>
-                      {u === 'unit' ? 'un' : u}
-                    </option>
-                  ))}
-                </select>
-              </div>
+                <span>Embalagem composta (ex.: caixa com 27 unidades de 395 g)</span>
+              </label>
+
+              {presNested ? (
+                <div className="space-y-2 rounded-lg border border-border bg-muted/20 p-3">
+                  <div className="grid grid-cols-3 gap-2">
+                    <Input
+                      required
+                      placeholder="Qtd subunidades"
+                      value={presPackCount}
+                      onChange={(e) => setPresPackCount(e.target.value)}
+                    />
+                    <Input
+                      required
+                      placeholder="Conteúdo cada"
+                      value={presPackUnitAmount}
+                      onChange={(e) => setPresPackUnitAmount(e.target.value)}
+                    />
+                    <select
+                      value={presPackUnit}
+                      onChange={(e) => setPresPackUnit(e.target.value as InventoryUnit)}
+                      className="rounded-lg border border-border bg-card px-3 py-2 text-sm"
+                    >
+                      {COMPATIBLE_UNITS[presIng.unitFamily].map((u) => (
+                        <option key={u} value={u}>
+                          {u === 'unit' ? 'un' : u}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  {Number(presPackCount.replace(',', '.')) > 0 &&
+                    Number(presPackUnitAmount.replace(',', '.')) > 0 && (
+                      <p className="text-xs font-medium text-primary">
+                        Equivalência física:{' '}
+                        {(
+                          Number(presPackCount.replace(',', '.')) *
+                          Number(presPackUnitAmount.replace(',', '.'))
+                        ).toLocaleString('pt-BR', { maximumFractionDigits: 3 })}{' '}
+                        {presPackUnit === 'unit' ? 'un' : presPackUnit}
+                      </p>
+                    )}
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 gap-3">
+                  <Input
+                    required
+                    placeholder="Quantidade contida"
+                    value={presAmount}
+                    onChange={(e) => setPresAmount(e.target.value)}
+                  />
+                  <select
+                    value={presUnit}
+                    onChange={(e) => setPresUnit(e.target.value as InventoryUnit)}
+                    className="rounded-lg border border-border bg-card px-3 py-2 text-sm"
+                  >
+                    {COMPATIBLE_UNITS[presIng.unitFamily].map((u) => (
+                      <option key={u} value={u}>
+                        {u === 'unit' ? 'un' : u}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
               <div className="flex justify-end gap-2">
                 <Button type="button" variant="secondary" onClick={() => setPresIng(null)}>
                   Fechar
@@ -2046,109 +1966,16 @@ export default function InventoryPage() {
                   onChange={(e) => setOpenCostMode(e.target.value as any)}
                   className="w-full rounded-lg border border-border bg-card px-3 py-2 text-sm"
                 >
-                  <option value="known">Saldo inicial com valor conhecido</option>
-                  <option value="unknown">Saldo inicial com custo desconhecido</option>
-                  <option value="zero">Saldo inicial zero conhecido</option>
+                  <option value="known">Tenho estoque e conheço o custo</option>
+                  <option value="unknown">Tenho estoque, mas não sei quanto custou</option>
+                  <option value="zero">Ainda não tenho estoque deste insumo</option>
                 </select>
               </div>
 
-              {openCostMode !== 'zero' && (
-                <>
-                  {openingIng.presentations.filter((p) => p.active).length > 0 && (
-                    <div className="grid grid-cols-2 gap-3">
-                      <div>
-                        <label className="mb-1 block text-xs font-medium">Apresentação (opcional)</label>
-                        <select
-                          value={openPresId}
-                          onChange={(e) => setOpenPresId(e.target.value)}
-                          className="w-full rounded-lg border border-border bg-card px-3 py-2 text-sm"
-                        >
-                          <option value="">Informar na unidade base</option>
-                          {openingIng.presentations
-                            .filter((p) => p.active)
-                            .map((p) => (
-                              <option key={p.id} value={p.id}>
-                                {p.name}
-                              </option>
-                            ))}
-                        </select>
-                      </div>
-                      {openPresId && (
-                        <div>
-                          <label className="mb-1 block text-xs font-medium">Qtd embalagens</label>
-                          <Input
-                            value={openPresQty}
-                            onChange={(e) => {
-                              setOpenPresQty(e.target.value);
-                              const pres = openingIng.presentations.find((p) => p.id === openPresId);
-                              const n = Number(e.target.value.replace(',', '.'));
-                              if (pres && Number.isFinite(n) && n > 0) {
-                                const baseVal = (n * pres.baseQtyMilli) / (openingIng.unit === 'kg' || openingIng.unit === 'l' ? 1_000_000 : 1_000);
-                                const str = String(baseVal);
-                                setOpenQty(str);
-                                applyProportionalOpeningHelper(str, openAcqQty, openAcqPaidReais);
-                              }
-                            }}
-                            placeholder="Ex.: 0.65"
-                          />
-                        </div>
-                      )}
-                    </div>
-                  )}
+              <p className="text-xs text-muted-foreground">{openCostMode === 'unknown' ? 'Custo desconhecido não significa zero. O saldo ficará sem custo apurado até uma valorização posterior.' : openCostMode === 'zero' ? 'Esta confirmação registra uma abertura vazia. Para compras futuras, utilize uma entrada.' : 'Informe o custo apenas do estoque disponível atualmente.'}</p>
+              {openCostMode !== 'zero' && <QuantityInput key={openingIng.id} label="Quantidade disponível atualmente" unit={openingIng.unit} presentations={openingIng.presentations} onChange={setOpenQty} onPresentationChange={setOpenPresentation} />}
 
-                  <div>
-                    <label className="mb-1 block text-xs font-medium">
-                      Quantidade inicial ({openingIng.unit === 'unit' ? 'un' : openingIng.unit})
-                    </label>
-                    <Input
-                      required
-                      value={openQty}
-                      onChange={(e) => {
-                        setOpenQty(e.target.value);
-                        applyProportionalOpeningHelper(e.target.value, openAcqQty, openAcqPaidReais);
-                      }}
-                      placeholder="Ex.: 6.5"
-                    />
-                  </div>
-                </>
-              )}
-
-              {openCostMode === 'known' && (
-                <div className="space-y-3 rounded-lg border border-border p-3">
-                  <p className="text-xs font-medium text-muted-foreground">
-                    Cálculo proporcional assistido (opcional)
-                  </p>
-                  <div className="grid grid-cols-2 gap-2">
-                    <Input
-                      placeholder={`Qtd adquirida (${openingIng.unit})`}
-                      value={openAcqQty}
-                      onChange={(e) => {
-                        setOpenAcqQty(e.target.value);
-                        applyProportionalOpeningHelper(openQty, e.target.value, openAcqPaidReais);
-                      }}
-                    />
-                    <Input
-                      placeholder="Valor pago (R$)"
-                      value={openAcqPaidReais}
-                      onChange={(e) => {
-                        setOpenAcqPaidReais(e.target.value);
-                        applyProportionalOpeningHelper(openQty, openAcqQty, e.target.value);
-                      }}
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-medium">
-                      Valor total do saldo restante (R$)
-                    </label>
-                    <Input
-                      required
-                      value={openTotalReais}
-                      onChange={(e) => setOpenTotalReais(e.target.value)}
-                      placeholder="Ex.: 78.00"
-                    />
-                  </div>
-                </div>
-              )}
+              {openCostMode === 'known' && <CostAssistant quantity={openQty} unit={openingIng.unit} presentations={openingIng.presentations} onChange={setOpenTotalReais} />}
 
               <Input
                 value={openNotes}
@@ -2172,22 +1999,12 @@ export default function InventoryPage() {
       {valIng && (
         <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-0 backdrop-blur-sm sm:items-center sm:p-4">
           <Card className="max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-t-2xl p-5 sm:rounded-2xl sm:p-6">
-            <h2 className="text-lg font-semibold">Valorizar saldo — {valIng.name}</h2>
+            <h2 className="text-lg font-semibold">Valorizar saldo — {valIng.name} <ContextHelp label="Valorização">Informe o valor de todo o saldo físico atual. A confirmação substitui a valorização sem alterar a quantidade nem gerar lançamento financeiro.</ContextHelp></h2>
             <p className="mt-1 text-xs text-muted-foreground">
-              Saldo físico atual: {formatQty(valIng.currentQty, valIng.unit)} · Não altera a quantidade física nem gera lançamento financeiro.
+              Saldo físico atual: {formatQty(valIng.currentQty, valIng.unit)}
             </p>
             <form onSubmit={(e) => void saveValuation(e)} className="mt-4 space-y-4">
-              <div>
-                <label className="mb-1 block text-xs font-medium">
-                  Valor total atual do saldo físico (R$)
-                </label>
-                <Input
-                  required
-                  value={valTotalReais}
-                  onChange={(e) => setValTotalReais(e.target.value)}
-                  placeholder="Ex.: 78.00"
-                />
-              </div>
+              <CostAssistant quantity={String(valIng.currentQty)} unit={valIng.unit} presentations={valIng.presentations} onChange={setValTotalReais} />
               <div>
                 <label className="mb-1 block text-xs font-medium">Motivo (obrigatório)</label>
                 <Input
@@ -2214,7 +2031,7 @@ export default function InventoryPage() {
       {movFormOpen && (
         <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-0 backdrop-blur-sm sm:items-center sm:p-4">
           <Card className="max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-t-2xl p-5 sm:rounded-2xl sm:p-6">
-            <h2 className="text-lg font-semibold">Movimentar estoque</h2>
+            <h2 className="text-lg font-semibold">Movimentar estoque <ContextHelp label="Movimentações">Registre somente a quantidade recebida ou retirada agora. Uma entrada de 2 baldes de 10 kg corresponde a 20 kg. Custo em branco significa desconhecido, não gratuito.</ContextHelp></h2>
             <form onSubmit={(e) => void saveMovement(e)} className="mt-4 space-y-4">
               <div>
                 <label className="mb-1 block text-xs font-medium">Insumo</label>
@@ -2223,7 +2040,7 @@ export default function InventoryPage() {
                   onChange={(e) => {
                     const next = ingMap.get(e.target.value);
                     setMovIngId(e.target.value);
-                    if (next) setMovUnit(next.unit);
+                    if (next) { setMovUnit(next.unit); if (next.itemKind === 'prepared' && movType === 'entry') setMovType('loss'); }
                   }}
                   className="w-full rounded-lg border border-border bg-card px-3 py-2 text-sm"
                 >
@@ -2241,7 +2058,7 @@ export default function InventoryPage() {
                   onChange={(e) => setMovType(e.target.value as ManualInventoryMovementType)}
                   className="w-full rounded-lg border border-border bg-card px-3 py-2 text-sm"
                 >
-                  <option value="entry">Entrada (+)</option>
+                  {ingredients.find(i => i.id === movIngId)?.itemKind !== 'prepared' && <option value="entry">Entrada (+)</option>}
                   <option value="adjustment">Ajuste manual (+/-)</option>
                   <option value="loss">Perda / vencimento (-)</option>
                   <option value="manual_out">Saída manual (-)</option>
@@ -2310,7 +2127,7 @@ export default function InventoryPage() {
       {countModalOpen && (
         <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-0 backdrop-blur-sm sm:items-center sm:p-4">
           <Card className="max-h-[92dvh] w-full max-w-md overflow-y-auto rounded-t-2xl p-5 sm:rounded-2xl sm:p-6">
-            <h2 className="text-lg font-semibold">Novo inventário físico</h2>
+            <h2 className="text-lg font-semibold">Novo inventário físico <ContextHelp label="Inventário físico">Selecione os insumos que serão contados. Iniciar não altera o saldo; encerrar aplica as diferenças justificadas de uma só vez.</ContextHelp></h2>
             <form onSubmit={(e) => void createCountSession(e)} className="mt-4 space-y-4">
               <Input
                 value={countName}
@@ -2357,125 +2174,6 @@ export default function InventoryPage() {
         </div>
       )}
 
-      {/* MODAL: FICHA TÉCNICA */}
-      {editingTarget && (
-        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-0 backdrop-blur-sm sm:items-center sm:p-4">
-          <Card className="max-h-[92dvh] w-full max-w-2xl overflow-y-auto rounded-t-2xl p-5 sm:rounded-2xl sm:p-6">
-            <h2 className="text-lg font-semibold">Ficha técnica — {editingTarget.label}</h2>
-            <p className="mt-1 text-xs text-muted-foreground">
-              Preço de venda:{' '}
-              {editingTarget.priceFromComposition
-                ? 'Conforme composição'
-                : formatCurrencyBRL(editingTarget.salePriceCents / 100)}{' '}
-              · Custo estimado na loja: {formatCurrencyBRL(liveRecipeCostCents / 100)}
-            </p>
-            <form onSubmit={(e) => void saveRecipe(e)} className="mt-4 space-y-4">
-              <div className="space-y-3">
-                {recipeItems.map((item, idx) => {
-                  const ing = ingMap.get(item.ingredientId);
-                  const units = ing ? COMPATIBLE_UNITS[ing.unitFamily] : ['unit'];
-                  return (
-                    <div key={idx} className="grid grid-cols-12 items-center gap-2">
-                      <select
-                        value={item.ingredientId}
-                        onChange={(e) => {
-                          const nextIng = ingMap.get(e.target.value);
-                          setRecipeItems((prev) =>
-                            prev.map((row, i) =>
-                              i === idx
-                                ? { ...row, ingredientId: e.target.value, unit: nextIng?.unit ?? row.unit }
-                                : row,
-                            ),
-                          );
-                        }}
-                        className="col-span-6 rounded-lg border border-border bg-card px-2 py-2 text-sm"
-                      >
-                        {ingredients.map((opt) => (
-                          <option key={opt.id} value={opt.id}>
-                            {opt.name}
-                          </option>
-                        ))}
-                      </select>
-                      <Input
-                        className="col-span-3"
-                        required
-                        value={item.quantity}
-                        onChange={(e) =>
-                          setRecipeItems((prev) =>
-                            prev.map((row, i) => (i === idx ? { ...row, quantity: e.target.value } : row)),
-                          )
-                        }
-                        placeholder="Qtd"
-                      />
-                      <select
-                        value={item.unit}
-                        onChange={(e) =>
-                          setRecipeItems((prev) =>
-                            prev.map((row, i) =>
-                              i === idx ? { ...row, unit: e.target.value as InventoryUnit } : row,
-                            ),
-                          )
-                        }
-                        className="col-span-2 rounded-lg border border-border bg-card px-2 py-2 text-sm"
-                      >
-                        {units.map((u) => (
-                          <option key={u} value={u}>
-                            {u === 'unit' ? 'un' : u}
-                          </option>
-                        ))}
-                      </select>
-                      <button
-                        type="button"
-                        onClick={() => setRecipeItems((prev) => prev.filter((_, i) => i !== idx))}
-                        className="col-span-1 flex justify-center text-muted-foreground hover:text-destructive"
-                        aria-label="Remover ingrediente"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </div>
-                  );
-                })}
-                <Button type="button" variant="secondary" onClick={addRecipeLine}>
-                  <Plus className="mr-2 h-4 w-4" /> Adicionar ingrediente
-                </Button>
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium">Observações</label>
-                <Input
-                  value={recipeNotes}
-                  onChange={(e) => setRecipeNotes(e.target.value)}
-                  placeholder="Opcional"
-                />
-              </div>
-              <div className="flex items-center justify-between pt-2">
-                {editingTarget.recipe ? (
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    onClick={() => void deleteRecipe(editingTarget.recipe!.id)}
-                  >
-                    Excluir ficha
-                  </Button>
-                ) : (
-                  <span />
-                )}
-                <div className="flex gap-2">
-                  <Button type="button" variant="secondary" onClick={() => setEditingTarget(null)}>
-                    Cancelar
-                  </Button>
-                  <Button
-                    type="submit"
-                    variant="primary"
-                    disabled={recipeSaving || recipeItems.length === 0}
-                  >
-                    {recipeSaving ? 'Salvando...' : 'Salvar ficha técnica'}
-                  </Button>
-                </div>
-              </div>
-            </form>
-          </Card>
-        </div>
-      )}
     </div>
   );
 }

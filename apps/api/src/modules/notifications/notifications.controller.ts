@@ -66,6 +66,23 @@ export class NotificationsController {
     );
   }
 
+  @Get('store-settings')
+  @RequirePermissions(Permissions.ORDERS_VIEW)
+  getStoreSettings(@Req() req: any) {
+    return this.notifications.getStoreAlertSettings(req.tenant.id, req.store.id);
+  }
+
+  @Put('store-settings')
+  @RequirePermissions(Permissions.STORE_SETTINGS_MANAGE)
+  updateStoreSettings(@Req() req: any, @Body() body: unknown) {
+    return this.notifications.updateStoreAlertSettings(
+      req.tenant.id,
+      req.store.id,
+      req.user.id,
+      body,
+    );
+  }
+
   @Get('push/config')
   @RequirePermissions(Permissions.ORDERS_VIEW)
   getPushConfig() {
