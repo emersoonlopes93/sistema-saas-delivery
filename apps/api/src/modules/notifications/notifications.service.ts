@@ -10,18 +10,22 @@ import {
 import {
   DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES,
   listNotificationsQuerySchema,
+  updateStoreOperationalAlertSettingsSchema,
   updateUserOperationalAlertPreferencesSchema,
   userOperationalAlertPreferencesSchema,
   type OperationalNotificationEventType,
+  type OperationalNotificationModule,
   type OperationalNotificationOrigin,
   type OperationalNotificationPriority,
   type OperationalNotificationRecord,
   type OperationalNotificationState,
   type OperationalNotificationsFeedResponse,
   type RoleCode,
+  type StoreOperationalAlertSettings,
   type UserOperationalAlertPreferences,
 } from '@saas/contracts';
 import { hasPermission, Permissions } from '@saas/permissions';
+import { EntitlementsService } from '../../core/guards/entitlements.service.js';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import {
   ALL_NOTIFICATION_EVENTS,
@@ -45,6 +49,10 @@ export interface EmitNotificationInput {
   orderNumber?: number | null;
   connectionId?: string | null;
   provider?: string | null;
+  ingredientId?: string | null;
+  printJobId?: string | null;
+  moduleKey?: OperationalNotificationModule | null;
+  isBellPending?: boolean;
   title: string;
   message: string;
   targetPath: string;
@@ -89,6 +97,7 @@ export interface ReconcileMarketplaceArrivalsResult {
 @Injectable()
 export class NotificationsService {
   private readonly logger = new Logger(NotificationsService.name);
+  private readonly entitlementsService: EntitlementsService;
   private readonly arrivalReconcileCursors = new Map<
     string,
     { eventOffset: number; extOrderOffset: number }
@@ -97,14 +106,58 @@ export class NotificationsService {
   constructor(
     private readonly supabaseService: SupabaseService,
     @Optional() private readonly webPush?: WebPushService,
-  ) {}
+  ) {
+    this.entitlementsService = new EntitlementsService(supabaseService);
+  }
 
   private get db() {
     return this.supabaseService.getAdminClient();
   }
 
+  private deriveModuleKey(eventType: OperationalNotificationEventType): OperationalNotificationModule {
+    if (eventType.startsWith('inventory.')) return 'inventory';
+    if (eventType.startsWith('integration.')) return 'integrations';
+    if (eventType.startsWith('printing.')) return 'printing';
+    return 'orders';
+  }
+
+  private deriveDefaultBellPending(eventType: OperationalNotificationEventType): boolean {
+    return (
+      eventType !== 'order.created' &&
+      eventType !== 'order.ready' &&
+      eventType !== 'integration.recovered'
+    );
+  }
+
+  private deriveHistoryEligible(eventType: OperationalNotificationEventType): boolean {
+    return eventType !== 'order.created' && eventType !== 'order.ready';
+  }
+
   getAllowedEventTypesForRole(role: RoleCode | null | undefined): OperationalNotificationEventType[] {
     return getAllowedEventTypesForRole(role);
+  }
+
+  async getAllowedEventTypesForActor(
+    tenantId: string,
+    role: RoleCode | null | undefined,
+  ): Promise<OperationalNotificationEventType[]> {
+    const base = getAllowedEventTypesForRole(role);
+    if (base.length === 0) return [];
+
+    const needsInv = base.some((ev) => ev.startsWith('inventory.'));
+    const needsInt = base.some((ev) => ev.startsWith('integration.'));
+    if (!needsInv && !needsInt) return base;
+
+    const activeModules = new Set<string>(['catalog', 'orders']);
+    if (needsInv) {
+      const invRes = await this.entitlementsService.checkTenantModules(tenantId, ['inventory']);
+      if (invRes.ok) activeModules.add('inventory');
+    }
+    if (needsInt) {
+      const intRes = await this.entitlementsService.checkTenantModules(tenantId, ['integrations']);
+      if (intRes.ok) activeModules.add('integrations');
+    }
+    return getAllowedEventTypesForRole(role, activeModules);
   }
 
   private canAcknowledgeEvent(
@@ -116,6 +169,19 @@ export class NotificationsService {
       return (
         hasPermission(role, Permissions.INTEGRATIONS_VIEW) ||
         hasPermission(role, Permissions.INTEGRATIONS_MANAGE)
+      );
+    }
+    if (eventType.startsWith('inventory.')) {
+      return (
+        hasPermission(role, Permissions.INVENTORY_VIEW) ||
+        hasPermission(role, Permissions.INVENTORY_MANAGE) ||
+        hasPermission(role, Permissions.INVENTORY_ADJUST)
+      );
+    }
+    if (eventType === 'printing.job_failed') {
+      return (
+        hasPermission(role, Permissions.PRINTING_VIEW) ||
+        hasPermission(role, Permissions.ORDERS_UPDATE_STATUS)
       );
     }
     if (eventType === 'courier.arrived_at_store') {
@@ -151,6 +217,13 @@ export class NotificationsService {
           : null,
       connectionId: row.connection_id ? String(row.connection_id) : null,
       provider: row.provider ? String(row.provider) : null,
+      ingredientId: row.ingredient_id ? String(row.ingredient_id) : null,
+      printJobId: row.print_job_id ? String(row.print_job_id) : null,
+      moduleKey: (row.module_key ?? this.deriveModuleKey(row.event_type as OperationalNotificationEventType)) as OperationalNotificationModule,
+      isBellPending:
+        row.is_bell_pending !== undefined
+          ? Boolean(row.is_bell_pending)
+          : this.deriveDefaultBellPending(row.event_type as OperationalNotificationEventType),
       title: String(row.title || ''),
       message: String(row.message || ''),
       targetPath: String(row.target_path || '/orders'),
@@ -327,6 +400,13 @@ export class NotificationsService {
       order_number: input.orderNumber ?? null,
       connection_id: input.connectionId ?? null,
       provider: input.provider ?? null,
+      ingredient_id: input.ingredientId ?? null,
+      print_job_id: input.printJobId ?? null,
+      module_key: input.moduleKey ?? this.deriveModuleKey(input.eventType),
+      is_bell_pending:
+        input.isBellPending !== undefined
+          ? input.isBellPending
+          : this.deriveDefaultBellPending(input.eventType),
       title: input.title,
       message: input.message,
       target_path: input.targetPath,
@@ -1424,6 +1504,92 @@ export class NotificationsService {
     }
   }
 
+  async getStoreAlertSettings(
+    tenantId: string,
+    storeId: string,
+  ): Promise<StoreOperationalAlertSettings> {
+    const { data, error } = await this.db
+      .from('store_operational_alert_settings')
+      .select(
+        'acceptance_delay_minutes, courier_pickup_delay_minutes, preparation_delay_tolerance_minutes, default_preparation_minutes, inventory_alerts_enabled, delay_alerts_enabled, printing_alerts_enabled, delays_monitoring_started_at, updated_at',
+      )
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .maybeSingle();
+
+    if (error) {
+      throw new InternalServerErrorException('Não foi possível consultar configurações de alertas da loja.');
+    }
+
+    return {
+      acceptanceDelayMinutes: Number(data?.acceptance_delay_minutes ?? 2),
+      courierPickupDelayMinutes: Number(data?.courier_pickup_delay_minutes ?? 5),
+      preparationDelayToleranceMinutes: Number(data?.preparation_delay_tolerance_minutes ?? 5),
+      defaultPreparationMinutes: Number(data?.default_preparation_minutes ?? 25),
+      inventoryAlertsEnabled: data?.inventory_alerts_enabled !== false,
+      delayAlertsEnabled: data?.delay_alerts_enabled !== false,
+      printingAlertsEnabled: data?.printing_alerts_enabled !== false,
+      delaysMonitoringStartedAt: String(data?.delays_monitoring_started_at ?? new Date().toISOString()),
+      updatedAt: data?.updated_at ? String(data.updated_at) : null,
+    };
+  }
+
+  async updateStoreAlertSettings(
+    tenantId: string,
+    storeId: string,
+    userId: string,
+    rawBody: unknown,
+  ): Promise<StoreOperationalAlertSettings> {
+    const parsed = updateStoreOperationalAlertSettingsSchema.safeParse(rawBody);
+    if (!parsed.success) {
+      throw new BadRequestException(
+        parsed.error.issues[0]?.message ?? 'Configurações operacionais de alertas inválidas.',
+      );
+    }
+
+    const current = await this.getStoreAlertSettings(tenantId, storeId);
+    const merged = {
+      tenant_id: tenantId,
+      store_id: storeId,
+      acceptance_delay_minutes:
+        parsed.data.acceptanceDelayMinutes ?? current.acceptanceDelayMinutes,
+      courier_pickup_delay_minutes:
+        parsed.data.courierPickupDelayMinutes ?? current.courierPickupDelayMinutes,
+      preparation_delay_tolerance_minutes:
+        parsed.data.preparationDelayToleranceMinutes ?? current.preparationDelayToleranceMinutes,
+      default_preparation_minutes:
+        parsed.data.defaultPreparationMinutes ?? current.defaultPreparationMinutes,
+      inventory_alerts_enabled:
+        parsed.data.inventoryAlertsEnabled ?? current.inventoryAlertsEnabled,
+      delay_alerts_enabled: parsed.data.delayAlertsEnabled ?? current.delayAlertsEnabled,
+      printing_alerts_enabled:
+        parsed.data.printingAlertsEnabled ?? current.printingAlertsEnabled,
+      updated_by: userId,
+    };
+
+    const { error } = await this.db
+      .from('store_operational_alert_settings')
+      .upsert(merged, { onConflict: 'tenant_id,store_id' });
+
+    if (error) {
+      throw new InternalServerErrorException('Não foi possível salvar configurações de alertas da loja.');
+    }
+
+    // Reconcilia imediatamente os alertas da loja após ajuste dos parâmetros
+    try {
+      await this.db.rpc('evaluate_store_operational_alerts', {
+        p_tenant_id: tenantId,
+        p_store_id: storeId,
+        p_now: new Date().toISOString(),
+        p_limit: 200,
+      });
+    } catch {
+      // Falha não-bloqueante: o worker periódico reconciliará no ciclo seguinte
+    }
+
+    return this.getStoreAlertSettings(tenantId, storeId);
+  }
+
   async listForUser(
     tenantId: string,
     storeId: string,
@@ -1436,57 +1602,140 @@ export class NotificationsService {
       throw new BadRequestException('Parâmetros inválidos para listagem de notificações.');
     }
     const query = parsed.data;
-    const allowedList = this.getAllowedEventTypesForRole(role);
+    const allowedList = await this.getAllowedEventTypesForActor(tenantId, role);
     const allowedSet = new Set(allowedList);
     const preferences = await this.getPreferences(tenantId, storeId, userId);
 
     if (allowedList.length === 0) {
       return {
         items: [],
+        realtimeEvents: [],
         unreadCount: 0,
         activeActionableCount: 0,
+        inboxPendingCount: 0,
+        inboxHistoryCount: 0,
+        totalMatchingCount: 0,
         preferences,
         serverTime: new Date().toISOString(),
       };
     }
 
-    const fetchLimit = Math.min(200, Math.max(query.limit * 2, 100));
-    const { data: rawRows, error } = await this.db
-      .from('operational_notifications')
-      .select('*')
-      .eq('tenant_id', tenantId)
-      .eq('store_id', storeId)
-      .in('event_type', allowedList)
-      .order('occurred_at', { ascending: false })
-      .range(0, fetchLimit - 1);
+    const view = query.view;
+    const filteredEventsByModule =
+      query.module && query.module !== 'all'
+        ? allowedList.filter((ev) => this.deriveModuleKey(ev) === query.module)
+        : allowedList;
 
-    if (error) {
-      throw new InternalServerErrorException('Não foi possível consultar notificações operacionais.');
+    const bellPendingEventTypes = allowedList.filter((ev) => this.deriveDefaultBellPending(ev));
+    const historyEventTypes = allowedList.filter((ev) => this.deriveHistoryEligible(ev));
+
+    let scopedEvents = filteredEventsByModule;
+    if (view === 'pending') {
+      scopedEvents = filteredEventsByModule.filter((ev) => this.deriveDefaultBellPending(ev));
+    } else if (view === 'history') {
+      scopedEvents = filteredEventsByModule.filter((ev) => this.deriveHistoryEligible(ev));
     }
 
-    const nowMs = Date.now();
-    const visibleRows = (rawRows ?? []).filter((row: Record<string, any>) => {
-      if (!this.isRowVisibleForActor(row, userId, role, allowedSet)) return false;
-      if (
-        row.expires_at &&
-        row.operational_state === 'resolved' &&
-        Date.parse(String(row.expires_at)) <= nowMs
-      ) {
-        return false;
+    const fetchRaw = async (
+      eventsFilter: OperationalNotificationEventType[],
+      opts: { stateMode: 'all' | 'pending' | 'resolved'; origin?: string; offset: number; limit: number },
+    ) => {
+      if (eventsFilter.length === 0) {
+        return { rows: [] as Record<string, any>[], exactCount: 0 };
       }
-      return true;
-    });
+      let qBuilder: any = this.db
+        .from('operational_notifications')
+        .select('*', { count: 'exact' })
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .in('event_type', eventsFilter);
+      if (opts.stateMode === 'pending') {
+        qBuilder = qBuilder.neq('operational_state', 'resolved');
+      } else if (opts.stateMode === 'resolved') {
+        qBuilder = qBuilder.eq('operational_state', 'resolved');
+      }
+      if (opts.origin && opts.origin !== 'all') {
+        qBuilder = qBuilder.eq('origin', opts.origin);
+      }
+      qBuilder = qBuilder
+        .order('occurred_at', { ascending: false })
+        .range(opts.offset, opts.offset + opts.limit - 1);
 
-    const visibleIds = visibleRows.map((r: any) => String(r.id));
+      const res = await qBuilder;
+      if (res.error) {
+        throw new InternalServerErrorException('Não foi possível consultar notificações operacionais.');
+      }
+      const rows = (res.data ?? []) as Record<string, any>[];
+      const exactCount = typeof res.count === 'number' ? res.count : rows.length;
+      return { rows, exactCount };
+    };
+
+    const [mainRes, pendingCountRes, historyCountRes, realtimeRes] = await Promise.all([
+      fetchRaw(scopedEvents, {
+        stateMode: view === 'pending' ? 'pending' : view === 'history' ? 'resolved' : 'all',
+        origin: query.origin,
+        offset: view ? query.offset : 0,
+        limit: view ? query.limit : Math.min(200, Math.max(query.limit * 2, 100)),
+      }),
+      bellPendingEventTypes.length > 0
+        ? this.db
+            .from('operational_notifications')
+            .select(role === 'driver' ? 'id,event_type,metadata_sanitized' : 'id', {
+              count: 'exact',
+              head: role !== 'driver',
+            })
+            .eq('tenant_id', tenantId)
+            .eq('store_id', storeId)
+            .in('event_type', bellPendingEventTypes)
+            .neq('operational_state', 'resolved')
+        : Promise.resolve({ data: [], count: 0, error: null } as any),
+      historyEventTypes.length > 0
+        ? this.db
+            .from('operational_notifications')
+            .select(role === 'driver' ? 'id,event_type,metadata_sanitized' : 'id', {
+              count: 'exact',
+              head: role !== 'driver',
+            })
+            .eq('tenant_id', tenantId)
+            .eq('store_id', storeId)
+            .in('event_type', historyEventTypes)
+            .eq('operational_state', 'resolved')
+        : Promise.resolve({ data: [], count: 0, error: null } as any),
+      view
+        ? fetchRaw(allowedList, { stateMode: 'pending', offset: 0, limit: 35 })
+        : Promise.resolve(null),
+    ]);
+
+    const nowMs = Date.now();
+    const filterVisible = (rawRows: Record<string, any>[], excludeNonBellPending: boolean) =>
+      rawRows.filter((row: Record<string, any>) => {
+        if (!this.isRowVisibleForActor(row, userId, role, allowedSet)) return false;
+        if (
+          row.expires_at &&
+          row.operational_state === 'resolved' &&
+          Date.parse(String(row.expires_at)) <= nowMs
+        ) {
+          return false;
+        }
+        if (excludeNonBellPending && row.is_bell_pending === false) return false;
+        return true;
+      });
+
+    const visibleRows = filterVisible(mainRes.rows, view === 'pending');
+    const realtimeRows = realtimeRes ? filterVisible(realtimeRes.rows, false) : visibleRows.filter((r) => r.operational_state !== 'resolved').slice(0, 35);
+
+    const allReadTargetIds = Array.from(
+      new Set([...visibleRows, ...realtimeRows].map((r: any) => String(r.id))),
+    );
     const readMap = new Map<string, string>();
-    if (visibleIds.length > 0) {
+    if (allReadTargetIds.length > 0) {
       const { data: reads } = await this.db
         .from('operational_notification_reads')
         .select('notification_id,read_at')
         .eq('tenant_id', tenantId)
         .eq('store_id', storeId)
         .eq('user_id', userId)
-        .in('notification_id', visibleIds);
+        .in('notification_id', allReadTargetIds);
       for (const read of reads ?? []) {
         readMap.set(String(read.notification_id), String(read.read_at));
       }
@@ -1495,6 +1744,33 @@ export class NotificationsService {
     const mappedAll = visibleRows.map((row: Record<string, any>) =>
       this.mapRow(row, readMap.get(String(row.id)) ?? null),
     );
+    const realtimeEvents = realtimeRows.map((row: Record<string, any>) =>
+      this.mapRow(row, readMap.get(String(row.id)) ?? null),
+    );
+
+    let inboxPendingCount = 0;
+    if (role === 'driver') {
+      inboxPendingCount = ((pendingCountRes.data ?? []) as Record<string, any>[]).filter((r) =>
+        this.isRowVisibleForActor(r, userId, role, allowedSet),
+      ).length;
+    } else {
+      inboxPendingCount =
+        typeof (pendingCountRes as any).count === 'number'
+          ? (pendingCountRes as any).count
+          : ((pendingCountRes.data ?? []) as any[]).length;
+    }
+
+    let inboxHistoryCount = 0;
+    if (role === 'driver') {
+      inboxHistoryCount = ((historyCountRes.data ?? []) as Record<string, any>[]).filter((r) =>
+        this.isRowVisibleForActor(r, userId, role, allowedSet),
+      ).length;
+    } else {
+      inboxHistoryCount =
+        typeof (historyCountRes as any).count === 'number'
+          ? (historyCountRes as any).count
+          : ((historyCountRes.data ?? []) as any[]).length;
+    }
 
     const unreadCount = mappedAll.filter((n) => !n.isRead).length;
     const activeActionableCount = mappedAll.filter(
@@ -1509,10 +1785,16 @@ export class NotificationsService {
       return true;
     });
 
+    const items = view ? filtered : filtered.slice(query.offset, query.offset + query.limit);
+
     return {
-      items: filtered.slice(0, query.limit),
+      items,
+      realtimeEvents,
       unreadCount,
       activeActionableCount,
+      inboxPendingCount,
+      inboxHistoryCount,
+      totalMatchingCount: role === 'driver' ? filtered.length : mainRes.exactCount,
       preferences,
       serverTime: new Date().toISOString(),
     };
@@ -1540,7 +1822,7 @@ export class NotificationsService {
       throw new NotFoundException('Notificação não encontrada nesta loja.');
     }
 
-    const allowedSet = new Set(this.getAllowedEventTypesForRole(role));
+    const allowedSet = new Set(await this.getAllowedEventTypesForActor(tenantId, role));
     if (!this.isRowVisibleForActor(row, userId, role, allowedSet)) {
       throw new ForbiddenException('Seu perfil não tem acesso a esta notificação.');
     }
@@ -1630,7 +1912,7 @@ export class NotificationsService {
       throw new NotFoundException('Notificação não encontrada nesta loja.');
     }
 
-    const allowedSet = new Set(this.getAllowedEventTypesForRole(role));
+    const allowedSet = new Set(await this.getAllowedEventTypesForActor(tenantId, role));
     if (
       !this.isRowVisibleForActor(row, userId, role, allowedSet) ||
       !this.canAcknowledgeEvent(role, row.event_type as OperationalNotificationEventType)

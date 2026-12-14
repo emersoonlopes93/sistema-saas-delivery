@@ -26,6 +26,7 @@ import {
   RecordInventoryMovementSchema,
   UpdateIngredientSchema,
   UpdateStoreIngredientMinQtySchema,
+  UpdateStoreIngredientThresholdsSchema,
   UpdateStoreInventorySettingsSchema,
   UpsertPresentationSchema,
   UpsertRecipeSchema,
@@ -205,6 +206,20 @@ export class InventoryController {
       throw new BadRequestException(parsed.error.issues[0]?.message ?? 'Estoque mínimo inválido.');
     }
     return this.inventory.updateStoreIngredientMinQty(req.tenant.id, req.store.id, id, parsed.data);
+  }
+
+  @Patch('ingredients/:id/thresholds')
+  @RequirePermissions(Permissions.INVENTORY_ADJUST)
+  async updateThresholds(
+    @Req() req: any,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() body: unknown,
+  ) {
+    const parsed = UpdateStoreIngredientThresholdsSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException(parsed.error.issues[0]?.message ?? 'Parâmetros de reposição inválidos.');
+    }
+    return this.inventory.updateStoreIngredientThresholds(req.tenant.id, req.store.id, id, parsed.data);
   }
 
   @Post('movements')

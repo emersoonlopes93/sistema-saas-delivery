@@ -23,10 +23,12 @@ import {
   DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES,
   OPERATIONAL_NOTIFICATION_EVENT_LABELS,
   type AlertSoundProfile,
+  type OperationalNotificationModule,
   type OperationalNotificationOrigin,
   type OperationalNotificationRecord,
   type OperationalNotificationsFeedResponse,
   type RoleCode,
+  type StoreOperationalAlertSettings,
   type UserOperationalAlertPreferences,
 } from '@saas/contracts';
 import { apiClient } from '@/lib/api-client';
@@ -67,6 +69,20 @@ export type NotificationCenterProps = {
 };
 
 type FeedFilter = 'all' | 'unread' | 'critical';
+type InboxView = 'pending' | 'history';
+type ModuleFilter = 'all' | OperationalNotificationModule;
+
+const DEFAULT_STORE_ALERT_SETTINGS: StoreOperationalAlertSettings = {
+  acceptanceDelayMinutes: 2,
+  courierPickupDelayMinutes: 5,
+  preparationDelayToleranceMinutes: 5,
+  defaultPreparationMinutes: 25,
+  inventoryAlertsEnabled: true,
+  delayAlertsEnabled: true,
+  printingAlertsEnabled: true,
+  delaysMonitoringStartedAt: '',
+  updatedAt: null,
+};
 
 function formatOriginLabel(origin: OperationalNotificationOrigin): string {
   switch (origin) {
@@ -78,6 +94,10 @@ function formatOriginLabel(origin: OperationalNotificationOrigin): string {
       return 'Cardápio';
     case 'pos':
       return 'PDV';
+    case 'inventory':
+      return 'Estoque';
+    case 'printing':
+      return 'Impressão';
     case 'system':
     default:
       return 'Sistema';
@@ -117,6 +137,12 @@ function getOriginBadgeClasses(origin: OperationalNotificationOrigin): string {
   if (origin === 'ifood') {
     return 'bg-rose-500/15 text-rose-800 border-rose-500/30 dark:text-rose-300';
   }
+  if (origin === 'inventory') {
+    return 'bg-emerald-500/15 text-emerald-800 border-emerald-500/30 dark:text-emerald-300';
+  }
+  if (origin === 'printing') {
+    return 'bg-indigo-500/15 text-indigo-800 border-indigo-500/30 dark:text-indigo-300';
+  }
   return 'bg-muted text-muted-foreground border-border';
 }
 
@@ -136,14 +162,28 @@ export function NotificationCenter({
   const pathname = usePathname();
   const canViewOrders = can(Permissions.ORDERS_VIEW);
   const canIntegrationsView = can(Permissions.INTEGRATIONS_VIEW) || can(Permissions.INTEGRATIONS_MANAGE);
+  const canInventoryView = can(Permissions.INVENTORY_VIEW);
+  const canPrintingView = can(Permissions.PRINTING_VIEW);
+  const canStoreSettings = can(Permissions.STORE_SETTINGS_MANAGE);
   const canUpdateOrders = can(Permissions.ORDERS_UPDATE_STATUS);
   const enabled = Boolean(tenantId && storeId && catalogEnabled && canViewOrders);
 
   const [open, setOpen] = React.useState(false);
+  const [inboxView, setInboxView] = React.useState<InboxView>('pending');
+  const [moduleFilter, setModuleFilter] = React.useState<ModuleFilter>('all');
+  const [pageLimit, setPageLimit] = React.useState(25);
   const [filter, setFilter] = React.useState<FeedFilter>('all');
   const [items, setItems] = React.useState<OperationalNotificationRecord[]>([]);
   const [unreadCount, setUnreadCount] = React.useState(0);
-  const [activeActionableCount, setActiveActionableCount] = React.useState(0);
+  const [inboxPendingCount, setInboxPendingCount] = React.useState(0);
+  const [inboxHistoryCount, setInboxHistoryCount] = React.useState(0);
+  const [totalMatchingCount, setTotalMatchingCount] = React.useState(0);
+  const [storeAlertSettings, setStoreAlertSettings] = React.useState<StoreOperationalAlertSettings>(
+    DEFAULT_STORE_ALERT_SETTINGS,
+  );
+  const [storeAlertDraft, setStoreAlertDraft] = React.useState<StoreOperationalAlertSettings>(
+    DEFAULT_STORE_ALERT_SETTINGS,
+  );
   const [preferences, setPreferences] = React.useState<UserOperationalAlertPreferences>(
     DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES,
   );
@@ -173,6 +213,7 @@ export function NotificationCenter({
   prefsRef.current = preferences;
   const abortControllerRef = React.useRef<AbortController | null>(null);
   const generationRef = React.useRef(0);
+  const storeDraftDirtyRef = React.useRef(false);
   const scopeKey = `${tenantId}:${storeId}`;
   const activeScopeRef = React.useRef(scopeKey);
   activeScopeRef.current = scopeKey;
@@ -211,7 +252,14 @@ export function NotificationCenter({
     prevServerPrefsJsonRef.current = '';
     setItems([]);
     setUnreadCount(0);
-    setActiveActionableCount(0);
+    setInboxPendingCount(0);
+    setInboxHistoryCount(0);
+    setTotalMatchingCount(0);
+    setInboxView('pending');
+    setModuleFilter('all');
+    setPageLimit(25);
+    setStoreAlertSettings(DEFAULT_STORE_ALERT_SETTINGS);
+    setStoreAlertDraft(DEFAULT_STORE_ALERT_SETTINGS);
     setError('');
     setFeedback('');
     setOpen(false);
@@ -261,12 +309,18 @@ export function NotificationCenter({
       if (item.eventType === 'integration.degraded' || item.eventType === 'integration.recovered') {
         return canIntegrationsView;
       }
+      if (item.eventType.startsWith('inventory.')) {
+        return canInventoryView;
+      }
+      if (item.eventType === 'printing.job_failed') {
+        return canPrintingView || canUpdateOrders;
+      }
       if (item.eventType === 'courier.arrived_at_store') {
         return role !== 'kitchen' && role !== 'driver' && canUpdateOrders;
       }
       return role !== 'driver' && canUpdateOrders;
     },
-    [canIntegrationsView, canUpdateOrders, role],
+    [canIntegrationsView, canInventoryView, canPrintingView, canUpdateOrders, role],
   );
 
   const fetchNotifications = React.useCallback(
@@ -286,13 +340,25 @@ export function NotificationCenter({
       inFlightRef.current = true;
 
       try {
+        const params = new URLSearchParams({
+          view: inboxView,
+          limit: String(pageLimit),
+          offset: '0',
+        });
+        if (moduleFilter !== 'all') {
+          params.set('module', moduleFilter);
+        }
         const res = await apiClient<OperationalNotificationsFeedResponse>(
-          '/notifications?limit=40',
+          `/notifications?${params.toString()}`,
           { tenantId, storeId, signal: abort.signal },
         );
         if (gen !== generationRef.current || activeScopeRef.current !== capturedScope) return;
 
         const nextItems = Array.isArray(res.items) ? res.items : [];
+        const realtimeList =
+          Array.isArray(res.realtimeEvents) && res.realtimeEvents.length > 0
+            ? res.realtimeEvents
+            : nextItems;
         const normalizedPrefs = normalizeUserOperationalAlertPreferences(res.preferences);
         const serverJson = JSON.stringify(normalizedPrefs);
         const isFirstServerPollForScope = prevServerPrefsJsonRef.current === '';
@@ -340,7 +406,7 @@ export function NotificationCenter({
         setAudioState(syncedState);
 
         // Interrompe repetição de pedidos já aceitos/resolvidos/reconhecidos na loja
-        const activePendingNewOrderIds = nextItems
+        const activePendingNewOrderIds = realtimeList
           .filter(
             (n) =>
               n.eventType === 'order.created' &&
@@ -352,7 +418,7 @@ export function NotificationCenter({
 
         const { nextSeenIds, newlyArrived, isInitialLoad } = detectNewOperationalNotifications(
           seenIdsRef.current,
-          nextItems,
+          realtimeList,
         );
         seenIdsRef.current = nextSeenIds;
 
@@ -397,7 +463,9 @@ export function NotificationCenter({
 
         setItems(nextItems);
         setUnreadCount(Number(res.unreadCount ?? 0));
-        setActiveActionableCount(Number(res.activeActionableCount ?? 0));
+        setInboxPendingCount(Number(res.inboxPendingCount ?? res.activeActionableCount ?? 0));
+        setInboxHistoryCount(Number(res.inboxHistoryCount ?? 0));
+        setTotalMatchingCount(Number(res.totalMatchingCount ?? nextItems.length));
         setError('');
       } catch (caught) {
         if ((caught as { name?: string })?.name === 'AbortError') return;
@@ -412,7 +480,7 @@ export function NotificationCenter({
         }
       }
     },
-    [enabled, tenantId, storeId, userId, router],
+    [enabled, tenantId, storeId, userId, router, inboxView, moduleFilter, pageLimit],
   );
 
   React.useEffect(() => {
@@ -629,9 +697,6 @@ export function NotificationCenter({
       if (!item.isRead) {
         setUnreadCount((prev) => Math.max(0, prev - 1));
       }
-      if (item.operationalState === 'active') {
-        setActiveActionableCount((prev) => Math.max(0, prev - 1));
-      }
     } catch (caught) {
       setError(
         caught instanceof Error ? caught.message : 'Não foi possível confirmar ciência deste alerta.',
@@ -660,10 +725,34 @@ export function NotificationCenter({
     router.push(item.targetPath || '/orders');
   };
 
+  const updateStoreAlertDraft = (
+    updater: (prev: StoreOperationalAlertSettings) => StoreOperationalAlertSettings,
+  ) => {
+    storeDraftDirtyRef.current = true;
+    setStoreAlertDraft(updater);
+  };
+
   const openPreferencesModal = () => {
+    storeDraftDirtyRef.current = false;
     setPrefsDraft({ ...preferences });
+    setStoreAlertDraft({ ...storeAlertSettings });
     setBrowserPerm(getBrowserNotificationPermission());
     setPrefsOpen(true);
+    if (tenantId && storeId) {
+      void apiClient<StoreOperationalAlertSettings>('/notifications/store-settings', {
+        tenantId,
+        storeId,
+      })
+        .then((res) => {
+          setStoreAlertSettings(res);
+          if (!storeDraftDirtyRef.current) {
+            setStoreAlertDraft(res);
+          }
+        })
+        .catch(() => {
+          // Mantém valores atuais caso loja ainda esteja carregando
+        });
+    }
   };
 
   const handleSavePreferences = async (event: React.FormEvent) => {
@@ -672,6 +761,29 @@ export function NotificationCenter({
     setError('');
     try {
       await persistPreferences(prefsDraft, 'Preferências de alerta salvas.');
+      if (canStoreSettings && tenantId && storeId) {
+        const updatedStore = await apiClient<StoreOperationalAlertSettings>(
+          '/notifications/store-settings',
+          {
+            method: 'PUT',
+            tenantId,
+            storeId,
+            body: JSON.stringify({
+              acceptanceDelayMinutes: storeAlertDraft.acceptanceDelayMinutes,
+              courierPickupDelayMinutes: storeAlertDraft.courierPickupDelayMinutes,
+              preparationDelayToleranceMinutes: storeAlertDraft.preparationDelayToleranceMinutes,
+              defaultPreparationMinutes: storeAlertDraft.defaultPreparationMinutes,
+              inventoryAlertsEnabled: storeAlertDraft.inventoryAlertsEnabled,
+              delayAlertsEnabled: storeAlertDraft.delayAlertsEnabled,
+              printingAlertsEnabled: storeAlertDraft.printingAlertsEnabled,
+            }),
+          },
+        );
+        setStoreAlertSettings(updatedStore);
+        setStoreAlertDraft(updatedStore);
+        storeDraftDirtyRef.current = false;
+        void fetchNotifications(true);
+      }
       setPrefsOpen(false);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Não foi possível salvar preferências.');
@@ -747,7 +859,8 @@ export function NotificationCenter({
     return true;
   });
 
-  const badgeText = unreadCount > 9 ? '9+' : String(unreadCount);
+  const badgeCount = inboxPendingCount;
+  const badgeText = badgeCount > 99 ? '99+' : badgeCount > 9 ? `${badgeCount}` : String(badgeCount);
 
   return (
     <div ref={containerRef} className="relative shrink-0">
@@ -755,8 +868,8 @@ export function NotificationCenter({
         type="button"
         data-testid="notification-center-trigger"
         aria-label={
-          unreadCount > 0
-            ? `Notificações operacionais (${unreadCount} não lidas)`
+          badgeCount > 0
+            ? `Notificações operacionais (${badgeCount} pendências ativas)`
             : 'Notificações operacionais'
         }
         aria-expanded={open}
@@ -776,7 +889,7 @@ export function NotificationCenter({
         ) : (
           <Bell className="h-4 w-4" aria-hidden="true" />
         )}
-        {unreadCount > 0 && (
+        {badgeCount > 0 && (
           <span
             data-testid="notification-unread-badge"
             className="absolute -right-1.5 -top-1.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-rose-600 px-1 text-[10px] font-bold leading-none text-white shadow-sm"
@@ -784,7 +897,7 @@ export function NotificationCenter({
             {badgeText}
           </span>
         )}
-        {unreadCount === 0 && activeActionableCount > 0 && !snoozed && (
+        {badgeCount === 0 && unreadCount > 0 && !snoozed && (
           <span
             aria-hidden="true"
             className="absolute right-1 top-1 h-2 w-2 rounded-full bg-amber-500"
@@ -809,19 +922,19 @@ export function NotificationCenter({
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
                   <h2 className="text-sm font-semibold text-foreground">Central de Alertas</h2>
-                  {activeActionableCount > 0 && (
+                  {inboxPendingCount > 0 && (
                     <Badge
                       variant="outline"
                       className="border-amber-500/40 bg-amber-500/15 text-[10px] text-amber-800 dark:text-amber-300"
                     >
-                      {activeActionableCount} pendente{activeActionableCount > 1 ? 's' : ''}
+                      {inboxPendingCount} pendência{inboxPendingCount > 1 ? 's' : ''}
                     </Badge>
                   )}
                 </div>
                 <p className="truncate text-xs text-muted-foreground">
-                  {unreadCount > 0
-                    ? `${unreadCount} não lida${unreadCount > 1 ? 's' : ''} nesta loja`
-                    : 'Tudo em dia nesta loja'}
+                  {inboxPendingCount > 0
+                    ? `${unreadCount} não lida${unreadCount === 1 ? '' : 's'} neste recorte`
+                    : 'Nenhuma pendência operacional aberta nesta loja'}
                 </p>
               </div>
               <div className="flex shrink-0 items-center gap-1">
@@ -859,67 +972,134 @@ export function NotificationCenter({
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/40 px-4 py-2">
-              <div className="flex items-center gap-1">
-                {(
-                  [
-                    { id: 'all', label: 'Todas' },
-                    { id: 'unread', label: 'Não lidas' },
-                    { id: 'critical', label: 'Críticas' },
-                  ] as const
-                ).map((tab) => (
+            <div className="space-y-2 border-b border-border bg-muted/40 px-4 py-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1">
                   <button
-                    key={tab.id}
                     type="button"
-                    data-testid={`notification-filter-${tab.id}`}
-                    onClick={() => setFilter(tab.id)}
+                    data-testid="notification-view-pending"
+                    onClick={() => {
+                      setInboxView('pending');
+                      setPageLimit(25);
+                    }}
                     className={cn(
-                      'rounded-md px-2.5 py-1 text-xs font-medium transition-colors',
-                      filter === tab.id
+                      'rounded-md px-2.5 py-1 text-xs font-semibold transition-colors',
+                      inboxView === 'pending'
                         ? 'bg-primary text-primary-foreground'
                         : 'text-muted-foreground hover:bg-muted hover:text-foreground',
                     )}
                   >
-                    {tab.label}
+                    Pendências ({inboxPendingCount})
                   </button>
-                ))}
-              </div>
-              <div className="flex items-center gap-1.5">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={snoozed ? 'secondary' : 'outline'}
-                  data-testid="notification-snooze-toggle"
-                  disabled={bulkBusy}
-                  onClick={() => void handleToggleSnooze15Min()}
-                  className="h-7 px-2 text-xs"
-                >
-                  {snoozed ? (
-                    <>
-                      <Volume2 className="mr-1 h-3.5 w-3.5" />
-                      Reativar
-                    </>
-                  ) : (
-                    <>
-                      <Clock className="mr-1 h-3.5 w-3.5" />
-                      Silenciar 15 min
-                    </>
-                  )}
-                </Button>
-                {unreadCount > 0 && (
+                  <button
+                    type="button"
+                    data-testid="notification-view-history"
+                    onClick={() => {
+                      setInboxView('history');
+                      setPageLimit(25);
+                    }}
+                    className={cn(
+                      'rounded-md px-2.5 py-1 text-xs font-semibold transition-colors',
+                      inboxView === 'history'
+                        ? 'bg-primary text-primary-foreground'
+                        : 'text-muted-foreground hover:bg-muted hover:text-foreground',
+                    )}
+                  >
+                    Histórico ({inboxHistoryCount})
+                  </button>
+                </div>
+                <div className="flex items-center gap-1.5">
                   <Button
                     type="button"
                     size="sm"
-                    variant="ghost"
-                    data-testid="notification-mark-all-read"
+                    variant={snoozed ? 'secondary' : 'outline'}
+                    data-testid="notification-snooze-toggle"
                     disabled={bulkBusy}
-                    onClick={() => void handleMarkAllRead()}
+                    onClick={() => void handleToggleSnooze15Min()}
                     className="h-7 px-2 text-xs"
                   >
-                    <CheckCheck className="mr-1 h-3.5 w-3.5" />
-                    Ler todas
+                    {snoozed ? (
+                      <>
+                        <Volume2 className="mr-1 h-3.5 w-3.5" />
+                        Reativar
+                      </>
+                    ) : (
+                      <>
+                        <Clock className="mr-1 h-3.5 w-3.5" />
+                        Silenciar 15 min
+                      </>
+                    )}
                   </Button>
-                )}
+                  {unreadCount > 0 && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      data-testid="notification-mark-all-read"
+                      disabled={bulkBusy}
+                      onClick={() => void handleMarkAllRead()}
+                      className="h-7 px-2 text-xs"
+                    >
+                      <CheckCheck className="mr-1 h-3.5 w-3.5" />
+                      Ler todas
+                    </Button>
+                  )}
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1">
+                  {(
+                    [
+                      { id: 'all', label: 'Todos módulos' },
+                      { id: 'orders', label: 'Pedidos' },
+                      ...(canInventoryView ? [{ id: 'inventory', label: 'Estoque' }] : []),
+                      ...(canIntegrationsView ? [{ id: 'integrations', label: 'Integrações' }] : []),
+                      ...(canPrintingView ? [{ id: 'printing', label: 'Impressão' }] : []),
+                    ] as const
+                  ).map((mod) => (
+                    <button
+                      key={mod.id}
+                      type="button"
+                      data-testid={`notification-module-${mod.id}`}
+                      onClick={() => {
+                        setModuleFilter(mod.id as ModuleFilter);
+                        setPageLimit(25);
+                      }}
+                      className={cn(
+                        'rounded border px-2 py-0.5 text-[11px] font-medium transition-colors',
+                        moduleFilter === mod.id
+                          ? 'border-primary/50 bg-primary/15 text-primary'
+                          : 'border-border bg-background/60 text-muted-foreground hover:text-foreground',
+                      )}
+                    >
+                      {mod.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex items-center gap-1">
+                  {(
+                    [
+                      { id: 'all', label: 'Todas' },
+                      { id: 'unread', label: 'Não lidas' },
+                      { id: 'critical', label: 'Críticas' },
+                    ] as const
+                  ).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      data-testid={`notification-filter-${tab.id}`}
+                      onClick={() => setFilter(tab.id)}
+                      className={cn(
+                        'rounded px-2 py-0.5 text-[11px] font-medium transition-colors',
+                        filter === tab.id
+                          ? 'bg-foreground text-background'
+                          : 'text-muted-foreground hover:bg-muted hover:text-foreground',
+                      )}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
 
@@ -1103,7 +1283,13 @@ export function NotificationCenter({
                             className="h-7 px-2.5 text-xs"
                           >
                             <ExternalLink className="mr-1 h-3.5 w-3.5" />
-                            Ver integração
+                            {item.eventType.startsWith('inventory.')
+                              ? item.eventType === 'inventory.production_needed'
+                                ? 'Ir para produção'
+                                : 'Ver reposição'
+                              : item.eventType === 'printing.job_failed'
+                                ? 'Ver impressão'
+                                : 'Ver integração'}
                           </Button>
                         )}
 
@@ -1141,6 +1327,20 @@ export function NotificationCenter({
                     </article>
                   );
                 })
+              )}
+              {totalMatchingCount > items.length && pageLimit < 100 && (
+                <div className="pt-2 text-center">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    data-testid="notification-load-more"
+                    onClick={() => setPageLimit((prev) => Math.min(100, prev + 25))}
+                    className="h-7 text-xs"
+                  >
+                    Carregar mais ({items.length} de {totalMatchingCount})
+                  </Button>
+                </div>
               )}
             </div>
           </section>
@@ -1300,10 +1500,15 @@ export function NotificationCenter({
               {(
                 [
                   { key: 'newOrderSoundEnabled', label: 'Novo pedido' },
+                  { key: 'orderDelaySoundEnabled', label: 'Atraso de pedido / retirada' },
+                  { key: 'printingFailedSoundEnabled', label: 'Falha na impressão' },
                   { key: 'courierArrivedSoundEnabled', label: 'Entregador chegou à loja' },
                   { key: 'orderReadySoundEnabled', label: 'Pedido pronto' },
                   { key: 'orderCanceledSoundEnabled', label: 'Pedido cancelado' },
                   { key: 'integrationDegradedSoundEnabled', label: 'Falha / recuperação de integração' },
+                  ...(canInventoryView
+                    ? ([{ key: 'inventorySoundEnabled', label: 'Alertas de estoque (opcional)' }] as const)
+                    : []),
                 ] as const
               ).map((item) => (
                 <label key={item.key} className="flex cursor-pointer items-center gap-2 text-sm text-foreground">
@@ -1553,6 +1758,135 @@ export function NotificationCenter({
               </div>
             </div>
           </section>
+
+          {canStoreSettings && (
+            <section
+              data-testid="store-alert-thresholds-section"
+              className="space-y-3 rounded-xl border border-border bg-muted/20 p-3.5"
+            >
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  Limites operacionais de alertas desta loja
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  Configurações da unidade separadas das suas preferências pessoais de som. Pedidos anteriores à ativação não geram retroativo.
+                </p>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="store-delay-accept" className="mb-1 block text-xs font-medium text-muted-foreground">
+                    Aceite atrasado após (min)
+                  </label>
+                  <input
+                    id="store-delay-accept"
+                    type="number"
+                    min={1}
+                    max={120}
+                    value={storeAlertDraft.acceptanceDelayMinutes}
+                    onChange={(e) =>
+                      updateStoreAlertDraft((p) => ({
+                        ...p,
+                        acceptanceDelayMinutes: Math.max(1, Math.min(120, Number(e.target.value) || 1)),
+                      }))
+                    }
+                    className="w-full rounded-lg border border-border bg-card px-3 py-1.5 text-sm text-foreground"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="store-delay-pickup" className="mb-1 block text-xs font-medium text-muted-foreground">
+                    Aguardando retirada após (min)
+                  </label>
+                  <input
+                    id="store-delay-pickup"
+                    type="number"
+                    min={1}
+                    max={180}
+                    value={storeAlertDraft.courierPickupDelayMinutes}
+                    onChange={(e) =>
+                      updateStoreAlertDraft((p) => ({
+                        ...p,
+                        courierPickupDelayMinutes: Math.max(1, Math.min(180, Number(e.target.value) || 1)),
+                      }))
+                    }
+                    className="w-full rounded-lg border border-border bg-card px-3 py-1.5 text-sm text-foreground"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="store-delay-prep-tol" className="mb-1 block text-xs font-medium text-muted-foreground">
+                    Tolerância de preparo (min)
+                  </label>
+                  <input
+                    id="store-delay-prep-tol"
+                    type="number"
+                    min={0}
+                    max={120}
+                    value={storeAlertDraft.preparationDelayToleranceMinutes}
+                    onChange={(e) =>
+                      updateStoreAlertDraft((p) => ({
+                        ...p,
+                        preparationDelayToleranceMinutes: Math.max(0, Math.min(120, Number(e.target.value) || 0)),
+                      }))
+                    }
+                    className="w-full rounded-lg border border-border bg-card px-3 py-1.5 text-sm text-foreground"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="store-delay-prep-default" className="mb-1 block text-xs font-medium text-muted-foreground">
+                    Prazo padrão de preparo (min)
+                  </label>
+                  <input
+                    id="store-delay-prep-default"
+                    type="number"
+                    min={5}
+                    max={240}
+                    value={storeAlertDraft.defaultPreparationMinutes}
+                    onChange={(e) =>
+                      updateStoreAlertDraft((p) => ({
+                        ...p,
+                        defaultPreparationMinutes: Math.max(5, Math.min(240, Number(e.target.value) || 5)),
+                      }))
+                    }
+                    className="w-full rounded-lg border border-border bg-card px-3 py-1.5 text-sm text-foreground"
+                  />
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-4 pt-1">
+                <label className="flex cursor-pointer items-center gap-2 text-xs text-foreground">
+                  <input
+                    type="checkbox"
+                    checked={storeAlertDraft.delayAlertsEnabled}
+                    onChange={(e) =>
+                      updateStoreAlertDraft((p) => ({ ...p, delayAlertsEnabled: e.target.checked }))
+                    }
+                    className="h-4 w-4 rounded border-border accent-primary"
+                  />
+                  <span>Alertas de atraso de pedido</span>
+                </label>
+                <label className="flex cursor-pointer items-center gap-2 text-xs text-foreground">
+                  <input
+                    type="checkbox"
+                    checked={storeAlertDraft.inventoryAlertsEnabled}
+                    onChange={(e) =>
+                      updateStoreAlertDraft((p) => ({ ...p, inventoryAlertsEnabled: e.target.checked }))
+                    }
+                    className="h-4 w-4 rounded border-border accent-primary"
+                  />
+                  <span>Alertas automáticos de estoque</span>
+                </label>
+                <label className="flex cursor-pointer items-center gap-2 text-xs text-foreground">
+                  <input
+                    type="checkbox"
+                    checked={storeAlertDraft.printingAlertsEnabled}
+                    onChange={(e) =>
+                      updateStoreAlertDraft((p) => ({ ...p, printingAlertsEnabled: e.target.checked }))
+                    }
+                    className="h-4 w-4 rounded border-border accent-primary"
+                  />
+                  <span>Alertas de falha de impressão</span>
+                </label>
+              </div>
+            </section>
+          )}
         </div>
       </ModalForm>
     </div>
