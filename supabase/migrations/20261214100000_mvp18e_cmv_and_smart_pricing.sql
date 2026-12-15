@@ -508,6 +508,46 @@ BEGIN
     IF COALESCE(v_sim.is_incomplete_or_hypothetical, true) THEN
       RAISE EXCEPTION 'pricing_simulation_incomplete_or_hypothetical' USING ERRCODE = 'P0001';
     END IF;
+    -- Se a composição envolver combos/complementos dinâmicos, exige aprovação manual explícita (sem atribuir validade comprovada à simulação)
+    IF v_prod.product_kind <> 'simple'
+       OR jsonb_array_length(COALESCE(v_sim.input_snapshot->'selectedModifierOptionIds', '[]'::jsonb)) > 0 THEN
+      RAISE EXCEPTION 'pricing_simulation_stale' USING ERRCODE = 'P0001';
+    END IF;
+    IF EXISTS (
+      SELECT 1
+      FROM public.pricing_product_settings ps
+      WHERE ps.tenant_id = p_tenant_id
+        AND ps.store_id = p_store_id
+        AND ps.product_id = v_product_id
+        AND (ps.variant_id = v_variant_id OR ps.variant_id IS NULL)
+        AND GREATEST(ps.created_at, ps.updated_at) > v_sim.created_at
+    ) THEN
+      RAISE EXCEPTION 'pricing_simulation_stale' USING ERRCODE = 'P0001';
+    END IF;
+    IF EXISTS (
+      SELECT 1
+      FROM public.inventory_recipes r
+      WHERE r.tenant_id = p_tenant_id
+        AND r.target_type = 'variant'
+        AND r.variant_id = v_variant_id
+        AND GREATEST(r.created_at, r.updated_at) > v_sim.created_at
+    ) OR EXISTS (
+      SELECT 1
+      FROM public.inventory_recipes r
+      JOIN public.inventory_recipe_items ri
+        ON ri.tenant_id = p_tenant_id AND ri.recipe_id = r.id
+      WHERE r.tenant_id = p_tenant_id
+        AND r.target_type = 'variant'
+        AND r.variant_id = v_variant_id
+        AND GREATEST(ri.created_at, ri.updated_at) > v_sim.created_at
+    ) OR EXISTS (
+      SELECT 1
+      FROM public.inventory_preparations pr
+      WHERE pr.tenant_id = p_tenant_id
+        AND GREATEST(pr.created_at, pr.updated_at) > v_sim.created_at
+    ) THEN
+      RAISE EXCEPTION 'pricing_simulation_stale' USING ERRCODE = 'P0001';
+    END IF;
     IF v_sim.channel_profile_id IS NOT NULL THEN
       IF NOT EXISTS (
         SELECT 1
@@ -764,7 +804,11 @@ BEGIN
      OR v_prof.commission_bps IS NULL
      OR v_prof.payment_fee_bps IS NULL
      OR v_prof.estimated_tax_bps IS NULL
+     OR v_prof.other_variable_bps IS NULL
+     OR v_prof.merchant_discount_bps IS NULL
      OR v_prof.fixed_fee_per_order_cents IS NULL
+     OR v_prof.merchant_delivery_subsidy_cents IS NULL
+     OR v_prof.other_fixed_per_order_cents IS NULL
      OR v_prof.target_contribution_margin_bps IS NULL THEN
     UPDATE public.operational_notifications
     SET operational_state = 'resolved',
@@ -822,12 +866,13 @@ BEGIN
           AND COALESCE(cmg.active, true) = true
           AND COALESCE(cmg.min_quantity, 0) > 0
       ) AS has_required_modifier,
-      COALESCE(ps_var.packaging_already_in_recipe, ps_prod.packaging_already_in_recipe, false) AS packaging_already_in_recipe,
-      COALESCE(ps_var.extra_packaging_cents, ps_prod.extra_packaging_cents, 0) AS extra_packaging_cents,
-      COALESCE(ps_var.loss_already_in_yield, ps_prod.loss_already_in_yield, false) AS loss_already_in_yield,
-      COALESCE(ps_var.estimated_loss_bps, ps_prod.estimated_loss_bps, 0) AS estimated_loss_bps,
-      COALESCE(ps_var.other_variable_unit_cents, ps_prod.other_variable_unit_cents, 0) AS other_variable_unit_cents,
-      COALESCE(ps_var.target_margin_override_bps, ps_prod.target_margin_override_bps) AS target_margin_override_bps
+      -- Fallback de linha completa idêntico a PricingService.pickProductSettings (nunca mistura campos de variante e produto)
+      CASE WHEN ps_var.id IS NOT NULL THEN COALESCE(ps_var.packaging_already_in_recipe, false) ELSE COALESCE(ps_prod.packaging_already_in_recipe, false) END AS packaging_already_in_recipe,
+      CASE WHEN ps_var.id IS NOT NULL THEN COALESCE(ps_var.extra_packaging_cents, 0) ELSE COALESCE(ps_prod.extra_packaging_cents, 0) END AS extra_packaging_cents,
+      CASE WHEN ps_var.id IS NOT NULL THEN COALESCE(ps_var.loss_already_in_yield, false) ELSE COALESCE(ps_prod.loss_already_in_yield, false) END AS loss_already_in_yield,
+      CASE WHEN ps_var.id IS NOT NULL THEN COALESCE(ps_var.estimated_loss_bps, 0) ELSE COALESCE(ps_prod.estimated_loss_bps, 0) END AS estimated_loss_bps,
+      CASE WHEN ps_var.id IS NOT NULL THEN COALESCE(ps_var.other_variable_unit_cents, 0) ELSE COALESCE(ps_prod.other_variable_unit_cents, 0) END AS other_variable_unit_cents,
+      CASE WHEN ps_var.id IS NOT NULL THEN ps_var.target_margin_override_bps ELSE ps_prod.target_margin_override_bps END AS target_margin_override_bps
     FROM public.catalog_products p
     JOIN public.catalog_variants v ON v.tenant_id = p_tenant_id AND v.product_id = p.id
     LEFT JOIN public.catalog_store_variants csv

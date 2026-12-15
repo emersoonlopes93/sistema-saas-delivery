@@ -389,7 +389,11 @@ export function calculateSmartPricing(input: SmartPricingInput): SmartPricingRes
   if (input.rates.commissionBps === null) missingProfileFields.push('commissionBps');
   if (input.rates.paymentFeeBps === null) missingProfileFields.push('paymentFeeBps');
   if (input.rates.estimatedTaxBps === null) missingProfileFields.push('estimatedTaxBps');
+  if (input.rates.otherVariableBps === null) missingProfileFields.push('otherVariableBps');
+  if (input.rates.merchantDiscountBps === null) missingProfileFields.push('merchantDiscountBps');
   if (input.rates.fixedFeePerOrderCents === null) missingProfileFields.push('fixedFeePerOrderCents');
+  if (input.rates.merchantDeliverySubsidyCents === null) missingProfileFields.push('merchantDeliverySubsidyCents');
+  if (input.rates.otherFixedPerOrderCents === null) missingProfileFields.push('otherFixedPerOrderCents');
 
   const targetMarginBps =
     input.targetMarginBpsOverride !== undefined && input.targetMarginBpsOverride !== null

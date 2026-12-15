@@ -269,3 +269,33 @@ test('calculateSmartPricing central/worker parity regression: 2000 price, 1000 c
   assert.equal(res.suggestedEvaluation?.priceCents, res.suggestedPriceCents);
 });
 
+test('calculateSmartPricing rejects null optional-zero profile fields (incomplete_profile) and accepts explicit zeros', () => {
+  const incomplete = calculateSmartPricing({
+    directCostCents: 1000,
+    costCoverage: 'complete',
+    currentPriceCents: 2000,
+    rates: {
+      commissionBps: 0,
+      commissionBase: 'gross_price',
+      paymentFeeBps: 0,
+      paymentFeeBase: 'gross_price',
+      estimatedTaxBps: 0,
+      taxBase: 'gross_price',
+      otherVariableBps: null,
+      merchantDiscountBps: null,
+      fixedFeePerOrderCents: 0,
+      merchantDeliverySubsidyCents: null,
+      otherFixedPerOrderCents: null,
+      targetContributionMarginBps: 3000,
+    },
+  });
+  assert.equal(incomplete.valid, false);
+  assert.equal(incomplete.errorCode, 'incomplete_profile');
+  assert.deepEqual(incomplete.missingProfileFields, [
+    'otherVariableBps',
+    'merchantDiscountBps',
+    'merchantDeliverySubsidyCents',
+    'otherFixedPerOrderCents',
+  ]);
+});
+

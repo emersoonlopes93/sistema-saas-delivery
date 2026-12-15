@@ -104,11 +104,11 @@ function profileToRateSpec(profile: ChannelProfileDto | null): SmartPricingRateS
       paymentFeeBase: 'net_after_merchant_discount',
       estimatedTaxBps: null,
       taxBase: 'net_after_merchant_discount',
-      otherVariableBps: 0,
-      merchantDiscountBps: 0,
+      otherVariableBps: null,
+      merchantDiscountBps: null,
       fixedFeePerOrderCents: null,
-      merchantDeliverySubsidyCents: 0,
-      otherFixedPerOrderCents: 0,
+      merchantDeliverySubsidyCents: null,
+      otherFixedPerOrderCents: null,
       targetContributionMarginBps: null,
     };
   }
@@ -119,11 +119,11 @@ function profileToRateSpec(profile: ChannelProfileDto | null): SmartPricingRateS
     paymentFeeBase: profile.paymentFeeBase,
     estimatedTaxBps: profile.estimatedTaxBps,
     taxBase: profile.taxBase,
-    otherVariableBps: profile.otherVariableBps ?? 0,
-    merchantDiscountBps: profile.merchantDiscountBps ?? 0,
+    otherVariableBps: profile.otherVariableBps,
+    merchantDiscountBps: profile.merchantDiscountBps,
     fixedFeePerOrderCents: profile.fixedFeePerOrderCents,
-    merchantDeliverySubsidyCents: profile.merchantDeliverySubsidyCents ?? 0,
-    otherFixedPerOrderCents: profile.otherFixedPerOrderCents ?? 0,
+    merchantDeliverySubsidyCents: profile.merchantDeliverySubsidyCents,
+    otherFixedPerOrderCents: profile.otherFixedPerOrderCents,
     targetContributionMarginBps: profile.targetContributionMarginBps,
   };
 }

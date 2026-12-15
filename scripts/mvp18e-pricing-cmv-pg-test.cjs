@@ -378,8 +378,12 @@ async function main() {
     // P1.7: evaluate_store_pricing_margin_alerts autônomo sem UI
     sql(
       db,
-      `INSERT INTO public.pricing_channel_profiles(tenant_id, store_id, channel, delivery_mode, payment_mode, name, commission_bps, payment_fee_bps, estimated_tax_bps, fixed_fee_per_order_cents, target_contribution_margin_bps)
-       VALUES (${q(T)}, ${q(S1)}, 'storefront', 'any', 'any', 'Storefront Auto', 0, 0, 0, 0, 5000);
+      `INSERT INTO public.pricing_channel_profiles(
+         tenant_id, store_id, channel, delivery_mode, payment_mode, name,
+         commission_bps, payment_fee_bps, estimated_tax_bps, other_variable_bps, merchant_discount_bps,
+         fixed_fee_per_order_cents, merchant_delivery_subsidy_cents, other_fixed_per_order_cents, target_contribution_margin_bps
+       )
+       VALUES (${q(T)}, ${q(S1)}, 'storefront', 'any', 'any', 'Storefront Auto', 0, 0, 0, 0, 0, 0, 0, 0, 5000);
        INSERT INTO public.inventory_recipes(tenant_id, target_type, variant_id) VALUES (${q(T)}, 'variant', ${q(V2)});
        INSERT INTO public.inventory_recipe_items(tenant_id, recipe_id, ingredient_id, quantity_milli, unit)
        SELECT ${q(T)}, id, ${q(ingAcai)}, 400000, 'g' FROM public.inventory_recipes WHERE tenant_id=${q(T)} AND variant_id=${q(V2)};`,
@@ -534,6 +538,49 @@ async function main() {
       `SELECT public.apply_catalog_price(${q(T)}, ${q(S1)}, ${q(U1)}, ${q(JSON.stringify({ productId: P1, variantId: V1, channel: 'storefront', scope: 'store_override', newPriceCents: 3390, expectedCurrentPriceCents: 3190, simulationId: simStaleCost }))}::jsonb)`,
       'pricing_simulation_stale',
     );
+
+    // P1.11: Atualidade de ficha técnica e pricing_product_settings em apply_catalog_price + completude de perfil no worker
+    const simFresh = sql(
+      db,
+      `INSERT INTO public.pricing_simulations(tenant_id, store_id, simulation_kind, channel, channel_profile_id, channel_profile_revision, channel_profile_snapshot, cost_reference_mode, is_incomplete_or_hypothetical, input_snapshot, result_snapshot, created_at)
+       VALUES (${q(T)}, ${q(S1)}, 'unit', 'storefront', ${q(profS1Id)}, ${curProfRev}, '{}'::jsonb, 'store_average_cost', false,
+               ${q(JSON.stringify({ productId: P1, variantId: V1 }))}::jsonb,
+               ${q(JSON.stringify({ cost: { components: [{ ingredientId: ingAcai }] } }))}::jsonb,
+               now())
+       RETURNING id`,
+    );
+    sql(
+      db,
+      `INSERT INTO public.pricing_product_settings(tenant_id, store_id, product_id, variant_id, extra_packaging_cents, estimated_loss_bps, other_variable_unit_cents, updated_at)
+       VALUES (${q(T)}, ${q(S1)}, ${q(P1)}, ${q(V1)}, 150, 0, 0, now() + interval '1 second')`,
+    );
+    fails(
+      db,
+      `SELECT public.apply_catalog_price(${q(T)}, ${q(S1)}, ${q(U1)}, ${q(JSON.stringify({ productId: P1, variantId: V1, channel: 'storefront', scope: 'store_override', newPriceCents: 3390, expectedCurrentPriceCents: 3190, simulationId: simFresh }))}::jsonb)`,
+      'pricing_simulation_stale',
+    );
+    const simFresh2 = sql(
+      db,
+      `INSERT INTO public.pricing_simulations(tenant_id, store_id, simulation_kind, channel, channel_profile_id, channel_profile_revision, channel_profile_snapshot, cost_reference_mode, is_incomplete_or_hypothetical, input_snapshot, result_snapshot, created_at)
+       VALUES (${q(T)}, ${q(S1)}, 'unit', 'storefront', ${q(profS1Id)}, ${curProfRev}, '{}'::jsonb, 'store_average_cost', false,
+               ${q(JSON.stringify({ productId: P1, variantId: V1 }))}::jsonb,
+               ${q(JSON.stringify({ cost: { components: [{ ingredientId: ingAcai }] } }))}::jsonb,
+               now())
+       RETURNING id`,
+    );
+    sql(
+      db,
+      `UPDATE public.inventory_recipes SET updated_at = now() + interval '1 second' WHERE tenant_id = ${q(T)} AND variant_id = ${q(V1)}`,
+    );
+    fails(
+      db,
+      `SELECT public.apply_catalog_price(${q(T)}, ${q(S1)}, ${q(U1)}, ${q(JSON.stringify({ productId: P1, variantId: V1, channel: 'storefront', scope: 'store_override', newPriceCents: 3390, expectedCurrentPriceCents: 3190, simulationId: simFresh2 }))}::jsonb)`,
+      'pricing_simulation_stale',
+    );
+    // Perfil incompleto (other_variable_bps = NULL) faz worker pular com incomplete_authoritative_profile
+    sql(db, `UPDATE public.pricing_channel_profiles SET other_variable_bps = NULL WHERE id = ${q(profS1Id)}`);
+    const skippedIncomplete = json(db, `SELECT public.evaluate_store_pricing_margin_alerts(${q(T)}, ${q(S1)}, 100)`);
+    ok(skippedIncomplete.skipped, 'incomplete_authoritative_profile', 'worker skips incomplete profile with NULL other_variable_bps');
 
     // 7. RLS e ACL fail-closed
     const rlsTables = [

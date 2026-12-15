@@ -1,6 +1,8 @@
 # ROADMAP OFICIAL — PEDEHUB | SaaS Multi-Tenant para Delivery
 
-> **14/12/2026 — MVP-18E (CMV e Precificação Inteligente por Canal) implementado para revisão (`feat/mvp18e-cmv-and-smart-pricing` · migration candidata somente local · DEV `67/67`):** Central de Precificação Inteligente, perfis de taxas por canal, simulador unitário e de cesta em inteiros, comparação multicanal, aplicação voluntária auditada de preços locais, denominadores coerentes no CMV histórico e alertas de margem opt-in. Merge, migration oficial e deploy permanecem gates separados. [Relatório](MVP18E_CMV_PRECIFICACAO_INTELIGENTE.md).
+> **14/12/2026 — MVP-18E (CMV e Precificação Inteligente por Canal) implementado para revisão (`feat/mvp18e-cmv-and-smart-pricing` · migration candidata somente local · DEV `67/67`):** Central de Precificação Inteligente, perfis de taxas por canal, simulador unitário e de cesta em inteiros, comparação multicanal, aplicação voluntária auditada de preços locais, denominadores coerentes no CMV histórico e alertas de margem opt-in. Merge, migration oficial e deploy permanecem gates separados (promoção do MVP-18E depende do gate `67→69` do MVP-21B no DEV). [Relatório](MVP18E_CMV_PRECIFICACAO_INTELIGENTE.md).
+
+> **Ordem estratégica de desenvolvimento aprovada pelo responsável:** 1) Encerramento MVP-18E; 2) Encerramento MVP-21B; 3) MVP-14B — Impressão Bluetooth; 4) MVP-21C — Autonomia mobile; 5) MVP-20 + MVP-22 — Logística e aplicativo do entregador; 6) MVP-15 + MVP-13D — Comercialização SaaS; 7) INFRA-PROD; 8) MVP-16C — Piloto comercial.
 
 > **14/12/2026 — MVP-21B:** fechamento residual na PR #75 integrada na `main` (`4ce6010`). DEV permanece 67/67; duas migrations 21B pendentes. PostgreSQL 17.11 comprova instalação limpa 69/69 contra upgrade explícito 67→69, com estrutura, ACLs e ownership equivalentes; regressão funcional pós-upgrade aprovada. Promoção coordenada, publicação e homologação física seguem gates separados.
 

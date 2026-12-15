@@ -33,12 +33,12 @@ O MVP-18E entrega a **Central de Precificação Inteligente & CMV por Canal** re
 
 ---
 
-## 2. Banco de Dados — Migration `#68`
+## 2. Banco de Dados — Migration `#70`
 
 - **Arquivo:** `supabase/migrations/20261214100000_mvp18e_cmv_and_smart_pricing.sql`
-- **SHA-256:** `764feba2e5f82c3aa0ea61ffef225b4c725043258920872cc1b9c356fe538ddc`
-- **Ajustes residuais finais (PR #87):** fórmula unificada do worker (`evaluate_store_pricing_margin_alerts`) com cursor persistente (`pricing_margin_cursor_variant_id`), reutilização de `calculateCatalogPrice` para complementos (`A->B` = `B->A`), pós-condições monetárias estritas em `calculateSmartPricing`, predicado único de cobertura de contribuição em `get_profitability_analytics` (resumo, canal, modalidade e produto), revalidação de perfil/custo em `apply_catalog_price` e paginação determinística em `inventory_expanded_recipe_items`.
-- **Compatibilidade:** Aditiva em relação ao DEV `67/67` e coexistente nas duas ordens com as migrations reservadas da PR `#75` (MVP-21B).
+- **SHA-256:** `e437d4849012708912f3affde864fff46f6f3146b4f8e61b26c675c2b222e74f`
+- **Ajustes finais (PR #87):** completude dos 8 campos de perfil no motor (`calculateSmartPricing`), worker e UI (`otherVariableBps`, `merchantDiscountBps`, `merchantDeliverySubsidyCents`, `otherFixedPerOrderCents`), validação de atualidade de receitas, preparos e `pricing_product_settings` em `apply_catalog_price`, e fallback de linha completa em `evaluate_store_pricing_margin_alerts` alinhado a `pickProductSettings`.
+- **Compatibilidade:** Aditiva em relação ao DEV `67/67` e à baseline `69/69` (após integração da PR `#75` / MVP-21B na `main`).
 - **Segurança:** RLS fail-closed e `REVOKE ALL` para `PUBLIC`/`anon`/`authenticated` em todas as tabelas novas (`pricing_channel_profiles`, `pricing_product_settings`, `pricing_simulations`, `pricing_price_applications`) e RPC `sync_pricing_margin_alert`; funções de trigger sem `EXECUTE` para `service_role`.
 
 ---
@@ -54,9 +54,9 @@ O MVP-18E entrega a **Central de Precificação Inteligente & CMV por Canal** re
 
 ## 4. Estratégia de Promoção Coordenada (Gates Independentes)
 
-1. **Merge na `main`:** somente após revisão independente da Draft PR e CI verde.
-2. **Migration `#68` no Self-Hosted DEV:** backup lógico testado por restauração + `scripts/migration-gate.cjs` + aplicação exclusiva da migration `20261214100000_mvp18e_cmv_and_smart_pricing.sql` (67 → 68) + reload PostgREST.
-3. **Deploy coordenado:** Dokploy API + Vercel Merchant Web (`pedehub.vercel.app`) após confirmação do gate `68/68`.
+1. **Merge na `main`:** somente após revisão independente da Draft PR, CI verde e coordenação com o gate pendente do MVP-21B.
+2. **Migration `#70` no Self-Hosted DEV:** exige conclusão prévia do gate `67 → 69` do MVP-21B; em seguida, backup lógico testado por restauração + `scripts/migration-gate.cjs` + aplicação exclusiva da migration `20261214100000_mvp18e_cmv_and_smart_pricing.sql` (`69 → 70`) + reload PostgREST.
+3. **Deploy coordenado:** Dokploy API + Vercel Merchant Web (`pedehub.vercel.app`) após confirmação do gate `70/70`.
 4. **Ativação comercial/operacional:** alertas de margem permanecem desligados por loja (`margin_alerts_enabled = false`) até habilitação voluntária por cada lojista na Central de Notificações.
 
 ---
