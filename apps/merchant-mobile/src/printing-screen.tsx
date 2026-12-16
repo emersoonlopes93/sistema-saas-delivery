@@ -68,7 +68,7 @@ const EMPTY_FORM: PrinterForm = {
 };
 
 const JOB_STATUS_TEXT: Record<string, string> = {
-  pending: "Pendente",
+  pending: "Na fila",
   processing: "Em processamento",
   completed: "Entregue ao dispositivo",
   failed: "Falha",
@@ -86,7 +86,7 @@ export function PrintingScreen() {
   const canPrint = can(Permissions.PRINTING_PRINT);
   const isNativeAndroid = !browserTest && Capacitor.isNativePlatform();
 
-  const [tab, setTab] = useState<TabKey>("printers");
+  const [tab, setTab] = useState<TabKey>("queue");
   const [queueFilter, setQueueFilter] = useState<QueueFilter>("all");
   const [online, setOnline] = useState(navigator.onLine);
   const [message, setMessage] = useState<{ text: string; error?: boolean } | null>(null);
@@ -968,7 +968,7 @@ export function PrintingScreen() {
                 · {new Date(j.createdAt).toLocaleString("pt-BR")}
               </p>
               <p className="muted">
-                {PRINT_DELIVERY_CONFIRMATION_LABELS[j.deliveryConfirmation]}
+                {PRINT_DELIVERY_CONFIRMATION_LABELS[j.deliveryConfirmation] ?? "Aguardando agente"}
                 {j.isReprint ? ` · 2ª via (#${j.reprintSequence})` : ""}
               </p>
               {j.lastErrorMessage && <p className="message error">{j.lastErrorMessage}</p>}
@@ -1020,7 +1020,7 @@ export function PrintingScreen() {
                       }
                     }}
                   >
-                    Emitir 2ª via
+                    Reimprimir
                   </button>
                 )}
               </div>

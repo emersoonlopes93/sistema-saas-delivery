@@ -61,8 +61,8 @@ Reutiliza integralmente a fila central existente (`store_printers`, `print_agent
 - **APK DEV Candidato:**
   - Caminho: `C:\Projetos\Sistema-SaaS-MVP14B\apps\merchant-mobile\android\app\build\outputs\apk\dev\debug\app-dev-debug.apk`
   - Package: `com.pedehub.gestor.dev` (`versionCode 1`, `versionName 0.1.0-dev`)
-  - Tamanho: `6.564.741` bytes
-  - SHA-256: `42095DB50A2639791A4BF7E9CE640A3178D41FEAF3F2BCF1C9FF7C1CBF2F4BED`
+  - Tamanho: `6.565.702` bytes
+  - SHA-256: `AF66EE23851206DED43E791A023D9870299166FD729142489632C3A7D3D2BDC7`
   - Assinatura: `CN=Android Debug` (SHA-256 `d2a8729c9c55b7c004f3912e2b3230b1744d3deb33a9cd48022b27e4ecc6fd8f`, compatível com atualização sem desinstalar).
 - **APK Baseline Preservado:** `C:\Projetos\Sistema-SaaS-MVP21B1\apps\merchant-mobile\android\app\build\outputs\apk\dev\debug\app-dev-debug.apk` (SHA-256 `406B47056A0C96831F32518C9DBF0CF0112AD4D16D6D7847A626C1F71BC39367`).
 
