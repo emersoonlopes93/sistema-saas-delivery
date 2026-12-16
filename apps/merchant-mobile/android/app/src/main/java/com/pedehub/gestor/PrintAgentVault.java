@@ -109,6 +109,23 @@ final class PrintAgentVault {
         }
     }
 
+    boolean bumpGenerationAndClearCredentialsIfGenerationMatches(long expectedGeneration) {
+        synchronized (VAULT_LOCK) {
+            long current = preferences.getLong(KEY_GENERATION, 1L);
+            if (current != expectedGeneration) {
+                return false;
+            }
+            long next = current + 1L;
+            if (!preferences.edit()
+                .putLong(KEY_GENERATION, next)
+                .remove(KEY_CREDENTIAL)
+                .commit()) {
+                throw new IllegalStateException("Print vault conditional invalidation commit failed");
+            }
+            return true;
+        }
+    }
+
     boolean saveCredentialIfGenerationMatches(long expectedGeneration, JSONObject credential) throws Exception {
         synchronized (VAULT_LOCK) {
             long current = preferences.getLong(KEY_GENERATION, 1L);

@@ -23,16 +23,13 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicLong;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
  * Foreground Service (connectedDevice) for autonomous Bluetooth ESC/POS printing.
- * R04: Exclusive immutable WorkerRun identity per execution; never overlaps workers or leaks stale callbacks.
+ * R04: Process-wide PrintServiceCoordinator guarantees worker exclusivity across Service recreations,
+ * invalidates queued STARTs on STOP/destroy/logout, and isolates stale callbacks.
  */
 public class PrintForegroundService extends Service {
     static final int NOTIFICATION_ID = 41001;
@@ -42,7 +39,7 @@ public class PrintForegroundService extends Service {
     static final String ACTION_WAKE = "com.pedehub.gestor.action.WAKE_PRINT_SERVICE";
 
     private static final Object STATE_LOCK = new Object();
-    private static final AtomicLong RUN_SEQ = new AtomicLong(0L);
+    private static final PrintServiceCoordinator COORDINATOR = PrintServiceCoordinator.INSTANCE;
 
     private static volatile boolean running = false;
     private static volatile String workerState = "stopped"; // stopped | starting | stopping_pending | running | backoff | revoked | permission_revoked
@@ -53,38 +50,7 @@ public class PrintForegroundService extends Service {
     private static volatile String lastError = null;
     private static volatile PrintForegroundService activeInstance = null;
 
-    private final ExecutorService startCoordinator = Executors.newSingleThreadExecutor();
-    private volatile WorkerRun activeRun = null;
     private PrintAgentVault vault;
-
-    private static final class WorkerRun {
-        final long runId;
-        final long generation;
-        final AtomicBoolean cancelled = new AtomicBoolean(false);
-        final Object wakeLock = new Object();
-        volatile boolean wakeRequested = false;
-        final BluetoothEscPosTransport transport;
-        Thread thread;
-
-        WorkerRun(long runId, long generation, Context context) {
-            this.runId = runId;
-            this.generation = generation;
-            this.transport = new BluetoothEscPosTransport(context);
-        }
-
-        void cancel() {
-            cancelled.set(true);
-            wake();
-            transport.close();
-        }
-
-        void wake() {
-            synchronized (wakeLock) {
-                wakeRequested = true;
-                wakeLock.notifyAll();
-            }
-        }
-    }
 
     static JSONObject getStatusSnapshot(Context context) {
         PrintAgentVault v = new PrintAgentVault(context.getApplicationContext());
@@ -123,6 +89,7 @@ public class PrintForegroundService extends Service {
     static void requestStopFromContextChange(Context context) {
         PrintAgentVault v = new PrintAgentVault(context.getApplicationContext());
         v.bumpGenerationAndClearCredentials();
+        COORDINATOR.requestStop();
         PrintForegroundService inst = activeInstance;
         if (inst != null) {
             inst.stopRunAndService("stopped");
@@ -155,10 +122,7 @@ public class PrintForegroundService extends Service {
         }
 
         if (ACTION_WAKE.equals(action)) {
-            WorkerRun run = activeRun;
-            if (run != null && !run.cancelled.get()) {
-                run.wake();
-            }
+            COORDINATOR.requestWake();
             return START_NOT_STICKY;
         }
 
@@ -171,36 +135,30 @@ public class PrintForegroundService extends Service {
         startForegroundWithType(buildNotification("Modo de impressão ativo"));
 
         final long currentGen = vault.getGeneration();
-        synchronized (STATE_LOCK) {
-            WorkerRun existing = activeRun;
-            if (existing != null && !existing.cancelled.get() && existing.generation == currentGen
-                && existing.thread != null && existing.thread.isAlive()) {
-                existing.wake();
-                return START_NOT_STICKY;
-            }
-            if (existing != null) {
-                existing.cancel();
-            }
-            workerState = existing != null && existing.thread != null && existing.thread.isAlive()
-                ? "stopping_pending"
-                : "starting";
-            running = true;
-            lastError = null;
-        }
-
-        // Coordinate transition off main thread: never start a new worker while previous thread is still alive
-        startCoordinator.execute(() -> {
-            WorkerRun prev;
-            synchronized (STATE_LOCK) {
-                prev = activeRun;
-            }
-            if (prev != null && prev.thread != null && prev.thread.isAlive()) {
-                prev.cancel();
-                try {
-                    prev.thread.join(3000L);
-                } catch (InterruptedException ignored) {
+        COORDINATOR.requestStart(
+            currentGen,
+            () -> vault.getGeneration(),
+            this::runWorkerLoop,
+            new PrintServiceCoordinator.StartCallbacks() {
+                @Override
+                public void onQueued(boolean waitingPrevious) {
+                    synchronized (STATE_LOCK) {
+                        workerState = waitingPrevious ? "stopping_pending" : "starting";
+                        running = true;
+                        lastError = null;
+                    }
                 }
-                if (prev.thread.isAlive()) {
+
+                @Override
+                public void onStarted(PrintServiceCoordinator.ManagedRun run) {
+                    synchronized (STATE_LOCK) {
+                        running = true;
+                        workerState = "starting";
+                    }
+                }
+
+                @Override
+                public void onStoppingPendingTimeout() {
                     synchronized (STATE_LOCK) {
                         workerState = "stopping_pending";
                         running = false;
@@ -208,23 +166,9 @@ public class PrintForegroundService extends Service {
                     }
                     stopForeground(STOP_FOREGROUND_REMOVE);
                     stopSelf();
-                    return;
                 }
             }
-
-            if (vault.getGeneration() != currentGen) {
-                return;
-            }
-
-            WorkerRun nextRun = new WorkerRun(RUN_SEQ.incrementAndGet(), currentGen, this);
-            synchronized (STATE_LOCK) {
-                activeRun = nextRun;
-                running = true;
-                workerState = "starting";
-            }
-            nextRun.thread = new Thread(() -> runWorkerLoop(nextRun), "PedeHubPrintWorker-" + nextRun.runId);
-            nextRun.thread.start();
-        });
+        );
 
         return START_NOT_STICKY;
     }
@@ -273,18 +217,16 @@ public class PrintForegroundService extends Service {
             .build();
     }
 
-    private void updateNotificationIfCurrent(WorkerRun run, String text) {
+    private void updateNotificationIfCurrent(PrintServiceCoordinator.ManagedRun run, String text) {
         NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-        if (manager != null && activeRun == run && !run.cancelled.get() && running) {
+        if (manager != null && COORDINATOR.isCurrent(run) && running) {
             manager.notify(NOTIFICATION_ID, buildNotification(text));
         }
     }
 
     private void stopRunAndService(String finalState) {
+        COORDINATOR.requestStop();
         synchronized (STATE_LOCK) {
-            if (activeRun != null) {
-                activeRun.cancel();
-            }
             running = false;
             workerState = finalState;
             printerState = "idle";
@@ -293,31 +235,34 @@ public class PrintForegroundService extends Service {
         stopSelf();
     }
 
-    private void finishRunIfCurrent(WorkerRun run, String finalState) {
-        synchronized (STATE_LOCK) {
-            if (activeRun != run) {
-                return;
+    private void finishRunIfCurrent(PrintServiceCoordinator.ManagedRun run, String finalState) {
+        boolean finished = COORDINATOR.finishRunIfCurrent(run, () -> {
+            synchronized (STATE_LOCK) {
+                running = false;
+                workerState = finalState;
+                printerState = "idle";
             }
-            running = false;
-            workerState = finalState;
-            printerState = "idle";
+        });
+        if (finished) {
+            stopForeground(STOP_FOREGROUND_REMOVE);
+            stopSelf();
         }
-        stopForeground(STOP_FOREGROUND_REMOVE);
-        stopSelf();
     }
 
-    private void runWorkerLoop(WorkerRun run) {
+    private void runWorkerLoop(PrintServiceCoordinator.ManagedRun run) {
         long lastHeartbeatMs = 0L;
         long backoffMs = 3000L;
 
         HttpPrintApi api = new HttpPrintApi();
+        BluetoothEscPosTransport transport = new BluetoothEscPosTransport(this);
+        run.setCancelHook(transport::close);
 
         try {
-            while (!run.cancelled.get() && vault.getGeneration() == run.generation && activeRun == run) {
+            while (COORDINATOR.isCurrent(run) && vault.getGeneration() == run.generation) {
                 String btState = evaluateBluetoothState(this);
-                if (activeRun == run) bluetoothState = btState;
+                if (COORDINATOR.isCurrent(run)) bluetoothState = btState;
                 if ("permission_denied".equals(btState)) {
-                    if (activeRun == run) lastError = "Permissão Bluetooth revogada pelo sistema.";
+                    if (COORDINATOR.isCurrent(run)) lastError = "Permissão Bluetooth revogada pelo sistema.";
                     finishRunIfCurrent(run, "permission_revoked");
                     break;
                 }
@@ -336,7 +281,7 @@ public class PrintForegroundService extends Service {
 
                 PrintWorkerCore core = new PrintWorkerCore(
                     api,
-                    run.transport,
+                    transport,
                     new PrintWorkerCore.JournalStore() {
                         @Override public JSONObject load() { return vault.loadJournalForAgent(agentId); }
                         @Override public void save(JSONObject j) throws Exception {
@@ -346,7 +291,7 @@ public class PrintForegroundService extends Service {
                         }
                         @Override public void clear() { vault.clearJournalIfGenerationMatches(run.generation, agentId); }
                     },
-                    () -> !run.cancelled.get() && vault.getGeneration() == run.generation && activeRun == run
+                    () -> COORDINATOR.isCurrent(run) && vault.getGeneration() == run.generation
                 );
 
                 long now = System.currentTimeMillis();
@@ -356,31 +301,31 @@ public class PrintForegroundService extends Service {
                         if (!selectedPrinterName.isEmpty()) detected.put(selectedPrinterName);
                         api.heartbeat(detected);
                         lastHeartbeatMs = now;
-                        if (activeRun == run) {
+                        if (COORDINATOR.isCurrent(run)) {
                             apiState = "online";
                             lastCommunicationAt = Instant.now().toString();
                         }
                     } catch (PrintWorkerCore.ApiException e) {
                         if (e.statusCode == 401 || e.statusCode == 403) {
-                            if (activeRun == run && vault.getGeneration() == run.generation) {
+                            if (COORDINATOR.isCurrent(run)
+                                && vault.bumpGenerationAndClearCredentialsIfGenerationMatches(run.generation)) {
                                 apiState = "unauthorized";
                                 lastError = "Agente revogado ou sem permissão";
-                                vault.bumpGenerationAndClearCredentials();
                                 finishRunIfCurrent(run, "revoked");
                             }
                             break;
                         }
-                        if (activeRun == run) {
+                        if (COORDINATOR.isCurrent(run)) {
                             apiState = "offline";
                             lastError = e.getMessage();
                         }
                     }
                 }
 
-                if (activeRun == run) workerState = "running";
+                if (COORDINATOR.isCurrent(run)) workerState = "running";
                 PrintWorkerCore.CycleResult result = core.runOnce(selectedPrinterId, agentId, contextKey);
 
-                if (activeRun != run || run.cancelled.get() || vault.getGeneration() != run.generation) {
+                if (!COORDINATOR.isCurrent(run) || vault.getGeneration() != run.generation) {
                     break;
                 }
 
@@ -391,9 +336,10 @@ public class PrintForegroundService extends Service {
                     }
                     lastError = result.lastError;
                     if (api.lastStatusCode == 401 || api.lastStatusCode == 403) {
-                        apiState = "unauthorized";
-                        vault.bumpGenerationAndClearCredentials();
-                        finishRunIfCurrent(run, "revoked");
+                        if (vault.bumpGenerationAndClearCredentialsIfGenerationMatches(run.generation)) {
+                            apiState = "unauthorized";
+                            finishRunIfCurrent(run, "revoked");
+                        }
                         break;
                     }
                     workerState = "backoff";
@@ -403,7 +349,7 @@ public class PrintForegroundService extends Service {
                 } else {
                     lastError = null;
                     apiState = "online";
-                    printerState = run.transport.isConnected() ? "connected" : "idle";
+                    printerState = transport.isConnected() ? "connected" : "idle";
                     lastCommunicationAt = Instant.now().toString();
                     backoffMs = 3000L;
                     updateNotificationIfCurrent(
@@ -414,7 +360,7 @@ public class PrintForegroundService extends Service {
 
                 long sleepMs = result.processedJob && result.lastError == null ? 300L : backoffMs;
                 synchronized (run.wakeLock) {
-                    if (!run.wakeRequested && !run.cancelled.get() && vault.getGeneration() == run.generation) {
+                    if (!run.wakeRequested && COORDINATOR.isCurrent(run) && vault.getGeneration() == run.generation) {
                         try {
                             run.wakeLock.wait(sleepMs);
                         } catch (InterruptedException ignored) {
@@ -424,22 +370,19 @@ public class PrintForegroundService extends Service {
                 }
             }
         } finally {
-            run.transport.shutdown();
+            transport.shutdown();
         }
     }
 
     @Override
     public void onDestroy() {
+        COORDINATOR.onServiceDestroyed();
         synchronized (STATE_LOCK) {
-            if (activeRun != null) {
-                activeRun.cancel();
-            }
             running = false;
             if (activeInstance == this) {
                 activeInstance = null;
             }
         }
-        startCoordinator.shutdownNow();
         super.onDestroy();
     }
 
