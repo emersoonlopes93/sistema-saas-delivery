@@ -335,14 +335,15 @@ export function PrintingScreen() {
         !currentStatus.hasCredential || currentStatus.contextKey !== contextKey;
 
       if (needsPairing) {
+        const { installationId } = await BluetoothPrintNative.getInstallationId();
         const bootstrap = await printAgentGateway.bootstrapAndroidAgent({
           name: `Gestor Android (${scope.storeName})`,
+          deviceInstallationId: installationId,
           printerIds: [printer.id],
         });
         await BluetoothPrintNative.exchangePairing({
           apiBaseUrl: apiBaseOrigin,
           pairingCode: bootstrap.pairingCode,
-          contextKey,
           printerId: printer.id,
           printerName: printer.name,
           printerMac: printer.connectionTarget,

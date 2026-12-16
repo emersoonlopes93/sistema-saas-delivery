@@ -57,6 +57,18 @@ public class PedeHubBluetoothPrintPlugin extends Plugin {
         executor.shutdownNow();
     }
 
+    private static boolean isTrustedApiOrigin(String rawUrl) {
+        try {
+            URL url = new URL(rawUrl);
+            if (!"https".equalsIgnoreCase(url.getProtocol())) return false;
+            if (url.getUserInfo() != null || url.getQuery() != null || url.getRef() != null) return false;
+            String host = url.getHost() != null ? url.getHost().toLowerCase() : "";
+            return "api2.kigula.dpdns.org".equals(host) || host.endsWith(".kigula.dpdns.org");
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     private BluetoothAdapter getAdapter() {
         BluetoothManager mgr = (BluetoothManager) getContext().getSystemService(Context.BLUETOOTH_SERVICE);
         return mgr != null ? mgr.getAdapter() : BluetoothAdapter.getDefaultAdapter();
@@ -75,6 +87,17 @@ public class PedeHubBluetoothPrintPlugin extends Plugin {
         }
         return ContextCompat.checkSelfPermission(getContext(), Manifest.permission.ACCESS_FINE_LOCATION)
             == PackageManager.PERMISSION_GRANTED;
+    }
+
+    @PluginMethod
+    public void getInstallationId(PluginCall call) {
+        try {
+            JSObject res = new JSObject();
+            res.put("installationId", vault.getOrCreateInstallationId());
+            call.resolve(res);
+        } catch (Exception e) {
+            call.reject("Falha ao obter identificador seguro da instalação.");
+        }
     }
 
     @PluginMethod
@@ -248,19 +271,21 @@ public class PedeHubBluetoothPrintPlugin extends Plugin {
     public void exchangePairing(PluginCall call) {
         String apiBaseUrl = call.getString("apiBaseUrl", "").replaceAll("/+$", "");
         String pairingCode = call.getString("pairingCode", "");
-        String contextKey = call.getString("contextKey", "");
         String printerId = call.getString("printerId", "");
         String printerName = call.getString("printerName", "");
         String printerMac = call.getString("printerMac", "");
 
-        if (!apiBaseUrl.startsWith("https://")) {
-            call.reject("URL da API deve usar HTTPS.");
+        if (!isTrustedApiOrigin(apiBaseUrl)) {
+            call.reject("Origem da API não autorizada para pareamento nativo.");
             return;
         }
-        if (pairingCode.isEmpty() || contextKey.isEmpty()) {
-            call.reject("Código de pareamento e contexto são obrigatórios.");
+        if (pairingCode.isEmpty()) {
+            call.reject("Código de pareamento obrigatório.");
             return;
         }
+
+        final long capturedGeneration = vault.getGeneration();
+        final String installationId = vault.getOrCreateInstallationId();
 
         executor.execute(() -> {
             HttpURLConnection conn = null;
@@ -274,6 +299,7 @@ public class PedeHubBluetoothPrintPlugin extends Plugin {
                 conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
                 JSONObject reqBody = new JSONObject();
                 reqBody.put("pairingCode", pairingCode);
+                reqBody.put("deviceInstallationId", installationId);
                 reqBody.put("platform", "android");
                 reqBody.put("agentVersion", "0.1.0");
                 try (OutputStream os = conn.getOutputStream()) {
@@ -297,22 +323,29 @@ public class PedeHubBluetoothPrintPlugin extends Plugin {
                 JSONObject resp = new JSONObject(sb.toString());
                 String tokenOnce = resp.getString("tokenOnce");
                 JSONObject agent = resp.getJSONObject("agent");
+                JSONObject authCtx = resp.getJSONObject("authoritativeContext");
+                String authoritativeContextKey = authCtx.getString("contextKey");
 
                 JSONObject cred = new JSONObject();
                 cred.put("token", tokenOnce);
                 cred.put("apiBaseUrl", apiBaseUrl);
-                cred.put("contextKey", contextKey);
+                cred.put("contextKey", authoritativeContextKey);
                 cred.put("agentId", agent.getString("id"));
                 cred.put("printerId", printerId);
                 cred.put("printerName", printerName);
                 cred.put("printerMac", printerMac);
-                vault.saveCredential(cred);
+
+                if (!vault.saveCredentialIfGenerationMatches(capturedGeneration, cred)) {
+                    call.reject("Contexto alterado durante o pareamento; repita a operação.");
+                    return;
+                }
 
                 // Never return tokenOnce to JavaScript!
                 JSObject result = new JSObject();
                 result.put("paired", true);
                 result.put("agentId", agent.getString("id"));
                 result.put("tokenPrefix", agent.optString("tokenPrefix", ""));
+                result.put("contextKey", authoritativeContextKey);
                 call.resolve(result);
             } catch (Exception e) {
                 call.reject("Erro ao parear agente Android.");
@@ -325,6 +358,7 @@ public class PedeHubBluetoothPrintPlugin extends Plugin {
     @PluginMethod
     public void selectPrinter(PluginCall call) {
         try {
+            long gen = vault.getGeneration();
             JSONObject cred = vault.loadCredential();
             if (cred == null) {
                 call.reject("Agente Android não pareado neste aparelho.");
@@ -333,7 +367,10 @@ public class PedeHubBluetoothPrintPlugin extends Plugin {
             cred.put("printerId", call.getString("printerId", ""));
             cred.put("printerName", call.getString("printerName", ""));
             cred.put("printerMac", call.getString("printerMac", ""));
-            vault.saveCredential(cred);
+            if (!vault.saveCredentialIfGenerationMatches(gen, cred)) {
+                call.reject("Contexto alterado ao selecionar impressora.");
+                return;
+            }
             if (PrintForegroundService.getStatusSnapshot(getContext()).optBoolean("running", false)) {
                 Intent wake = new Intent(getContext(), PrintForegroundService.class)
                     .setAction(PrintForegroundService.ACTION_WAKE);
@@ -382,8 +419,12 @@ public class PedeHubBluetoothPrintPlugin extends Plugin {
 
     @PluginMethod
     public void invalidateContext(PluginCall call) {
-        PrintForegroundService.requestStopFromContextChange(getContext());
-        call.resolve();
+        try {
+            PrintForegroundService.requestStopFromContextChange(getContext());
+            call.resolve();
+        } catch (Exception e) {
+            call.reject("Falha crítica ao invalidar contexto de impressão.");
+        }
     }
 
     @PluginMethod
@@ -408,6 +449,13 @@ public class PedeHubBluetoothPrintPlugin extends Plugin {
 
     @PluginMethod
     public void runDiagnostic(PluginCall call) {
+        if (PrintForegroundService.getStatusSnapshot(getContext()).optBoolean("running", false)) {
+            JSObject res = new JSObject();
+            res.put("ok", true);
+            res.put("message", "Serviço de impressão ativo em segundo plano; pare o serviço se desejar testar o socket isoladamente.");
+            call.resolve(res);
+            return;
+        }
         String address = call.getString("address", "");
         if (address.isEmpty()) {
             JSONObject cred = vault.loadCredential();

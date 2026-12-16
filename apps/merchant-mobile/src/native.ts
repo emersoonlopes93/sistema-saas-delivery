@@ -40,6 +40,7 @@ export const Native = registerPlugin<{
 }>("PedeHubSecure");
 
 export const BluetoothPrintNative = registerPlugin<{
+  getInstallationId(): Promise<{ installationId: string }>;
   getCapabilities(): Promise<{
     bluetoothAvailable: boolean;
     bluetoothEnabled: boolean;
@@ -63,11 +64,10 @@ export const BluetoothPrintNative = registerPlugin<{
   exchangePairing(options: {
     apiBaseUrl: string;
     pairingCode: string;
-    contextKey: string;
     printerId?: string;
     printerName?: string;
     printerMac?: string;
-  }): Promise<{ paired: boolean; agentId: string; tokenPrefix: string }>;
+  }): Promise<{ paired: boolean; agentId: string; tokenPrefix: string; contextKey: string }>;
   selectPrinter(options: {
     printerId: string;
     printerName: string;

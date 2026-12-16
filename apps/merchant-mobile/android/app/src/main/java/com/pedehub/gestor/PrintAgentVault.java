@@ -7,6 +7,7 @@ import android.security.keystore.KeyProperties;
 import android.util.Base64;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
+import java.util.UUID;
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
@@ -15,7 +16,7 @@ import org.json.JSONObject;
 
 /**
  * Isolated AES-GCM vault exclusively for the native print agent credential and operational journal.
- * Never exposed to WebView/JavaScript via PedeHubSecurePlugin.
+ * Process-wide VAULT_LOCK coordinates all instances; writes are conditional on context generation.
  */
 final class PrintAgentVault {
     private static final String ALIAS = "pedehub.gestor.printagent.v1";
@@ -24,14 +25,16 @@ final class PrintAgentVault {
     private static final String KEY_CREDENTIAL = "credential_v1";
     private static final String KEY_JOURNAL = "journal_v1";
     private static final String KEY_GENERATION = "context_generation_v1";
+    private static final String KEY_INSTALLATION_ID = "installation_id_v1";
 
+    private static final Object VAULT_LOCK = new Object();
     private final SharedPreferences preferences;
 
     PrintAgentVault(Context context) {
-        this.preferences = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        this.preferences = context.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
     }
 
-    private static synchronized SecretKey key() throws Exception {
+    private static SecretKey key() throws Exception {
         KeyStore store = KeyStore.getInstance("AndroidKeyStore");
         store.load(null);
         if (!store.containsAlias(ALIAS)) {
@@ -51,7 +54,7 @@ final class PrintAgentVault {
         return (SecretKey) store.getKey(ALIAS, null);
     }
 
-    private synchronized String getEncrypted(String name) throws Exception {
+    private String getEncrypted(String name) throws Exception {
         String stored = preferences.getString(name, null);
         if (stored == null) return null;
         String[] parts = stored.split(":", -1);
@@ -62,7 +65,7 @@ final class PrintAgentVault {
         return new String(cipher.doFinal(Base64.decode(parts[1], Base64.NO_WRAP)), StandardCharsets.UTF_8);
     }
 
-    private synchronized void putEncrypted(String name, String value) throws Exception {
+    private void putEncrypted(String name, String value) throws Exception {
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(Cipher.ENCRYPT_MODE, key());
         cipher.updateAAD((ALIAS + ":" + name).getBytes(StandardCharsets.UTF_8));
@@ -74,50 +77,94 @@ final class PrintAgentVault {
         }
     }
 
-    synchronized long getGeneration() {
-        return preferences.getLong(KEY_GENERATION, 1L);
-    }
-
-    synchronized long bumpGenerationAndClearCredentials() {
-        long next = getGeneration() + 1L;
-        preferences.edit()
-            .putLong(KEY_GENERATION, next)
-            .remove(KEY_CREDENTIAL)
-            .commit();
-        return next;
-    }
-
-    synchronized void saveCredential(JSONObject credential) throws Exception {
-        putEncrypted(KEY_CREDENTIAL, credential.toString());
-    }
-
-    synchronized JSONObject loadCredential() {
-        try {
-            String raw = getEncrypted(KEY_CREDENTIAL);
-            return raw == null ? null : new JSONObject(raw);
-        } catch (Exception e) {
-            return null;
+    String getOrCreateInstallationId() {
+        synchronized (VAULT_LOCK) {
+            String existing = preferences.getString(KEY_INSTALLATION_ID, null);
+            if (existing != null && !existing.isEmpty()) return existing;
+            String created = "phdi_" + UUID.randomUUID().toString().replace("-", "");
+            if (!preferences.edit().putString(KEY_INSTALLATION_ID, created).commit()) {
+                throw new IllegalStateException("Installation ID write failed");
+            }
+            return created;
         }
     }
 
-    synchronized void saveJournal(JSONObject journal) throws Exception {
-        if (journal == null) {
-            preferences.edit().remove(KEY_JOURNAL).commit();
-        } else {
-            putEncrypted(KEY_JOURNAL, journal.toString());
+    long getGeneration() {
+        synchronized (VAULT_LOCK) {
+            return preferences.getLong(KEY_GENERATION, 1L);
         }
     }
 
-    synchronized JSONObject loadJournal() {
-        try {
-            String raw = getEncrypted(KEY_JOURNAL);
-            return raw == null ? null : new JSONObject(raw);
-        } catch (Exception e) {
-            return null;
+    long bumpGenerationAndClearCredentials() {
+        synchronized (VAULT_LOCK) {
+            long next = preferences.getLong(KEY_GENERATION, 1L) + 1L;
+            if (!preferences.edit()
+                .putLong(KEY_GENERATION, next)
+                .remove(KEY_CREDENTIAL)
+                .remove(KEY_JOURNAL)
+                .commit()) {
+                throw new IllegalStateException("Print vault invalidation commit failed");
+            }
+            return next;
         }
     }
 
-    synchronized void clearJournal() {
-        preferences.edit().remove(KEY_JOURNAL).commit();
+    boolean saveCredentialIfGenerationMatches(long expectedGeneration, JSONObject credential) throws Exception {
+        synchronized (VAULT_LOCK) {
+            long current = preferences.getLong(KEY_GENERATION, 1L);
+            if (current != expectedGeneration) {
+                return false;
+            }
+            putEncrypted(KEY_CREDENTIAL, credential.toString());
+            return true;
+        }
+    }
+
+    JSONObject loadCredential() {
+        synchronized (VAULT_LOCK) {
+            try {
+                String raw = getEncrypted(KEY_CREDENTIAL);
+                return raw == null ? null : new JSONObject(raw);
+            } catch (Exception e) {
+                return null;
+            }
+        }
+    }
+
+    boolean saveJournalIfGenerationMatches(long expectedGeneration, JSONObject journal) throws Exception {
+        synchronized (VAULT_LOCK) {
+            long current = preferences.getLong(KEY_GENERATION, 1L);
+            if (current != expectedGeneration) {
+                return false;
+            }
+            if (journal == null) {
+                if (!preferences.edit().remove(KEY_JOURNAL).commit()) {
+                    throw new IllegalStateException("Print journal delete failed");
+                }
+            } else {
+                putEncrypted(KEY_JOURNAL, journal.toString());
+            }
+            return true;
+        }
+    }
+
+    JSONObject loadJournal() {
+        synchronized (VAULT_LOCK) {
+            try {
+                String raw = getEncrypted(KEY_JOURNAL);
+                return raw == null ? null : new JSONObject(raw);
+            } catch (Exception e) {
+                return null;
+            }
+        }
+    }
+
+    void clearJournalIfGenerationMatches(long expectedGeneration) {
+        synchronized (VAULT_LOCK) {
+            long current = preferences.getLong(KEY_GENERATION, 1L);
+            if (current == expectedGeneration) {
+                preferences.edit().remove(KEY_JOURNAL).commit();
+            }
+        }
     }
 }

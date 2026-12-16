@@ -39,6 +39,9 @@ public class PrintWorkerCoreTest {
     private static final class FakeApi implements PrintWorkerCore.ApiClient {
         JSONObject nextClaim;
         boolean failCompleteTransient = false;
+        boolean expireCompleteLease = false;
+        boolean returnAlreadyAuthorized = false;
+        boolean failRenewLease = false;
         final List<String> calls = new ArrayList<>();
 
         @Override public JSONObject claimOne(String destination) {
@@ -50,12 +53,22 @@ public class PrintWorkerCoreTest {
         @Override public JSONObject authorizeDispatch(String jobId, String leaseToken, int attemptNumber, String printerId, String payloadSha256) {
             calls.add("authorize:" + jobId);
             JSONObject o = new JSONObject();
-            try { o.put("ok", true); o.put("alreadyAuthorized", false); } catch (Exception ignored) {}
+            try {
+                o.put("ok", true);
+                o.put("alreadyAuthorized", returnAlreadyAuthorized);
+                o.put("attemptNumber", attemptNumber);
+            } catch (Exception ignored) {}
             return o;
+        }
+        @Override public JSONObject renewLease(String jobId, String leaseToken, int leaseSeconds) throws PrintWorkerCore.ApiException {
+            calls.add("renew:" + jobId);
+            if (failRenewLease) throw new PrintWorkerCore.ApiException(409, "Expired", false);
+            return new JSONObject();
         }
         @Override public void complete(String jobId, String leaseToken, String deliveryConfirmation) throws PrintWorkerCore.ApiException {
             calls.add("complete:" + jobId);
             if (failCompleteTransient) throw new PrintWorkerCore.ApiException(503, "Offline", true);
+            if (expireCompleteLease) throw new PrintWorkerCore.ApiException(409, "Expired", false);
         }
         @Override public void reconcile(String jobId, int attemptNumber, String leaseToken, String deliveryConfirmation) {
             calls.add("reconcile:" + jobId + ":" + attemptNumber);
@@ -174,5 +187,60 @@ public class PrintWorkerCoreTest {
         assertFalse(res.processedJob);
         assertEquals("CONTEXT_INVALIDATED", res.lastError);
         assertTrue(api.calls.isEmpty());
+    }
+
+    @Test
+    public void alreadyAuthorizedResponseAbortsWithoutWritingBytes() throws Exception {
+        FakeApi api = new FakeApi();
+        api.returnAlreadyAuthorized = true;
+        api.nextClaim = makeJob(new byte[] { 0x1B, 0x40 }, null);
+        FakeTransport transport = new FakeTransport();
+        InMemoryJournal journal = new InMemoryJournal();
+
+        PrintWorkerCore core = new PrintWorkerCore(api, transport, journal, () -> true);
+        PrintWorkerCore.CycleResult res = core.runOnce("printer-1");
+
+        assertTrue(res.processedJob);
+        assertEquals("DISPATCH_AUTH_INVALID_RESPONSE", res.lastError);
+        assertEquals(0, transport.written.size());
+    }
+
+    @Test
+    public void crossAgentJournalIsNotReconciledWithDifferentAgentCredentials() throws Exception {
+        FakeApi api = new FakeApi();
+        FakeTransport transport = new FakeTransport();
+        InMemoryJournal journal = new InMemoryJournal();
+        JSONObject foreign = new JSONObject();
+        foreign.put("agentId", "agent-other");
+        foreign.put("contextKey", "t1:s1:u1");
+        foreign.put("jobId", "job-foreign");
+        foreign.put("attemptNumber", 1);
+        foreign.put("leaseToken", "lease-foreign");
+        foreign.put("phase", "bytes_delivered");
+        journal.save(foreign);
+
+        PrintWorkerCore core = new PrintWorkerCore(api, transport, journal, () -> true);
+        core.runOnce("printer-1", "agent-current", "t1:s2:u1");
+
+        assertFalse(api.calls.stream().anyMatch(c -> c.startsWith("reconcile:")));
+        assertNotNull(journal.load());
+    }
+
+    @Test
+    public void expiredCompleteTriggersImmediateReconcileWithoutResending() throws Exception {
+        FakeApi api = new FakeApi();
+        api.expireCompleteLease = true;
+        byte[] payload = new byte[] { 0x1B, 0x40, 0x45 };
+        api.nextClaim = makeJob(payload, null);
+        FakeTransport transport = new FakeTransport();
+        InMemoryJournal journal = new InMemoryJournal();
+
+        PrintWorkerCore core = new PrintWorkerCore(api, transport, journal, () -> true);
+        PrintWorkerCore.CycleResult res = core.runOnce("printer-1", "agent-1", "t1:s1:u1");
+
+        assertNull(res.lastError);
+        assertEquals(1, transport.written.size());
+        assertTrue(api.calls.contains("reconcile:job-1:1"));
+        assertNull(journal.load());
     }
 }

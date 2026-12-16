@@ -3,6 +3,11 @@ package com.pedehub.gestor;
 import java.io.IOException;
 import java.security.MessageDigest;
 import java.util.Base64;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -14,6 +19,7 @@ final class PrintWorkerCore {
     interface ApiClient {
         JSONObject claimOne(String destination) throws ApiException;
         JSONObject authorizeDispatch(String jobId, String leaseToken, int attemptNumber, String printerId, String payloadSha256) throws ApiException;
+        JSONObject renewLease(String jobId, String leaseToken, int leaseSeconds) throws ApiException;
         void complete(String jobId, String leaseToken, String deliveryConfirmation) throws ApiException;
         void reconcile(String jobId, int attemptNumber, String leaseToken, String deliveryConfirmation) throws ApiException;
         void fail(String jobId, String leaseToken, String errorCode, String errorMessage) throws ApiException;
@@ -52,12 +58,24 @@ final class PrintWorkerCore {
     private final PrintTransport transport;
     private final JournalStore journalStore;
     private final GenerationCheck generationCheck;
+    private final long leaseRenewIntervalMs;
 
     PrintWorkerCore(ApiClient api, PrintTransport transport, JournalStore journalStore, GenerationCheck generationCheck) {
+        this(api, transport, journalStore, generationCheck, 25000L);
+    }
+
+    PrintWorkerCore(
+        ApiClient api,
+        PrintTransport transport,
+        JournalStore journalStore,
+        GenerationCheck generationCheck,
+        long leaseRenewIntervalMs
+    ) {
         this.api = api;
         this.transport = transport;
         this.journalStore = journalStore;
         this.generationCheck = generationCheck;
+        this.leaseRenewIntervalMs = Math.max(50L, leaseRenewIntervalMs);
     }
 
     static String sha256Hex(byte[] bytes) throws Exception {
@@ -72,19 +90,27 @@ final class PrintWorkerCore {
 
     /**
      * Reconciles any interrupted attempt from the durable journal BEFORE claiming new work.
-     * Never re-sends bytes based on a previously persisted dispatch_authorized state.
+     * Refuses to reconcile journals belonging to another agent or context.
      */
-    boolean reconcilePendingJournal() {
+    boolean reconcilePendingJournal(String expectedAgentId, String expectedContextKey) {
         if (!generationCheck.isCurrent()) return false;
         JSONObject journal = journalStore.load();
         if (journal == null) return true;
+
+        String jAgentId = journal.optString("agentId", "");
+        String jContextKey = journal.optString("contextKey", "");
+        if ((expectedAgentId != null && !expectedAgentId.isEmpty() && !expectedAgentId.equals(jAgentId))
+            || (expectedContextKey != null && !expectedContextKey.isEmpty() && !expectedContextKey.equals(jContextKey))) {
+            // Journal belongs to a different agent/context; never reconcile with current credentials.
+            return true;
+        }
 
         String jobId = journal.optString("jobId", "");
         String phase = journal.optString("phase", "");
         String leaseToken = journal.optString("leaseToken", "");
         int attemptNumber = journal.optInt("attemptNumber", 0);
 
-        if (jobId.isEmpty() || attemptNumber <= 0) {
+        if (jobId.isEmpty() || leaseToken.isEmpty() || attemptNumber <= 0) {
             journalStore.clear();
             return true;
         }
@@ -96,33 +122,31 @@ final class PrintWorkerCore {
                 return true;
             }
             if ("dispatch_authorized".equals(phase)) {
-                // Process died after dispatch authorization without confirmed byte delivery.
-                // Report failure so server transitions to indeterminate; never re-send!
-                try {
-                    api.fail(jobId, leaseToken, "PROCESS_RESTARTED_AFTER_DISPATCH_AUTH", "Aplicativo reiniciado após autorização de envio.");
-                } catch (ApiException e) {
-                    if (e.transientError) return false;
-                }
+                api.fail(jobId, leaseToken, "PROCESS_RESTARTED_AFTER_DISPATCH_AUTH", "Aplicativo reiniciado após autorização de envio.");
                 journalStore.clear();
                 return true;
             }
             journalStore.clear();
             return true;
         } catch (ApiException e) {
-            if (!e.transientError) {
-                // 409/404: already resolved or superseded; safe to clear local journal
-                journalStore.clear();
-                return true;
+            if (e.statusCode == 401 || e.statusCode == 403 || e.transientError) {
+                return false;
             }
-            return false;
+            // 404/409: attempt already resolved or superseded on server
+            journalStore.clear();
+            return true;
         }
     }
 
     CycleResult runOnce(String expectedPrinterId) {
+        return runOnce(expectedPrinterId, "", "");
+    }
+
+    CycleResult runOnce(String expectedPrinterId, String expectedAgentId, String expectedContextKey) {
         if (!generationCheck.isCurrent()) {
             return new CycleResult(false, "CONTEXT_INVALIDATED");
         }
-        if (!reconcilePendingJournal()) {
+        if (!reconcilePendingJournal(expectedAgentId, expectedContextKey)) {
             return new CycleResult(false, "RECONCILE_DEFERRED");
         }
         if (!generationCheck.isCurrent()) {
@@ -183,83 +207,127 @@ final class PrintWorkerCore {
             return new CycleResult(true, "CONTEXT_CHANGED");
         }
 
-        // 1. Connect Bluetooth BEFORE requesting dispatch authorization
-        try {
-            transport.connect(connectionTarget, 8000);
-        } catch (IOException e) {
-            safeFailBeforeDispatch(jobId, leaseToken, "BLUETOOTH_CONNECT_FAILED", e.getMessage());
-            return new CycleResult(true, e.getMessage());
-        }
-
-        if (!generationCheck.isCurrent()) {
-            transport.close();
-            safeFailBeforeDispatch(jobId, leaseToken, "CONTEXT_CHANGED", "Contexto alterado antes da autorização de envio");
-            return new CycleResult(true, "CONTEXT_CHANGED");
-        }
-
-        // 2. Request durable dispatch authorization from server BEFORE writing first byte
-        try {
-            JSONObject authResp = api.authorizeDispatch(jobId, leaseToken, attemptNumber, printerId, expectedSha);
-            if (authResp != null && authResp.optBoolean("alreadyAuthorized", false)) {
-                // Never re-send bytes based on an already-authorized state without local completion proof
-                transport.close();
-                safeFailBeforeDispatch(jobId, leaseToken, "ALREADY_AUTHORIZED_ABORTED", "Envio já autorizado anteriormente; abortado para evitar duplicidade");
-                return new CycleResult(true, "ALREADY_AUTHORIZED_ABORTED");
-            }
-            JSONObject journal = new JSONObject();
-            journal.put("jobId", jobId);
-            journal.put("attemptNumber", attemptNumber);
-            journal.put("leaseToken", leaseToken);
-            journal.put("phase", "dispatch_authorized");
-            journalStore.save(journal);
-        } catch (Exception e) {
-            transport.close();
-            if (e instanceof ApiException) {
-                safeFailBeforeDispatch(jobId, leaseToken, "DISPATCH_AUTH_REJECTED", e.getMessage());
-            } else {
-                safeFailBeforeDispatch(jobId, leaseToken, "JOURNAL_WRITE_FAILED", "Falha ao persistir journal local");
-            }
-            return new CycleResult(true, e.getMessage());
-        }
-
-        // 3. Write raw ESC/POS bytes to Bluetooth socket
-        try {
-            transport.write(rawBytes, 12000);
-        } catch (IOException e) {
-            transport.close();
-            // Server already knows dispatch was authorized -> fail() transitions job to indeterminate!
+        // Bounded non-overlapping lease renewal while Bluetooth connect/write is in flight
+        ScheduledExecutorService renewExecutor = Executors.newSingleThreadScheduledExecutor();
+        AtomicBoolean leaseLost = new AtomicBoolean(false);
+        ScheduledFuture<?> renewFuture = renewExecutor.scheduleWithFixedDelay(() -> {
+            if (!generationCheck.isCurrent() || leaseLost.get()) return;
             try {
-                api.fail(jobId, leaseToken, "BLUETOOTH_WRITE_FAILED", e.getMessage());
-                journalStore.clear();
-            } catch (ApiException ignored) {
-                // Leave dispatch_authorized in journal so next loop reports failure/indeterminate
+                api.renewLease(jobId, leaseToken, 60);
+            } catch (ApiException e) {
+                if (e.statusCode == 401 || e.statusCode == 403 || e.statusCode == 409) {
+                    leaseLost.set(true);
+                }
             }
-            return new CycleResult(true, e.getMessage());
-        }
+        }, leaseRenewIntervalMs, leaseRenewIntervalMs, TimeUnit.MILLISECONDS);
 
-        // 4. Persist bytes_delivered locally BEFORE calling complete()
         try {
-            JSONObject journal = new JSONObject();
-            journal.put("jobId", jobId);
-            journal.put("attemptNumber", attemptNumber);
-            journal.put("leaseToken", leaseToken);
-            journal.put("phase", "bytes_delivered");
-            journalStore.save(journal);
-        } catch (Exception ignored) {
-        }
-
-        // 5. Confirm completion on server (if transient failure, journal keeps bytes_delivered for reconcile)
-        try {
-            api.complete(jobId, leaseToken, "device_handoff");
-            journalStore.clear();
-        } catch (ApiException e) {
-            if (!e.transientError) {
-                journalStore.clear();
+            // 1. Connect Bluetooth BEFORE requesting dispatch authorization
+            try {
+                transport.connect(connectionTarget, 8000);
+            } catch (IOException e) {
+                safeFailBeforeDispatch(jobId, leaseToken, "BLUETOOTH_CONNECT_FAILED", e.getMessage());
+                return new CycleResult(true, e.getMessage());
             }
-            return new CycleResult(true, e.getMessage());
-        }
 
-        return new CycleResult(true, null);
+            if (!generationCheck.isCurrent() || leaseLost.get()) {
+                transport.close();
+                safeFailBeforeDispatch(jobId, leaseToken, "CONTEXT_OR_LEASE_LOST", "Contexto ou lease inválido antes da autorização");
+                return new CycleResult(true, "CONTEXT_OR_LEASE_LOST");
+            }
+
+            // 2. Request durable dispatch authorization from server BEFORE writing first byte
+            try {
+                JSONObject authResp = api.authorizeDispatch(jobId, leaseToken, attemptNumber, printerId, expectedSha);
+                boolean explicitOk = authResp != null
+                    && authResp.optBoolean("ok", false)
+                    && !authResp.optBoolean("alreadyAuthorized", false)
+                    && authResp.optInt("attemptNumber", -1) == attemptNumber;
+                if (!explicitOk) {
+                    transport.close();
+                    safeFailBeforeDispatch(jobId, leaseToken, "DISPATCH_AUTH_INVALID_RESPONSE", "Resposta de autorização ausente, já autorizada ou divergente");
+                    return new CycleResult(true, "DISPATCH_AUTH_INVALID_RESPONSE");
+                }
+                JSONObject journal = new JSONObject();
+                journal.put("agentId", expectedAgentId != null ? expectedAgentId : "");
+                journal.put("contextKey", expectedContextKey != null ? expectedContextKey : "");
+                journal.put("jobId", jobId);
+                journal.put("attemptNumber", attemptNumber);
+                journal.put("leaseToken", leaseToken);
+                journal.put("phase", "dispatch_authorized");
+                journalStore.save(journal);
+            } catch (Exception e) {
+                transport.close();
+                if (e instanceof ApiException) {
+                    safeFailBeforeDispatch(jobId, leaseToken, "DISPATCH_AUTH_REJECTED", e.getMessage());
+                } else {
+                    safeFailBeforeDispatch(jobId, leaseToken, "JOURNAL_WRITE_FAILED", "Falha ao persistir journal local");
+                }
+                return new CycleResult(true, e.getMessage());
+            }
+
+            if (!generationCheck.isCurrent()) {
+                transport.close();
+                // Already authorized on server -> fail() marks indeterminate
+                safeFailBeforeDispatch(jobId, leaseToken, "CONTEXT_CHANGED_AFTER_DISPATCH_AUTH", "Contexto alterado após autorização de envio");
+                journalStore.clear();
+                return new CycleResult(true, "CONTEXT_CHANGED_AFTER_DISPATCH_AUTH");
+            }
+
+            // 3. Write raw ESC/POS bytes to Bluetooth socket
+            try {
+                transport.write(rawBytes, 12000);
+            } catch (IOException e) {
+                transport.close();
+                try {
+                    api.fail(jobId, leaseToken, "BLUETOOTH_WRITE_FAILED", e.getMessage());
+                    journalStore.clear();
+                } catch (ApiException ignored) {
+                    // Keep dispatch_authorized in journal so next loop reports failure/indeterminate
+                }
+                return new CycleResult(true, e.getMessage());
+            }
+
+            // 4. Persist bytes_delivered locally BEFORE calling complete()
+            try {
+                JSONObject journal = new JSONObject();
+                journal.put("agentId", expectedAgentId != null ? expectedAgentId : "");
+                journal.put("contextKey", expectedContextKey != null ? expectedContextKey : "");
+                journal.put("jobId", jobId);
+                journal.put("attemptNumber", attemptNumber);
+                journal.put("leaseToken", leaseToken);
+                journal.put("phase", "bytes_delivered");
+                journalStore.save(journal);
+            } catch (Exception ignored) {
+            }
+
+            // 5. Confirm completion on server (if transient failure or expired lease, journal keeps bytes_delivered for reconcile)
+            try {
+                api.complete(jobId, leaseToken, "device_handoff");
+                journalStore.clear();
+            } catch (ApiException e) {
+                if (e.statusCode == 409) {
+                    // Lease may have expired during write -> attempt immediate reconcile once
+                    try {
+                        api.reconcile(jobId, attemptNumber, leaseToken, "device_handoff");
+                        journalStore.clear();
+                        return new CycleResult(true, null);
+                    } catch (ApiException recErr) {
+                        if (!recErr.transientError && recErr.statusCode != 401 && recErr.statusCode != 403) {
+                            journalStore.clear();
+                        }
+                    }
+                } else if (!e.transientError && e.statusCode != 401 && e.statusCode != 403) {
+                    journalStore.clear();
+                }
+                return new CycleResult(true, e.getMessage());
+            }
+
+            return new CycleResult(true, null);
+        } finally {
+            renewFuture.cancel(false);
+            renewExecutor.shutdownNow();
+        }
     }
 
     private void safeFailBeforeDispatch(String jobId, String leaseToken, String code, String message) {
