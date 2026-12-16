@@ -24,6 +24,18 @@ export interface UnifiedFilterState {
   offset: number;
 }
 
+export function resolveCatalogItemRoute(
+  item: Pick<UnifiedCatalogItem, "id" | "product_kind">,
+): string {
+  if (item.product_kind === "combo") {
+    return `/catalog/combos/${item.id}`;
+  }
+  if (item.product_kind === "pizza") {
+    return `/catalog/pizzas/${item.id}`;
+  }
+  return `/catalog/products/${item.id}`;
+}
+
 export function defaultUnifiedFilters(): UnifiedFilterState {
   return {
     search: "",

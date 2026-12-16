@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useLocation, useNavigate, useParams } from "react-router-dom";
 import { ArrowLeft, Copy, Plus } from "lucide-react";
 import { Permissions } from "@saas/permissions";
 import { randomId } from "../runtime";
@@ -54,6 +54,9 @@ export function ProductEditorScreen() {
   const { id } = useParams<{ id: string }>();
   const isNew = !id;
   const navigate = useNavigate();
+  const location = useLocation();
+  const returnTo =
+    (location.state as { from?: string } | null)?.from || "/catalog/unified";
   const can = useCan();
 
   const canCreate = can(Permissions.CATALOG_CREATE);
@@ -445,7 +448,7 @@ export function ProductEditorScreen() {
           type="button"
           className="ghost-btn"
           style={{ minHeight: "40px" }}
-          onClick={() => navigate("/catalog/unified")}
+          onClick={() => navigate(returnTo)}
         >
           <ArrowLeft size={16} /> Voltar
         </button>

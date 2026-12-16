@@ -1,5 +1,11 @@
 # MVP-21B — Mobile First: Redesign, Catálogo Completo, Pedidos Multicanal e Configurações
 
+> **16/12/2026 — MVP-21B.1 (Encerramento definitivo):** Homologação humana confirmada pelo proprietário em **80/80** itens aprovados (**C09** e **C10** aprovados) e **3/3** correções de UX aprovadas, com zero falhas ou pendências funcionais. Refinamento consolidado na branch `fix/mvp21b1-mobile-ux-polish` sobre `main@e31e6fcda21ccd32ae1095e9cc1c9aca93d5d613` (DEV `70/70`, MVP-18E preservado incluindo `f905b62dcb7cca63750fd1c01dab524d96ace7a4`).
+> - **Commit do código/APK homologado:** `0787a6304783d602991ce50701a77f49e403f632`
+> - **APK DEV homologado:** `C:\Projetos\Sistema-SaaS-MVP21B1\apps\merchant-mobile\android\app\build\outputs\apk\dev\debug\app-dev-debug.apk` (`6.541.889` bytes, SHA-256 `406B47056A0C96831F32518C9DBF0CF0112AD4D16D6D7847A626C1F71BC39367`)
+> - **Correções UX aprovadas (3/3):** (A) navegação inferior simétrica em 5 colunas com safe areas Android e tela **Mais** agrupada sem duplicação do Cardápio; (B) abertura direta de produto (`/catalog/products/:id`), combo (`/catalog/combos/:id`) e pizza (`/catalog/pizzas/:id`) com retorno à lista unificada preservando busca, filtros e rolagem; (C) Gestor de Pedidos em 4 abas (`Novos`, `Em andamento` mantendo `Pronto` de retirada, `Em entrega` restrita a `dispatched`, `Histórico` paginado) com cards compactos, ação contextual e paginação por cursor preservada (>30 ativos).
+> - **Próximo incremento:** `MVP-14B — Impressão Bluetooth ESC/POS`.
+
 > **14/12/2026 — fechamento residual:** branch sincronizada com `main@f4ee2f93644e7f638e9be2e607247dfae4dc6386`. Self-Hosted DEV permanece em `67/67`; as duas migrations MVP-21B são as únicas pendentes. Em PostgreSQL 17.11, a regressão constrói baseline explícita de 67 migrations (exclui exatamente as duas 21B), aplica cada uma uma vez e comprova upgrade `67→69` contra instalação limpa cronológica 69/69. O comparador cobre funções, triggers, constraints, índices, policies, ACLs, ownership e estrutura; pedido mínimo e RPC atômica também são exercitados após o upgrade. PR #75 permanece Draft; sem merge, migration remota, deploy ou ativação financeira.
 
 > [!IMPORTANT]

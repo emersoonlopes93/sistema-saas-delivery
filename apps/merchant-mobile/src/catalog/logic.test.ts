@@ -16,6 +16,7 @@ import {
   buildVariantPayload,
   defaultUnifiedFilters,
   formatCatalogPriceRange,
+  resolveCatalogItemRoute,
   sharedGroupWarning,
   slugifyCategoryName,
   sortUnifiedItems,
@@ -261,5 +262,20 @@ test("label, showcase, conversion rule, and storefront URL helpers", () => {
   assert.equal(
     buildStorefrontMenuUrl("/pizzaria-central/", "https://menu.pedehub.com.br/"),
     "https://menu.pedehub.com.br/pizzaria-central",
+  );
+});
+
+test("resolveCatalogItemRoute opens simple, combo and pizza items directly", () => {
+  assert.equal(
+    resolveCatalogItemRoute({ id: "prod-1", product_kind: "simple" }),
+    "/catalog/products/prod-1",
+  );
+  assert.equal(
+    resolveCatalogItemRoute({ id: "combo-1", product_kind: "combo" }),
+    "/catalog/combos/combo-1",
+  );
+  assert.equal(
+    resolveCatalogItemRoute({ id: "pizza-1", product_kind: "pizza" }),
+    "/catalog/pizzas/pizza-1",
   );
 });

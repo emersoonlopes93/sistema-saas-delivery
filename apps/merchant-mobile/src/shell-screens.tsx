@@ -1,12 +1,19 @@
 import { useState } from "react";
 import { NavLink, useNavigate } from "react-router-dom";
 import {
+  ArrowLeftRight,
   Bell,
+  Building2,
   ChevronDown,
   ChevronRight,
+  Clock,
+  MapPin,
+  Palette,
   Printer,
+  QrCode,
   Settings,
   Store,
+  Truck,
   UserRound,
   UtensilsCrossed,
   BarChart3,
@@ -268,47 +275,156 @@ export function Sales() {
   );
 }
 
-/** "Mais": account, store settings and operational tools. */
+interface MoreEntry {
+  key: string;
+  to?: string;
+  onClick?: () => void;
+  label: string;
+  hint: string;
+  icon: typeof Bell;
+  show: boolean;
+}
+
+interface MoreSection {
+  title: string;
+  items: MoreEntry[];
+}
+
+/** "Mais": grouped store settings, units, printing, alerts and account tools. */
 export function More() {
   const can = useCan();
-  const { scope } = useSession();
-  const items: [string, string, string, typeof Bell, boolean][] = [
-    [
-      "/settings",
-      "Configurações da loja",
-      "Empresa, horários, entrega, pagamentos e visual",
-      Settings,
-      can(Permissions.STORE_SETTINGS_MANAGE) || can(Permissions.STORE_VIEW),
-    ],
-    [
-      "/catalog",
-      "Cardápio e catálogo",
-      "Produtos, categorias, complementos, combos e pizzas",
-      UtensilsCrossed,
-      can(Permissions.CATALOG_VIEW),
-    ],
-    [
-      "/printing",
-      "Central de impressão",
-      "Fila e reimpressão no Print Agent Windows",
-      Printer,
-      can(Permissions.PRINTING_VIEW),
-    ],
-    [
-      "/alerts",
-      "Central de alertas",
-      "Notificações operacionais da unidade",
-      Bell,
-      true,
-    ],
-    [
-      "/account",
-      "Conta, tema e preferências",
-      "Tema claro/escuro, som, notificações e unidade",
-      UserRound,
-      true,
-    ],
+  const { scope, memberships, chooseContext } = useSession();
+  const hasMultipleUnits =
+    memberships.length > 1 || (memberships[0]?.stores.length ?? 0) > 1;
+
+  const sections: MoreSection[] = [
+    {
+      title: "Empresa e unidades",
+      items: [
+        {
+          key: "company",
+          to: "/settings/company",
+          label: "Dados da empresa",
+          hint: scope?.tenantName || "Nome comercial e CPF/CNPJ",
+          icon: Building2,
+          show: can(Permissions.TENANT_VIEW),
+        },
+        {
+          key: "store",
+          to: "/settings/store",
+          label: "Dados da unidade",
+          hint: scope?.storeName || "Endereço, telefone e unidades",
+          icon: Store,
+          show: can(Permissions.STORE_VIEW),
+        },
+        {
+          key: "switch-unit",
+          onClick: () => void chooseContext(),
+          label: "Trocar empresa ou unidade",
+          hint: `${scope?.tenantName || "Empresa"} · ${scope?.storeName || "Unidade"}`,
+          icon: ArrowLeftRight,
+          show: hasMultipleUnits,
+        },
+      ],
+    },
+    {
+      title: "Configurações da loja",
+      items: [
+        {
+          key: "settings-home",
+          to: "/settings",
+          label: "Painel de configurações",
+          hint: "Visão geral das configurações da unidade",
+          icon: Settings,
+          show:
+            can(Permissions.STORE_SETTINGS_MANAGE) ||
+            can(Permissions.STORE_VIEW),
+        },
+        {
+          key: "hours",
+          to: "/settings/hours",
+          label: "Horários de funcionamento",
+          hint: "Turnos, madrugada, pausa e feriados",
+          icon: Clock,
+          show: can(Permissions.STORE_VIEW),
+        },
+        {
+          key: "orders-settings",
+          to: "/settings/orders",
+          label: "Entrega, retirada e pagamentos",
+          hint: "Modalidades, pedido mínimo e Pix manual",
+          icon: Truck,
+          show: can(Permissions.STORE_SETTINGS_MANAGE),
+        },
+        {
+          key: "delivery-areas",
+          to: "/settings/delivery-areas",
+          label: "Áreas de entrega geográficas",
+          hint: "Raios, polígonos e teste de endereço",
+          icon: MapPin,
+          show: can(Permissions.STORE_SETTINGS_MANAGE),
+        },
+        {
+          key: "branding",
+          to: "/settings/branding",
+          label: "Identidade visual",
+          hint: "Logo, banner, cores e descrição",
+          icon: Palette,
+          show: can(Permissions.STORE_VIEW),
+        },
+        {
+          key: "menu-link",
+          to: "/settings/menu-link",
+          label: "Link e QR Code do cardápio",
+          hint: "Compartilhar endereço público e SVG",
+          icon: QrCode,
+          show: can(Permissions.STORE_VIEW),
+        },
+      ],
+    },
+    {
+      title: "Impressão e alertas",
+      items: [
+        {
+          key: "printing",
+          to: "/printing",
+          label: "Central de impressão",
+          hint: "Fila e reimpressão no Print Agent Windows",
+          icon: Printer,
+          show: can(Permissions.PRINTING_VIEW),
+        },
+        {
+          key: "alerts",
+          to: "/alerts",
+          label: "Central de alertas",
+          hint: "Notificações operacionais da unidade",
+          icon: Bell,
+          show: true,
+        },
+      ],
+    },
+    {
+      title: "Conta e aplicativo",
+      items: [
+        {
+          key: "account",
+          to: "/account",
+          label: "Conta, tema e preferências",
+          hint: "Tema claro, escuro ou automático, som e notificações",
+          icon: UserRound,
+          show: true,
+        },
+      ],
+    },
   ];
+
+  const visibleSections = sections
+    .map((section) => ({
+      ...section,
+      items: section.items.filter((item) => item.show),
+    }))
+    .filter((section) => section.items.length > 0);
+
   return (
     <>
       <div className="page-title">
@@ -317,22 +433,44 @@ export function More() {
           <h1>Mais</h1>
         </div>
       </div>
-      <div className="more-list">
-        {items
-          .filter(([, , , , show]) => show)
-          .map(([to, label, hint, Icon]) => {
-            const I = Icon;
-            return (
-              <NavLink className="list-card" key={to} to={to}>
-                <I size={22} />
-                <div>
-                  <strong>{label}</strong>
-                  <p className="muted">{hint}</p>
-                </div>
-                <ChevronRight size={18} />
-              </NavLink>
-            );
-          })}
+      <div className="more-sections">
+        {visibleSections.map((section) => (
+          <section className="more-section" key={section.title}>
+            <h2 className="more-section-title">{section.title}</h2>
+            <div className="more-list">
+              {section.items.map((item) => {
+                const Icon = item.icon;
+                const content = (
+                  <>
+                    <Icon size={22} />
+                    <div>
+                      <strong>{item.label}</strong>
+                      <p className="muted">{item.hint}</p>
+                    </div>
+                    <ChevronRight size={18} />
+                  </>
+                );
+                if (item.to) {
+                  return (
+                    <NavLink className="list-card" key={item.key} to={item.to}>
+                      {content}
+                    </NavLink>
+                  );
+                }
+                return (
+                  <button
+                    type="button"
+                    className="list-card"
+                    key={item.key}
+                    onClick={item.onClick}
+                  >
+                    {content}
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        ))}
       </div>
     </>
   );

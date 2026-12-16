@@ -1,6 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { collectActiveOrders, type OrderCursor } from "./order-list.ts";
+import {
+  collectActiveOrders,
+  countActiveOrdersByTab,
+  filterOrdersForTab,
+  resolveOrderManagerTab,
+  type OrderCursor,
+} from "./order-list.ts";
 
 const make = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `o${String(i).padStart(5, "0")}`, created_at: `2026-12-10T12:00:00.${String(n - i).padStart(6, "0")}Z` }));
 function page(rows: ReturnType<typeof make>, cursor: OrderCursor | undefined, limit: number) {
@@ -34,4 +40,25 @@ test("reports a safety cap and rejects a repeating cursor", async () => {
   assert.equal(limited.items.length, 200);
   assert.equal(limited.truncated, true);
   await assert.rejects(() => collectActiveOrders(async () => ({ items: all.slice(0, 100), total: 250 })));
+});
+
+test("maps operational statuses to four tabs without misclassifying ready pickup orders", () => {
+  assert.equal(resolveOrderManagerTab("pending"), "new");
+  assert.equal(resolveOrderManagerTab("accepted"), "in_progress");
+  assert.equal(resolveOrderManagerTab("preparing"), "in_progress");
+  assert.equal(resolveOrderManagerTab("ready"), "in_progress");
+  assert.equal(resolveOrderManagerTab("dispatched"), "dispatched");
+  assert.equal(resolveOrderManagerTab("delivered"), "history");
+  assert.equal(resolveOrderManagerTab("canceled"), "history");
+
+  const sample = [
+    { id: "1", operational_status: "pending" as const, fulfillment_type: "delivery" },
+    { id: "2", operational_status: "accepted" as const, fulfillment_type: "pickup" },
+    { id: "3", operational_status: "ready" as const, fulfillment_type: "pickup" },
+    { id: "4", operational_status: "ready" as const, fulfillment_type: "delivery" },
+    { id: "5", operational_status: "dispatched" as const, fulfillment_type: "delivery" },
+  ];
+  assert.deepEqual(countActiveOrdersByTab(sample), { new: 1, in_progress: 3, dispatched: 1 });
+  assert.deepEqual(filterOrdersForTab(sample, "in_progress").map((o) => o.id), ["2", "3", "4"]);
+  assert.deepEqual(filterOrdersForTab(sample, "dispatched").map((o) => o.id), ["5"]);
 });

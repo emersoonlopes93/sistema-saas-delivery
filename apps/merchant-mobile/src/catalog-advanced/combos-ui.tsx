@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useLocation, useNavigate, useParams } from "react-router-dom";
 import {
   ArrowDown,
   ArrowLeft,
@@ -181,6 +181,9 @@ export function CombosListScreen() {
 export function ComboEditorScreen() {
   const { id: routeId } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const location = useLocation();
+  const returnTo =
+    (location.state as { from?: string } | null)?.from || "..";
   const { scope } = useSession();
   const can = useCan();
   const canCommercial = can(Permissions.CATALOG_COMMERCIAL_MANAGE);
@@ -697,7 +700,7 @@ export function ComboEditorScreen() {
         <button
           type="button"
           className="ghost-btn"
-          onClick={() => navigate("..")}
+          onClick={() => navigate(returnTo)}
         >
           <ArrowLeft size={18} /> Voltar
         </button>

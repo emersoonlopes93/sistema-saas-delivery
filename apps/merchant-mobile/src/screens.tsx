@@ -3,6 +3,7 @@ import {
   NavLink,
   Route,
   Routes,
+  useLocation,
   useNavigate,
   useParams,
 } from "react-router-dom";
@@ -32,8 +33,6 @@ import { SettingsRoutes } from "./settings";
 import { AlertBell, More, Sales, UnitSwitcher } from "./shell-screens";
 import { Button } from "@saas/ui";
 import {
-  ACTIVE_ORDER_STATUSES,
-  ORDER_OPERATIONAL_STATUSES,
   getNextOrderStatus,
   isValidOrderTransition,
   describeStoreOperatingState,
@@ -84,7 +83,12 @@ import {
   useOnline,
   useResource,
 } from "./ui/kit";
-import { collectActiveOrders } from "./order-list";
+import {
+  collectActiveOrders,
+  countActiveOrdersByTab,
+  filterOrdersForTab,
+  type OrderManagerTab,
+} from "./order-list";
 
 const labels: Record<OrderOperationalStatus, string> = {
   pending: "Novos",
@@ -157,6 +161,11 @@ const actions: Partial<Record<OrderOperationalStatus, string>> = {
 export function MobileApp() {
   const { session, loading, scope, error } = useSession();
   const navigate = useNavigate();
+  const location = useLocation();
+  const isMoreRoute = ["/more", "/settings", "/printing", "/alerts", "/account"].some(
+    (prefix) =>
+      location.pathname === prefix || location.pathname.startsWith(`${prefix}/`),
+  );
   const [online, setOnline] = useState(navigator.onLine);
   const [reconnecting, setReconnecting] = useState(false);
   useEffect(() => {
@@ -274,9 +283,19 @@ export function MobileApp() {
           ["/more", "Mais", Menu],
         ].map(([path, title, Icon]) => {
           const I = Icon as typeof Home;
+          const target = String(path);
           return (
-            <NavLink key={String(path)} to={String(path)} end={path === "/"}>
-              <I size={23} />
+            <NavLink
+              key={target}
+              to={target}
+              end={target === "/"}
+              className={({ isActive }) =>
+                isActive || (target === "/more" && isMoreRoute)
+                  ? "active"
+                  : undefined
+              }
+            >
+              <I size={22} />
               <span>{String(title)}</span>
             </NavLink>
           );
@@ -652,42 +671,171 @@ function Dashboard() {
     </>
   );
 }
-function OrderCard({ order: o }: { order: Order }) {
+function formatOrderElapsed(createdAt: string): string {
+  const createdMs = new Date(createdAt).getTime();
+  if (!Number.isFinite(createdMs)) return "";
+  const diffMin = Math.max(0, Math.floor((Date.now() - createdMs) / 60_000));
+  const time = new Date(createdMs).toLocaleTimeString("pt-BR", {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  if (diffMin < 1) return `${time} · agora`;
+  if (diffMin < 60) return `${time} · há ${diffMin} min`;
+  const hours = Math.floor(diffMin / 60);
+  if (hours < 24) return `${time} · há ${hours}h`;
+  return new Date(createdMs).toLocaleDateString("pt-BR", {
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function OrderCard({
+  order: o,
+  showQuickAction = false,
+  onChanged,
+}: {
+  order: Order;
+  showQuickAction?: boolean;
+  onChanged?: () => void;
+}) {
+  const can = useCan();
+  const online = useOnline();
+  const [busy, setBusy] = useState(false);
+  const [actionError, setActionError] = useState("");
+  const itemCount = (o.order_items ?? []).reduce(
+    (sum, item) => sum + (item.quantity || 1),
+    0,
+  );
+  const next = showQuickAction
+    ? getNextOrderStatus(o.operational_status, o.fulfillment_type)
+    : null;
+  const canAdvance =
+    Boolean(next) &&
+    can(Permissions.ORDERS_UPDATE_STATUS) &&
+    (!o.assigned_driver_id ||
+      !["dispatched", "delivered"].includes(next!) ||
+      (can(Permissions.DELIVERIES_VIEW) &&
+        (can(Permissions.DELIVERIES_DISPATCH) ||
+          can(Permissions.DELIVERIES_COMPLETE))));
+  const ownershipUnknown =
+    next === "dispatched" && resolveOrderDeliveryOwnership(o) === "unknown";
+
+  async function advanceOrder() {
+    if (!next || !navigator.onLine || busy || ownershipUnknown) return;
+    setBusy(true);
+    setActionError("");
+    const captured = epoch.generation;
+    try {
+      const path =
+        o.assigned_driver_id &&
+        o.fulfillment_type === "delivery" &&
+        ["dispatched", "delivered"].includes(next)
+          ? `/deliveries/orders/${o.id}/status`
+          : `/orders/${o.id}/status`;
+      await api(path, {
+        method: "PATCH",
+        body: {
+          expectedStatus: o.operational_status,
+          nextStatus: next,
+        },
+      });
+      epoch.assert(captured);
+      await queries.invalidateQueries();
+      onChanged?.();
+    } catch (e) {
+      if (captured === epoch.generation) {
+        setActionError(
+          e instanceof Error
+            ? e.message
+            : "Não foi possível atualizar o pedido.",
+        );
+      }
+    } finally {
+      if (captured === epoch.generation) setBusy(false);
+    }
+  }
+
   return (
-    <NavLink className="order-card" to={`/orders/${o.id}`}>
-      <div className="card-top">
-        <strong>#{o.order_number}</strong>
-        <span className={`badge status-${o.operational_status}`}>
-          {labels[o.operational_status]}
-        </span>
-      </div>
-      <h3>{o.customer_name}</h3>
-      <p>
-        {o.order_items
-          ?.map((i) => `${i.quantity}× ${i.product_name}`)
-          .join(" · ") || "Ver detalhes do pedido"}
-      </p>
-      <div className="card-bottom">
-        <span>
-          {o.fulfillment_type === "delivery" ? "Entrega" : "Retirada"} ·{" "}
-          {translated(o.external_provider || o.source, sources)}
-        </span>
-        <strong>{money(o.total_cents)}</strong>
-      </div>
-      <small>
-        {new Date(o.created_at).toLocaleTimeString("pt-BR", {
-          hour: "2-digit",
-          minute: "2-digit",
-        })}
-      </small>
-    </NavLink>
+    <article className="order-card order-card-compact">
+      <NavLink className="order-card-link" to={`/orders/${o.id}`}>
+        <div className="card-top">
+          <div className="order-card-id">
+            <strong>#{o.order_number}</strong>
+            <span className="order-source-pill">
+              {translated(o.external_provider || o.source, sources)}
+            </span>
+          </div>
+          <span className={`badge status-${o.operational_status}`}>
+            {singular[o.operational_status]}
+          </span>
+        </div>
+        <div className="order-card-main">
+          <h3>{o.customer_name}</h3>
+          <small className="order-time">{formatOrderElapsed(o.created_at)}</small>
+        </div>
+        <p className="order-items-preview">
+          {o.order_items
+            ?.map((i) => `${i.quantity}× ${i.product_name}`)
+            .join(" · ") || "Ver detalhes do pedido"}
+        </p>
+        <div className="card-bottom">
+          <span>
+            {o.fulfillment_type === "delivery" ? "Entrega" : "Retirada"}
+            {itemCount > 0
+              ? ` · ${itemCount} ${itemCount === 1 ? "item" : "itens"}`
+              : ""}
+          </span>
+          <strong>{money(o.total_cents)}</strong>
+        </div>
+      </NavLink>
+      {actionError && <Message error>{actionError}</Message>}
+      {canAdvance && next && actions[next] && (
+        <div className="order-card-actions">
+          <button
+            type="button"
+            className="primary order-quick-btn"
+            disabled={busy || !online || ownershipUnknown}
+            title={
+              ownershipUnknown
+                ? "Abra o pedido para definir a responsabilidade da entrega"
+                : undefined
+            }
+            onClick={() => void advanceOrder()}
+          >
+            {busy ? "Atualizando…" : actions[next]}
+          </button>
+        </div>
+      )}
+    </article>
   );
 }
+
+const ORDER_TABS: { id: Exclude<OrderManagerTab, "history">; label: string; empty: string }[] = [
+  {
+    id: "new",
+    label: "Novos",
+    empty: "Nenhum pedido novo aguardando aceite.",
+  },
+  {
+    id: "in_progress",
+    label: "Em andamento",
+    empty: "Nenhum pedido aceito, em preparo ou pronto.",
+  },
+  {
+    id: "dispatched",
+    label: "Em entrega",
+    empty: "Nenhum pedido em entrega no momento.",
+  },
+];
+
 function Orders() {
-  const [search, setSearch] = useState(""),
-    [status, setStatus] = useState("active"),
+  const [tab, setTab] = useState<OrderManagerTab>("new"),
+    [search, setSearch] = useState(""),
     [fulfillment, setFulfillment] = useState(""),
     [source, setSource] = useState(""),
+    [historyStatus, setHistoryStatus] = useState<"delivered" | "canceled" | "">("delivered"),
     [offset, setOffset] = useState(0);
   const can = useCan();
   const { scope } = useSession();
@@ -696,17 +844,17 @@ function Orders() {
     ...(source ? { source } : {}),
     ...(search ? { search } : {}),
   };
-  const params = new URLSearchParams({
+  const isHistory = tab === "history";
+  const historyParams = new URLSearchParams({
     limit: "30",
     offset: String(offset),
-    ...(status ? { status } : {}),
+    ...(historyStatus ? { status: historyStatus } : {}),
     ...filters,
   });
-  const isActive = status === "active";
-  const listed = useResource<{ items: Order[]; total: number }>(
-    "orders",
-    `/orders?${params}`,
-    can(Permissions.ORDERS_VIEW) && !isActive,
+  const historyQuery = useResource<{ items: Order[]; total: number }>(
+    "orders-history",
+    `/orders?${historyParams}`,
+    can(Permissions.ORDERS_VIEW) && isHistory,
   );
   const activeKey = new URLSearchParams(filters).toString();
   const activeQuery = useQuery({
@@ -718,22 +866,77 @@ function Orders() {
           { signal },
         ),
       ),
-    enabled: isActive && can(Permissions.ORDERS_VIEW) && Boolean(scope),
+    enabled: !isHistory && can(Permissions.ORDERS_VIEW) && Boolean(scope),
     refetchInterval: (q) =>
       Math.min(30_000, 5000 * 2 ** q.state.fetchFailureCount),
     refetchIntervalInBackground: false,
   });
-  const q = (isActive ? activeQuery : listed) as {
+
+  const activeItems = activeQuery.data?.items ?? [];
+  const activeCounts = countActiveOrdersByTab(activeItems);
+  const visibleActive = isHistory
+    ? []
+    : filterOrdersForTab(activeItems, tab);
+  const activeTabMeta = ORDER_TABS.find((t) => t.id === tab);
+
+  const q = (isHistory ? historyQuery : activeQuery) as {
     data?: { items: Order[]; total: number; truncated?: boolean };
     isPending: boolean;
     isError: boolean;
     error: Error | null;
     refetch: () => unknown;
   };
+  const displayedItems = isHistory ? (historyQuery.data?.items ?? []) : visibleActive;
+
   return (
     <>
-      <PageTitle title="Pedidos" subtitle="GESTOR DE PEDIDOS" />
-      <div className="filters">
+      <div className="orders-header-row">
+        <PageTitle title="Pedidos" subtitle="GESTOR DE PEDIDOS" />
+        <button
+          type="button"
+          className="ghost-btn orders-refresh-btn"
+          aria-label="Atualizar pedidos"
+          onClick={() => void q.refetch()}
+        >
+          <RefreshCw size={16} />
+          Atualizar
+        </button>
+      </div>
+
+      <div className="order-tabs" role="tablist" aria-label="Etapas dos pedidos">
+        {ORDER_TABS.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            role="tab"
+            aria-selected={tab === t.id}
+            className={tab === t.id ? "order-tab active" : "order-tab"}
+            onClick={() => setTab(t.id)}
+          >
+            <span>{t.label}</span>
+            <span className="order-tab-count">
+              {activeQuery.data ? activeCounts[t.id] : "–"}
+            </span>
+          </button>
+        ))}
+        <button
+          type="button"
+          role="tab"
+          aria-selected={isHistory}
+          className={isHistory ? "order-tab active" : "order-tab"}
+          onClick={() => {
+            setTab("history");
+            setOffset(0);
+          }}
+        >
+          <span>Histórico</span>
+          {isHistory && historyQuery.data && (
+            <span className="order-tab-count">{historyQuery.data.total}</span>
+          )}
+        </button>
+      </div>
+
+      <div className="filters orders-filters-compact">
         <label className="search">
           <Search size={19} />
           <input
@@ -745,24 +948,6 @@ function Orders() {
               setOffset(0);
             }}
           />
-        </label>
-        <label>
-          Situação
-          <select
-            value={status}
-            onChange={(e) => {
-              setStatus(e.target.value);
-              setOffset(0);
-            }}
-          >
-            <option value="active">Ativos</option>
-            <option value="">Todos</option>
-            {ORDER_OPERATIONAL_STATUSES.map((s) => (
-              <option key={s} value={s}>
-                {labels[s]}
-              </option>
-            ))}
-          </select>
         </label>
         <label>
           Origem
@@ -797,60 +982,77 @@ function Orders() {
           </select>
         </label>
       </div>
+
+      {isHistory && (
+        <div className="chip-row" role="group" aria-label="Filtro do histórico">
+          {[
+            ["delivered", "Concluídos"],
+            ["canceled", "Cancelados"],
+            ["", "Todos"],
+          ].map(([value, label]) => (
+            <button
+              key={value || "all"}
+              type="button"
+              aria-pressed={historyStatus === value}
+              onClick={() => {
+                setHistoryStatus(value as "delivered" | "canceled" | "");
+                setOffset(0);
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+
       {!can(Permissions.ORDERS_VIEW) ? (
         <Message>Acesso a pedidos não permitido.</Message>
       ) : (
-        <DataState query={q} empty={!q.data?.items.length}>
-          <div className={status === "active" ? "mobile-orders" : "order-grid"}>
-            {status === "active"
-              ? ACTIVE_ORDER_STATUSES.map((s) => (
-                  <section className="kanban-column" key={s}>
-                    <h2>
-                      {labels[s]}{" "}
-                      <span>
-                        {
-                          q.data?.items.filter(
-                            (o) => o.operational_status === s,
-                          ).length
-                        }
-                      </span>
-                    </h2>
-                    {q.data?.items
-                      .filter((o) => o.operational_status === s)
-                      .map((o) => (
-                        <OrderCard key={o.id} order={o} />
-                      ))}
-                  </section>
-                ))
-              : q.data?.items.map((o) => <OrderCard key={o.id} order={o} />)}
-          </div>
+        <DataState query={q} empty={!displayedItems.length}>
+          {displayedItems.length === 0 ? (
+            <Message>
+              {activeTabMeta?.empty || "Nenhum pedido encontrado para os filtros atuais."}
+            </Message>
+          ) : (
+            <div className="order-grid">
+              {displayedItems.map((o) => (
+                <OrderCard
+                  key={o.id}
+                  order={o}
+                  showQuickAction={!isHistory}
+                  onChanged={() => void q.refetch()}
+                />
+              ))}
+            </div>
+          )}
         </DataState>
       )}
-      {isActive && q.data?.truncated && (
+
+      {!isHistory && activeQuery.data?.truncated && (
         <Message>
-          Exibindo {q.data.items.length} de {q.data.total} pedidos ativos. Use
+          Exibindo {activeQuery.data.items.length} de {activeQuery.data.total} pedidos ativos. Use
           os filtros para ver os demais.
         </Message>
       )}
-      {!isActive && (
-      <div className="pagination">
-        <button
-          disabled={offset === 0}
-          onClick={() => setOffset(Math.max(0, offset - 30))}
-        >
-          Anterior
-        </button>
-        <span>
-          {offset + 1}–{Math.min(offset + 30, q.data?.total ?? 0)} de{" "}
-          {q.data?.total ?? 0}
-        </span>
-        <button
-          disabled={offset + 30 >= (q.data?.total ?? 0)}
-          onClick={() => setOffset(offset + 30)}
-        >
-          Próxima
-        </button>
-      </div>
+      {isHistory && (historyQuery.data?.total ?? 0) > 0 && (
+        <div className="pagination">
+          <button
+            disabled={offset === 0}
+            onClick={() => setOffset(Math.max(0, offset - 30))}
+          >
+            Anterior
+          </button>
+          <span>
+            {offset + 1}–{Math.min(offset + 30, historyQuery.data?.total ?? 0)} de{" "}
+            {historyQuery.data?.total ?? 0}
+          </span>
+          <button
+            disabled={offset + 30 >= (historyQuery.data?.total ?? 0)}
+            onClick={() => setOffset(offset + 30)}
+          >
+            Próxima
+          </button>
+        </div>
       )}
     </>
   );

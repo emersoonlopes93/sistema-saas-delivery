@@ -1,7 +1,8 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ChevronLeft, ChevronRight, Plus, Search, SlidersHorizontal } from "lucide-react";
 import { Permissions } from "@saas/permissions";
+import { useSession } from "../session";
 import {
   DataState,
   EmptyState,
@@ -18,6 +19,7 @@ import {
   defaultUnifiedFilters,
   formatCatalogPriceRange,
   productKindLabel,
+  resolveCatalogItemRoute,
   sortUnifiedItems,
   type UnifiedFilterState,
   type UnifiedSortMode,
@@ -28,14 +30,33 @@ import type {
   UnifiedCatalogResponse,
 } from "./types";
 
+interface UnifiedCatalogViewState {
+  filters: UnifiedFilterState;
+  sortMode: UnifiedSortMode;
+  showFilters: boolean;
+  scrollY: number;
+}
+
+const unifiedViewStateCache = new Map<string, UnifiedCatalogViewState>();
+
 export function UnifiedCatalogScreen() {
   const navigate = useNavigate();
   const can = useCan();
+  const { scope } = useSession();
   const canCreate = can(Permissions.CATALOG_CREATE);
+  const scopeKey = scope ? `${scope.tenantId}:${scope.storeId}` : "default";
+  const cached = unifiedViewStateCache.get(scopeKey);
 
-  const [filters, setFilters] = useState<UnifiedFilterState>(defaultUnifiedFilters);
-  const [sortMode, setSortMode] = useState<UnifiedSortMode>("position");
-  const [showFilters, setShowFilters] = useState(false);
+  const [filters, setFilters] = useState<UnifiedFilterState>(
+    () => cached?.filters ?? defaultUnifiedFilters(),
+  );
+  const [sortMode, setSortMode] = useState<UnifiedSortMode>(
+    () => cached?.sortMode ?? "position",
+  );
+  const [showFilters, setShowFilters] = useState(
+    () => cached?.showFilters ?? false,
+  );
+  const restoredScrollRef = useRef(false);
 
   const path = useMemo(() => buildUnifiedCatalogPath(filters), [filters]);
   const unified = useResource<UnifiedCatalogResponse>("catalog-unified", path);
@@ -43,6 +64,26 @@ export function UnifiedCatalogScreen() {
     "catalog-categories-overview",
     "/catalog/categories/overview",
   );
+
+  useEffect(() => {
+    const prev = unifiedViewStateCache.get(scopeKey);
+    unifiedViewStateCache.set(scopeKey, {
+      filters,
+      sortMode,
+      showFilters,
+      scrollY: prev?.scrollY ?? 0,
+    });
+  }, [scopeKey, filters, sortMode, showFilters]);
+
+  useEffect(() => {
+    if (restoredScrollRef.current) return;
+    if (!unified.data) return;
+    restoredScrollRef.current = true;
+    const savedY = unifiedViewStateCache.get(scopeKey)?.scrollY ?? 0;
+    if (savedY > 0) {
+      requestAnimationFrame(() => window.scrollTo(0, savedY));
+    }
+  }, [scopeKey, unified.data]);
 
   const sortedItems = useMemo(
     () => sortUnifiedItems(unified.data?.items ?? [], sortMode),
@@ -65,15 +106,15 @@ export function UnifiedCatalogScreen() {
   }
 
   function openItem(item: UnifiedCatalogItem) {
-    if (item.product_kind === "combo") {
-      navigate("/catalog/combos");
-      return;
-    }
-    if (item.product_kind === "pizza") {
-      navigate("/catalog/pizzas");
-      return;
-    }
-    navigate(`/catalog/products/${item.id}`);
+    unifiedViewStateCache.set(scopeKey, {
+      filters,
+      sortMode,
+      showFilters,
+      scrollY: window.scrollY,
+    });
+    navigate(resolveCatalogItemRoute(item), {
+      state: { from: "/catalog/unified" },
+    });
   }
 
   const counts = overview.data?.counts;
