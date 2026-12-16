@@ -31,7 +31,12 @@ export const PRINT_DOCUMENT_TYPE_LABELS: Record<PrintDocumentType, string> = {
   cash_closure: 'Fechamento de Caixa (Não Fiscal)',
 };
 
-export const PRINTER_CONNECTION_TYPES = ['tcp_raw', 'windows_spooler', 'simulator'] as const;
+export const PRINTER_CONNECTION_TYPES = [
+  'tcp_raw',
+  'windows_spooler',
+  'simulator',
+  'bluetooth_classic',
+] as const;
 export const printerConnectionTypeEnum = z.enum(PRINTER_CONNECTION_TYPES);
 export type PrinterConnectionType = z.infer<typeof printerConnectionTypeEnum>;
 
@@ -39,7 +44,32 @@ export const PRINTER_CONNECTION_TYPE_LABELS: Record<PrinterConnectionType, strin
   tcp_raw: 'Rede TCP/IP (Porta 9100 RAW)',
   windows_spooler: 'Spooler Windows (USB / Fila Local)',
   simulator: 'Simulador ESC/POS Local',
+  bluetooth_classic: 'Bluetooth Clássico (ESC/POS)',
 };
+
+export const PRINT_AGENT_TYPES = ['windows_desktop', 'android_mobile'] as const;
+export const printAgentTypeEnum = z.enum(PRINT_AGENT_TYPES);
+export type PrintAgentType = z.infer<typeof printAgentTypeEnum>;
+
+export const PRINT_AGENT_TYPE_LABELS: Record<PrintAgentType, string> = {
+  windows_desktop: 'Agente Windows',
+  android_mobile: 'Gestor Android',
+};
+
+export const PRINT_JOB_ATTEMPT_PHASES = [
+  'none',
+  'claimed',
+  'dispatch_authorized',
+  'completed',
+  'failed_before_dispatch',
+  'indeterminate',
+] as const;
+export const printJobAttemptPhaseEnum = z.enum(PRINT_JOB_ATTEMPT_PHASES);
+export type PrintJobAttemptPhase = z.infer<typeof printJobAttemptPhaseEnum>;
+
+export const PRINT_JOB_RESOLUTION_ACTIONS = ['confirmed_printed', 'marked_failed'] as const;
+export const printJobResolutionActionEnum = z.enum(PRINT_JOB_RESOLUTION_ACTIONS);
+export type PrintJobResolutionAction = z.infer<typeof printJobResolutionActionEnum>;
 
 export const PRINT_JOB_STATUSES = [
   'pending',
@@ -98,6 +128,20 @@ export const DESTINATION_DEFAULT_DOCUMENT_TYPE: Record<PrintDestination, PrintDo
 
 const SAFE_CONNECTION_TARGET_REGEX = /^[A-Za-z0-9._:\\/\- ()[\]]+$/;
 const TCP_TARGET_REGEX = /^[A-Za-z0-9._\-]+:\d{1,5}$/;
+const BLUETOOTH_MAC_SEPARATED_REGEX = /^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$/;
+const BLUETOOTH_MAC_COMPACT_REGEX = /^[0-9A-Fa-f]{12}$/;
+
+export function normalizeBluetoothMac(rawTarget: string): string | null {
+  const trimmed = rawTarget.trim();
+  if (BLUETOOTH_MAC_SEPARATED_REGEX.test(trimmed)) {
+    return trimmed.replace(/-/g, ':').toUpperCase();
+  }
+  if (BLUETOOTH_MAC_COMPACT_REGEX.test(trimmed)) {
+    const upper = trimmed.toUpperCase();
+    return `${upper.slice(0, 2)}:${upper.slice(2, 4)}:${upper.slice(4, 6)}:${upper.slice(6, 8)}:${upper.slice(8, 10)}:${upper.slice(10, 12)}`;
+  }
+  return null;
+}
 
 export function validatePrinterConnectionTarget(
   connectionType: PrinterConnectionType,
@@ -123,6 +167,24 @@ export function validatePrinterConnectionTarget(
     if (!Number.isInteger(port) || port < 1 || port > 65535) {
       return { valid: false, normalized: target, message: 'Porta TCP deve estar entre 1 e 65535' };
     }
+  }
+  if (connectionType === 'bluetooth_classic') {
+    const normalizedMac = normalizeBluetoothMac(target);
+    if (!normalizedMac) {
+      return {
+        valid: false,
+        normalized: target,
+        message: 'Conexão Bluetooth exige endereço MAC válido (ex: AA:BB:CC:DD:EE:FF)',
+      };
+    }
+    if (normalizedMac === '00:00:00:00:00:00' || normalizedMac === 'FF:FF:FF:FF:FF:FF') {
+      return {
+        valid: false,
+        normalized: normalizedMac,
+        message: 'Endereço MAC Bluetooth reservado não é permitido',
+      };
+    }
+    return { valid: true, normalized: normalizedMac };
   }
   return { valid: true, normalized: target };
 }
@@ -166,8 +228,51 @@ export const createPrintAgentSchema = z.object({
   name: z.string().trim().min(2).max(80),
   hostname: z.string().trim().max(120).optional(),
   platform: z.string().trim().max(60).optional(),
+  agentType: printAgentTypeEnum.default('windows_desktop'),
 });
-export type CreatePrintAgentInput = z.infer<typeof createPrintAgentSchema>;
+export type CreatePrintAgentInput = z.input<typeof createPrintAgentSchema>;
+
+export const createAndroidAgentBootstrapSchema = z.object({
+  name: z.string().trim().min(2).max(80).default('Gestor Android'),
+  deviceInstallationId: z.string().trim().min(8).max(128).optional(),
+  printerIds: z.array(z.string().uuid()).max(20).optional(),
+});
+export type CreateAndroidAgentBootstrapInput = z.infer<typeof createAndroidAgentBootstrapSchema>;
+
+export const exchangeAndroidAgentPairingSchema = z.object({
+  pairingCode: z.string().trim().min(16).max(160),
+  deviceInstallationId: z.string().trim().min(8).max(128).optional(),
+  platform: z.string().trim().max(60).optional(),
+  agentVersion: z.string().trim().max(40).optional(),
+});
+export type ExchangeAndroidAgentPairingInput = z.infer<typeof exchangeAndroidAgentPairingSchema>;
+
+export const setAgentPrintersSchema = z.object({
+  printerIds: z.array(z.string().uuid()).max(30),
+});
+export type SetAgentPrintersInput = z.infer<typeof setAgentPrintersSchema>;
+
+export const agentAuthorizeDispatchSchema = z.object({
+  leaseToken: z.string().trim().min(8).max(128),
+  attemptNumber: z.number().int().min(1).max(100),
+  printerId: z.string().uuid().optional(),
+  payloadSha256: z.string().trim().length(64).optional(),
+});
+export type AgentAuthorizeDispatchInput = z.infer<typeof agentAuthorizeDispatchSchema>;
+
+export const agentReconcileCompletionSchema = z.object({
+  attemptNumber: z.number().int().min(1).max(100),
+  leaseToken: z.string().trim().min(8).max(128).optional(),
+  deliveryConfirmation: z.enum(['device_handoff', 'hardware_confirmed']),
+  hardwareStatusNote: z.string().trim().max(240).optional(),
+});
+export type AgentReconcileCompletionInput = z.infer<typeof agentReconcileCompletionSchema>;
+
+export const resolveIndeterminateJobSchema = z.object({
+  resolution: printJobResolutionActionEnum,
+  note: z.string().trim().max(240).optional(),
+});
+export type ResolveIndeterminateJobInput = z.infer<typeof resolveIndeterminateJobSchema>;
 
 export const enqueueOrderPrintSchema = z.object({
   printerId: z.string().uuid().optional(),
@@ -274,6 +379,11 @@ export type PrintAgentSummary = {
   name: string;
   tokenPrefix: string;
   status: 'active' | 'revoked';
+  agentType: PrintAgentType;
+  allowedTransports: PrinterConnectionType[];
+  assignedPrinterIds: string[];
+  ownerUserId: string | null;
+  deviceInstallationId: string | null;
   hostname: string | null;
   platform: string | null;
   agentVersion: string | null;
@@ -300,6 +410,13 @@ export type PrintJobSummary = {
   reprintOfJobId: string | null;
   copies: number;
   status: PrintJobStatus;
+  attemptPhase: PrintJobAttemptPhase;
+  isIndeterminate: boolean;
+  indeterminateReason: string | null;
+  indeterminateAt: string | null;
+  dispatchAuthorizedAt: string | null;
+  resolvedAt: string | null;
+  resolutionAction: PrintJobResolutionAction | null;
   deliveryConfirmation: PrintDeliveryConfirmation;
   attemptCount: number;
   maxAttempts: number;

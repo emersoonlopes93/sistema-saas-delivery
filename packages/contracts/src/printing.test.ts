@@ -94,4 +94,22 @@ test('Printer connection target validation rejects unsafe shell characters and i
   assert.equal(validatePrinterConnectionTarget('windows_spooler', 'ELGIN_I9 (Cozinha)').valid, true);
   assert.equal(validatePrinterConnectionTarget('windows_spooler', 'PRN1; calc.exe').valid, false);
   assert.equal(validatePrinterConnectionTarget('windows_spooler', 'PRN1 | whoami').valid, false);
+
+  // Bluetooth Classic MAC validation & normalization
+  const btColon = validatePrinterConnectionTarget('bluetooth_classic', 'aa:bb:cc:dd:ee:ff');
+  assert.equal(btColon.valid, true);
+  assert.equal(btColon.normalized, 'AA:BB:CC:DD:EE:FF');
+
+  const btDash = validatePrinterConnectionTarget('bluetooth_classic', '11-22-33-44-55-66');
+  assert.equal(btDash.valid, true);
+  assert.equal(btDash.normalized, '11:22:33:44:55:66');
+
+  const btCompact = validatePrinterConnectionTarget('bluetooth_classic', 'a1b2c3d4e5f6');
+  assert.equal(btCompact.valid, true);
+  assert.equal(btCompact.normalized, 'A1:B2:C3:D4:E5:F6');
+
+  assert.equal(validatePrinterConnectionTarget('bluetooth_classic', '00:00:00:00:00:00').valid, false);
+  assert.equal(validatePrinterConnectionTarget('bluetooth_classic', 'FF:FF:FF:FF:FF:FF').valid, false);
+  assert.equal(validatePrinterConnectionTarget('bluetooth_classic', '192.168.0.50:9100').valid, false);
+  assert.equal(validatePrinterConnectionTarget('bluetooth_classic', 'AA:BB:CC:DD:EE:GG').valid, false);
 });
