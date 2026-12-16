@@ -10,10 +10,12 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import {
+  agentAuthorizeDispatchSchema,
   agentClaimJobsSchema,
   agentCompleteJobSchema,
   agentFailJobSchema,
   agentHeartbeatSchema,
+  agentReconcileCompletionSchema,
   agentRenewLeaseSchema,
 } from '@saas/contracts';
 import { PrintAgentGuard } from './print-agent.guard.js';
@@ -51,6 +53,21 @@ export class PrintAgentController {
     return this.printing.claimJobsForAgent(req.printAgent, parsed.data);
   }
 
+  @Post('jobs/:jobId/authorize-dispatch')
+  authorizeDispatch(
+    @Req() req: any,
+    @Param('jobId', ParseUUIDPipe) jobId: string,
+    @Body() body: unknown,
+  ) {
+    const parsed = agentAuthorizeDispatchSchema.safeParse(body || {});
+    if (!parsed.success) {
+      throw new BadRequestException(
+        'Payload de autorização de envio inválido: ' + parsed.error.issues[0]?.message,
+      );
+    }
+    return this.printing.authorizeDispatchByAgent(req.printAgent, jobId, parsed.data);
+  }
+
   @Post('jobs/:jobId/complete')
   completeJob(
     @Req() req: any,
@@ -64,6 +81,21 @@ export class PrintAgentController {
       );
     }
     return this.printing.completeJobByAgent(req.printAgent, jobId, parsed.data);
+  }
+
+  @Post('jobs/:jobId/reconcile')
+  reconcileJob(
+    @Req() req: any,
+    @Param('jobId', ParseUUIDPipe) jobId: string,
+    @Body() body: unknown,
+  ) {
+    const parsed = agentReconcileCompletionSchema.safeParse(body || {});
+    if (!parsed.success) {
+      throw new BadRequestException(
+        'Payload de reconciliação inválido: ' + parsed.error.issues[0]?.message,
+      );
+    }
+    return this.printing.reconcileJobByAgent(req.printAgent, jobId, parsed.data);
   }
 
   @Post('jobs/:jobId/renew')

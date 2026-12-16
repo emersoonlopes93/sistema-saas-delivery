@@ -13,11 +13,14 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import {
+  createAndroidAgentBootstrapSchema,
   createPrintAgentSchema,
   enqueueCashClosurePrintSchema,
   enqueueOrderPrintSchema,
   printJobsQuerySchema,
   reprintJobSchema,
+  resolveIndeterminateJobSchema,
+  setAgentPrintersSchema,
   upsertStorePrinterSchema,
 } from '@saas/contracts';
 import { Permissions } from '@saas/permissions';
@@ -108,6 +111,45 @@ export class PrintingController {
   @RequirePermissions(Permissions.PRINTING_MANAGE)
   revokeAgent(@Req() req: any, @Param('agentId', ParseUUIDPipe) agentId: string) {
     return this.printing.revokeAgent(req.tenant.id, req.store.id, agentId, req.user.id);
+  }
+
+  @Post('agents/android-bootstrap')
+  @RequirePermissions(Permissions.PRINTING_MANAGE)
+  createAndroidBootstrap(@Req() req: any, @Body() body: unknown) {
+    const parsed = createAndroidAgentBootstrapSchema.safeParse(body || {});
+    if (!parsed.success) {
+      throw new BadRequestException(
+        'Dados inválidos para pareamento Android: ' + parsed.error.issues[0]?.message,
+      );
+    }
+    return this.printing.createAndroidAgentBootstrap(
+      req.tenant.id,
+      req.store.id,
+      req.user.id,
+      parsed.data,
+    );
+  }
+
+  @Put('agents/:agentId/printers')
+  @RequirePermissions(Permissions.PRINTING_MANAGE)
+  setAgentPrinters(
+    @Req() req: any,
+    @Param('agentId', ParseUUIDPipe) agentId: string,
+    @Body() body: unknown,
+  ) {
+    const parsed = setAgentPrintersSchema.safeParse(body || {});
+    if (!parsed.success) {
+      throw new BadRequestException(
+        'Lista de impressoras inválida: ' + parsed.error.issues[0]?.message,
+      );
+    }
+    return this.printing.setAgentPrinters(
+      req.tenant.id,
+      req.store.id,
+      agentId,
+      req.user.id,
+      parsed.data.printerIds,
+    );
   }
 
   @Get('jobs')
@@ -207,6 +249,29 @@ export class PrintingController {
   @RequirePermissions(Permissions.PRINTING_PRINT)
   retryJob(@Req() req: any, @Param('jobId', ParseUUIDPipe) jobId: string) {
     return this.printing.retryFailedJob(req.tenant.id, req.store.id, jobId, req.user.id);
+  }
+
+  @Post('jobs/:jobId/resolve-indeterminate')
+  @RequirePermissions(Permissions.PRINTING_MANAGE)
+  resolveIndeterminateJob(
+    @Req() req: any,
+    @Param('jobId', ParseUUIDPipe) jobId: string,
+    @Body() body: unknown,
+  ) {
+    const parsed = resolveIndeterminateJobSchema.safeParse(body || {});
+    if (!parsed.success) {
+      throw new BadRequestException(
+        'Parâmetros inválidos para resolução de resultado indeterminado: ' +
+          parsed.error.issues[0]?.message,
+      );
+    }
+    return this.printing.resolveIndeterminateJob(
+      req.tenant.id,
+      req.store.id,
+      jobId,
+      req.user.id,
+      parsed.data,
+    );
   }
 
   @Post('jobs/:jobId/cancel')
