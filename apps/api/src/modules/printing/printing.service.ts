@@ -316,58 +316,6 @@ export class PrintingService {
     actorUserId: string,
     input: UpsertStorePrinterInput,
   ): Promise<StorePrinterSummary> {
-    const existingRes = await this.db
-      .from('store_printers')
-      .select('id, destination, connection_type, connection_target')
-      .eq('tenant_id', tenantId)
-      .eq('store_id', storeId)
-      .eq('id', printerId)
-      .maybeSingle();
-
-    if (existingRes.error) {
-      throw new InternalServerErrorException('Não foi possível consultar a impressora');
-    }
-    if (!existingRes.data) {
-      throw new NotFoundException('Impressora não encontrada nesta unidade');
-    }
-
-    const targetCheckForGuard = validatePrinterConnectionTarget(input.connectionType, input.connectionTarget);
-    if (!targetCheckForGuard.valid) {
-      throw new BadRequestException(targetCheckForGuard.message ?? 'Destino de conexão inválido');
-    }
-    const transportChanged =
-      existingRes.data.connection_type !== input.connectionType ||
-      existingRes.data.connection_target !== targetCheckForGuard.normalized;
-
-    if (transportChanged) {
-      const { data: inflight } = await this.db
-        .from('print_jobs')
-        .select('id')
-        .eq('tenant_id', tenantId)
-        .eq('store_id', storeId)
-        .eq('printer_id', printerId)
-        .eq('status', 'processing')
-        .eq('attempt_phase', 'dispatch_authorized')
-        .limit(1)
-        .maybeSingle();
-      if (inflight) {
-        throw new ConflictException(
-          'Não é possível alterar transporte ou endereço enquanto houver envio em andamento nesta impressora',
-        );
-      }
-    }
-
-    if (input.isDefaultForDestination) {
-      await this.db
-        .from('store_printers')
-        .update({ is_default_for_destination: false })
-        .eq('tenant_id', tenantId)
-        .eq('store_id', storeId)
-        .eq('destination', input.destination)
-        .neq('id', printerId)
-        .eq('is_default_for_destination', true);
-    }
-
     const columns =
       input.charactersPerLine ?? PAPER_WIDTH_DEFAULT_COLUMNS[input.paperWidth];
     const targetCheck = validatePrinterConnectionTarget(input.connectionType, input.connectionTarget);
@@ -375,55 +323,51 @@ export class PrintingService {
       throw new BadRequestException(targetCheck.message ?? 'Destino de conexão inválido');
     }
 
-    const { data, error } = await this.db
-      .from('store_printers')
-      .update({
-        name: input.name,
-        destination: input.destination,
-        paper_width: input.paperWidth,
-        characters_per_line: columns,
-        connection_type: input.connectionType,
-        connection_target: targetCheck.normalized,
-        supports_bidirectional_ack: input.supportsBidirectionalAck,
-        cut_paper: input.cutPaper,
-        beep_on_print: input.beepOnPrint,
-        copies: input.copies,
-        auto_print_on_order_created: input.autoPrintOnOrderCreated,
-        auto_print_on_order_accepted: input.autoPrintOnOrderAccepted,
-        auto_print_on_order_ready: input.autoPrintOnOrderReady,
-        auto_print_on_pos_order: input.autoPrintOnPosOrder,
-        auto_print_on_cash_close: input.autoPrintOnCashClose,
-        is_default_for_destination: input.isDefaultForDestination,
-        is_active: input.isActive,
-        template_header: input.templateHeader ?? null,
-        template_footer: input.templateFooter ?? null,
-      })
-      .eq('tenant_id', tenantId)
-      .eq('store_id', storeId)
-      .eq('id', printerId)
-      .select('*')
-      .single();
+    const { data, error } = await this.db.rpc('update_store_printer', {
+      p_tenant_id: tenantId,
+      p_store_id: storeId,
+      p_printer_id: printerId,
+      p_actor_user_id: actorUserId,
+      p_name: input.name,
+      p_destination: input.destination,
+      p_paper_width: input.paperWidth,
+      p_characters_per_line: columns,
+      p_connection_type: input.connectionType,
+      p_connection_target: targetCheck.normalized,
+      p_supports_bidirectional_ack: input.supportsBidirectionalAck,
+      p_cut_paper: input.cutPaper,
+      p_beep_on_print: input.beepOnPrint,
+      p_copies: input.copies,
+      p_auto_order_created: input.autoPrintOnOrderCreated,
+      p_auto_order_accepted: input.autoPrintOnOrderAccepted,
+      p_auto_order_ready: input.autoPrintOnOrderReady,
+      p_auto_pos_order: input.autoPrintOnPosOrder,
+      p_auto_cash_close: input.autoPrintOnCashClose,
+      p_is_default_for_destination: input.isDefaultForDestination,
+      p_is_active: input.isActive,
+      p_template_header: input.templateHeader ?? null,
+      p_template_footer: input.templateFooter ?? null,
+    });
 
+    if (error?.message?.includes('printer_not_found')) {
+      throw new NotFoundException('Impressora não encontrada nesta unidade');
+    }
+    if (error?.message?.includes('printer_dispatch_in_flight')) {
+      throw new ConflictException(
+        'Não é possível alterar transporte, endereço ou desativar impressora enquanto houver envio em andamento',
+      );
+    }
+    if (error?.message?.includes('printer_mac_already_assigned')) {
+      throw new ConflictException(
+        'Este endereço Bluetooth já está associado a outra impressora/agente nesta unidade',
+      );
+    }
     if (error?.code === '23505') {
       throw new ConflictException('Já existe outra impressora com este nome nesta unidade');
     }
     if (error || !data) {
       throw new InternalServerErrorException('Não foi possível atualizar a impressora');
     }
-
-    await this.recordAuditEvent({
-      tenantId,
-      storeId,
-      printerId,
-      actorUserId,
-      eventType: 'printer_updated',
-      details: {
-        name: input.name,
-        destination: input.destination,
-        paperWidth: input.paperWidth,
-        isActive: input.isActive,
-      },
-    });
 
     return mapPrinterRow(data);
   }

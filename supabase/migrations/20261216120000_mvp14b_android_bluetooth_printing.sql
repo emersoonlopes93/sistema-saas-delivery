@@ -235,20 +235,25 @@ CREATE POLICY print_job_attempts_tenant_isolation
   FOR SELECT TO authenticated
   USING (private.is_tenant_member(tenant_id));
 
--- 7. Helper interno de autorização multi-loja para agentes Android (F02)
+-- 7. Helper interno de autorização multi-loja, RBAC e entitlement para agentes Android (F02/R05)
 CREATE OR REPLACE FUNCTION public._verify_android_agent_access(
   p_tenant_id uuid,
   p_store_id uuid,
-  p_user_id uuid
+  p_user_id uuid,
+  p_required_permission text DEFAULT 'printing:print'
 ) RETURNS boolean
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = ''
 AS $$
 DECLARE
+  v_now timestamptz := clock_timestamp();
   v_role_code text;
   v_store_active boolean;
   v_store_ok boolean;
+  v_perm_ok boolean := false;
+  v_sub RECORD;
+  v_entitlement_ok boolean := false;
 BEGIN
   IF p_user_id IS NULL THEN
     RETURN false;
@@ -279,19 +284,89 @@ BEGIN
     RETURN false;
   END IF;
 
-  IF v_role_code IN ('owner', 'admin') THEN
-    RETURN true;
+  IF p_required_permission = 'printing:print' THEN
+    v_perm_ok := v_role_code IN ('owner', 'admin', 'manager', 'cashier', 'attendant', 'kitchen');
+  ELSIF p_required_permission = 'printing:manage' THEN
+    v_perm_ok := v_role_code IN ('owner', 'admin', 'manager');
+  ELSE
+    v_perm_ok := false;
   END IF;
 
-  SELECT EXISTS (
-    SELECT 1
-    FROM public.store_memberships sm
-    WHERE sm.store_id = p_store_id
-      AND sm.user_id = p_user_id
-      AND sm.status = 'active'
-  ) INTO v_store_ok;
+  IF NOT v_perm_ok THEN
+    RETURN false;
+  END IF;
 
-  RETURN COALESCE(v_store_ok, false);
+  IF v_role_code NOT IN ('owner', 'admin') THEN
+    SELECT EXISTS (
+      SELECT 1
+      FROM public.store_memberships sm
+      WHERE sm.store_id = p_store_id
+        AND sm.user_id = p_user_id
+        AND sm.status = 'active'
+    ) INTO v_store_ok;
+
+    IF COALESCE(v_store_ok, false) IS NOT TRUE THEN
+      RETURN false;
+    END IF;
+  END IF;
+
+  -- Validação oficial de entitlement do módulo 'orders' (espelhando EntitlementsService)
+  SELECT s.id, s.status, s.trial_ends_at, s.grace_ends_at, s.plan_id, s.plan_version_id
+    INTO v_sub
+  FROM public.subscriptions s
+  WHERE s.tenant_id = p_tenant_id
+    AND s.status <> 'canceled'
+  ORDER BY s.created_at DESC
+  LIMIT 1;
+
+  IF NOT FOUND THEN
+    RETURN false;
+  END IF;
+
+  IF v_sub.status = 'active' THEN
+    NULL;
+  ELSIF v_sub.status = 'trialing' THEN
+    IF v_sub.trial_ends_at IS NOT NULL AND v_sub.trial_ends_at <= v_now THEN
+      RETURN false;
+    END IF;
+  ELSIF v_sub.status = 'past_due' THEN
+    IF v_sub.grace_ends_at IS NULL OR v_sub.grace_ends_at <= v_now THEN
+      RETURN false;
+    END IF;
+  ELSE
+    RETURN false;
+  END IF;
+
+  IF v_sub.plan_version_id IS NOT NULL THEN
+    SELECT EXISTS (
+      SELECT 1
+      FROM public.plan_versions pv
+      WHERE pv.id = v_sub.plan_version_id
+        AND 'orders' = ANY(pv.module_keys)
+    ) INTO v_entitlement_ok;
+  END IF;
+
+  IF NOT v_entitlement_ok AND v_sub.plan_id IS NOT NULL THEN
+    SELECT EXISTS (
+      SELECT 1
+      FROM public.plan_entitlements pe
+      JOIN public.modules m ON m.id = pe.module_id
+      WHERE pe.plan_id = v_sub.plan_id
+        AND m.key = 'orders'
+    ) INTO v_entitlement_ok;
+  END IF;
+
+  IF NOT v_entitlement_ok THEN
+    SELECT EXISTS (
+      SELECT 1
+      FROM public.subscription_addons sa
+      WHERE sa.subscription_id = v_sub.id
+        AND sa.status = 'active'
+        AND sa.module_key = 'orders'
+    ) INTO v_entitlement_ok;
+  END IF;
+
+  RETURN COALESCE(v_entitlement_ok, false);
 END;
 $$;
 
@@ -309,7 +384,7 @@ SECURITY DEFINER
 SET search_path = ''
 AS $$
 DECLARE
-  v_now timestamptz := now();
+  v_now timestamptz := clock_timestamp();
   v_limit integer := LEAST(GREATEST(COALESCE(p_limit, 1), 1), 20);
   v_lease interval := make_interval(secs => LEAST(GREATEST(COALESCE(p_lease_seconds, 60), 15), 300));
   v_agent public.print_agents%ROWTYPE;
@@ -319,20 +394,21 @@ DECLARE
   v_next_attempt integer;
   v_claimed jsonb := '[]'::jsonb;
 BEGIN
+  -- R01: Adquire FOR UPDATE desde o início (evita deadlock por promoção de FOR SHARE -> UPDATE)
   SELECT *
     INTO v_agent
   FROM public.print_agents
   WHERE tenant_id = p_tenant_id
     AND store_id = p_store_id
     AND id = p_agent_id
-  FOR SHARE;
+  FOR UPDATE;
 
   IF NOT FOUND OR v_agent.status <> 'active' THEN
     RAISE EXCEPTION 'print_agent_unauthorized' USING ERRCODE = 'P0001';
   END IF;
 
   IF v_agent.agent_type = 'android_mobile' THEN
-    IF NOT public._verify_android_agent_access(p_tenant_id, p_store_id, v_agent.owner_user_id) THEN
+    IF NOT public._verify_android_agent_access(p_tenant_id, p_store_id, v_agent.owner_user_id, 'printing:print') THEN
       RAISE EXCEPTION 'print_agent_membership_revoked' USING ERRCODE = 'P0001';
     END IF;
   END IF;
@@ -568,7 +644,7 @@ SECURITY DEFINER
 SET search_path = ''
 AS $$
 DECLARE
-  v_now timestamptz := now();
+  v_now timestamptz := clock_timestamp();
   v_agent public.print_agents%ROWTYPE;
   v_printer public.store_printers%ROWTYPE;
   v_job public.print_jobs%ROWTYPE;
@@ -587,7 +663,7 @@ BEGIN
   END IF;
 
   IF v_agent.agent_type = 'android_mobile' THEN
-    IF NOT public._verify_android_agent_access(p_tenant_id, p_store_id, v_agent.owner_user_id) THEN
+    IF NOT public._verify_android_agent_access(p_tenant_id, p_store_id, v_agent.owner_user_id, 'printing:print') THEN
       RAISE EXCEPTION 'print_agent_membership_revoked' USING ERRCODE = 'P0001';
     END IF;
   END IF;
@@ -631,7 +707,7 @@ BEGIN
     RAISE EXCEPTION 'print_job_lease_mismatch' USING ERRCODE = 'P0001';
   END IF;
 
-  IF v_job.lease_expires_at IS NULL OR v_job.lease_expires_at < v_now THEN
+  IF v_job.lease_expires_at IS NULL OR v_job.lease_expires_at < clock_timestamp() THEN
     RAISE EXCEPTION 'print_job_lease_expired' USING ERRCODE = 'P0001';
   END IF;
 
@@ -732,23 +808,24 @@ AS $$
 DECLARE
   v_agent public.print_agents%ROWTYPE;
   v_job public.print_jobs%ROWTYPE;
-  v_now timestamptz := now();
+  v_now timestamptz := clock_timestamp();
   v_lease interval := make_interval(secs => LEAST(GREATEST(COALESCE(p_lease_seconds, 60), 15), 300));
   v_expires_at timestamptz := v_now + v_lease;
 BEGIN
+  -- R01: FOR UPDATE desde o início (evita deadlock por promoção de FOR SHARE -> UPDATE)
   SELECT * INTO v_agent
   FROM public.print_agents
   WHERE tenant_id = p_tenant_id
     AND store_id = p_store_id
     AND id = p_agent_id
-  FOR SHARE;
+  FOR UPDATE;
 
   IF NOT FOUND OR v_agent.status <> 'active' THEN
     RAISE EXCEPTION 'print_agent_unauthorized' USING ERRCODE = 'P0001';
   END IF;
 
   IF v_agent.agent_type = 'android_mobile' THEN
-    IF NOT public._verify_android_agent_access(p_tenant_id, p_store_id, v_agent.owner_user_id) THEN
+    IF NOT public._verify_android_agent_access(p_tenant_id, p_store_id, v_agent.owner_user_id, 'printing:print') THEN
       RAISE EXCEPTION 'print_agent_membership_revoked' USING ERRCODE = 'P0001';
     END IF;
   END IF;
@@ -772,9 +849,12 @@ BEGIN
     RAISE EXCEPTION 'print_job_lease_mismatch' USING ERRCODE = 'P0001';
   END IF;
 
-  IF v_job.lease_expires_at IS NULL OR v_job.lease_expires_at < v_now THEN
+  IF v_job.lease_expires_at IS NULL OR v_job.lease_expires_at < clock_timestamp() THEN
     RAISE EXCEPTION 'print_job_lease_expired' USING ERRCODE = 'P0001';
   END IF;
+
+  v_now := clock_timestamp();
+  v_expires_at := v_now + v_lease;
 
   UPDATE public.print_jobs
   SET lease_expires_at = v_expires_at,
@@ -870,7 +950,7 @@ BEGIN
   END IF;
 
   IF v_agent.agent_type = 'android_mobile' THEN
-    IF NOT public._verify_android_agent_access(p_tenant_id, p_store_id, v_agent.owner_user_id) THEN
+    IF NOT public._verify_android_agent_access(p_tenant_id, p_store_id, v_agent.owner_user_id, 'printing:print') THEN
       RAISE EXCEPTION 'print_agent_membership_revoked' USING ERRCODE = 'P0001';
     END IF;
   END IF;
@@ -881,7 +961,7 @@ BEGIN
     RAISE EXCEPTION 'print_job_lease_mismatch' USING ERRCODE = 'P0001';
   END IF;
 
-  IF v_job.lease_expires_at IS NULL OR v_job.lease_expires_at < v_now THEN
+  IF v_job.lease_expires_at IS NULL OR v_job.lease_expires_at < clock_timestamp() THEN
     RAISE EXCEPTION 'print_job_lease_expired' USING ERRCODE = 'P0001';
   END IF;
 
@@ -996,7 +1076,7 @@ BEGIN
   END IF;
 
   -- Se o lease já expirou antes de dispatch_authorized, rejeita falha ordinária tardia
-  IF (v_job.lease_expires_at IS NULL OR v_job.lease_expires_at < v_now)
+  IF (v_job.lease_expires_at IS NULL OR v_job.lease_expires_at < clock_timestamp())
      AND v_job.attempt_phase <> 'dispatch_authorized'
      AND (v_job.dispatch_authorized_attempt IS NULL OR v_job.dispatch_authorized_attempt <> v_job.attempt_count) THEN
     RAISE EXCEPTION 'print_job_lease_expired' USING ERRCODE = 'P0001';
@@ -1141,7 +1221,7 @@ BEGIN
   END IF;
 
   IF v_agent.agent_type = 'android_mobile' THEN
-    IF NOT public._verify_android_agent_access(p_tenant_id, p_store_id, v_agent.owner_user_id) THEN
+    IF NOT public._verify_android_agent_access(p_tenant_id, p_store_id, v_agent.owner_user_id, 'printing:print') THEN
       RAISE EXCEPTION 'print_agent_membership_revoked' USING ERRCODE = 'P0001';
     END IF;
   END IF;
@@ -1712,7 +1792,7 @@ BEGIN
   WHERE code_hash = p_code_hash
   FOR UPDATE;
 
-  IF NOT FOUND OR v_tok.consumed_at IS NOT NULL OR v_tok.expires_at <= v_now THEN
+  IF NOT FOUND OR v_tok.consumed_at IS NOT NULL OR v_tok.expires_at <= clock_timestamp() THEN
     RAISE EXCEPTION 'pairing_token_invalid_or_expired' USING ERRCODE = 'P0001';
   END IF;
 
@@ -1721,7 +1801,7 @@ BEGIN
     RAISE EXCEPTION 'pairing_installation_mismatch' USING ERRCODE = 'P0001';
   END IF;
 
-  IF NOT public._verify_android_agent_access(v_tok.tenant_id, v_tok.store_id, v_tok.user_id) THEN
+  IF NOT public._verify_android_agent_access(v_tok.tenant_id, v_tok.store_id, v_tok.user_id, 'printing:manage') THEN
     RAISE EXCEPTION 'pairing_operator_unauthorized' USING ERRCODE = 'P0001';
   END IF;
 
@@ -1779,14 +1859,200 @@ BEGIN
 END;
 $$;
 
--- 20. ACL explícita para todas as novas funções
+-- 20. Reconfiguração transacional atômica de impressora (R02: lock order print_agents -> store_printers -> print_jobs)
+CREATE OR REPLACE FUNCTION public.update_store_printer(
+  p_tenant_id uuid,
+  p_store_id uuid,
+  p_printer_id uuid,
+  p_actor_user_id uuid,
+  p_name text,
+  p_destination text,
+  p_paper_width text,
+  p_characters_per_line integer,
+  p_connection_type text,
+  p_connection_target text,
+  p_supports_bidirectional_ack boolean,
+  p_cut_paper boolean,
+  p_beep_on_print boolean,
+  p_copies integer,
+  p_auto_order_created boolean,
+  p_auto_order_accepted boolean,
+  p_auto_order_ready boolean,
+  p_auto_pos_order boolean,
+  p_auto_cash_close boolean,
+  p_is_default_for_destination boolean,
+  p_is_active boolean,
+  p_template_header text,
+  p_template_footer text
+) RETURNS public.store_printers
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_now timestamptz := clock_timestamp();
+  v_existing public.store_printers%ROWTYPE;
+  v_updated public.store_printers%ROWTYPE;
+  v_transport_changed boolean;
+  v_inflight_id uuid;
+  v_conflict_mac boolean;
+BEGIN
+  -- 1) Lock print_agents potencialmente afetados em ordem determinística
+  PERFORM 1
+  FROM public.print_agents pa
+  WHERE pa.tenant_id = p_tenant_id
+    AND pa.store_id = p_store_id
+    AND pa.id IN (
+      SELECT pap.agent_id
+      FROM public.print_agent_printers pap
+      WHERE pap.tenant_id = p_tenant_id
+        AND pap.store_id = p_store_id
+        AND pap.printer_id = p_printer_id
+    )
+  ORDER BY pa.id
+  FOR UPDATE;
+
+  -- 2) Lock store_printers
+  SELECT * INTO v_existing
+  FROM public.store_printers
+  WHERE tenant_id = p_tenant_id
+    AND store_id = p_store_id
+    AND id = p_printer_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'printer_not_found' USING ERRCODE = 'P0002';
+  END IF;
+
+  v_transport_changed := (
+    v_existing.connection_type IS DISTINCT FROM p_connection_type
+    OR v_existing.connection_target IS DISTINCT FROM p_connection_target
+    OR (v_existing.is_active = true AND p_is_active = false)
+  );
+
+  -- 3) Lock print_jobs: bloqueia alteração de transporte/MAC ou desativação enquanto houver dispatch_authorized ativo
+  IF v_transport_changed THEN
+    SELECT pj.id INTO v_inflight_id
+    FROM public.print_jobs pj
+    WHERE pj.tenant_id = p_tenant_id
+      AND pj.store_id = p_store_id
+      AND pj.printer_id = p_printer_id
+      AND pj.status = 'processing'
+      AND pj.attempt_phase = 'dispatch_authorized'
+    LIMIT 1
+    FOR SHARE;
+
+    IF v_inflight_id IS NOT NULL THEN
+      RAISE EXCEPTION 'printer_dispatch_in_flight' USING ERRCODE = 'P0001';
+    END IF;
+  END IF;
+
+  -- Se mudou para um MAC Bluetooth já associado a outro agente/impressora na loja, bloqueia colisão silenciosa
+  IF p_connection_type = 'bluetooth_classic'
+     AND (v_existing.connection_type <> 'bluetooth_classic' OR upper(v_existing.connection_target) <> upper(p_connection_target)) THEN
+    SELECT EXISTS (
+      SELECT 1
+      FROM public.print_agent_printers pap
+      WHERE pap.tenant_id = p_tenant_id
+        AND pap.store_id = p_store_id
+        AND pap.bluetooth_mac = upper(p_connection_target)
+        AND pap.printer_id <> p_printer_id
+    ) INTO v_conflict_mac;
+
+    IF v_conflict_mac THEN
+      RAISE EXCEPTION 'printer_mac_already_assigned' USING ERRCODE = 'P0001';
+    END IF;
+  END IF;
+
+  IF p_is_default_for_destination THEN
+    UPDATE public.store_printers
+    SET is_default_for_destination = false,
+        updated_at = v_now
+    WHERE tenant_id = p_tenant_id
+      AND store_id = p_store_id
+      AND destination = p_destination
+      AND id <> p_printer_id
+      AND is_default_for_destination = true;
+  END IF;
+
+  UPDATE public.store_printers
+  SET name = p_name,
+      destination = p_destination,
+      paper_width = p_paper_width,
+      characters_per_line = p_characters_per_line,
+      connection_type = p_connection_type,
+      connection_target = p_connection_target,
+      supports_bidirectional_ack = p_supports_bidirectional_ack,
+      cut_paper = p_cut_paper,
+      beep_on_print = p_beep_on_print,
+      copies = p_copies,
+      auto_print_on_order_created = p_auto_order_created,
+      auto_print_on_order_accepted = p_auto_order_accepted,
+      auto_print_on_order_ready = p_auto_order_ready,
+      auto_print_on_pos_order = p_auto_pos_order,
+      auto_print_on_cash_close = p_auto_cash_close,
+      is_default_for_destination = p_is_default_for_destination,
+      is_active = p_is_active,
+      template_header = p_template_header,
+      template_footer = p_template_footer,
+      updated_at = v_now
+  WHERE id = p_printer_id
+  RETURNING * INTO v_updated;
+
+  -- Se deixou de ser bluetooth_classic ou mudou de MAC, limpa/sincroniza associação
+  IF v_existing.connection_type IS DISTINCT FROM p_connection_type
+     OR v_existing.connection_target IS DISTINCT FROM p_connection_target THEN
+    IF p_connection_type <> 'bluetooth_classic' THEN
+      DELETE FROM public.print_agent_printers
+      WHERE tenant_id = p_tenant_id
+        AND store_id = p_store_id
+        AND printer_id = p_printer_id;
+    ELSE
+      UPDATE public.print_agent_printers
+      SET bluetooth_mac = upper(p_connection_target)
+      WHERE tenant_id = p_tenant_id
+        AND store_id = p_store_id
+        AND printer_id = p_printer_id;
+    END IF;
+  END IF;
+
+  INSERT INTO public.print_job_events (
+    tenant_id, store_id, printer_id, actor_user_id,
+    event_type, details, created_at
+  ) VALUES (
+    p_tenant_id, p_store_id, p_printer_id, p_actor_user_id,
+    'printer_updated',
+    jsonb_build_object(
+      'name', p_name,
+      'destination', p_destination,
+      'paperWidth', p_paper_width,
+      'isActive', p_is_active,
+      'connectionType', p_connection_type
+    ),
+    v_now
+  );
+
+  RETURN v_updated;
+END;
+$$;
+
+-- 21. ACL explícita para todas as novas funções
 REVOKE ALL ON FUNCTION public._sync_print_agent_printer_bt_mac()
   FROM PUBLIC, anon, authenticated;
 
-REVOKE ALL ON FUNCTION public._verify_android_agent_access(uuid, uuid, uuid)
+REVOKE ALL ON FUNCTION public._verify_android_agent_access(uuid, uuid, uuid, text)
   FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public._verify_android_agent_access(uuid, uuid, uuid)
+GRANT EXECUTE ON FUNCTION public._verify_android_agent_access(uuid, uuid, uuid, text)
   TO service_role;
+
+REVOKE ALL ON FUNCTION public.update_store_printer(
+  uuid, uuid, uuid, uuid, text, text, text, integer, text, text,
+  boolean, boolean, boolean, integer, boolean, boolean, boolean, boolean, boolean, boolean, boolean, text, text
+) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.update_store_printer(
+  uuid, uuid, uuid, uuid, text, text, text, integer, text, text,
+  boolean, boolean, boolean, integer, boolean, boolean, boolean, boolean, boolean, boolean, boolean, text, text
+) TO service_role;
 
 REVOKE ALL ON FUNCTION public.authorize_print_job_dispatch(
   uuid, uuid, uuid, uuid, text, integer, uuid, text
