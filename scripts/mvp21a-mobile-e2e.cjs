@@ -489,10 +489,13 @@ async function main() {
       .getByRole("navigation")
       .getByRole("link", { name: "Pedidos", exact: true })
       .click();
+    await page.locator(".order-tabs .order-tab").first().waitFor();
+    assert.equal(await page.locator(".order-tabs .order-tab").count(), 4);
+    await page.getByRole("tab", { name: /Em andamento/ }).click();
     await page.locator(".order-card").first().waitFor();
     assert.equal(
       await page
-        .locator(".mobile-orders")
+        .locator(".order-grid")
         .evaluate((e) => getComputedStyle(e).display),
       "grid",
     );
