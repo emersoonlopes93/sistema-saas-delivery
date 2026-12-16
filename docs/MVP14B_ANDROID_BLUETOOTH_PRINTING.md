@@ -22,7 +22,7 @@ Reutiliza integralmente a fila central existente (`store_printers`, `print_agent
   - Transporte `bluetooth_classic` com validação e normalização de MAC (`AA:BB:CC:DD:EE:FF`), rejeitando `00:00:00:00:00:00` e `FF:FF:FF:FF:FF:FF`.
   - `PRINT_AGENT_TYPES` (`windows_desktop`, `android_mobile`).
   - Schemas de pareamento único (`createAndroidAgentBootstrapSchema`, `exchangeAndroidAgentPairingSchema`), associação de impressoras (`setAgentPrintersSchema`), autorização pré-envio (`agentAuthorizeDispatchSchema`), reconciliação (`agentReconcileCompletionSchema`) e resolução operacional (`resolveIndeterminateJobSchema`).
-- **Migration (`supabase/migrations/20261216120000_mvp14b_android_bluetooth_printing.sql`, SHA-256 `F7A01547BD3C70021C4B13BCE36357B89F86D906C32166A746BE615D2D0B5BDD`):**
+- **Migration (`supabase/migrations/20261216120000_mvp14b_android_bluetooth_printing.sql`, SHA-256 `49C83C55DF6E7B6CC0E61E486597B96D7F46415D53AAFAD60DBBB95184B89C02`):**
   - `print_agents`: colunas autoritativas `agent_type`, `allowed_transports`, `owner_user_id`, `device_installation_id`. Constraint impede que `windows_desktop` receba `bluetooth_classic` e restringe `android_mobile` a `bluetooth_classic`. Heartbeat/claim nunca elevam capacidades.
   - `print_agent_printers`: tabela associativa com FKs compostas `(tenant_id, store_id, agent_id)` e `(tenant_id, store_id, printer_id)` + `UNIQUE (printer_id)` garantindo isolamento multi-loja, integridade referencial e exclusividade física por impressora Bluetooth.
   - `print_agent_pairing_tokens`: códigos curtos de uso único (TTL 5 min) trocados diretamente pela camada nativa Android pelo token `phpa_`.
@@ -62,7 +62,7 @@ Reutiliza integralmente a fila central existente (`store_printers`, `print_agent
   - Caminho: `C:\Projetos\Sistema-SaaS-MVP14B\apps\merchant-mobile\android\app\build\outputs\apk\dev\debug\app-dev-debug.apk`
   - Package: `com.pedehub.gestor.dev` (`versionCode 1`, `versionName 0.1.0-dev`)
   - Tamanho: `6.899.467` bytes
-  - SHA-256: `F901928543A5C44888C1EDB380E05AE44F0651256E3F5F2411CBC996E014E8D3`
+  - SHA-256: `7363EC6A23C2B7DDD71446F1EC700B7BC394A5908313E2C724691BE287749123`
   - Assinatura: `CN=Android Debug` (SHA-256 `d2a8729c9c55b7c004f3912e2b3230b1744d3deb33a9cd48022b27e4ecc6fd8f`, compatível com atualização sem desinstalar).
 - **APK Baseline Preservado:** `C:\Projetos\Sistema-SaaS-MVP21B1\apps\merchant-mobile\android\app\build\outputs\apk\dev\debug\app-dev-debug.apk` (SHA-256 `406B47056A0C96831F32518C9DBF0CF0112AD4D16D6D7847A626C1F71BC39367`).
 
@@ -79,3 +79,14 @@ Reutiliza integralmente a fila central existente (`store_printers`, `print_agent
   1. **Desativação operacional do Bluetooth (sem deploy nem alteração de banco):** parar o `PrintForegroundService` no Gestor Android, revogar o agente Android (`POST /api/printing/agents/:agentId/revoke`), desvincular a impressora em `print_agent_printers` ou desativar a impressora `bluetooth_classic` (`is_active = false`). Trabalhos `indeterminate` permanecem bloqueados contra reenvio automático, e a operação Windows (`tcp_raw`, `windows_spooler`, `simulator`) segue intacta.
   2. **Rollback de serviços (API / Merchant Web / APK):** reverter o deploy da API no Dokploy e do Merchant Web na Vercel para a revisão anterior da `main`. A migration `#71` é retrocompatível (preserva assinaturas das 6 RPCs legadas e `agent_type = 'windows_desktop'` como padrão), permitindo rollback da aplicação sem quebra do agente Windows.
   3. **Contingência de banco de dados:** a aplicação remota exige backup lógico prévio verificado por restauração e pré-check `scripts/migration-gate.cjs`. Falhas dentro da transação única (`BEGIN ... COMMIT`) sofrem rollback automático pelo PostgreSQL; reversão pós-aplicação deve ocorrer exclusivamente via restauração controlada do snapshot lógico pré-migration `#71`.
+
+---
+
+## 7. Fechamento da Revisão Incremental (R01–R06 — PR #89)
+
+- **R01 (Deadlock `FOR SHARE` → `UPDATE`):** `claim_print_jobs` e `renew_print_job_lease` passam a adquirir `FOR UPDATE` diretamente em `print_agents` na ordem única de locks (`print_agents -> store_printers -> print_jobs`).
+- **R02 (Reconfiguração atômica e identidade física):** `PrintingService.updatePrinter` delega para a RPC transacional `update_store_printer`, bloqueando alterações com `dispatch_authorized` ativo (`printer_dispatch_in_flight`), colisões de MAC na mesma loja (`printer_mac_already_assigned`) e sincronizando `print_agent_printers` na mesma transação.
+- **R03 (Lease na fronteira do envio):** `PrintWorkerCore` valida explicitamente `ok=true`, `alreadyAuthorized=false`, `jobId` e `attemptNumber` em `authorize-dispatch`, adota deadline monotônico (`System.nanoTime()`) com margem conservadora (`10_000 ms`) e fecha o socket em caso de perda de lease antes/durante o envio (preservando `indeterminate` após autorização durável).
+- **R04 (Sobreposição de workers Android):** `PrintForegroundService` isola cada execução em `WorkerRun` imutável (`runId`, `generation`, `AtomicBoolean cancelled`, transporte próprio) com `startCoordinator` aguardando a saída da thread anterior (`join(3000)`) e filtrando callbacks tardios via `activeRun == run`.
+- **R05 (Autorização e validade temporal transacional):** `_verify_android_agent_access` aplica integralmente RBAC (`printing:print`, `printing:manage`) e entitlement `orders` em SQL, utilizando `clock_timestamp()` após aquisição de locks para leases, códigos de pareamento e vigência de assinatura.
+- **R06 (Resolução e journal):** `resolve_indeterminate_print_job` sincroniza `print_job_attempts` inclusive em `marked_failed`, mantém `resolved_at` / `resolution_action` separados de pendente e preserva `retry_print_job` bloqueado; `PrintAgentVault` isola journals por `agentId` (`journals_by_agent_v1`) sem sobrescrita silenciosa entre contextos.
