@@ -46,7 +46,7 @@ public class PedeHubSecurePlugin extends Plugin {
                 JSONObject next=new JSONObject().put("contextKey",context).put("enabled",enabled);
                 vault.put("alert_binding",next.toString());
                 if(previous==null || !new JSONObject(previous).optString("contextKey").equals(context) || !enabled)
-                    ((NotificationManager)getContext().getSystemService(android.content.Context.NOTIFICATION_SERVICE)).cancelAll();
+                    cancelOrderNotificationsOnly();
                 displayBlocked=!enabled;call.resolve();
             }catch(Exception e){displayBlocked=true;call.reject("Alert binding unavailable");}
         }
@@ -95,7 +95,7 @@ public class PedeHubSecurePlugin extends Plugin {
                 vault.put("native_binding",binding.toString());
                 JSONObject old=previous==null?new JSONObject():new JSONObject(previous);
                 if(!old.optString("installationId").equals(binding.optString("installationId")) || old.optLong("generation")!=binding.optLong("generation") || old.optBoolean("enabled")!=binding.optBoolean("enabled"))
-                    ((NotificationManager)getContext().getSystemService(android.content.Context.NOTIFICATION_SERVICE)).cancelAll();
+                    cancelOrderNotificationsOnly();
                 call.resolve();
             }catch(Exception e){call.reject("Native binding failed");}
         }
@@ -118,6 +118,15 @@ public class PedeHubSecurePlugin extends Plugin {
         if(FirebaseApp.getApps(getContext()).isEmpty()){call.resolve();return;}
         FirebaseMessaging.getInstance().setAutoInitEnabled(false);
         FirebaseMessaging.getInstance().deleteToken().addOnCompleteListener(task->call.resolve());
+    }
+    private void cancelOrderNotificationsOnly() {
+        NotificationManager manager=(NotificationManager)getContext().getSystemService(android.content.Context.NOTIFICATION_SERVICE);
+        if(manager==null)return;
+        for(android.service.notification.StatusBarNotification sbn : manager.getActiveNotifications()){
+            if(sbn.getId()!=PrintForegroundService.NOTIFICATION_ID){
+                manager.cancel(sbn.getTag(), sbn.getId());
+            }
+        }
     }
     void emit(String eventId,String generation,String installation,boolean tapped) {
         JSObject data=new JSObject();data.put("eventId",eventId);data.put("generation",generation);data.put("installationId",installation);data.put("tapped",tapped);notifyListeners("pushEvent",data,true);

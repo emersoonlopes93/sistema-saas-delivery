@@ -75,6 +75,7 @@ import { applyTheme } from "./theme";
 import type { Order } from "./order-types";
 import { App } from "@capacitor/app";
 import { printAgentGateway } from "./printing";
+import { PrintingScreen } from "./printing-screen";
 import {
   DataState,
   Message,
@@ -270,7 +271,7 @@ export function MobileApp() {
           <Route path="/settings/*" element={<SettingsRoutes />} />
           <Route path="/alerts" element={<Alerts />} />
           <Route path="/account" element={<Account />} />
-          <Route path="/printing" element={<Printing />} />
+          <Route path="/printing" element={<PrintingScreen />} />
           <Route path="*" element={<Dashboard />} />
         </Routes>
       </main>
@@ -1712,92 +1713,12 @@ function Account() {
       <section className="panel">
         <h2>PedeHub Gestor</h2>
         <p>Versão 0.1.0 · {import.meta.env.VITE_APP_ENV || "DEV"}</p>
-        <p className="muted">Impressão pelo Print Agent Windows da loja.</p>
+        <p className="muted">Impressão térmica via Print Agent Windows ou Bluetooth Android.</p>
       </section>
       <button className="logout" onClick={() => void logout()}>
         <LogOut size={18} />
         Sair da conta
       </button>
-    </>
-  );
-}
-function Printing() {
-  const online = useOnline();
-  const can = useCan();
-  const q = useResource<{ items: PrintJobSummary[] }>(
-    "printing",
-    "/printing/jobs?limit=30",
-    can(Permissions.PRINTING_VIEW),
-    true,
-  );
-  const [message, setMessage] = useState("");
-  const [busy, setBusy] = useState(false);
-  const intents = useRef(new Map<string, string>());
-  const action = async (job: PrintJobSummary, kind: "retry" | "reprint") => {
-    if (busy) return;
-    setBusy(true);
-    const generation = epoch.generation;
-    const intent = intents.current.get(job.id) ?? randomId();
-    intents.current.set(job.id, intent);
-    try {
-      if (kind === "reprint")
-        await printAgentGateway.reprint(job.id, {
-          reason: "Reimpressão solicitada no gestor Android",
-          idempotencyKey: intent,
-        });
-      else await printAgentGateway.retry(job.id);
-      intents.current.delete(job.id);
-      await q.refetch();
-    } catch (e) {
-      setMessage(
-        e instanceof Error ? e.message : "Consulte a fila antes de repetir.",
-      );
-      await q.refetch();
-    } finally {
-      if (epoch.generation === generation) setBusy(false);
-    }
-  };
-  return (
-    <>
-      <PageTitle title="Impressão" subtitle="PRINT AGENT WINDOWS" />
-      {message && <Message error>{message}</Message>}
-      <DataState query={q} empty={!q.data?.items.length}>
-        {q.data?.items.map((j) => (
-          <article className="panel" key={j.id}>
-            <h2>{j.documentType || "Documento"}</h2>
-            <p>
-              {translated(j.status, printStatuses)} ·{" "}
-              {new Date(j.createdAt).toLocaleString("pt-BR")}
-            </p>
-            {j.lastErrorCode && <p>{j.lastErrorCode}</p>}
-            {can(Permissions.PRINTING_PRINT) && (
-              <div className="actions">
-                {["failed", "uncertain"].includes(j.status) && (
-                  <button
-                    disabled={busy || !online}
-                    onClick={() => void action(j, "retry")}
-                  >
-                    Tentar novamente
-                  </button>
-                )}
-                <button
-                  disabled={busy || !online}
-                  onClick={() => {
-                    if (
-                      window.confirm(
-                        "Gerar uma nova impressão intencional deste documento?",
-                      )
-                    )
-                      void action(j, "reprint");
-                  }}
-                >
-                  Reimprimir
-                </button>
-              </div>
-            )}
-          </article>
-        ))}
-      </DataState>
     </>
   );
 }

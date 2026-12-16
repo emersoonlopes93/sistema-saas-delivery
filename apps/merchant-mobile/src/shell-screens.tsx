@@ -389,7 +389,7 @@ export function More() {
           key: "printing",
           to: "/printing",
           label: "Central de impressão",
-          hint: "Fila e reimpressão no Print Agent Windows",
+          hint: "Impressoras Bluetooth, agente Android e fila",
           icon: Printer,
           show: can(Permissions.PRINTING_VIEW),
         },

@@ -1,0 +1,463 @@
+package com.pedehub.gestor;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.pm.ServiceInfo;
+import android.os.Build;
+import android.os.IBinder;
+import androidx.core.app.NotificationCompat;
+import androidx.core.content.ContextCompat;
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/**
+ * Foreground Service (connectedDevice) for autonomous Bluetooth ESC/POS printing.
+ * Operates independently of WebView/Activity/timers. Never started automatically on boot or by FCM.
+ */
+public class PrintForegroundService extends Service {
+    static final int NOTIFICATION_ID = 41001;
+    static final String CHANNEL_ID = "pedehub_print_service";
+    static final String ACTION_START = "com.pedehub.gestor.action.START_PRINT_SERVICE";
+    static final String ACTION_STOP = "com.pedehub.gestor.action.STOP_PRINT_SERVICE";
+    static final String ACTION_WAKE = "com.pedehub.gestor.action.WAKE_PRINT_SERVICE";
+
+    private static final Object STATE_LOCK = new Object();
+    private static volatile boolean running = false;
+    private static volatile String workerState = "stopped"; // stopped | starting | running | backoff | revoked | error
+    private static volatile String apiState = "unknown";    // unknown | online | offline | unauthorized
+    private static volatile String bluetoothState = "unknown";
+    private static volatile String printerState = "idle";   // idle | connected | printing | error
+    private static volatile String lastCommunicationAt = null;
+    private static volatile String lastError = null;
+    private static volatile PrintForegroundService activeInstance = null;
+
+    private final Object wakeLockObj = new Object();
+    private volatile boolean wakeRequested = false;
+    private volatile boolean stopRequested = false;
+    private Thread workerThread;
+    private PrintAgentVault vault;
+    private BluetoothEscPosTransport transport;
+    private long activeGeneration;
+
+    static JSONObject getStatusSnapshot(Context context) {
+        PrintAgentVault v = new PrintAgentVault(context.getApplicationContext());
+        JSONObject cred = v.loadCredential();
+        JSONObject out = new JSONObject();
+        try {
+            out.put("running", running);
+            out.put("workerState", workerState);
+            out.put("apiState", apiState);
+            out.put("bluetoothState", evaluateBluetoothState(context));
+            out.put("printerState", printerState);
+            out.put("lastCommunicationAt", lastCommunicationAt == null ? JSONObject.NULL : lastCommunicationAt);
+            out.put("lastError", lastError == null ? JSONObject.NULL : lastError);
+            out.put("hasCredential", cred != null && !cred.optString("token", "").isEmpty());
+            out.put("contextKey", cred == null ? JSONObject.NULL : cred.optString("contextKey", ""));
+            out.put("agentId", cred == null ? JSONObject.NULL : cred.optString("agentId", ""));
+            out.put("selectedPrinterId", cred == null ? JSONObject.NULL : cred.optString("printerId", ""));
+            out.put("selectedPrinterName", cred == null ? JSONObject.NULL : cred.optString("printerName", ""));
+            out.put("selectedPrinterMac", cred == null ? JSONObject.NULL : cred.optString("printerMac", ""));
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    static String evaluateBluetoothState(Context context) {
+        if (Build.VERSION.SDK_INT >= 31 && ContextCompat.checkSelfPermission(context, android.Manifest.permission.BLUETOOTH_CONNECT)
+            != PackageManager.PERMISSION_GRANTED) {
+            return "permission_denied";
+        }
+        BluetoothManager mgr = (BluetoothManager) context.getSystemService(Context.BLUETOOTH_SERVICE);
+        BluetoothAdapter adapter = mgr != null ? mgr.getAdapter() : BluetoothAdapter.getDefaultAdapter();
+        if (adapter == null) return "unavailable";
+        return adapter.isEnabled() ? "enabled" : "disabled";
+    }
+
+    static void requestStopFromContextChange(Context context) {
+        PrintAgentVault v = new PrintAgentVault(context.getApplicationContext());
+        v.bumpGenerationAndClearCredentials();
+        PrintForegroundService inst = activeInstance;
+        if (inst != null) {
+            inst.stopSelfCleanly("stopped");
+        } else {
+            context.stopService(new Intent(context, PrintForegroundService.class));
+        }
+        synchronized (STATE_LOCK) {
+            running = false;
+            workerState = "stopped";
+            apiState = "unknown";
+            printerState = "idle";
+            lastError = null;
+        }
+    }
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        vault = new PrintAgentVault(this);
+        transport = new BluetoothEscPosTransport(this);
+        activeInstance = this;
+        createNotificationChannel();
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        String action = intent != null ? intent.getAction() : null;
+        if (ACTION_STOP.equals(action)) {
+            stopSelfCleanly("stopped");
+            return START_NOT_STICKY;
+        }
+
+        if (ACTION_WAKE.equals(action) && running) {
+            wakeWorker();
+            return START_NOT_STICKY;
+        }
+
+        JSONObject cred = vault.loadCredential();
+        if (cred == null || cred.optString("token", "").isEmpty() || cred.optString("apiBaseUrl", "").isEmpty()) {
+            stopSelfCleanly("stopped");
+            return START_NOT_STICKY;
+        }
+
+        startForegroundWithType(buildNotification("Modo de impressão ativo"));
+
+        synchronized (STATE_LOCK) {
+            if (!running) {
+                running = true;
+                stopRequested = false;
+                workerState = "starting";
+                lastError = null;
+                activeGeneration = vault.getGeneration();
+                workerThread = new Thread(this::runWorkerLoop, "PedeHubPrintWorker");
+                workerThread.start();
+            } else {
+                wakeWorker();
+            }
+        }
+        return START_NOT_STICKY;
+    }
+
+    private void startForegroundWithType(Notification notification) {
+        if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
+        } else {
+            startForeground(NOTIFICATION_ID, notification);
+        }
+    }
+
+    private void createNotificationChannel() {
+        NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        if (manager == null) return;
+        NotificationChannel channel = new NotificationChannel(
+            CHANNEL_ID,
+            "Impressora Bluetooth PedeHub",
+            NotificationManager.IMPORTANCE_LOW
+        );
+        channel.setDescription("Mantém a conexão operacional com a impressora térmica Bluetooth.");
+        channel.setShowBadge(false);
+        manager.createNotificationChannel(channel);
+    }
+
+    private Notification buildNotification(String statusText) {
+        Intent openApp = new Intent(this, MainActivity.class)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        PendingIntent contentIntent = PendingIntent.getActivity(
+            this, 41001, openApp, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+
+        Intent stopIntent = new Intent(this, PrintForegroundService.class).setAction(ACTION_STOP);
+        PendingIntent stopPending = PendingIntent.getService(
+            this, 41002, stopIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+
+        return new NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_pedehub)
+            .setContentTitle("PedeHub Impressão")
+            .setContentText(statusText)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(contentIntent)
+            .addAction(0, "Parar", stopPending)
+            .build();
+    }
+
+    private void updateNotification(String text) {
+        NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        if (manager != null && running) {
+            manager.notify(NOTIFICATION_ID, buildNotification(text));
+        }
+    }
+
+    void wakeWorker() {
+        synchronized (wakeLockObj) {
+            wakeRequested = true;
+            wakeLockObj.notifyAll();
+        }
+    }
+
+    private void stopSelfCleanly(String finalState) {
+        stopRequested = true;
+        running = false;
+        workerState = finalState;
+        printerState = "idle";
+        wakeWorker();
+        if (transport != null) {
+            transport.close();
+        }
+        stopForeground(STOP_FOREGROUND_REMOVE);
+        stopSelf();
+    }
+
+    private void runWorkerLoop() {
+        long lastHeartbeatMs = 0L;
+        long backoffMs = 3000L;
+
+        HttpPrintApi api = new HttpPrintApi();
+        PrintWorkerCore core = new PrintWorkerCore(
+            api,
+            transport,
+            new PrintWorkerCore.JournalStore() {
+                @Override public JSONObject load() { return vault.loadJournal(); }
+                @Override public void save(JSONObject j) throws Exception { vault.saveJournal(j); }
+                @Override public void clear() { vault.clearJournal(); }
+            },
+            () -> !stopRequested && vault.getGeneration() == activeGeneration
+        );
+
+        while (!stopRequested && vault.getGeneration() == activeGeneration) {
+            JSONObject cred = vault.loadCredential();
+            if (cred == null || cred.optString("token", "").isEmpty()) {
+                stopSelfCleanly("stopped");
+                break;
+            }
+
+            api.configure(cred.optString("apiBaseUrl", ""), cred.optString("token", ""));
+            String selectedPrinterId = cred.optString("printerId", "");
+            String selectedPrinterName = cred.optString("printerName", "Impressora Bluetooth");
+            bluetoothState = evaluateBluetoothState(this);
+
+            long now = System.currentTimeMillis();
+            if (now - lastHeartbeatMs >= 20000L) {
+                try {
+                    JSONArray detected = new JSONArray();
+                    if (!selectedPrinterName.isEmpty()) detected.put(selectedPrinterName);
+                    api.heartbeat(detected);
+                    lastHeartbeatMs = now;
+                    apiState = "online";
+                    lastCommunicationAt = Instant.now().toString();
+                } catch (PrintWorkerCore.ApiException e) {
+                    if (e.statusCode == 401 || e.statusCode == 403) {
+                        apiState = "unauthorized";
+                        lastError = "Agente revogado ou sem permissão";
+                        vault.bumpGenerationAndClearCredentials();
+                        stopSelfCleanly("revoked");
+                        break;
+                    }
+                    apiState = "offline";
+                    lastError = e.getMessage();
+                }
+            }
+
+            workerState = "running";
+            PrintWorkerCore.CycleResult result = core.runOnce(selectedPrinterId);
+
+            if (result.lastError != null) {
+                if ("CONTEXT_INVALIDATED".equals(result.lastError)) {
+                    stopSelfCleanly("stopped");
+                    break;
+                }
+                lastError = result.lastError;
+                if (api.lastStatusCode == 401 || api.lastStatusCode == 403) {
+                    apiState = "unauthorized";
+                    vault.bumpGenerationAndClearCredentials();
+                    stopSelfCleanly("revoked");
+                    break;
+                }
+                workerState = "backoff";
+                backoffMs = Math.min(30000L, backoffMs * 2L);
+                updateNotification("Reconectando: " + selectedPrinterName);
+            } else {
+                lastError = null;
+                apiState = "online";
+                lastCommunicationAt = Instant.now().toString();
+                backoffMs = 3000L;
+                updateNotification(selectedPrinterName.isEmpty() ? "Aguardando pedidos" : "Pronta: " + selectedPrinterName);
+            }
+
+            long sleepMs = result.processedJob && result.lastError == null ? 300L : backoffMs;
+            synchronized (wakeLockObj) {
+                if (!wakeRequested && !stopRequested) {
+                    try {
+                        wakeLockObj.wait(sleepMs);
+                    } catch (InterruptedException ignored) {
+                    }
+                }
+                wakeRequested = false;
+            }
+        }
+    }
+
+    @Override
+    public void onDestroy() {
+        stopRequested = true;
+        running = false;
+        if (activeInstance == this) {
+            activeInstance = null;
+        }
+        if (transport != null) {
+            transport.shutdown();
+        }
+        super.onDestroy();
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+
+    private final class HttpPrintApi implements PrintWorkerCore.ApiClient {
+        private String baseUrl = "";
+        private String token = "";
+        volatile int lastStatusCode = 0;
+
+        void configure(String baseUrl, String token) {
+            this.baseUrl = baseUrl.replaceAll("/+$", "");
+            this.token = token;
+        }
+
+        private JSONObject request(String method, String path, JSONObject body) throws PrintWorkerCore.ApiException {
+            HttpURLConnection conn = null;
+            try {
+                URL url = new URL(baseUrl + path);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod(method);
+                conn.setConnectTimeout(8000);
+                conn.setReadTimeout(12000);
+                conn.setUseCaches(false);
+                conn.setRequestProperty("Authorization", "Bearer " + token);
+                conn.setRequestProperty("Accept", "application/json");
+                if (body != null) {
+                    conn.setDoOutput(true);
+                    conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                    byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
+                    try (OutputStream os = conn.getOutputStream()) {
+                        os.write(payload);
+                    }
+                }
+                int code = conn.getResponseCode();
+                lastStatusCode = code;
+                InputStream is = code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream();
+                String respText = "";
+                if (is != null) {
+                    try (BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
+                        StringBuilder sb = new StringBuilder();
+                        String line;
+                        while ((line = br.readLine()) != null) sb.append(line);
+                        respText = sb.toString();
+                    }
+                }
+                if (code >= 200 && code < 300) {
+                    return respText.isEmpty() ? new JSONObject() : new JSONObject(respText);
+                }
+                boolean transientErr = code >= 500 || code == 429;
+                throw new PrintWorkerCore.ApiException(code, "HTTP " + code, transientErr);
+            } catch (PrintWorkerCore.ApiException e) {
+                throw e;
+            } catch (Exception e) {
+                lastStatusCode = 0;
+                throw new PrintWorkerCore.ApiException(0, "Falha de rede: " + e.getMessage(), true);
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }
+
+        void heartbeat(JSONArray detected) throws PrintWorkerCore.ApiException {
+            JSONObject body = new JSONObject();
+            try {
+                body.put("platform", "android");
+                body.put("agentVersion", "0.1.0");
+                body.put("printersDetected", detected);
+            } catch (Exception ignored) {
+            }
+            request("POST", "/api/print-agent/heartbeat", body);
+        }
+
+        @Override
+        public JSONObject claimOne(String destination) throws PrintWorkerCore.ApiException {
+            JSONObject body = new JSONObject();
+            try {
+                body.put("limit", 1);
+                body.put("leaseSeconds", 60);
+                body.put("platform", "android");
+                if (destination != null && !destination.isEmpty()) body.put("destination", destination);
+            } catch (Exception ignored) {
+            }
+            return request("POST", "/api/print-agent/jobs/claim", body);
+        }
+
+        @Override
+        public JSONObject authorizeDispatch(String jobId, String leaseToken, int attemptNumber, String printerId, String payloadSha256) throws PrintWorkerCore.ApiException {
+            JSONObject body = new JSONObject();
+            try {
+                body.put("leaseToken", leaseToken);
+                body.put("attemptNumber", attemptNumber);
+                body.put("printerId", printerId);
+                body.put("payloadSha256", payloadSha256);
+            } catch (Exception ignored) {
+            }
+            return request("POST", "/api/print-agent/jobs/" + jobId + "/authorize-dispatch", body);
+        }
+
+        @Override
+        public void complete(String jobId, String leaseToken, String deliveryConfirmation) throws PrintWorkerCore.ApiException {
+            JSONObject body = new JSONObject();
+            try {
+                body.put("leaseToken", leaseToken);
+                body.put("deliveryConfirmation", deliveryConfirmation);
+            } catch (Exception ignored) {
+            }
+            request("POST", "/api/print-agent/jobs/" + jobId + "/complete", body);
+        }
+
+        @Override
+        public void reconcile(String jobId, int attemptNumber, String leaseToken, String deliveryConfirmation) throws PrintWorkerCore.ApiException {
+            JSONObject body = new JSONObject();
+            try {
+                body.put("attemptNumber", attemptNumber);
+                body.put("leaseToken", leaseToken);
+                body.put("deliveryConfirmation", deliveryConfirmation);
+            } catch (Exception ignored) {
+            }
+            request("POST", "/api/print-agent/jobs/" + jobId + "/reconcile", body);
+        }
+
+        @Override
+        public void fail(String jobId, String leaseToken, String errorCode, String errorMessage) throws PrintWorkerCore.ApiException {
+            JSONObject body = new JSONObject();
+            try {
+                body.put("leaseToken", leaseToken);
+                body.put("errorCode", errorCode);
+                body.put("errorMessage", errorMessage);
+                body.put("retryDelaySeconds", 15);
+            } catch (Exception ignored) {
+            }
+            request("POST", "/api/print-agent/jobs/" + jobId + "/fail", body);
+        }
+    }
+}
