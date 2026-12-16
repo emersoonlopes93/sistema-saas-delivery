@@ -10,8 +10,8 @@ android {
 dependencies {
     implementation project(':capacitor-app')
     implementation project(':capacitor-haptics')
-    implementation project(':capacitor-splash-screen')
     implementation project(':capacitor-keyboard')
+    implementation project(':capacitor-splash-screen')
 
 }
 

@@ -315,6 +315,8 @@ async function main() {
           "lost reprint response must retain the same intent",
         );
         body = { jobId: uuid(31), replayed: true };
+      } else if (p === "/printing/printers" || p === "/printing/agents") {
+        body = { items: [] };
       } else if (p === "/printing/jobs")
         body = {
           items: [

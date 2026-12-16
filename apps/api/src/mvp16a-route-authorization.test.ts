@@ -25,6 +25,7 @@ const PUBLIC_BY_DESIGN: Record<string, string> = {
   'GET /team/invitations/preview': 'single-use invitation token; returns minimal preview',
   'POST /notifications/native/devices/revoke-capability': '256-bit installation capability + exact-generation RPC; revoke only, boolean response, IP rate limit; no identity or commercial access',
   'GET /print-agent/config': 'public bootstrap returns only the non-secret API base URL; no agent token or tenant data',
+  'POST /print-agent/pairing/exchange': 'single-use cryptographic pairingCode (SHA-256) with 5-min TTL; validates active membership and PRINTING_MANAGE before issuing Android agent credential',
 };
 
 const key = (r: { method: string; basePath: string; path: string }) => `${r.method} /${r.basePath}/${r.path}`.replace(/\/+/g, '/').replace(/\/$/, '');

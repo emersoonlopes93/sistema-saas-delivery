@@ -28,7 +28,9 @@ import {
   setScope,
   type Scope,
 } from "./client";
+import { Capacitor } from "@capacitor/core";
 import {
+  BluetoothPrintNative,
   browserTest,
   permitSessionWrites,
   sessionWritesPermitted,
@@ -87,11 +89,20 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     setMemberships(allowed);
     return allowed;
   };
+  const invalidateNativePrinting = async () => {
+    if (!browserTest && Capacitor.isNativePlatform()) {
+      await BluetoothPrintNative.invalidateContext();
+    }
+  };
   const logout = async () => {
     const owner = current.current.session?.user.id;
     let previousAccessToken = current.current.session?.access_token;
     // Invalidate synchronously, before the first await. Login, refresh and SDK cleanup share one queue.
     permitSessionWrites(false);
+    const printInvalidated = invalidateNativePrinting().then(
+      () => ({ error: null as unknown }),
+      (error) => ({ error }),
+    );
     setScope();
     current.current = { session: null };
     saveSession(null);
@@ -120,6 +131,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       }
       const erasedResult = await erased;
       if (erasedResult.error) throw erasedResult.error;
+      const printResult = await printInvalidated;
+      if (printResult.error) throw printResult.error;
       await clearLocalSession();
       if (disableError) throw disableError;
     });
@@ -148,6 +161,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         saved.tenantId === m.tenantId &&
         saved.storeId === storeId;
     if (!same) {
+      await invalidateNativePrinting();
       setScope();
       saveScope(undefined);
       current.current.scope = undefined;
@@ -204,6 +218,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         next &&
         sessionIdentity(previous) !== sessionIdentity(next)
       ) {
+        void invalidateNativePrinting().catch(() => undefined);
         setScope();
         saveScope(undefined);
         current.current.scope = undefined;
@@ -242,6 +257,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     };
     const contextInvalid = () => {
       const owner = current.current.session?.user.id;
+      void invalidateNativePrinting().catch(() => undefined);
       setScope();
       saveScope(undefined);
       current.current.scope = undefined;
@@ -259,6 +275,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
           const captured = epoch.generation;
           await authActions.run(async () => {
             epoch.assert(captured);
+            await invalidateNativePrinting();
             permitSessionWrites(true);
             const { error } = await auth.auth.exchangeCodeForSession(code);
             epoch.assert(captured);

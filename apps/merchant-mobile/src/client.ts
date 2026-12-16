@@ -12,6 +12,7 @@ import {
 
 const apiUrl =
   import.meta.env.VITE_API_URL || "https://api2.kigula.dpdns.org/api";
+export const apiBaseOrigin = apiUrl.replace(/\/api\/?$/, "");
 const supabaseUrl =
   import.meta.env.VITE_SUPABASE_URL || "https://supabase-dev.kigula.dpdns.org";
 const publishableKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;

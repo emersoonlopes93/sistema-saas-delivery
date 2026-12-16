@@ -2,6 +2,7 @@
 
 import * as React from 'react';
 import {
+  PRINT_AGENT_TYPE_LABELS,
   PRINT_DELIVERY_CONFIRMATION_LABELS,
   PRINT_DESTINATION_LABELS,
   PRINTER_CONNECTION_TYPE_LABELS,
@@ -645,7 +646,9 @@ export default function ThermalPrintingPage() {
                     <CardContent className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
                       <div className="space-y-1.5 text-xs">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <Badge variant={stMeta.variant}>{stMeta.label}</Badge>
+                          <Badge variant={stMeta.variant}>
+                            {job.isIndeterminate ? 'Resultado indeterminado' : stMeta.label}
+                          </Badge>
                           <Badge variant="outline">{PRINT_DESTINATION_LABELS[job.destination]}</Badge>
                           <Badge variant="secondary">{job.paperWidth}</Badge>
                           {job.isReprint && (
@@ -703,7 +706,57 @@ export default function ThermalPrintingPage() {
                             Reimprimir (2ª via)
                           </Button>
                         )}
-                        {canPrint && job.status === 'failed' && (
+                        {canManage && job.isIndeterminate && (
+                          <>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={busy}
+                              onClick={() =>
+                                void runPrinterAction(
+                                  () =>
+                                    apiClient(`/printing/jobs/${job.id}/resolve-indeterminate`, {
+                                      method: 'POST',
+                                      tenantId,
+                                      storeId,
+                                      body: JSON.stringify({
+                                        resolution: 'confirmed_printed',
+                                        note: 'Confirmado manualmente no painel web',
+                                      }),
+                                    }),
+                                  'Trabalho marcado como impresso.',
+                                )
+                              }
+                            >
+                              Confirmar que imprimiu
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={busy}
+                              onClick={() =>
+                                void runPrinterAction(
+                                  () =>
+                                    apiClient(`/printing/jobs/${job.id}/resolve-indeterminate`, {
+                                      method: 'POST',
+                                      tenantId,
+                                      storeId,
+                                      body: JSON.stringify({
+                                        resolution: 'marked_failed',
+                                        note: 'Marcado como não impresso no painel web',
+                                      }),
+                                    }),
+                                  'Trabalho marcado como não impresso. Emita uma 2ª via se necessário.',
+                                )
+                              }
+                            >
+                              Não imprimiu
+                            </Button>
+                          </>
+                        )}
+                        {canPrint && job.status === 'failed' && !job.isIndeterminate && (
                           <Button
                             type="button"
                             size="sm"
@@ -788,7 +841,12 @@ export default function ThermalPrintingPage() {
                 <Card key={ag.id}>
                   <CardContent className="space-y-2 p-4 text-xs">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-sm font-semibold text-foreground">{ag.name}</span>
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-semibold text-foreground">{ag.name}</span>
+                        <Badge variant="outline">
+                          {PRINT_AGENT_TYPE_LABELS[ag.agentType] ?? ag.agentType}
+                        </Badge>
+                      </div>
                       <Badge variant={ag.status === 'active' ? 'success' : 'destructive'}>
                         {ag.status === 'active' ? 'Ativo' : 'Revogado'}
                       </Badge>
@@ -797,8 +855,54 @@ export default function ThermalPrintingPage() {
                       Prefixo: {ag.tokenPrefix}... · Host: {ag.hostname || '—'} · SO: {ag.platform || '—'}
                     </p>
                     <p className="text-muted-foreground">
+                      Transportes: {(ag.allowedTransports ?? []).join(', ')}
+                    </p>
+                    <p className="text-muted-foreground">
                       Último contato: {ag.lastSeenAt ? new Date(ag.lastSeenAt).toLocaleString('pt-BR') : 'Nunca conectou'}
                     </p>
+                    {canManage && ag.status === 'active' && ag.agentType === 'android_mobile' && (
+                      <div className="space-y-1.5 rounded-md border p-2">
+                        <p className="font-medium text-foreground">Impressoras Bluetooth autorizadas:</p>
+                        {printers.filter((p) => p.connectionType === 'bluetooth_classic' && p.isActive).length === 0 ? (
+                          <p className="text-muted-foreground">Nenhuma impressora Bluetooth ativa.</p>
+                        ) : (
+                          <div className="flex flex-wrap gap-2">
+                            {printers
+                              .filter((p) => p.connectionType === 'bluetooth_classic' && p.isActive)
+                              .map((p) => {
+                                const assigned = (ag.assignedPrinterIds ?? []).includes(p.id);
+                                return (
+                                  <Button
+                                    key={p.id}
+                                    type="button"
+                                    size="sm"
+                                    variant={assigned ? 'primary' : 'outline'}
+                                    disabled={busy}
+                                    onClick={() => {
+                                      const nextIds = assigned
+                                        ? (ag.assignedPrinterIds ?? []).filter((id) => id !== p.id)
+                                        : [...(ag.assignedPrinterIds ?? []), p.id];
+                                      void runPrinterAction(
+                                        () =>
+                                          apiClient(`/printing/agents/${ag.id}/printers`, {
+                                            method: 'PUT',
+                                            tenantId,
+                                            storeId,
+                                            body: JSON.stringify({ printerIds: nextIds }),
+                                          }),
+                                        'Associação de impressoras atualizada.',
+                                      );
+                                    }}
+                                  >
+                                    {assigned ? '✓ ' : ''}
+                                    {p.name}
+                                  </Button>
+                                );
+                              })}
+                          </div>
+                        )}
+                      </div>
+                    )}
                     {canManage && ag.status === 'active' && (
                       <Button
                         type="button"
@@ -918,18 +1022,25 @@ export default function ThermalPrintingPage() {
                         ? '192.168.1.50:9100'
                         : nextType === 'simulator'
                           ? 'sim-cozinha'
-                          : 'ELGIN_I9',
+                          : nextType === 'bluetooth_classic'
+                            ? 'AA:BB:CC:DD:EE:FF'
+                            : 'ELGIN_I9',
                   }));
                 }}
                 className="mt-1 flex h-10 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground"
               >
                 <option value="tcp_raw">Rede TCP/IP (9100 RAW)</option>
                 <option value="windows_spooler">Spooler Windows (USB/Fila)</option>
+                <option value="bluetooth_classic">Bluetooth Clássico (Gestor Android)</option>
                 <option value="simulator">Simulador Local</option>
               </select>
             </div>
             <div>
-              <Label htmlFor="printer-conn-target" required>Endereço / Fila Windows</Label>
+              <Label htmlFor="printer-conn-target" required>
+                {printerForm.connectionType === 'bluetooth_classic'
+                  ? 'Endereço MAC Bluetooth'
+                  : 'Endereço / Fila Windows'}
+              </Label>
               <Input
                 id="printer-conn-target"
                 required
@@ -937,7 +1048,11 @@ export default function ThermalPrintingPage() {
                 onChange={(e) =>
                   setPrinterForm((prev) => ({ ...prev, connectionTarget: e.target.value }))
                 }
-                placeholder="192.168.1.50:9100"
+                placeholder={
+                  printerForm.connectionType === 'bluetooth_classic'
+                    ? 'AA:BB:CC:DD:EE:FF'
+                    : '192.168.1.50:9100'
+                }
               />
             </div>
           </div>

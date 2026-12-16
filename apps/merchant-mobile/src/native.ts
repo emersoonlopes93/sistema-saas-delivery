@@ -39,7 +39,71 @@ export const Native = registerPlugin<{
   ): Promise<{ remove(): Promise<void> }>;
 }>("PedeHubSecure");
 
-const volatile = new Map<string, string>();
+export const BluetoothPrintNative = registerPlugin<{
+  getInstallationId(): Promise<{ installationId: string }>;
+  getCapabilities(): Promise<{
+    bluetoothAvailable: boolean;
+    bluetoothEnabled: boolean;
+    connectPermissionGranted: boolean;
+    scanPermissionGranted: boolean;
+    androidSdk: number;
+  }>;
+  requestPermissions(): Promise<{
+    bluetoothAvailable: boolean;
+    bluetoothEnabled: boolean;
+    connectPermissionGranted: boolean;
+    scanPermissionGranted: boolean;
+    androidSdk: number;
+  }>;
+  listPairedDevices(): Promise<{
+    devices: Array<{ name: string; address: string; bonded: boolean }>;
+  }>;
+  discoverDevices(): Promise<{ started: boolean }>;
+  stopDiscovery(): Promise<void>;
+  pairDevice(options: { address: string }): Promise<{ initiated: boolean; bonded: boolean }>;
+  exchangePairing(options: {
+    apiBaseUrl: string;
+    pairingCode: string;
+    printerId?: string;
+    printerName?: string;
+    printerMac?: string;
+  }): Promise<{ paired: boolean; agentId: string; tokenPrefix: string; contextKey: string }>;
+  selectPrinter(options: {
+    printerId: string;
+    printerName: string;
+    printerMac: string;
+  }): Promise<void>;
+  startService(options: { contextKey: string }): Promise<void>;
+  stopService(): Promise<void>;
+  invalidateContext(): Promise<void>;
+  wakeWorker(): Promise<void>;
+  getServiceStatus(): Promise<{
+    running: boolean;
+    workerState: string;
+    apiState: string;
+    bluetoothState: string;
+    printerState: string;
+    lastCommunicationAt: string | null;
+    lastError: string | null;
+    hasCredential: boolean;
+    contextKey: string | null;
+    agentId: string | null;
+    selectedPrinterId: string | null;
+    selectedPrinterName: string | null;
+    selectedPrinterMac: string | null;
+  }>;
+  runDiagnostic(options?: { address?: string }): Promise<{
+    ok: boolean;
+    latencyMs?: number;
+    message: string;
+  }>;
+  addListener(
+    event: "btDeviceFound",
+    callback: (device: { name: string; address: string; bonded: boolean }) => void,
+  ): Promise<{ remove(): Promise<void> }>;
+}>("PedeHubBluetoothPrint");
+
+export const volatile = new Map<string, string>();
 let sessionWritesAllowed = true;
 export function permitSessionWrites(allowed: boolean) {
   sessionWritesAllowed = allowed;
