@@ -1,6 +1,6 @@
 # PedeHub — MVP-18E: CMV e Precificação Inteligente por Canal
 
-> **Status:** Código implementado localmente em worktree exclusivo (`feat/mvp18e-cmv-and-smart-pricing`), validado em PostgreSQL 17.11 descartável e E2E Playwright. **Não integrado na `main`, não aplicado no Self-Hosted DEV (`67/67`), não publicado em Dokploy/Vercel.**
+> **Status:** **CONCLUÍDO E HOMOLOGADO NO SELF-HOSTED DEV (15/15 · `70/70`).** Integrado na `main` (`e31e6fcda21ccd32ae1095e9cc1c9aca93d5d613`, árvore `8426751009ab9d7affdbb02f6a4c9d9ab61300f9`), migration `#70` aplicada no Self-Hosted DEV (`70/70`), Backend API Dokploy (`KhOIaZffj4ejFhas7G6Bb`) e Merchant Web Vercel (`dpl_2jUj2cP5DzkN15mHQbZAfPNWgy7C`, `https://pedehub.vercel.app`) publicados, homologação humana **15/15** aprovada em 16/12/2026 e Trello atualizado. Não constitui autorização comercial, financeira ou de publicação em PROD.
 
 ---
 
@@ -56,14 +56,35 @@ O MVP-18E entrega a **Central de Precificação Inteligente & CMV por Canal** re
 
 1. **Merge na `main`:** CONCLUÍDO — PR `#87` convertida e integrada por squash em `e31e6fcda21ccd32ae1095e9cc1c9aca93d5d613` (CI pós-merge `49716307484` SUCCESS).
 2. **Migration `#70` no Self-Hosted DEV:** CONCLUÍDO — checkpoint `infra-dev01_20261216T043459Z.tar.gz.gpg` (`5.088.398` bytes, SHA-256 `14aee14d542e6661313539b1114d730859a9334f0bab73963a77a9877fd6da4e`) espelhado no R2 sem `prune()`, ensaio isolado `69→70` aprovado, migration `20261214100000_mvp18e_cmv_and_smart_pricing.sql` aplicada atomicamente (`70/70`, zero pendentes, zero não rastreadas).
-3. **Deploy coordenado:** API Dokploy `KhOIaZffj4ejFhas7G6Bb` `DONE` (`https://api2.kigula.dpdns.org/api/health` 200); promoção do Merchant Web (`pedehub.vercel.app`) pendente de execução pelo ChatGPT via conector autenticado (token CLI local retornou HTTP `403`).
-4. **Ativação comercial/operacional:** alertas de margem permanecem desligados por loja (`margin_alerts_enabled = false`) até habilitação voluntária por cada lojista na Central de Notificações. Homologação humana pendente.
+3. **Deploy coordenado:** CONCLUÍDO — API Dokploy `KhOIaZffj4ejFhas7G6Bb` `DONE` (`AutoDeploy=false`, `https://api2.kigula.dpdns.org/api/health` 200) e Merchant Web Vercel `dpl_2jUj2cP5DzkN15mHQbZAfPNWgy7C` (`READY`, promovido pelo ChatGPT para `https://pedehub.vercel.app`, `autoAssignCustomDomains=false` reaplicado). Storefront (`dpl_9xXrE6GLCKsY1A9Mm3DYUsWKmob2`), Platform Admin (`dpl_CbMJbxRYT3an4cW1PLjDZ2HkjLur`) e APK MVP-21B (`D99A446762E0834C5884F31832ED34641737368D561522EBC23E28C7F16BFE65`) preservados. Smokes públicos HTTP `200` confirmados em Merchant Web, Login, `/inventory/pricing`, Kigula Delivery e Xeque Mate, sem erros nos logs.
+4. **Ativação comercial/operacional e homologação:** alertas de margem permanecem desligados por padrão (`margin_alerts_enabled = false`); homologação funcional humana **15/15 aprovada em 16/12/2026** e Trello sincronizado (`https://trello.com/c/Kerp13bu` e `https://trello.com/c/QHqJGoG1`).
 
 ---
 
-## 5. Limitações Conhecidas
+## 5. Checklist de Homologação Humana Aprovado (15/15 em 16/12/2026)
+
+1. Acesso à Central de Precificação pelo menu lateral.
+2. Perfil de taxas para venda direta.
+3. Perfil de taxas para iFood.
+4. Perfil de taxas para 99Food.
+5. Simulação de produto com ficha técnica.
+6. Custos de ingredientes e preparos.
+7. Embalagem e perdas sem dupla contagem.
+8. Preço de equilíbrio.
+9. Preço sugerido.
+10. Margem de contribuição e markup.
+11. Arredondamento comercial.
+12. Tratamento de custos e taxas desconhecidas.
+13. Aplicação de preço em produto de teste.
+14. CMV e relatório de rentabilidade.
+15. Alertas de margem desativados por padrão.
+
+---
+
+## 6. Limitações Conhecidas e Pendências Preservadas
 
 - O PedeHub não consulta nem altera automaticamente tarifas ou preços em portais externos (iFood/99Food); perfis de taxas são cadastrados manualmente por loja conforme contrato vigente.
 - Para produtos altamente configuráveis (combos, pizzas fracionadas, grupos de adicionais opcionais), a rentabilidade do catálogo sinaliza variação de custo e oferece simulação pontual no Simulador sem expansão combinatória ilimitada.
 - Snapshots históricos de pedidos anteriores não são recalculados retroativamente; a cobertura coerente separa explicitamente receita coberta vs descoberta.
+- **Pendências preservadas:** contingência avançada dos webhooks pré-PROD, reconciliação dos provedores pré-PROD, distribuição Android correspondente aos ajustes posteriores (ajuste de notificação Mobile do MVP-18E validado em CI, ainda não distribuído fisicamente), homologação e encerramento próprios do MVP-21B, gates de ativação comercial/financeira e infraestrutura PROD independente. Próxima prioridade após encerramento do MVP-21B: **MVP-14B — Impressão Bluetooth ESC/POS**.
 
