@@ -54,10 +54,10 @@ O MVP-18E entrega a **Central de Precificação Inteligente & CMV por Canal** re
 
 ## 4. Estratégia de Promoção Coordenada (Gates Independentes)
 
-1. **Merge na `main`:** somente após revisão independente da Draft PR, CI verde e coordenação com o gate pendente do MVP-21B.
-2. **Migration `#70` no Self-Hosted DEV:** exige conclusão prévia do gate `67 → 69` do MVP-21B; em seguida, backup lógico testado por restauração + `scripts/migration-gate.cjs` + aplicação exclusiva da migration `20261214100000_mvp18e_cmv_and_smart_pricing.sql` (`69 → 70`) + reload PostgREST.
-3. **Deploy coordenado:** Dokploy API + Vercel Merchant Web (`pedehub.vercel.app`) após confirmação do gate `70/70`.
-4. **Ativação comercial/operacional:** alertas de margem permanecem desligados por loja (`margin_alerts_enabled = false`) até habilitação voluntária por cada lojista na Central de Notificações.
+1. **Merge na `main`:** CONCLUÍDO — PR `#87` convertida e integrada por squash em `e31e6fcda21ccd32ae1095e9cc1c9aca93d5d613` (CI pós-merge `49716307484` SUCCESS).
+2. **Migration `#70` no Self-Hosted DEV:** CONCLUÍDO — checkpoint `infra-dev01_20261216T043459Z.tar.gz.gpg` (`5.088.398` bytes, SHA-256 `14aee14d542e6661313539b1114d730859a9334f0bab73963a77a9877fd6da4e`) espelhado no R2 sem `prune()`, ensaio isolado `69→70` aprovado, migration `20261214100000_mvp18e_cmv_and_smart_pricing.sql` aplicada atomicamente (`70/70`, zero pendentes, zero não rastreadas).
+3. **Deploy coordenado:** API Dokploy `KhOIaZffj4ejFhas7G6Bb` `DONE` (`https://api2.kigula.dpdns.org/api/health` 200); promoção do Merchant Web (`pedehub.vercel.app`) pendente de execução pelo ChatGPT via conector autenticado (token CLI local retornou HTTP `403`).
+4. **Ativação comercial/operacional:** alertas de margem permanecem desligados por loja (`margin_alerts_enabled = false`) até habilitação voluntária por cada lojista na Central de Notificações. Homologação humana pendente.
 
 ---
 

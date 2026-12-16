@@ -1,6 +1,6 @@
 # Matriz de Funcionalidades e Estado Real — PedeHub
 
-> **14/12/2026 — MVP-18E (CMV e Precificação Inteligente por Canal) implementado para revisão (`feat/mvp18e-cmv-and-smart-pricing` · migration candidata somente local · DEV `67/67`):** Central de Precificação Inteligente (`/inventory/pricing`), perfis de taxas por canal, simulador unitário/cesta, comparação multicanal, aplicação voluntária auditada de preços locais, denominadores coerentes em `/finance/profitability` e alertas de margem opt-in. Merge, migration oficial e deploy permanecem gates independentes. [Detalhes](MVP18E_CMV_PRECIFICACAO_INTELIGENTE.md).
+> **16/12/2026 — MVP-18E (CMV e Precificação Inteligente por Canal) — Banco `70/70` e API Dokploy publicados no DEV (Merchant Web Vercel pendente via conector autenticado · homologação humana pendente):** PR `#87` integrada (`e31e6fcda21ccd32ae1095e9cc1c9aca93d5d613`), migration `#70` aplicada (`70/70`), API Dokploy (`KhOIaZffj4ejFhas7G6Bb` · `DONE`), smokes SQL/HTTP aprovados; promoção `pedehub.vercel.app` encaminhada ao ChatGPT e distribuição física de APK não executada. [Detalhes](MVP18E_CMV_PRECIFICACAO_INTELIGENTE.md).
 
 > **14/12/2026 — MVP-21B:** código e validações da PR #75 integrados na `main` (`4ce6010`); DEV permanece 67/67 com duas migrations pendentes. Pedidos multicanal, catálogo, regras de conversão e configurações receberam regressões isoladas, mas o incremento não está publicado ou homologado fisicamente.
 
