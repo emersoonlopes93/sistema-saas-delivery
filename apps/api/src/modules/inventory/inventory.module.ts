@@ -11,6 +11,9 @@ import { PurchasesController } from './purchases.controller.js';
 import { PurchasesService } from './purchases.service.js';
 import { ReplenishmentController } from './replenishment.controller.js';
 import { ReplenishmentService } from './replenishment.service.js';
+import { PricingController } from './pricing.controller.js';
+import { PricingService } from './pricing.service.js';
+import { PricingCostEngineService } from './pricing-cost-engine.service.js';
 
 @Module({
   controllers: [
@@ -18,6 +21,7 @@ import { ReplenishmentService } from './replenishment.service.js';
     SuppliersController,
     PurchasesController,
     ReplenishmentController,
+    PricingController,
     InventoryController,
     AdvancedRecipesController,
   ],
@@ -26,6 +30,8 @@ import { ReplenishmentService } from './replenishment.service.js';
     SuppliersService,
     PurchasesService,
     ReplenishmentService,
+    PricingCostEngineService,
+    PricingService,
     InventoryService,
     AdvancedRecipesService,
   ],
@@ -34,6 +40,8 @@ import { ReplenishmentService } from './replenishment.service.js';
     SuppliersService,
     PurchasesService,
     ReplenishmentService,
+    PricingCostEngineService,
+    PricingService,
   ],
 })
 export class InventoryModule {}

@@ -605,11 +605,15 @@ export interface ChannelProfitabilityRow {
   paymentFeesCents: number;
   logisticsCostsCents: number;
   netReceivableCents: number;
+  coveredEffectiveGrossCents?: number;
+  uncoveredEffectiveGrossCents?: number;
+  coveredNetReceivableCents?: number;
   confirmedBankReceiptCents: number;
   historicalCmvCents: number | null;
   contributionAfterCmvCents: number | null;
   contributionMarginPercent: number | null;
   cmvKnownOrdersCount: number;
+  contributionCoveredOrdersCount?: number;
   cmvCoveragePercent: number;
   financialKnownOrdersCount: number;
 }
@@ -625,9 +629,13 @@ export interface ProductProfitabilityRow {
   allocationMethodology: 'direct_single_item' | 'proportional_net_sale' | 'mixed_with_estimate';
   isEstimatedAllocation: boolean;
   effectiveGrossSaleCents: number;
+  coveredEffectiveGrossCents?: number;
+  uncoveredEffectiveGrossCents?: number;
   estimatedNetReceivableCents: number | null;
+  coveredNetReceivableCents?: number | null;
   historicalCmvCents: number | null;
   postCmvContributionCents: number | null;
+  contributionCoveredCount?: number;
   cmvCoveragePercent: number;
 }
 
@@ -637,9 +645,11 @@ export interface DeliveryModeProfitabilityRow {
   ordersCount: number;
   effectiveGrossSaleCents: number;
   netReceivableCents: number;
+  coveredNetReceivableCents?: number;
   logisticsCostsCents: number;
   historicalCmvCents: number | null;
   contributionAfterCmvCents: number | null;
+  hasContributionCoverage?: boolean;
 }
 
 export interface MultichannelProfitabilityResponse {
@@ -653,7 +663,10 @@ export interface MultichannelProfitabilityResponse {
     ordersCount: number;
     announcedPriceTotalCents: number | null;
     effectiveGrossSaleCents: number;
+    coveredEffectiveGrossSaleCents?: number;
+    uncoveredEffectiveGrossSaleCents?: number;
     netReceivableTotalCents: number;
+    coveredNetReceivableTotalCents?: number;
     confirmedBankReceiptCents: number;
     marketplaceCommissionTotalCents: number;
     gatewayFeesTotalCents: number;
@@ -661,9 +674,11 @@ export interface MultichannelProfitabilityResponse {
     merchantDiscountsTotalCents: number;
     marketplaceSubsidiesTotalCents: number;
     historicalCmvTotalCents: number;
+    partialCmvKnownSubtotalCents?: number;
     unrecoverableCancelledCmvCents: number;
     grossMarginBeforeChannelFeesCents: number;
     contributionMarginAfterCmvCents: number;
+    contributionCoveredOrdersCount?: number;
     fixedOperatingExpensesCents: number;
     estimatedOperatingResultCents: number;
   };

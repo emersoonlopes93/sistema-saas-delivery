@@ -21,6 +21,8 @@ const categoryPreference: Record<
   "inventory.negative_stock": "inventorySoundEnabled",
   "inventory.production_needed": "inventorySoundEnabled",
   "printing.job_failed": "printingFailedSoundEnabled",
+  "pricing.margin_below_target": "pricingSoundEnabled",
+  "pricing.negative_contribution": "pricingSoundEnabled",
 };
 export function alertAllowed(
   n: OperationalNotificationRecord,

@@ -171,6 +171,13 @@ const EVENT_SPECIFIC_TONES: Record<
   'inventory.production_needed': [
     { frequency: 587.33, offsetSec: 0, durationSec: 0.18, type: 'sine', gainScale: 0.85 },
   ],
+  'pricing.margin_below_target': [
+    { frequency: 523.25, offsetSec: 0, durationSec: 0.16, type: 'sine', gainScale: 0.75 },
+  ],
+  'pricing.negative_contribution': [
+    { frequency: 392, offsetSec: 0, durationSec: 0.18, type: 'triangle', gainScale: 0.85 },
+    { frequency: 329.63, offsetSec: 0.18, durationSec: 0.22, type: 'triangle', gainScale: 0.85 },
+  ],
 };
 
 export function getAlertToneSequence(
@@ -351,6 +358,10 @@ export function normalizeUserOperationalAlertPreferences(raw: unknown): UserOper
       typeof obj.inventorySoundEnabled === 'boolean'
         ? obj.inventorySoundEnabled
         : DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES.inventorySoundEnabled,
+    pricingSoundEnabled:
+      typeof obj.pricingSoundEnabled === 'boolean'
+        ? obj.pricingSoundEnabled
+        : DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES.pricingSoundEnabled,
     orderDelaySoundEnabled:
       typeof obj.orderDelaySoundEnabled === 'boolean'
         ? obj.orderDelaySoundEnabled
@@ -440,6 +451,7 @@ export function isEventSoundEnabled(
     | 'courierArrivedSoundEnabled'
     | 'integrationDegradedSoundEnabled'
     | 'inventorySoundEnabled'
+    | 'pricingSoundEnabled'
     | 'orderDelaySoundEnabled'
     | 'printingFailedSoundEnabled'
   >,
@@ -468,6 +480,9 @@ export function isEventSoundEnabled(
     case 'inventory.negative_stock':
     case 'inventory.production_needed':
       return prefs.inventorySoundEnabled;
+    case 'pricing.margin_below_target':
+    case 'pricing.negative_contribution':
+      return Boolean(prefs.pricingSoundEnabled);
     default:
       return false;
   }

@@ -188,6 +188,9 @@ jobs:
       - name: Verify MVP-18D purchases, suppliers, replenishment and operational alerts on PostgreSQL 17.11
         run: node scripts/mvp18d-purchases-alerts-pg-test.cjs
 
+      - name: Verify MVP-18E smart pricing, channel profiles, margin alerts and coherent CMV on PostgreSQL 17.11
+        run: node scripts/mvp18e-pricing-cmv-pg-test.cjs
+
       - name: Verify MVP-18A backward compatibility and cross-version idempotency
         env:
           MVP18A_BASE_SHA: 85aae5246978f1ba04cbabf4271ad79caf763ec9
@@ -224,6 +227,17 @@ jobs:
 
       - name: Verify MVP-18D purchases, suppliers, replenishment and notification center E2E
         run: node scripts/mvp18d-purchases-alerts-e2e.cjs --screenshot-dir /tmp/mvp18d-screenshots
+
+      - name: Verify MVP-18E smart pricing, CMV and responsive themes E2E
+        run: node scripts/mvp18e-pricing-e2e.cjs --screenshot-dir /tmp/mvp18e-screenshots
+
+      - name: Upload sanitized MVP-18E browser evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mvp18e-screenshots
+          path: /tmp/mvp18e-screenshots
+          if-no-files-found: ignore
 
       - name: Upload sanitized MVP-18D browser evidence
         if: always()

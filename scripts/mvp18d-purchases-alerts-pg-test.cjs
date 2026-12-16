@@ -50,15 +50,15 @@ async function main() {
       '20261211090200_mvp21b_atomic_conversion_rule_stores.sql',
     ];
     const baseline67 = files.filter((file) => !mvp21bFiles.includes(file));
-    assert.equal(files.length, 69, 'Expected the reviewed 69 migrations, found ' + files.length);
-    assert.equal(baseline67.length, 67, 'Baseline must be exactly 67 migrations excluding the two MVP-21B migrations');
+    assert.ok(files.length >= 69, 'Expected at least 69 migrations, found ' + files.length);
+    assert.equal(baseline67.length, files.length - mvp21bFiles.length, 'Baseline must exclude the two MVP-21B migrations');
     for (const file of mvp21bFiles) assert.ok(files.includes(file), 'Missing migration ' + file);
     const migrationSql = new Map(files.map((file) => [file, fs.readFileSync(path.join(migrationsDir, file), 'utf8')]));
 
-    // Install chronological 69/69 and compare with an explicit 67/67 baseline
-    // upgraded by appending each exact migration from this worktree exactly once.
-    assert.equal(applyRepositoryMigrations(container, 'clean', { files, bootstrapSql }), 69); checks++;
-    assert.equal(applyRepositoryMigrations(container, 'upgrade', { files: baseline67, bootstrapSql }), 67); checks++;
+    // Install chronological and compare with an explicit pre-21B baseline
+    // upgraded by appending each exact 21B migration from this worktree exactly once.
+    assert.equal(applyRepositoryMigrations(container, 'clean', { files, bootstrapSql }), files.length); checks++;
+    assert.equal(applyRepositoryMigrations(container, 'upgrade', { files: baseline67, bootstrapSql }), baseline67.length); checks++;
     for (const file of mvp21bFiles) sql('upgrade', migrationSql.get(file));
     checks += 2;
 

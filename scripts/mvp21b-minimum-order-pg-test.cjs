@@ -18,9 +18,12 @@ async function main() {
       '20261211090200_mvp21b_atomic_conversion_rule_stores.sql',
     ];
     const baseline67 = allMigrations.filter((file) => !mvp21bMigrations.includes(file));
-    assert.equal(allMigrations.length, 69);
-    assert.equal(baseline67.length, 67);
-    assert.equal(applyRepositoryMigrations(container, 'upgrade', { files: baseline67, bootstrapSql }), 67);
+    assert.ok(allMigrations.length >= 69, `Expected >= 69 migrations, found ${allMigrations.length}`);
+    assert.equal(baseline67.length, allMigrations.length - mvp21bMigrations.length);
+    assert.equal(
+      applyRepositoryMigrations(container, 'upgrade', { files: baseline67, bootstrapSql }),
+      baseline67.length,
+    );
     for (const file of mvp21bMigrations) {
       psql(container, 'upgrade', fs.readFileSync(path.join(migrationDir, file), 'utf8'));
     }

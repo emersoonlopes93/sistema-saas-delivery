@@ -983,6 +983,12 @@ export default function InventoryPage() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
+          <a
+            href="/inventory/pricing"
+            className="inline-flex h-10 items-center gap-2 rounded-lg border border-border bg-background px-3.5 text-sm font-medium text-foreground hover:bg-muted"
+          >
+            Precificação &amp; CMV
+          </a>
           <Button variant="secondary" onClick={() => setGuideOpen(!guideOpen)} aria-expanded={guideOpen}>Como funciona o estoque?</Button>
           <Button variant="secondary" onClick={() => void loadAll()}>
             <RefreshCw className="mr-2 h-4 w-4" /> Atualizar

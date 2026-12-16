@@ -17,6 +17,8 @@ export const OPERATIONAL_NOTIFICATION_EVENT_TYPES = [
   'order.preparation_delayed',
   'courier.waiting_pickup_delayed',
   'printing.job_failed',
+  'pricing.margin_below_target',
+  'pricing.negative_contribution',
 ] as const;
 
 export const operationalNotificationEventTypeSchema = z.enum(OPERATIONAL_NOTIFICATION_EVENT_TYPES);
@@ -30,6 +32,7 @@ export const OPERATIONAL_NOTIFICATION_ORIGINS = [
   'system',
   'inventory',
   'printing',
+  'pricing',
 ] as const;
 
 export const operationalNotificationOriginSchema = z.enum(OPERATIONAL_NOTIFICATION_ORIGINS);
@@ -40,6 +43,7 @@ export const OPERATIONAL_NOTIFICATION_MODULES = [
   'inventory',
   'integrations',
   'printing',
+  'pricing',
 ] as const;
 
 export const operationalNotificationModuleSchema = z.enum(OPERATIONAL_NOTIFICATION_MODULES);
@@ -92,6 +96,8 @@ export const OPERATIONAL_NOTIFICATION_EVENT_LABELS: Record<
   'order.preparation_delayed': 'Preparo atrasado',
   'courier.waiting_pickup_delayed': 'Entregador aguardando retirada',
   'printing.job_failed': 'Falha na impressão',
+  'pricing.margin_below_target': 'Margem abaixo da meta',
+  'pricing.negative_contribution': 'Contribuição negativa',
 };
 
 export const userOperationalAlertPreferencesSchema = z
@@ -105,6 +111,7 @@ export const userOperationalAlertPreferencesSchema = z
     courierArrivedSoundEnabled: z.boolean().default(true),
     integrationDegradedSoundEnabled: z.boolean().default(true),
     inventorySoundEnabled: z.boolean().default(false),
+    pricingSoundEnabled: z.boolean().default(false),
     orderDelaySoundEnabled: z.boolean().default(true),
     printingFailedSoundEnabled: z.boolean().default(true),
     repeatNewOrderUntilAccepted: z.boolean().default(false),
@@ -132,6 +139,7 @@ export const updateUserOperationalAlertPreferencesSchema = z
     courierArrivedSoundEnabled: z.boolean().optional(),
     integrationDegradedSoundEnabled: z.boolean().optional(),
     inventorySoundEnabled: z.boolean().optional(),
+    pricingSoundEnabled: z.boolean().optional(),
     orderDelaySoundEnabled: z.boolean().optional(),
     printingFailedSoundEnabled: z.boolean().optional(),
     repeatNewOrderUntilAccepted: z.boolean().optional(),
@@ -158,6 +166,7 @@ export const DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES: UserOperationalAlertPre
   courierArrivedSoundEnabled: true,
   integrationDegradedSoundEnabled: true,
   inventorySoundEnabled: false,
+  pricingSoundEnabled: false,
   orderDelaySoundEnabled: true,
   printingFailedSoundEnabled: true,
   repeatNewOrderUntilAccepted: false,
@@ -204,6 +213,10 @@ export function getOperationalVoiceAnnouncement(
       return 'Alerta de estoque baixo.';
     case 'inventory.production_needed':
       return 'Necessidade de produção no estoque.';
+    case 'pricing.margin_below_target':
+      return 'Atenção: margem estimada abaixo da meta.';
+    case 'pricing.negative_contribution':
+      return 'Atenção: produto com contribuição estimada negativa.';
     default:
       return null;
   }
@@ -249,6 +262,8 @@ export interface OperationalNotificationRecord {
   provider: string | null;
   ingredientId?: string | null;
   printJobId?: string | null;
+  productId?: string | null;
+  channelKey?: string | null;
   moduleKey?: OperationalNotificationModule | null;
   isBellPending?: boolean;
   title: string;
@@ -291,6 +306,8 @@ export interface StoreOperationalAlertSettings {
   inventoryAlertsEnabled: boolean;
   delayAlertsEnabled: boolean;
   printingAlertsEnabled: boolean;
+  marginAlertsEnabled?: boolean;
+  marginAlertToleranceBps?: number;
   delaysMonitoringStartedAt: string;
   updatedAt: string | null;
 }
@@ -304,6 +321,8 @@ export const updateStoreOperationalAlertSettingsSchema = z
     inventoryAlertsEnabled: z.boolean().optional(),
     delayAlertsEnabled: z.boolean().optional(),
     printingAlertsEnabled: z.boolean().optional(),
+    marginAlertsEnabled: z.boolean().optional(),
+    marginAlertToleranceBps: z.coerce.number().int().min(0).max(5000).optional(),
   })
   .strict();
 
@@ -336,7 +355,7 @@ export const registerWebPushSubscriptionSchema = z
       })
       .strict(),
     userAgentLabel: z.string().trim().min(1).max(120).optional(),
-    categories: z.array(operationalNotificationEventTypeSchema).min(1).max(16).optional(),
+    categories: z.array(operationalNotificationEventTypeSchema).min(1).max(18).optional(),
   })
   .strict();
 
@@ -371,7 +390,7 @@ export interface WebPushSubscriptionSummary {
 
 export const updateWebPushSubscriptionCategoriesSchema = z
   .object({
-    categories: z.array(operationalNotificationEventTypeSchema).min(1).max(16),
+    categories: z.array(operationalNotificationEventTypeSchema).min(1).max(18),
   })
   .strict();
 

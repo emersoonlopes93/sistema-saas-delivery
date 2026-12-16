@@ -718,7 +718,9 @@ export class OrderProjectionAndProfitabilityService {
     const byChannel: ChannelProfitabilityRow[] = (Array.isArray(analytics.byChannel) ? analytics.byChannel : []).map((c: any) => {
       const ordersCount = Number(c.orders_count ?? 0);
       const cmvKnownOrdersCount = Number(c.cmv_known_orders_count ?? 0);
+      const contributionCoveredOrdersCount = Number(c.contribution_covered_orders_count ?? cmvKnownOrdersCount);
       const netReceivableCents = Number(c.net_receivable_cents ?? 0);
+      const coveredNetReceivableCents = Number(c.covered_net_receivable_cents ?? netReceivableCents);
       const contribCents = Number(c.contribution_after_cmv_cents ?? 0);
       return {
         channel: String(c.sales_channel),
@@ -726,21 +728,25 @@ export class OrderProjectionAndProfitabilityService {
         ordersCount,
         announcedPriceCents: Number(c.announced_price_cents ?? 0),
         effectiveGrossSaleCents: Number(c.effective_gross_sale_cents ?? 0),
+        coveredEffectiveGrossCents: Number(c.covered_effective_gross_cents ?? 0),
+        uncoveredEffectiveGrossCents: Number(c.uncovered_effective_gross_cents ?? 0),
         merchantDiscountsCents: Number(c.merchant_discounts_cents ?? 0),
         marketplaceSubsidiesCents: Number(c.marketplace_subsidies_cents ?? 0),
         commissionCents: Number(c.commission_cents ?? 0),
         paymentFeesCents: Number(c.payment_fees_cents ?? 0),
         logisticsCostsCents: Number(c.logistics_costs_cents ?? 0),
         netReceivableCents,
+        coveredNetReceivableCents,
         confirmedBankReceiptCents: Number(c.confirmed_bank_receipt_cents ?? 0),
         historicalCmvCents: cmvKnownOrdersCount > 0 ? Number(c.historical_cmv_cents ?? 0) : null,
-        contributionAfterCmvCents: cmvKnownOrdersCount > 0 ? contribCents : null,
+        contributionAfterCmvCents: contributionCoveredOrdersCount > 0 ? contribCents : null,
         contributionMarginPercent:
-          cmvKnownOrdersCount > 0 && netReceivableCents > 0
-            ? Number(((contribCents / netReceivableCents) * 100).toFixed(2))
+          contributionCoveredOrdersCount > 0 && coveredNetReceivableCents > 0
+            ? Number(((contribCents / coveredNetReceivableCents) * 100).toFixed(2))
             : null,
         financialKnownOrdersCount: Number(c.financial_known_orders_count ?? 0),
         cmvKnownOrdersCount,
+        contributionCoveredOrdersCount,
         cmvCoveragePercent: ordersCount > 0 ? Math.round((cmvKnownOrdersCount / ordersCount) * 100) : 100,
       };
     });
@@ -748,6 +754,8 @@ export class OrderProjectionAndProfitabilityService {
     const byDeliveryMode: DeliveryModeProfitabilityRow[] = (Array.isArray(analytics.byDeliveryMode) ? analytics.byDeliveryMode : []).map((m: any) => {
       const mKey = String(m.delivery_mode);
       const hasKnownCmv = Boolean(m.has_known_cmv);
+      const hasContributionCoverage =
+        m.has_contribution_coverage !== undefined ? Boolean(m.has_contribution_coverage) : hasKnownCmv;
       return {
         deliveryMode: mKey,
         label:
@@ -759,9 +767,11 @@ export class OrderProjectionAndProfitabilityService {
         ordersCount: Number(m.orders_count ?? 0),
         effectiveGrossSaleCents: Number(m.effective_gross_sale_cents ?? 0),
         netReceivableCents: Number(m.net_receivable_cents ?? 0),
+        coveredNetReceivableCents: Number(m.covered_net_receivable_cents ?? 0),
         logisticsCostsCents: Number(m.logistics_costs_cents ?? 0),
         historicalCmvCents: hasKnownCmv ? Number(m.historical_cmv_cents ?? 0) : null,
-        contributionAfterCmvCents: hasKnownCmv ? Number(m.contribution_after_cmv_cents ?? 0) : null,
+        contributionAfterCmvCents: hasContributionCoverage ? Number(m.contribution_after_cmv_cents ?? 0) : null,
+        hasContributionCoverage,
       };
     });
 
@@ -769,6 +779,7 @@ export class OrderProjectionAndProfitabilityService {
       const directCount = Number(p.direct_orders_count ?? 0);
       const multiCount = Number(p.multi_item_allocated_orders_count ?? 0);
       const cmvKnownCount = Number(p.cmv_known_count ?? 0);
+      const contributionCoveredCount = Number(p.contribution_covered_count ?? cmvKnownCount);
       const totalAppearances = Number(p.total_appearances ?? 0);
       return {
         productId: String(p.product_id),
@@ -786,9 +797,13 @@ export class OrderProjectionAndProfitabilityService {
               : ('mixed_with_estimate' as const),
         isEstimatedAllocation: multiCount > 0,
         effectiveGrossSaleCents: Number(p.effective_gross_sale_cents ?? 0),
+        coveredEffectiveGrossCents: Number(p.covered_effective_gross_cents ?? 0),
+        uncoveredEffectiveGrossCents: Number(p.uncovered_effective_gross_cents ?? 0),
         estimatedNetReceivableCents: Number(p.estimated_net_receivable_cents ?? 0),
+        coveredNetReceivableCents: Number(p.covered_net_receivable_cents ?? 0),
         historicalCmvCents: cmvKnownCount > 0 ? Number(p.historical_cmv_cents ?? 0) : null,
-        postCmvContributionCents: cmvKnownCount > 0 ? Number(p.post_cmv_contribution_cents ?? 0) : null,
+        postCmvContributionCents: contributionCoveredCount > 0 ? Number(p.post_cmv_contribution_cents ?? 0) : null,
+        contributionCoveredCount,
         cmvCoveragePercent: totalAppearances > 0 ? Math.round((cmvKnownCount / totalAppearances) * 100) : 100,
       };
     });
@@ -814,7 +829,10 @@ export class OrderProjectionAndProfitabilityService {
             ? Number(aggSummary.announcedPriceTotalCents)
             : null,
         effectiveGrossSaleCents: Number(aggSummary.effectiveGrossSaleCents ?? 0),
+        coveredEffectiveGrossSaleCents: Number(aggSummary.coveredEffectiveGrossSaleCents ?? 0),
+        uncoveredEffectiveGrossSaleCents: Number(aggSummary.uncoveredEffectiveGrossSaleCents ?? 0),
         netReceivableTotalCents: Number(aggSummary.netReceivableTotalCents ?? 0),
+        coveredNetReceivableTotalCents: Number(aggSummary.coveredNetReceivableTotalCents ?? 0),
         confirmedBankReceiptCents: Number(aggSummary.confirmedBankReceiptCents ?? 0),
         marketplaceCommissionTotalCents: Number(aggSummary.marketplaceCommissionTotalCents ?? 0),
         gatewayFeesTotalCents: Number(aggSummary.gatewayFeesTotalCents ?? 0),
@@ -822,9 +840,11 @@ export class OrderProjectionAndProfitabilityService {
         merchantDiscountsTotalCents: Number(aggSummary.merchantDiscountsTotalCents ?? 0),
         marketplaceSubsidiesTotalCents: Number(aggSummary.marketplaceSubsidiesTotalCents ?? 0),
         historicalCmvTotalCents: Number(aggSummary.historicalCmvTotalCents ?? 0),
+        partialCmvKnownSubtotalCents: Number(aggSummary.partialCmvKnownSubtotalCents ?? 0),
         unrecoverableCancelledCmvCents: unrecoverableCancelledCmvTotal,
         grossMarginBeforeChannelFeesCents: Number(aggSummary.grossMarginBeforeChannelFeesCents ?? 0),
         contributionMarginAfterCmvCents: contributionAfterCmvTotal,
+        contributionCoveredOrdersCount: Number(aggSummary.contributionCoveredOrdersCount ?? 0),
         fixedOperatingExpensesCents,
         estimatedOperatingResultCents,
       },
