@@ -8,14 +8,18 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
  * Pure operational protocol engine for Android Bluetooth printing.
- * Decoupled from Android Context/Service so it can be unit-tested with fake transports and APIs.
+ * R03: Strict authorize-dispatch response validation + monotonic lease deadline checks at byte boundary.
  */
 final class PrintWorkerCore {
+    private static final long LEASE_DURATION_MS = 60_000L;
+    private static final long CONSERVATIVE_LEASE_MARGIN_MS = 10_000L;
+
     interface ApiClient {
         JSONObject claimOne(String destination) throws ApiException;
         JSONObject authorizeDispatch(String jobId, String leaseToken, int attemptNumber, String printerId, String payloadSha256) throws ApiException;
@@ -59,9 +63,10 @@ final class PrintWorkerCore {
     private final JournalStore journalStore;
     private final GenerationCheck generationCheck;
     private final long leaseRenewIntervalMs;
+    private final long conservativeMarginMs;
 
     PrintWorkerCore(ApiClient api, PrintTransport transport, JournalStore journalStore, GenerationCheck generationCheck) {
-        this(api, transport, journalStore, generationCheck, 25000L);
+        this(api, transport, journalStore, generationCheck, 20_000L, CONSERVATIVE_LEASE_MARGIN_MS);
     }
 
     PrintWorkerCore(
@@ -71,11 +76,23 @@ final class PrintWorkerCore {
         GenerationCheck generationCheck,
         long leaseRenewIntervalMs
     ) {
+        this(api, transport, journalStore, generationCheck, leaseRenewIntervalMs, CONSERVATIVE_LEASE_MARGIN_MS);
+    }
+
+    PrintWorkerCore(
+        ApiClient api,
+        PrintTransport transport,
+        JournalStore journalStore,
+        GenerationCheck generationCheck,
+        long leaseRenewIntervalMs,
+        long conservativeMarginMs
+    ) {
         this.api = api;
         this.transport = transport;
         this.journalStore = journalStore;
         this.generationCheck = generationCheck;
-        this.leaseRenewIntervalMs = Math.max(50L, leaseRenewIntervalMs);
+        this.leaseRenewIntervalMs = Math.max(20L, leaseRenewIntervalMs);
+        this.conservativeMarginMs = Math.max(50L, conservativeMarginMs);
     }
 
     static String sha256Hex(byte[] bytes) throws Exception {
@@ -86,6 +103,18 @@ final class PrintWorkerCore {
             sb.append(String.format("%02x", b & 0xff));
         }
         return sb.toString();
+    }
+
+    static boolean isValidAuthorizeResponse(JSONObject authResp, String expectedJobId, int expectedAttemptNumber) {
+        if (authResp == null) return false;
+        if (!authResp.has("ok") || !authResp.optBoolean("ok", false)) return false;
+        if (!authResp.has("alreadyAuthorized") || authResp.optBoolean("alreadyAuthorized", true)) return false;
+        if (!expectedJobId.equals(authResp.optString("jobId", ""))) return false;
+        return authResp.has("attemptNumber") && authResp.optInt("attemptNumber", -1) == expectedAttemptNumber;
+    }
+
+    private static long remainingLeaseMs(long deadlineNanos) {
+        return TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
     }
 
     /**
@@ -101,7 +130,6 @@ final class PrintWorkerCore {
         String jContextKey = journal.optString("contextKey", "");
         if ((expectedAgentId != null && !expectedAgentId.isEmpty() && !expectedAgentId.equals(jAgentId))
             || (expectedContextKey != null && !expectedContextKey.isEmpty() && !expectedContextKey.equals(jContextKey))) {
-            // Journal belongs to a different agent/context; never reconcile with current credentials.
             return true;
         }
 
@@ -132,9 +160,11 @@ final class PrintWorkerCore {
             if (e.statusCode == 401 || e.statusCode == 403 || e.transientError) {
                 return false;
             }
-            // 404/409: attempt already resolved or superseded on server
-            journalStore.clear();
-            return true;
+            if (e.statusCode == 404 || e.statusCode == 409) {
+                journalStore.clear();
+                return true;
+            }
+            return false;
         }
     }
 
@@ -153,6 +183,7 @@ final class PrintWorkerCore {
             return new CycleResult(false, "CONTEXT_INVALIDATED");
         }
 
+        final long claimStartNanos = System.nanoTime();
         JSONObject claimResp;
         try {
             claimResp = api.claimOne(null);
@@ -207,16 +238,28 @@ final class PrintWorkerCore {
             return new CycleResult(true, "CONTEXT_CHANGED");
         }
 
-        // Bounded non-overlapping lease renewal while Bluetooth connect/write is in flight
+        final AtomicLong leaseDeadlineNanos = new AtomicLong(
+            claimStartNanos + TimeUnit.MILLISECONDS.toNanos(LEASE_DURATION_MS)
+        );
+        final AtomicBoolean leaseLost = new AtomicBoolean(false);
         ScheduledExecutorService renewExecutor = Executors.newSingleThreadScheduledExecutor();
-        AtomicBoolean leaseLost = new AtomicBoolean(false);
         ScheduledFuture<?> renewFuture = renewExecutor.scheduleWithFixedDelay(() -> {
-            if (!generationCheck.isCurrent() || leaseLost.get()) return;
+            if (!generationCheck.isCurrent() || leaseLost.get()) {
+                transport.close();
+                return;
+            }
+            long renewReqStart = System.nanoTime();
             try {
                 api.renewLease(jobId, leaseToken, 60);
+                long newDeadline = renewReqStart + TimeUnit.MILLISECONDS.toNanos(LEASE_DURATION_MS);
+                leaseDeadlineNanos.accumulateAndGet(newDeadline, Math::max);
             } catch (ApiException e) {
                 if (e.statusCode == 401 || e.statusCode == 403 || e.statusCode == 409) {
                     leaseLost.set(true);
+                    transport.close();
+                } else if (remainingLeaseMs(leaseDeadlineNanos.get()) < conservativeMarginMs) {
+                    leaseLost.set(true);
+                    transport.close();
                 }
             }
         }, leaseRenewIntervalMs, leaseRenewIntervalMs, TimeUnit.MILLISECONDS);
@@ -230,20 +273,18 @@ final class PrintWorkerCore {
                 return new CycleResult(true, e.getMessage());
             }
 
-            if (!generationCheck.isCurrent() || leaseLost.get()) {
+            if (!generationCheck.isCurrent()
+                || leaseLost.get()
+                || remainingLeaseMs(leaseDeadlineNanos.get()) < conservativeMarginMs) {
                 transport.close();
-                safeFailBeforeDispatch(jobId, leaseToken, "CONTEXT_OR_LEASE_LOST", "Contexto ou lease inválido antes da autorização");
+                safeFailBeforeDispatch(jobId, leaseToken, "CONTEXT_OR_LEASE_LOST", "Contexto ou prazo do lease insuficiente antes da autorização");
                 return new CycleResult(true, "CONTEXT_OR_LEASE_LOST");
             }
 
             // 2. Request durable dispatch authorization from server BEFORE writing first byte
             try {
                 JSONObject authResp = api.authorizeDispatch(jobId, leaseToken, attemptNumber, printerId, expectedSha);
-                boolean explicitOk = authResp != null
-                    && authResp.optBoolean("ok", false)
-                    && !authResp.optBoolean("alreadyAuthorized", false)
-                    && authResp.optInt("attemptNumber", -1) == attemptNumber;
-                if (!explicitOk) {
+                if (!isValidAuthorizeResponse(authResp, jobId, attemptNumber)) {
                     transport.close();
                     safeFailBeforeDispatch(jobId, leaseToken, "DISPATCH_AUTH_INVALID_RESPONSE", "Resposta de autorização ausente, já autorizada ou divergente");
                     return new CycleResult(true, "DISPATCH_AUTH_INVALID_RESPONSE");
@@ -266,12 +307,14 @@ final class PrintWorkerCore {
                 return new CycleResult(true, e.getMessage());
             }
 
-            if (!generationCheck.isCurrent()) {
+            // R03: Re-validate context, leaseLost and remaining lease deadline IMMEDIATELY BEFORE first byte!
+            if (!generationCheck.isCurrent()
+                || leaseLost.get()
+                || remainingLeaseMs(leaseDeadlineNanos.get()) < conservativeMarginMs) {
                 transport.close();
-                // Already authorized on server -> fail() marks indeterminate
-                safeFailBeforeDispatch(jobId, leaseToken, "CONTEXT_CHANGED_AFTER_DISPATCH_AUTH", "Contexto alterado após autorização de envio");
+                safeFailBeforeDispatch(jobId, leaseToken, "LEASE_OR_CONTEXT_LOST_AFTER_AUTH", "Prazo de lease ou contexto perdido após autorização; envio abortado");
                 journalStore.clear();
-                return new CycleResult(true, "CONTEXT_CHANGED_AFTER_DISPATCH_AUTH");
+                return new CycleResult(true, "LEASE_OR_CONTEXT_LOST_AFTER_AUTH");
             }
 
             // 3. Write raw ESC/POS bytes to Bluetooth socket
@@ -307,7 +350,6 @@ final class PrintWorkerCore {
                 journalStore.clear();
             } catch (ApiException e) {
                 if (e.statusCode == 409) {
-                    // Lease may have expired during write -> attempt immediate reconcile once
                     try {
                         api.reconcile(jobId, attemptNumber, leaseToken, "device_handoff");
                         journalStore.clear();

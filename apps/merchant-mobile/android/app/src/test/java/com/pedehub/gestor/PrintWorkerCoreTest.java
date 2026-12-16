@@ -11,7 +11,7 @@ import org.json.JSONObject;
 import org.junit.Test;
 
 public class PrintWorkerCoreTest {
-    private static final class FakeTransport implements PrintTransport {
+    private static class FakeTransport implements PrintTransport {
         boolean connected = false;
         boolean failConnect = false;
         boolean failWrite = false;
@@ -41,6 +41,7 @@ public class PrintWorkerCoreTest {
         boolean failCompleteTransient = false;
         boolean expireCompleteLease = false;
         boolean returnAlreadyAuthorized = false;
+        boolean omitJobIdInAuth = false;
         boolean failRenewLease = false;
         final List<String> calls = new ArrayList<>();
 
@@ -56,6 +57,7 @@ public class PrintWorkerCoreTest {
             try {
                 o.put("ok", true);
                 o.put("alreadyAuthorized", returnAlreadyAuthorized);
+                if (!omitJobIdInAuth) o.put("jobId", jobId);
                 o.put("attemptNumber", attemptNumber);
             } catch (Exception ignored) {}
             return o;
@@ -242,5 +244,61 @@ public class PrintWorkerCoreTest {
         assertEquals(1, transport.written.size());
         assertTrue(api.calls.contains("reconcile:job-1:1"));
         assertNull(journal.load());
+    }
+
+    @Test
+    public void malformedAuthorizeResponseWithoutJobIdAbortsBeforeWriting() throws Exception {
+        FakeApi api = new FakeApi();
+        api.omitJobIdInAuth = true;
+        api.nextClaim = makeJob(new byte[] { 0x1B, 0x40 }, null);
+        FakeTransport transport = new FakeTransport();
+        InMemoryJournal journal = new InMemoryJournal();
+
+        PrintWorkerCore core = new PrintWorkerCore(api, transport, journal, () -> true);
+        PrintWorkerCore.CycleResult res = core.runOnce("printer-1");
+
+        assertTrue(res.processedJob);
+        assertEquals("DISPATCH_AUTH_INVALID_RESPONSE", res.lastError);
+        assertEquals(0, transport.written.size());
+    }
+
+    @Test
+    public void leaseLossDuringConnectClosesTransportAndAbortsBeforeAuthorize() throws Exception {
+        FakeApi api = new FakeApi();
+        api.failRenewLease = true;
+        api.nextClaim = makeJob(new byte[] { 0x1B, 0x40 }, null);
+        FakeTransport transport = new FakeTransport() {
+            @Override public void connect(String targetAddress, int timeoutMs) throws IOException {
+                super.connect(targetAddress, timeoutMs);
+                try { Thread.sleep(120); } catch (InterruptedException ignored) {}
+            }
+        };
+        InMemoryJournal journal = new InMemoryJournal();
+
+        PrintWorkerCore core = new PrintWorkerCore(api, transport, journal, () -> true, 30L, 5000L);
+        PrintWorkerCore.CycleResult res = core.runOnce("printer-1");
+
+        assertTrue(res.processedJob);
+        assertEquals("CONTEXT_OR_LEASE_LOST", res.lastError);
+        assertEquals(0, transport.written.size());
+        assertFalse(api.calls.contains("authorize:job-1"));
+        assertFalse(transport.connected);
+    }
+
+    @Test
+    public void insufficientRemainingLeaseAfterAuthAbortsBeforeWrite() throws Exception {
+        FakeApi api = new FakeApi();
+        api.nextClaim = makeJob(new byte[] { 0x1B, 0x40 }, null);
+        FakeTransport transport = new FakeTransport();
+        InMemoryJournal journal = new InMemoryJournal();
+
+        // conservativeMarginMs = 70_000 > 60_000ms lease -> remaining time is insufficient after authorize
+        PrintWorkerCore core = new PrintWorkerCore(api, transport, journal, () -> true, 20_000L, 70_000L);
+        PrintWorkerCore.CycleResult res = core.runOnce("printer-1");
+
+        assertTrue(res.processedJob);
+        assertEquals("CONTEXT_OR_LEASE_LOST", res.lastError);
+        assertEquals(0, transport.written.size());
+        assertFalse(api.calls.contains("authorize:job-1"));
     }
 }

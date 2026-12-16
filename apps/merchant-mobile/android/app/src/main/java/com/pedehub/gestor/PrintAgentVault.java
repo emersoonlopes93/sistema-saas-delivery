@@ -15,7 +15,7 @@ import javax.crypto.spec.GCMParameterSpec;
 import org.json.JSONObject;
 
 /**
- * Isolated AES-GCM vault exclusively for the native print agent credential and operational journal.
+ * Isolated AES-GCM vault exclusively for the native print agent credential and per-agent operational journals.
  * Process-wide VAULT_LOCK coordinates all instances; writes are conditional on context generation.
  */
 final class PrintAgentVault {
@@ -23,7 +23,7 @@ final class PrintAgentVault {
     private static final String PREFS_NAME = "pedehub_print_agent_secure_v1";
 
     private static final String KEY_CREDENTIAL = "credential_v1";
-    private static final String KEY_JOURNAL = "journal_v1";
+    private static final String KEY_JOURNALS_BY_AGENT = "journals_by_agent_v1";
     private static final String KEY_GENERATION = "context_generation_v1";
     private static final String KEY_INSTALLATION_ID = "installation_id_v1";
 
@@ -98,10 +98,10 @@ final class PrintAgentVault {
     long bumpGenerationAndClearCredentials() {
         synchronized (VAULT_LOCK) {
             long next = preferences.getLong(KEY_GENERATION, 1L) + 1L;
+            // R06: Preserve historical journals keyed by agentId; clear only active credential.
             if (!preferences.edit()
                 .putLong(KEY_GENERATION, next)
                 .remove(KEY_CREDENTIAL)
-                .remove(KEY_JOURNAL)
                 .commit()) {
                 throw new IllegalStateException("Print vault invalidation commit failed");
             }
@@ -131,39 +131,49 @@ final class PrintAgentVault {
         }
     }
 
-    boolean saveJournalIfGenerationMatches(long expectedGeneration, JSONObject journal) throws Exception {
+    boolean saveJournalIfGenerationMatches(long expectedGeneration, String agentId, JSONObject journal) throws Exception {
         synchronized (VAULT_LOCK) {
             long current = preferences.getLong(KEY_GENERATION, 1L);
             if (current != expectedGeneration) {
                 return false;
             }
+            String raw = getEncrypted(KEY_JOURNALS_BY_AGENT);
+            JSONObject map = raw == null ? new JSONObject() : new JSONObject(raw);
             if (journal == null) {
-                if (!preferences.edit().remove(KEY_JOURNAL).commit()) {
-                    throw new IllegalStateException("Print journal delete failed");
-                }
+                map.remove(agentId);
             } else {
-                putEncrypted(KEY_JOURNAL, journal.toString());
+                map.put(agentId, journal);
             }
+            putEncrypted(KEY_JOURNALS_BY_AGENT, map.toString());
             return true;
         }
     }
 
-    JSONObject loadJournal() {
+    JSONObject loadJournalForAgent(String agentId) {
         synchronized (VAULT_LOCK) {
             try {
-                String raw = getEncrypted(KEY_JOURNAL);
-                return raw == null ? null : new JSONObject(raw);
+                String raw = getEncrypted(KEY_JOURNALS_BY_AGENT);
+                if (raw == null) return null;
+                JSONObject map = new JSONObject(raw);
+                return map.optJSONObject(agentId);
             } catch (Exception e) {
                 return null;
             }
         }
     }
 
-    void clearJournalIfGenerationMatches(long expectedGeneration) {
+    void clearJournalIfGenerationMatches(long expectedGeneration, String agentId) {
         synchronized (VAULT_LOCK) {
             long current = preferences.getLong(KEY_GENERATION, 1L);
             if (current == expectedGeneration) {
-                preferences.edit().remove(KEY_JOURNAL).commit();
+                try {
+                    String raw = getEncrypted(KEY_JOURNALS_BY_AGENT);
+                    if (raw == null) return;
+                    JSONObject map = new JSONObject(raw);
+                    map.remove(agentId);
+                    putEncrypted(KEY_JOURNALS_BY_AGENT, map.toString());
+                } catch (Exception ignored) {
+                }
             }
         }
     }
