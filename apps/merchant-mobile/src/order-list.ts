@@ -1,3 +1,35 @@
+import type { OrderOperationalStatus } from "@saas/contracts";
+
+export type OrderManagerTab = "new" | "in_progress" | "dispatched" | "history";
+
+export function resolveOrderManagerTab(
+  status: OrderOperationalStatus,
+): OrderManagerTab {
+  if (status === "pending") return "new";
+  if (status === "accepted" || status === "preparing" || status === "ready") {
+    return "in_progress";
+  }
+  if (status === "dispatched") return "dispatched";
+  return "history";
+}
+
+export function filterOrdersForTab<
+  T extends { operational_status: OrderOperationalStatus },
+>(orders: T[], tab: Exclude<OrderManagerTab, "history">): T[] {
+  return orders.filter((o) => resolveOrderManagerTab(o.operational_status) === tab);
+}
+
+export function countActiveOrdersByTab<
+  T extends { operational_status: OrderOperationalStatus },
+>(orders: T[]): Record<Exclude<OrderManagerTab, "history">, number> {
+  const counts = { new: 0, in_progress: 0, dispatched: 0 };
+  for (const o of orders) {
+    const tab = resolveOrderManagerTab(o.operational_status);
+    if (tab !== "history") counts[tab] += 1;
+  }
+  return counts;
+}
+
 export interface OrderPage<T> {
   items: T[];
   total: number;

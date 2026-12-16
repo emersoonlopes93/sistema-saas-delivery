@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useLocation, useNavigate, useParams } from "react-router-dom";
 import {
   ArrowLeft,
   Edit3,
@@ -447,6 +447,9 @@ export function PizzaFlavorsScreen() {
 export function PizzaEditorScreen() {
   const { id: routeId } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const location = useLocation();
+  const returnTo =
+    (location.state as { from?: string } | null)?.from || "..";
   const { scope } = useSession();
   const can = useCan();
   const canCommercial = can(Permissions.CATALOG_COMMERCIAL_MANAGE);
@@ -819,7 +822,7 @@ export function PizzaEditorScreen() {
   return (
     <div className="adv-page">
       <div className="adv-header">
-        <button type="button" className="ghost-btn" onClick={() => navigate("..")}>
+        <button type="button" className="ghost-btn" onClick={() => navigate(returnTo)}>
           <ArrowLeft size={18} /> Voltar
         </button>
         <div className="adv-meta-row">
