@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ConflictException } from '@nestjs/common';
+import { BadRequestException, ConflictException, UnauthorizedException } from '@nestjs/common';
+import { PrintAgentGuard } from './modules/printing/print-agent.guard.js';
 import { PrintingService } from './modules/printing/printing.service.js';
 
 function createSupabaseMock(overrides: {
@@ -97,4 +98,44 @@ test('PrintingService calls authorize_print_job_dispatch and reconcile_print_job
   assert.equal(recRes.status, 'completed');
   assert.equal(mock.rpcCalls[0].fn, 'authorize_print_job_dispatch');
   assert.equal(mock.rpcCalls[1].fn, 'reconcile_print_job_completion');
+});
+
+test('PrintingService.createAgent rejects android_mobile (F06 pairing bypass blocked)', async () => {
+  const mock = createSupabaseMock({});
+  const service = new PrintingService(mock as any);
+  await assert.rejects(
+    () =>
+      service.createAgent('t-1', 's-1', 'u-1', {
+        name: 'Bypass Android',
+        agentType: 'android_mobile' as any,
+      }),
+    (err: any) => err instanceof BadRequestException,
+  );
+});
+
+test('PrintAgentGuard enforces multi-store membership for non-owner/admin operators (F02)', async () => {
+  const guardMock = {
+    getAdminClient() {
+      return {
+        from(table: string) {
+          const chain: any = {
+            select() { return chain; },
+            eq() { return chain; },
+            async maybeSingle() {
+              if (table === 'stores') return { data: { id: 's-1', status: 'active', tenants: { status: 'active' } }, error: null };
+              if (table === 'tenant_memberships') return { data: { status: 'active', roles: { code: 'manager' } }, error: null };
+              if (table === 'store_memberships') return { data: null, error: null }; // revoked or missing store membership!
+              return { data: null, error: null };
+            },
+          };
+          return chain;
+        },
+      };
+    },
+  };
+  const guard = new PrintAgentGuard(guardMock as any);
+  await assert.rejects(
+    () => guard.verifyAndroidOperatorAccess('t-1', 's-1', 'u-1'),
+    (err: any) => err instanceof UnauthorizedException,
+  );
 });

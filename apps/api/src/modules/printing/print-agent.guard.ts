@@ -33,6 +33,64 @@ export class PrintAgentGuard implements CanActivate {
     this.entitlementsService = new EntitlementsService(supabaseService);
   }
 
+  async verifyAndroidOperatorAccess(
+    tenantId: string,
+    storeId: string,
+    userId: string,
+    requiredPermission = Permissions.PRINTING_PRINT,
+  ): Promise<void> {
+    const admin = this.supabaseService.getAdminClient();
+
+    const [storeRes, membershipRes] = await Promise.all([
+      admin
+        .from('stores')
+        .select('id, status, tenants!inner(status)')
+        .eq('tenant_id', tenantId)
+        .eq('id', storeId)
+        .maybeSingle(),
+      admin
+        .from('tenant_memberships')
+        .select('status, roles!inner(code)')
+        .eq('tenant_id', tenantId)
+        .eq('user_id', userId)
+        .eq('status', 'active')
+        .maybeSingle(),
+    ]);
+
+    const tenantStatus = (storeRes.data as any)?.tenants?.status;
+    if (storeRes.error || !storeRes.data || storeRes.data.status !== 'active' || tenantStatus !== 'active') {
+      throw new UnauthorizedException('Unidade ou empresa do agente Android inativa');
+    }
+
+    const roleCode = (membershipRes.data as any)?.roles?.code as string | undefined;
+    if (membershipRes.error || !membershipRes.data || !roleCode) {
+      throw new UnauthorizedException('Vínculo do usuário do agente Android revogado');
+    }
+
+    if (!['owner', 'admin'].includes(roleCode)) {
+      const { data: storeMem, error: storeMemErr } = await admin
+        .from('store_memberships')
+        .select('id')
+        .eq('store_id', storeId)
+        .eq('user_id', userId)
+        .eq('status', 'active')
+        .maybeSingle();
+
+      if (storeMemErr || !storeMem) {
+        throw new UnauthorizedException('Acesso à unidade revogado para o operador do agente Android');
+      }
+    }
+
+    if (!hasPermission(roleCode as any, requiredPermission)) {
+      throw new UnauthorizedException('Permissão de impressão revogada para o operador do agente Android');
+    }
+
+    const entitlement = await this.entitlementsService.checkTenantModules(tenantId, ['orders']);
+    if (!entitlement.ok) {
+      throw new UnauthorizedException('Módulo de pedidos/impressão indisponível para esta empresa');
+    }
+  }
+
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const request = context.switchToHttp().getRequest();
     const authHeader = request.headers?.authorization;
@@ -67,32 +125,12 @@ export class PrintAgentGuard implements CanActivate {
       if (!data.owner_user_id) {
         throw new UnauthorizedException('Agente Android sem vínculo de usuário autorizado');
       }
-
-      const { data: membership, error: memErr } = await admin
-        .from('tenant_memberships')
-        .select('status, roles!inner(code), tenants!inner(status)')
-        .eq('tenant_id', data.tenant_id)
-        .eq('user_id', data.owner_user_id)
-        .eq('status', 'active')
-        .maybeSingle();
-
-      const tenantStatus = (membership as any)?.tenants?.status;
-      const roleCode = (membership as any)?.roles?.code;
-      if (memErr || !membership || tenantStatus !== 'active' || !roleCode) {
-        throw new UnauthorizedException('Vínculo do usuário ou empresa do agente Android revogado');
-      }
-
-      if (!hasPermission(roleCode, Permissions.PRINTING_PRINT)) {
-        throw new UnauthorizedException('Permissão de impressão revogada para o operador do agente Android');
-      }
-
-      const entitlement = await this.entitlementsService.checkTenantModules(
+      await this.verifyAndroidOperatorAccess(
         String(data.tenant_id),
-        ['orders'],
+        String(data.store_id),
+        String(data.owner_user_id),
+        Permissions.PRINTING_PRINT,
       );
-      if (!entitlement.ok) {
-        throw new UnauthorizedException('Módulo de pedidos/impressão indisponível para esta empresa');
-      }
     }
 
     const agent: AuthenticatedPrintAgent = {

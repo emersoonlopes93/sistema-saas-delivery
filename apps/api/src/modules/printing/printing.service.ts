@@ -42,6 +42,7 @@ import {
   type UpsertStorePrinterInput,
 } from '@saas/contracts';
 import { hasPermission, Permissions } from '@saas/permissions';
+import { EntitlementsService } from '../../core/guards/entitlements.service.js';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { hashPrintAgentToken, type AuthenticatedPrintAgent } from './print-agent.guard.js';
 
@@ -163,7 +164,11 @@ function formatAddressCompact(raw: unknown): string | null {
 
 @Injectable()
 export class PrintingService {
-  constructor(private readonly supabase: SupabaseService) {}
+  private readonly entitlementsService: EntitlementsService;
+
+  constructor(private readonly supabase: SupabaseService) {
+    this.entitlementsService = new EntitlementsService(supabase);
+  }
 
   private get db() {
     return this.supabase.getAdminClient();
@@ -313,7 +318,7 @@ export class PrintingService {
   ): Promise<StorePrinterSummary> {
     const existingRes = await this.db
       .from('store_printers')
-      .select('id, destination')
+      .select('id, destination, connection_type, connection_target')
       .eq('tenant_id', tenantId)
       .eq('store_id', storeId)
       .eq('id', printerId)
@@ -324,6 +329,32 @@ export class PrintingService {
     }
     if (!existingRes.data) {
       throw new NotFoundException('Impressora não encontrada nesta unidade');
+    }
+
+    const targetCheckForGuard = validatePrinterConnectionTarget(input.connectionType, input.connectionTarget);
+    if (!targetCheckForGuard.valid) {
+      throw new BadRequestException(targetCheckForGuard.message ?? 'Destino de conexão inválido');
+    }
+    const transportChanged =
+      existingRes.data.connection_type !== input.connectionType ||
+      existingRes.data.connection_target !== targetCheckForGuard.normalized;
+
+    if (transportChanged) {
+      const { data: inflight } = await this.db
+        .from('print_jobs')
+        .select('id')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .eq('printer_id', printerId)
+        .eq('status', 'processing')
+        .eq('attempt_phase', 'dispatch_authorized')
+        .limit(1)
+        .maybeSingle();
+      if (inflight) {
+        throw new ConflictException(
+          'Não é possível alterar transporte ou endereço enquanto houver envio em andamento nesta impressora',
+        );
+      }
     }
 
     if (input.isDefaultForDestination) {
@@ -521,14 +552,16 @@ export class PrintingService {
     actorUserId: string,
     input: CreatePrintAgentInput,
   ): Promise<{ agent: PrintAgentSummary; tokenOnce: string }> {
+    if ((input as any).agentType && (input as any).agentType !== 'windows_desktop') {
+      throw new BadRequestException(
+        'Agentes Android devem ser pareados exclusivamente pelo fluxo de bootstrap seguro',
+      );
+    }
     const rawSecret = `phpa_${randomBytes(24).toString('hex')}`;
     const tokenHash = hashPrintAgentToken(rawSecret);
     const tokenPrefix = rawSecret.slice(0, 12);
-    const agentType: PrintAgentType = input.agentType ?? 'windows_desktop';
-    const allowedTransports: PrinterConnectionType[] =
-      agentType === 'android_mobile'
-        ? ['bluetooth_classic']
-        : ['tcp_raw', 'windows_spooler', 'simulator'];
+    const agentType: PrintAgentType = 'windows_desktop';
+    const allowedTransports: PrinterConnectionType[] = ['tcp_raw', 'windows_spooler', 'simulator'];
 
     const { data, error } = await this.db
       .from('print_agents')
@@ -541,7 +574,7 @@ export class PrintingService {
         status: 'active',
         agent_type: agentType,
         allowed_transports: allowedTransports,
-        owner_user_id: agentType === 'android_mobile' ? actorUserId : null,
+        owner_user_id: null,
         hostname: input.hostname ?? null,
         platform: input.platform ?? null,
         created_by_user_id: actorUserId,
@@ -573,42 +606,31 @@ export class PrintingService {
     agentId: string,
     actorUserId: string,
   ): Promise<PrintAgentSummary> {
-    const now = new Date().toISOString();
-    const { data, error } = await this.db
-      .from('print_agents')
-      .update({ status: 'revoked', revoked_at: now })
-      .eq('tenant_id', tenantId)
-      .eq('store_id', storeId)
-      .eq('id', agentId)
-      .select(
-        'id,tenant_id,store_id,name,token_prefix,status,agent_type,allowed_transports,owner_user_id,device_installation_id,hostname,platform,agent_version,last_seen_at,last_heartbeat_metadata,revoked_at,created_at',
-      )
-      .maybeSingle();
+    const { error } = await this.db.rpc('revoke_print_agent', {
+      p_tenant_id: tenantId,
+      p_store_id: storeId,
+      p_agent_id: agentId,
+      p_actor_user_id: actorUserId,
+    });
 
+    if (error?.message?.includes('print_agent_not_found')) {
+      throw new NotFoundException('Agente de impressão não encontrado nesta unidade');
+    }
     if (error) {
       throw new InternalServerErrorException('Não foi possível revogar o agente');
     }
-    if (!data) {
-      throw new NotFoundException('Agente de impressão não encontrado nesta unidade');
-    }
 
-    await this.db
-      .from('print_agent_printers')
-      .delete()
+    const { data: row } = await this.db
+      .from('print_agents')
+      .select(
+        'id,tenant_id,store_id,name,token_prefix,status,agent_type,allowed_transports,owner_user_id,device_installation_id,hostname,platform,agent_version,last_seen_at,last_heartbeat_metadata,revoked_at,created_at',
+      )
       .eq('tenant_id', tenantId)
       .eq('store_id', storeId)
-      .eq('agent_id', agentId);
+      .eq('id', agentId)
+      .single();
 
-    await this.recordAuditEvent({
-      tenantId,
-      storeId,
-      agentId,
-      actorUserId,
-      eventType: 'agent_revoked',
-      details: { name: data.name },
-    });
-
-    return mapAgentRow(data, []);
+    return mapAgentRow(row, []);
   }
 
   async createAndroidAgentBootstrap(
@@ -617,6 +639,11 @@ export class PrintingService {
     actorUserId: string,
     input: CreateAndroidAgentBootstrapInput,
   ) {
+    const ent = await this.entitlementsService.checkTenantModules(tenantId, ['orders']);
+    if (!ent.ok) {
+      throw new ConflictException(ent.message);
+    }
+
     const printerIds = Array.from(new Set(input.printerIds ?? []));
     if (printerIds.length > 0) {
       const { data: validPrinters, error: prErr } = await this.db
@@ -644,7 +671,7 @@ export class PrintingService {
       store_id: storeId,
       user_id: actorUserId,
       agent_name: input.name,
-      device_installation_id: input.deviceInstallationId ?? null,
+      device_installation_id: input.deviceInstallationId,
       printer_ids: printerIds,
       code_hash: codeHash,
       expires_at: expiresAt,
@@ -659,100 +686,96 @@ export class PrintingService {
 
   async exchangeAndroidAgentPairing(input: ExchangeAndroidAgentPairingInput) {
     const codeHash = hashPrintAgentToken(input.pairingCode);
-    const now = new Date().toISOString();
-
-    const { data: tokenRow, error: claimErr } = await this.db
-      .from('print_agent_pairing_tokens')
-      .update({ consumed_at: now })
-      .eq('code_hash', codeHash)
-      .is('consumed_at', null)
-      .gt('expires_at', now)
-      .select('*')
-      .maybeSingle();
-
-    if (claimErr || !tokenRow) {
-      throw new ConflictException('Código de pareamento inválido, expirado ou já utilizado');
-    }
-
-    const tenantId = String(tokenRow.tenant_id);
-    const storeId = String(tokenRow.store_id);
-    const userId = String(tokenRow.user_id);
-
-    const { data: membership, error: memErr } = await this.db
-      .from('tenant_memberships')
-      .select('status, roles!inner(code), tenants!inner(status)')
-      .eq('tenant_id', tenantId)
-      .eq('user_id', userId)
-      .eq('status', 'active')
-      .maybeSingle();
-
-    const roleCode = (membership as any)?.roles?.code;
-    if (
-      memErr ||
-      !membership ||
-      (membership as any)?.tenants?.status !== 'active' ||
-      !roleCode ||
-      !hasPermission(roleCode, Permissions.PRINTING_MANAGE)
-    ) {
-      throw new ConflictException('Permissão ou vínculo do operador revogado antes do pareamento');
-    }
-
     const rawSecret = `phpa_${randomBytes(24).toString('hex')}`;
     const tokenHash = hashPrintAgentToken(rawSecret);
     const tokenPrefix = rawSecret.slice(0, 12);
 
-    const { data: agentRow, error: agentErr } = await this.db
-      .from('print_agents')
-      .insert({
-        tenant_id: tenantId,
-        store_id: storeId,
-        name: String(tokenRow.agent_name),
-        token_hash: tokenHash,
-        token_prefix: tokenPrefix,
-        status: 'active',
-        agent_type: 'android_mobile',
-        allowed_transports: ['bluetooth_classic'],
-        owner_user_id: userId,
-        device_installation_id:
-          input.deviceInstallationId ?? (tokenRow.device_installation_id ? String(tokenRow.device_installation_id) : null),
-        platform: input.platform ?? 'android',
-        agent_version: input.agentVersion ?? null,
-        created_by_user_id: userId,
-      })
-      .select(
-        'id,tenant_id,store_id,name,token_prefix,status,agent_type,allowed_transports,owner_user_id,device_installation_id,hostname,platform,agent_version,last_seen_at,last_heartbeat_metadata,revoked_at,created_at',
-      )
-      .single();
-
-    if (agentErr || !agentRow) {
-      throw new InternalServerErrorException('Não foi possível criar o agente Android');
-    }
-
-    const agentId = String(agentRow.id);
-    await this.db
+    // Pré-validação de permissão PRINTING_MANAGE + entitlement antes do consumo atômico
+    const { data: tokMeta } = await this.db
       .from('print_agent_pairing_tokens')
-      .update({ created_agent_id: agentId })
-      .eq('id', tokenRow.id);
+      .select('tenant_id, store_id, user_id')
+      .eq('code_hash', codeHash)
+      .maybeSingle();
 
-    const printerIds: string[] = Array.isArray(tokenRow.printer_ids)
-      ? tokenRow.printer_ids.map(String)
-      : [];
-    if (printerIds.length > 0) {
-      await this.setAgentPrinters(tenantId, storeId, agentId, userId, printerIds);
+    if (tokMeta) {
+      const tId = String(tokMeta.tenant_id);
+      const uId = String(tokMeta.user_id);
+      const [memRes, entRes] = await Promise.all([
+        this.db
+          .from('tenant_memberships')
+          .select('status, roles!inner(code)')
+          .eq('tenant_id', tId)
+          .eq('user_id', uId)
+          .eq('status', 'active')
+          .maybeSingle(),
+        this.entitlementsService.checkTenantModules(tId, ['orders']),
+      ]);
+      const roleCode = (memRes.data as any)?.roles?.code;
+      if (!roleCode || !hasPermission(roleCode, Permissions.PRINTING_MANAGE)) {
+        throw new ConflictException('Permissão PRINTING_MANAGE revogada para o operador');
+      }
+      if (!entRes.ok) {
+        throw new ConflictException(entRes.message);
+      }
     }
 
-    await this.recordAuditEvent({
-      tenantId,
-      storeId,
-      agentId,
-      actorUserId: userId,
-      eventType: 'android_agent_paired',
-      details: { tokenPrefix, printerCount: printerIds.length },
+    const { data, error } = await this.db.rpc('exchange_android_agent_pairing', {
+      p_code_hash: codeHash,
+      p_device_installation_id: input.deviceInstallationId,
+      p_token_hash: tokenHash,
+      p_token_prefix: tokenPrefix,
+      p_platform: input.platform ?? 'android',
+      p_agent_version: input.agentVersion ?? null,
     });
 
+    if (
+      error?.message?.includes('pairing_token_invalid_or_expired') ||
+      error?.message?.includes('pairing_installation_mismatch') ||
+      error?.message?.includes('pairing_operator_unauthorized')
+    ) {
+      throw new ConflictException('Código de pareamento inválido, expirado, de outro aparelho ou sem autorização');
+    }
+    if (error?.message?.includes('printer_dispatch_in_flight')) {
+      throw new ConflictException('Impressora em envio ativo; aguarde a conclusão antes de parear');
+    }
+    if (error || !data) {
+      throw new InternalServerErrorException('Não foi possível concluir o pareamento do agente Android');
+    }
+
+    const payload = data as any;
+    const tenantId = String(payload.tenantId);
+    const storeId = String(payload.storeId);
+    const userId = String(payload.userId);
+    const printerIds: string[] = Array.isArray(payload.printerIds) ? payload.printerIds.map(String) : [];
+
     return {
-      agent: mapAgentRow(agentRow, printerIds),
+      agent: {
+        id: String(payload.agentId),
+        tenantId,
+        storeId,
+        name: String(payload.name),
+        tokenPrefix: String(payload.tokenPrefix),
+        status: 'active' as const,
+        agentType: 'android_mobile' as const,
+        allowedTransports: ['bluetooth_classic' as const],
+        assignedPrinterIds: printerIds,
+        ownerUserId: userId,
+        deviceInstallationId: input.deviceInstallationId,
+        hostname: null,
+        platform: input.platform ?? 'android',
+        agentVersion: input.agentVersion ?? null,
+        lastSeenAt: null,
+        lastHeartbeatMetadata: null,
+        revokedAt: null,
+        createdAt: String(payload.createdAt),
+      },
       tokenOnce: rawSecret,
+      authoritativeContext: {
+        tenantId,
+        storeId,
+        userId,
+        contextKey: `${tenantId}:${storeId}:${userId}`,
+      },
     };
   }
 
@@ -763,85 +786,35 @@ export class PrintingService {
     actorUserId: string,
     printerIds: string[],
   ): Promise<{ agentId: string; printerIds: string[] }> {
-    const uniquePrinterIds = Array.from(new Set(printerIds));
-    const { data: agentRow, error: agErr } = await this.db
-      .from('print_agents')
-      .select('id, status, agent_type, allowed_transports')
-      .eq('tenant_id', tenantId)
-      .eq('store_id', storeId)
-      .eq('id', agentId)
-      .maybeSingle();
-
-    if (agErr) {
-      throw new InternalServerErrorException('Erro ao consultar agente de impressão');
-    }
-    if (!agentRow || agentRow.status !== 'active') {
-      throw new NotFoundException('Agente de impressão ativo não encontrado nesta unidade');
-    }
-
-    const allowed: string[] = Array.isArray(agentRow.allowed_transports)
-      ? agentRow.allowed_transports
-      : [];
-
-    if (uniquePrinterIds.length > 0) {
-      const { data: printers, error: prErr } = await this.db
-        .from('store_printers')
-        .select('id, connection_type')
-        .eq('tenant_id', tenantId)
-        .eq('store_id', storeId)
-        .in('id', uniquePrinterIds);
-
-      if (prErr || !printers || printers.length !== uniquePrinterIds.length) {
-        throw new BadRequestException('Uma ou mais impressoras não pertencem a esta unidade');
-      }
-
-      const incompatible = printers.find((p) => !allowed.includes(String(p.connection_type)));
-      if (incompatible) {
-        throw new BadRequestException(
-          'Tipo de transporte da impressora incompatível com as capacidades deste agente',
-        );
-      }
-
-      // Exclusividade física: remove associação anterior dessas impressoras de outros agentes
-      await this.db
-        .from('print_agent_printers')
-        .delete()
-        .eq('tenant_id', tenantId)
-        .eq('store_id', storeId)
-        .in('printer_id', uniquePrinterIds);
-    }
-
-    await this.db
-      .from('print_agent_printers')
-      .delete()
-      .eq('tenant_id', tenantId)
-      .eq('store_id', storeId)
-      .eq('agent_id', agentId);
-
-    if (uniquePrinterIds.length > 0) {
-      const rows = uniquePrinterIds.map((printerId) => ({
-        tenant_id: tenantId,
-        store_id: storeId,
-        agent_id: agentId,
-        printer_id: printerId,
-        created_by_user_id: actorUserId,
-      }));
-      const { error: insErr } = await this.db.from('print_agent_printers').insert(rows);
-      if (insErr) {
-        throw new InternalServerErrorException('Não foi possível atualizar a associação de impressoras do agente');
-      }
-    }
-
-    await this.recordAuditEvent({
-      tenantId,
-      storeId,
-      agentId,
-      actorUserId,
-      eventType: 'agent_printers_updated',
-      details: { printerIds: uniquePrinterIds },
+    const { data, error } = await this.db.rpc('set_print_agent_printers', {
+      p_tenant_id: tenantId,
+      p_store_id: storeId,
+      p_agent_id: agentId,
+      p_actor_user_id: actorUserId,
+      p_printer_ids: Array.from(new Set(printerIds)),
     });
 
-    return { agentId, printerIds: uniquePrinterIds };
+    if (error?.message?.includes('print_agent_not_found')) {
+      throw new NotFoundException('Agente de impressão ativo não encontrado nesta unidade');
+    }
+    if (error?.message?.includes('printer_not_found')) {
+      throw new BadRequestException('Uma ou mais impressoras não pertencem a esta unidade');
+    }
+    if (error?.message?.includes('printer_transport_incompatible')) {
+      throw new BadRequestException('Tipo de transporte da impressora incompatível com as capacidades deste agente');
+    }
+    if (error?.message?.includes('printer_dispatch_in_flight')) {
+      throw new ConflictException('Não é possível transferir ou desvincular impressora com envio em andamento');
+    }
+    if (error) {
+      throw new InternalServerErrorException('Não foi possível atualizar a associação de impressoras do agente');
+    }
+
+    const res = data as any;
+    return {
+      agentId: String(res?.agentId ?? agentId),
+      printerIds: Array.isArray(res?.printerIds) ? res.printerIds.map(String) : [],
+    };
   }
 
   private async resolvePrinterForEnqueue(
@@ -1346,6 +1319,9 @@ export class PrintingService {
     if (error?.message?.includes('print_job_not_failed')) {
       throw new ConflictException('Somente trabalhos com falha podem ser reenviados para a fila');
     }
+    if (error?.message?.includes('print_job_max_retries_reached')) {
+      throw new ConflictException('Limite máximo de tentativas atingido para este trabalho');
+    }
     if (error) {
       throw new InternalServerErrorException('Não foi possível reenviar o trabalho para a fila');
     }
@@ -1374,6 +1350,9 @@ export class PrintingService {
     }
     if (error?.message?.includes('print_job_not_indeterminate')) {
       throw new ConflictException('Somente trabalhos em resultado indeterminado podem ser resolvidos');
+    }
+    if (error?.message?.includes('print_job_already_resolved')) {
+      throw new ConflictException('Trabalho indeterminado já foi resolvido com outra ação');
     }
     if (error) {
       throw new InternalServerErrorException('Não foi possível resolver o trabalho indeterminado');
@@ -1804,8 +1783,14 @@ export class PrintingService {
     if (error?.message?.includes('print_job_not_found')) {
       throw new NotFoundException('Trabalho de impressão não encontrado');
     }
-    if (error?.message?.includes('print_job_lease_mismatch')) {
+    if (error?.message?.includes('print_job_lease_mismatch') || error?.message?.includes('print_job_lease_expired')) {
       throw new ConflictException('Lease inválido ou expirado para conclusão do trabalho');
+    }
+    if (error?.message?.includes('print_agent_')) {
+      throw new ConflictException('Agente não autorizado para concluir o trabalho');
+    }
+    if (error?.message?.includes('invalid_delivery_confirmation')) {
+      throw new BadRequestException('Nível de confirmação inválido para este transporte');
     }
     if (error?.message?.includes('print_job_dispatch_not_authorized')) {
       throw new ConflictException('Autorização de envio obrigatória antes de concluir trabalho Bluetooth');
@@ -1842,9 +1827,14 @@ export class PrintingService {
       error?.message?.includes('print_job_reconciliation_unauthorized') ||
       error?.message?.includes('print_job_attempt_mismatch') ||
       error?.message?.includes('print_job_not_reconcilable') ||
-      error?.message?.includes('print_job_completion_conflict')
+      error?.message?.includes('print_job_completion_conflict') ||
+      error?.message?.includes('print_job_already_resolved') ||
+      error?.message?.includes('print_agent_')
     ) {
       throw new ConflictException('Tentativa não elegível para reconciliação');
+    }
+    if (error?.message?.includes('invalid_delivery_confirmation')) {
+      throw new BadRequestException('Nível de confirmação inválido para este transporte');
     }
     if (error) {
       throw new InternalServerErrorException('Falha ao reconciliar confirmação do trabalho');
@@ -1869,8 +1859,11 @@ export class PrintingService {
     if (error?.message?.includes('print_job_not_found')) {
       throw new NotFoundException('Trabalho de impressão não encontrado');
     }
-    if (error?.message?.includes('print_job_lease_mismatch')) {
+    if (error?.message?.includes('print_job_lease_mismatch') || error?.message?.includes('print_job_lease_expired')) {
       throw new ConflictException('Lease inválido ou expirado para renovação do trabalho');
+    }
+    if (error?.message?.includes('print_agent_')) {
+      throw new ConflictException('Agente não autorizado para renovar lease');
     }
     if (error) {
       throw new InternalServerErrorException('Falha ao renovar lease do trabalho de impressão');
@@ -1897,8 +1890,11 @@ export class PrintingService {
     if (error?.message?.includes('print_job_not_found')) {
       throw new NotFoundException('Trabalho de impressão não encontrado');
     }
-    if (error?.message?.includes('print_job_lease_mismatch')) {
+    if (error?.message?.includes('print_job_lease_mismatch') || error?.message?.includes('print_job_lease_expired')) {
       throw new ConflictException('Lease inválido ou expirado para registro de falha');
+    }
+    if (error?.message?.includes('print_agent_')) {
+      throw new ConflictException('Agente não autorizado para registrar falha');
     }
     if (error) {
       throw new InternalServerErrorException('Falha ao registrar erro do trabalho de impressão');
