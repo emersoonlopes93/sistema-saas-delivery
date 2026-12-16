@@ -22,7 +22,7 @@ Reutiliza integralmente a fila central existente (`store_printers`, `print_agent
   - Transporte `bluetooth_classic` com validação e normalização de MAC (`AA:BB:CC:DD:EE:FF`), rejeitando `00:00:00:00:00:00` e `FF:FF:FF:FF:FF:FF`.
   - `PRINT_AGENT_TYPES` (`windows_desktop`, `android_mobile`).
   - Schemas de pareamento único (`createAndroidAgentBootstrapSchema`, `exchangeAndroidAgentPairingSchema`), associação de impressoras (`setAgentPrintersSchema`), autorização pré-envio (`agentAuthorizeDispatchSchema`), reconciliação (`agentReconcileCompletionSchema`) e resolução operacional (`resolveIndeterminateJobSchema`).
-- **Migration (`supabase/migrations/20261216120000_mvp14b_android_bluetooth_printing.sql`, SHA-256 `7417454992F27EDA1A0C64FBBEF0EACD884E52EF37FD9C4458D966FF216C355E`):**
+- **Migration (`supabase/migrations/20261216120000_mvp14b_android_bluetooth_printing.sql`, SHA-256 `F7A01547BD3C70021C4B13BCE36357B89F86D906C32166A746BE615D2D0B5BDD`):**
   - `print_agents`: colunas autoritativas `agent_type`, `allowed_transports`, `owner_user_id`, `device_installation_id`. Constraint impede que `windows_desktop` receba `bluetooth_classic` e restringe `android_mobile` a `bluetooth_classic`. Heartbeat/claim nunca elevam capacidades.
   - `print_agent_printers`: tabela associativa com FKs compostas `(tenant_id, store_id, agent_id)` e `(tenant_id, store_id, printer_id)` + `UNIQUE (printer_id)` garantindo isolamento multi-loja, integridade referencial e exclusividade física por impressora Bluetooth.
   - `print_agent_pairing_tokens`: códigos curtos de uso único (TTL 5 min) trocados diretamente pela camada nativa Android pelo token `phpa_`.
@@ -61,8 +61,8 @@ Reutiliza integralmente a fila central existente (`store_printers`, `print_agent
 - **APK DEV Candidato:**
   - Caminho: `C:\Projetos\Sistema-SaaS-MVP14B\apps\merchant-mobile\android\app\build\outputs\apk\dev\debug\app-dev-debug.apk`
   - Package: `com.pedehub.gestor.dev` (`versionCode 1`, `versionName 0.1.0-dev`)
-  - Tamanho: `6.565.702` bytes
-  - SHA-256: `AF66EE23851206DED43E791A023D9870299166FD729142489632C3A7D3D2BDC7`
+  - Tamanho: `6.899.467` bytes
+  - SHA-256: `F901928543A5C44888C1EDB380E05AE44F0651256E3F5F2411CBC996E014E8D3`
   - Assinatura: `CN=Android Debug` (SHA-256 `d2a8729c9c55b7c004f3912e2b3230b1744d3deb33a9cd48022b27e4ecc6fd8f`, compatível com atualização sem desinstalar).
 - **APK Baseline Preservado:** `C:\Projetos\Sistema-SaaS-MVP21B1\apps\merchant-mobile\android\app\build\outputs\apk\dev\debug\app-dev-debug.apk` (SHA-256 `406B47056A0C96831F32518C9DBF0CF0112AD4D16D6D7847A626C1F71BC39367`).
 
