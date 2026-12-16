@@ -229,6 +229,146 @@ async function main() {
     `);
     assert.equal(privIssues, '0');
 
+    // === F01: Retry monotonic attempt_count (no collision on print_job_attempts) ===
+    const f01Job = JSON.parse(
+      sql(`SELECT public.enqueue_print_job('${tenant1}','${store1}','${btPrinter1}',NULL,NULL,'kitchen','kitchen_ticket','80mm','manual',false,NULL,0,1,'idem-f01-retry',2,'TEXT','dGVzdA==','${payloadHash}','${user1}',NULL)::text`),
+    );
+    // Exhaust 2 attempts before dispatch
+    for (let i = 1; i <= 2; i++) {
+      const c = JSON.parse(sql(`SELECT public.claim_print_jobs('${tenant1}','${store1}','${androidAgent1}',1,60,NULL)::text`));
+      assert.equal(c.jobs[0].attemptNumber, i);
+      sql(`SELECT public.fail_print_job('${tenant1}','${store1}','${androidAgent1}','${f01Job.jobId}','${c.jobs[0].leaseToken}','BT_CONNECT_ERR','Offline',5);`);
+      if (i === 1) {
+        sql(`UPDATE public.print_jobs SET next_retry_at = now() - interval '1 second' WHERE id = '${f01Job.jobId}';`);
+      }
+    }
+    const retryRes = JSON.parse(sql(`SELECT public.retry_print_job('${tenant1}','${store1}','${f01Job.jobId}','${user1}')::text`));
+    assert.equal(retryRes.attemptCount, 2); // monotonic, NOT reset to 0!
+    assert.equal(retryRes.maxAttempts, 5);
+    const c3 = JSON.parse(sql(`SELECT public.claim_print_jobs('${tenant1}','${store1}','${androidAgent1}',1,60,NULL)::text`));
+    assert.equal(c3.jobs[0].attemptNumber, 3);
+    sql(`SELECT public.authorize_print_job_dispatch('${tenant1}','${store1}','${androidAgent1}','${f01Job.jobId}','${c3.jobs[0].leaseToken}',3,'${btPrinter1}','${payloadHash}');`);
+    sql(`SELECT public.complete_print_job('${tenant1}','${store1}','${androidAgent1}','${f01Job.jobId}','${c3.jobs[0].leaseToken}','device_handoff',NULL);`);
+
+    // === F02: Multi-store authorization for non-owner/admin ===
+    const managerUser = '55555555-5555-4555-8555-555555555556';
+    const store1b = '33333333-3333-4333-8333-333333333334';
+    sql(`
+      INSERT INTO auth.users (id, email) VALUES ('${managerUser}', 'mgr@pedehub.test');
+      INSERT INTO public.profiles (id, full_name, email) VALUES ('${managerUser}', 'Mgr', 'mgr@pedehub.test');
+      INSERT INTO public.stores (id, tenant_id, name, slug, status) VALUES ('${store1b}', '${tenant1}', 'Unidade 1B', 'unidade-1b', 'active');
+      INSERT INTO public.tenant_memberships (tenant_id, user_id, role_id, status)
+      SELECT '${tenant1}', '${managerUser}', id, 'active' FROM public.roles WHERE code = 'manager' LIMIT 1;
+      INSERT INTO public.store_memberships (store_id, user_id, role_id, status)
+      SELECT '${store1}', '${managerUser}', id, 'active' FROM public.roles WHERE code = 'manager' LIMIT 1;
+    `);
+    assert.equal(sql(`SELECT public._verify_android_agent_access('${tenant1}','${store1}','${managerUser}')`), 't');
+    assert.equal(sql(`SELECT public._verify_android_agent_access('${tenant1}','${store1b}','${managerUser}')`), 'f');
+    sql(`UPDATE public.store_memberships SET status = 'revoked' WHERE store_id = '${store1}' AND user_id = '${managerUser}';`);
+    assert.equal(sql(`SELECT public._verify_android_agent_access('${tenant1}','${store1}','${managerUser}')`), 'f');
+
+    // === F03: Physical Bluetooth MAC exclusivity + atomic set_print_agent_printers + real concurrency ===
+    const btPrinterDupMac = '66666666-6666-4666-8666-666666666669';
+    sql(`
+      INSERT INTO public.store_printers (id, tenant_id, store_id, name, destination, connection_type, connection_target)
+      VALUES ('${btPrinterDupMac}', '${tenant1}', '${store1}', 'BT Cozinha Dup', 'counter', 'bluetooth_classic', 'AA:BB:CC:DD:EE:01');
+    `);
+    // Assigning duplicate MAC transfers exclusivity cleanly; direct duplicate MAC insert fails
+    fails(
+      `INSERT INTO public.print_agent_printers (tenant_id, store_id, agent_id, printer_id, bluetooth_mac) VALUES ('${tenant1}','${store1}','${androidAgent2}','${btPrinterDupMac}','AA:BB:CC:DD:EE:01');`,
+      'print_agent_printers_bt_mac_uidx',
+    );
+
+    // Real concurrent claim test using two independent async docker psql processes
+    const concJob = JSON.parse(
+      sql(`SELECT public.enqueue_print_job('${tenant1}','${store1}','${btPrinter1}',NULL,NULL,'kitchen','kitchen_ticket','80mm','manual',false,NULL,0,1,'idem-conc-1',3,'TEXT','dGVzdA==','${payloadHash}','${user1}',NULL)::text`),
+    );
+    const { spawn } = require('node:child_process');
+    const runAsyncSql = (stmt) =>
+      new Promise((resolve) => {
+        const p = spawn('docker', ['exec', '-i', container, 'psql', '-U', 'supabase_admin', '-d', 'postgres', '-X', '-qAt', '-v', 'ON_ERROR_STOP=1']);
+        let out = '';
+        let err = '';
+        p.stdout.on('data', (d) => (out += d));
+        p.stderr.on('data', (d) => (err += d));
+        p.on('close', (code) => resolve({ code, out: out.trim(), err }));
+        p.stdin.end(stmt);
+      });
+    const [r1, r2] = await Promise.all([
+      runAsyncSql(`SELECT public.claim_print_jobs('${tenant1}','${store1}','${androidAgent1}',1,60,NULL)::text`),
+      runAsyncSql(`SELECT public.claim_print_jobs('${tenant1}','${store1}','${androidAgent1}',1,60,NULL)::text`),
+    ]);
+    assert.equal(r1.code, 0);
+    assert.equal(r2.code, 0);
+    const totalClaimed = JSON.parse(r1.out).jobs.length + JSON.parse(r2.out).jobs.length;
+    assert.equal(totalClaimed, 1, 'Exactly one concurrent claim must win');
+    const concLease = (JSON.parse(r1.out).jobs[0] || JSON.parse(r2.out).jobs[0]).leaseToken;
+
+    // Authorize dispatch, then verify transfer via set_print_agent_printers is blocked while in-flight
+    sql(`SELECT public.authorize_print_job_dispatch('${tenant1}','${store1}','${androidAgent1}','${concJob.jobId}','${concLease}',1,'${btPrinter1}','${payloadHash}');`);
+    fails(
+      `SELECT public.set_print_agent_printers('${tenant1}','${store1}','${androidAgent2}','${user1}',ARRAY['${btPrinter1}']::uuid[]);`,
+      'printer_dispatch_in_flight',
+    );
+
+    // === F04: Expired lease rejected on renew, complete and fail ===
+    sql(`UPDATE public.print_jobs SET lease_expires_at = now() - interval '5 seconds' WHERE id = '${concJob.jobId}';`);
+    fails(
+      `SELECT public.renew_print_job_lease('${tenant1}','${store1}','${androidAgent1}','${concJob.jobId}','${concLease}',60);`,
+      'print_job_lease_expired',
+    );
+    fails(
+      `SELECT public.complete_print_job('${tenant1}','${store1}','${androidAgent1}','${concJob.jobId}','${concLease}','device_handoff',NULL);`,
+      'print_job_lease_expired',
+    );
+
+    // === F07: Reconcile after expiration works, cannot overwrite human resolution ===
+    const recConc = JSON.parse(
+      sql(`SELECT public.reconcile_print_job_completion('${tenant1}','${store1}','${androidAgent1}','${concJob.jobId}',1,'${concLease}','device_handoff',NULL)::text`),
+    );
+    assert.equal(recConc.status, 'completed');
+
+    // Test human resolution on an indeterminate job keeps retry blocked
+    const indJob = JSON.parse(
+      sql(`SELECT public.enqueue_print_job('${tenant1}','${store1}','${btPrinter1}',NULL,NULL,'kitchen','kitchen_ticket','80mm','manual',false,NULL,0,1,'idem-f07-ind',3,'TEXT','dGVzdA==','${payloadHash}','${user1}',NULL)::text`),
+    );
+    const indClaim = JSON.parse(sql(`SELECT public.claim_print_jobs('${tenant1}','${store1}','${androidAgent1}',1,60,NULL)::text`));
+    const indLease = indClaim.jobs[0].leaseToken;
+    sql(`SELECT public.authorize_print_job_dispatch('${tenant1}','${store1}','${androidAgent1}','${indJob.jobId}','${indLease}',1,'${btPrinter1}','${payloadHash}');`);
+    sql(`SELECT public.fail_print_job('${tenant1}','${store1}','${androidAgent1}','${indJob.jobId}','${indLease}','BT_WRITE_ERR','Socket closed',15);`);
+    sql(`SELECT public.resolve_indeterminate_print_job('${tenant1}','${store1}','${indJob.jobId}','${user1}','marked_failed','Nao imprimiu');`);
+    // Retry remains permanently blocked even after marked_failed resolution!
+    fails(
+      `SELECT public.retry_print_job('${tenant1}','${store1}','${indJob.jobId}','${user1}');`,
+      'print_job_indeterminate_retry_blocked',
+    );
+    // Late reconciliation cannot overwrite human resolution
+    fails(
+      `SELECT public.reconcile_print_job_completion('${tenant1}','${store1}','${androidAgent1}','${indJob.jobId}',1,'${indLease}','device_handoff',NULL);`,
+      'print_job_already_resolved',
+    );
+
+    // === F06: Atomic exchange_android_agent_pairing ===
+    const pairCodeHash = crypto.createHash('sha256').update('phpc_valid_code_1234567890').digest('hex');
+    const pairTokHash = crypto.createHash('sha256').update('phpa_new_android_1234567890').digest('hex');
+    sql(`
+      INSERT INTO public.print_agent_pairing_tokens (tenant_id, store_id, user_id, agent_name, device_installation_id, printer_ids, code_hash, expires_at)
+      VALUES ('${tenant1}','${store1}','${user1}','Celular Loja','inst-12345678',ARRAY[]::uuid[],'${pairCodeHash}', now() + interval '5 minutes');
+    `);
+    fails(
+      `SELECT public.exchange_android_agent_pairing('${pairCodeHash}','inst-wrong','${pairTokHash}','phpa_new_1234','android','0.1.0');`,
+      'pairing_installation_mismatch',
+    );
+    const pairOk = JSON.parse(
+      sql(`SELECT public.exchange_android_agent_pairing('${pairCodeHash}','inst-12345678','${pairTokHash}','phpa_new_1234','android','0.1.0')::text`),
+    );
+    assert.equal(pairOk.tenantId, tenant1);
+    // Replay of pairing code fails
+    fails(
+      `SELECT public.exchange_android_agent_pairing('${pairCodeHash}','inst-12345678','${pairTokHash}','phpa_new_1234','android','0.1.0');`,
+      'pairing_token_invalid_or_expired',
+    );
+
     console.log('MVP-14B PostgreSQL 17.11 verification passed 100%!');
   } finally {
     try {

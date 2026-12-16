@@ -3,11 +3,15 @@
 -- Regras:
 --   1. Adiciona transporte bluetooth_classic com validação estrita de MAC
 --   2. Separa agent_type e allowed_transports autoritativos de metadados informativos
---   3. Cria associação explícita e autorizada print_agent_printers (tenant/store scoped)
---   4. Cria tokens curtos de pareamento único (print_agent_pairing_tokens)
---   5. Estende print_jobs + print_job_attempts para protocolo de autorização de envio,
---      resultado indeterminado e reconciliação segura sem reenvio automático indevido
---   6. Preserva assinaturas das RPCs existentes e mantém ACL/RLS restritivas
+--   3. Cria associação explícita e autorizada print_agent_printers com exclusividade
+--      por impressora e por endereço MAC Bluetooth físico na unidade
+--   4. Cria tokens curtos de pareamento único (print_agent_pairing_tokens) com
+--      troca atômica via RPC exchange_android_agent_pairing
+--   5. Estende print_jobs + print_job_attempts mantendo attempt_count monotônico
+--      (F01), lease/fencing estrito em renew/complete/fail (F04), lock ordering
+--      consistente (F03), autorização multi-loja (F02) e reconciliação/resolução
+--      auditada (F07)
+--   6. Preserva assinaturas das 6 RPCs auditadas por 20261208213223_mvp21a_printing_rpc_acl.sql
 -- ============================================================================
 
 BEGIN;
@@ -61,12 +65,13 @@ ALTER TABLE public.print_agents
     )
   );
 
--- 3. Associação explícita entre agente e impressora (exclusividade física por impressora)
+-- 3. Associação explícita entre agente e impressora (exclusividade por printer_id e por MAC físico na loja)
 CREATE TABLE IF NOT EXISTS public.print_agent_printers (
   tenant_id uuid NOT NULL,
   store_id uuid NOT NULL,
   agent_id uuid NOT NULL,
   printer_id uuid NOT NULL,
+  bluetooth_mac text NULL,
   created_by_user_id uuid NULL REFERENCES auth.users(id) ON DELETE SET NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (agent_id, printer_id),
@@ -77,8 +82,34 @@ CREATE TABLE IF NOT EXISTS public.print_agent_printers (
     REFERENCES public.store_printers(tenant_id, store_id, id) ON DELETE CASCADE
 );
 
+CREATE UNIQUE INDEX IF NOT EXISTS print_agent_printers_bt_mac_uidx
+  ON public.print_agent_printers (tenant_id, store_id, bluetooth_mac)
+  WHERE bluetooth_mac IS NOT NULL;
+
 CREATE INDEX IF NOT EXISTS print_agent_printers_store_agent_idx
   ON public.print_agent_printers (tenant_id, store_id, agent_id);
+
+CREATE OR REPLACE FUNCTION public._sync_print_agent_printer_bt_mac()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+BEGIN
+  SELECT CASE WHEN sp.connection_type = 'bluetooth_classic' THEN upper(sp.connection_target) ELSE NULL END
+    INTO NEW.bluetooth_mac
+  FROM public.store_printers sp
+  WHERE sp.tenant_id = NEW.tenant_id
+    AND sp.store_id = NEW.store_id
+    AND sp.id = NEW.printer_id;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trigger_sync_print_agent_printer_bt_mac ON public.print_agent_printers;
+CREATE TRIGGER trigger_sync_print_agent_printer_bt_mac
+  BEFORE INSERT OR UPDATE ON public.print_agent_printers
+  FOR EACH ROW EXECUTE FUNCTION public._sync_print_agent_printer_bt_mac();
 
 -- 4. Códigos temporários de pareamento único para Gestor Android
 CREATE TABLE IF NOT EXISTS public.print_agent_pairing_tokens (
@@ -101,7 +132,14 @@ CREATE TABLE IF NOT EXISTS public.print_agent_pairing_tokens (
 CREATE INDEX IF NOT EXISTS print_agent_pairing_tokens_lookup_idx
   ON public.print_agent_pairing_tokens (tenant_id, store_id, expires_at DESC);
 
--- 5. Extensão auditável de print_jobs e print_job_attempts
+-- 5. Extensão auditável de print_jobs e print_job_attempts (F01: max_attempts até 100 para retries seguros sem resetar attempt_count)
+ALTER TABLE public.print_jobs
+  DROP CONSTRAINT IF EXISTS print_jobs_max_attempts_check;
+
+ALTER TABLE public.print_jobs
+  ADD CONSTRAINT print_jobs_max_attempts_check
+  CHECK (max_attempts BETWEEN 1 AND 100);
+
 ALTER TABLE public.print_jobs
   ADD COLUMN IF NOT EXISTS attempt_phase text NOT NULL DEFAULT 'none',
   ADD COLUMN IF NOT EXISTS is_indeterminate boolean NOT NULL DEFAULT false,
@@ -197,7 +235,67 @@ CREATE POLICY print_job_attempts_tenant_isolation
   FOR SELECT TO authenticated
   USING (private.is_tenant_member(tenant_id));
 
--- 7. Evolução da RPC claim_print_jobs (mantendo assinatura exata)
+-- 7. Helper interno de autorização multi-loja para agentes Android (F02)
+CREATE OR REPLACE FUNCTION public._verify_android_agent_access(
+  p_tenant_id uuid,
+  p_store_id uuid,
+  p_user_id uuid
+) RETURNS boolean
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_role_code text;
+  v_store_active boolean;
+  v_store_ok boolean;
+BEGIN
+  IF p_user_id IS NULL THEN
+    RETURN false;
+  END IF;
+
+  SELECT (s.status = 'active')
+    INTO v_store_active
+  FROM public.stores s
+  JOIN public.tenants t ON t.id = s.tenant_id
+  WHERE s.tenant_id = p_tenant_id
+    AND s.id = p_store_id
+    AND t.status = 'active';
+
+  IF COALESCE(v_store_active, false) IS NOT TRUE THEN
+    RETURN false;
+  END IF;
+
+  SELECT r.code
+    INTO v_role_code
+  FROM public.tenant_memberships tm
+  JOIN public.roles r ON r.id = tm.role_id
+  WHERE tm.tenant_id = p_tenant_id
+    AND tm.user_id = p_user_id
+    AND tm.status = 'active'
+  LIMIT 1;
+
+  IF v_role_code IS NULL THEN
+    RETURN false;
+  END IF;
+
+  IF v_role_code IN ('owner', 'admin') THEN
+    RETURN true;
+  END IF;
+
+  SELECT EXISTS (
+    SELECT 1
+    FROM public.store_memberships sm
+    WHERE sm.store_id = p_store_id
+      AND sm.user_id = p_user_id
+      AND sm.status = 'active'
+  ) INTO v_store_ok;
+
+  RETURN COALESCE(v_store_ok, false);
+END;
+$$;
+
+-- 8. Evolução da RPC claim_print_jobs (mantendo assinatura exata e lock order print_agents -> store_printers -> print_jobs)
 CREATE OR REPLACE FUNCTION public.claim_print_jobs(
   p_tenant_id uuid,
   p_store_id uuid,
@@ -215,7 +313,6 @@ DECLARE
   v_limit integer := LEAST(GREATEST(COALESCE(p_limit, 1), 1), 20);
   v_lease interval := make_interval(secs => LEAST(GREATEST(COALESCE(p_lease_seconds, 60), 15), 300));
   v_agent public.print_agents%ROWTYPE;
-  v_has_membership boolean := true;
   v_row RECORD;
   v_new_token text;
   v_was_stale boolean;
@@ -227,24 +324,15 @@ BEGIN
   FROM public.print_agents
   WHERE tenant_id = p_tenant_id
     AND store_id = p_store_id
-    AND id = p_agent_id;
+    AND id = p_agent_id
+  FOR SHARE;
 
   IF NOT FOUND OR v_agent.status <> 'active' THEN
     RAISE EXCEPTION 'print_agent_unauthorized' USING ERRCODE = 'P0001';
   END IF;
 
-  IF v_agent.agent_type = 'android_mobile' AND v_agent.owner_user_id IS NOT NULL THEN
-    SELECT EXISTS (
-      SELECT 1
-      FROM public.tenant_memberships tm
-      JOIN public.tenants t ON t.id = tm.tenant_id
-      WHERE tm.tenant_id = p_tenant_id
-        AND tm.user_id = v_agent.owner_user_id
-        AND tm.status = 'active'
-        AND t.status = 'active'
-    ) INTO v_has_membership;
-
-    IF NOT v_has_membership THEN
+  IF v_agent.agent_type = 'android_mobile' THEN
+    IF NOT public._verify_android_agent_access(p_tenant_id, p_store_id, v_agent.owner_user_id) THEN
       RAISE EXCEPTION 'print_agent_membership_revoked' USING ERRCODE = 'P0001';
     END IF;
   END IF;
@@ -370,6 +458,7 @@ BEGIN
       )
       AND pj.is_indeterminate = false
       AND pj.attempt_phase <> 'dispatch_authorized'
+      AND pj.dispatch_authorized_attempt IS NULL
       AND (p_destination IS NULL OR pj.destination = p_destination)
       AND (
         (pj.status = 'pending' AND (pj.next_retry_at IS NULL OR pj.next_retry_at <= v_now))
@@ -463,7 +552,7 @@ BEGIN
 END;
 $$;
 
--- 8. Autorização durável antes do primeiro byte (idempotente por tentativa)
+-- 9. Autorização durável antes do primeiro byte (lock order: print_agents -> store_printers -> print_jobs)
 CREATE OR REPLACE FUNCTION public.authorize_print_job_dispatch(
   p_tenant_id uuid,
   p_store_id uuid,
@@ -481,37 +570,39 @@ AS $$
 DECLARE
   v_now timestamptz := now();
   v_agent public.print_agents%ROWTYPE;
-  v_job public.print_jobs%ROWTYPE;
   v_printer public.store_printers%ROWTYPE;
-  v_has_membership boolean := true;
+  v_job public.print_jobs%ROWTYPE;
   v_has_assoc boolean := true;
 BEGIN
+  -- 1) Lock print_agents
   SELECT * INTO v_agent
   FROM public.print_agents
   WHERE tenant_id = p_tenant_id
     AND store_id = p_store_id
-    AND id = p_agent_id;
+    AND id = p_agent_id
+  FOR SHARE;
 
   IF NOT FOUND OR v_agent.status <> 'active' THEN
     RAISE EXCEPTION 'print_agent_unauthorized' USING ERRCODE = 'P0001';
   END IF;
 
-  IF v_agent.agent_type = 'android_mobile' AND v_agent.owner_user_id IS NOT NULL THEN
-    SELECT EXISTS (
-      SELECT 1
-      FROM public.tenant_memberships tm
-      JOIN public.tenants t ON t.id = tm.tenant_id
-      WHERE tm.tenant_id = p_tenant_id
-        AND tm.user_id = v_agent.owner_user_id
-        AND tm.status = 'active'
-        AND t.status = 'active'
-    ) INTO v_has_membership;
-
-    IF NOT v_has_membership THEN
+  IF v_agent.agent_type = 'android_mobile' THEN
+    IF NOT public._verify_android_agent_access(p_tenant_id, p_store_id, v_agent.owner_user_id) THEN
       RAISE EXCEPTION 'print_agent_membership_revoked' USING ERRCODE = 'P0001';
     END IF;
   END IF;
 
+  -- 2) Lock store_printers (se p_printer_id informado, ou pelo job)
+  IF p_printer_id IS NOT NULL THEN
+    SELECT * INTO v_printer
+    FROM public.store_printers
+    WHERE tenant_id = p_tenant_id
+      AND store_id = p_store_id
+      AND id = p_printer_id
+    FOR SHARE;
+  END IF;
+
+  -- 3) Lock print_jobs
   SELECT * INTO v_job
   FROM public.print_jobs
   WHERE tenant_id = p_tenant_id
@@ -521,6 +612,15 @@ BEGIN
 
   IF NOT FOUND THEN
     RAISE EXCEPTION 'print_job_not_found' USING ERRCODE = 'P0002';
+  END IF;
+
+  IF p_printer_id IS NULL THEN
+    SELECT * INTO v_printer
+    FROM public.store_printers
+    WHERE tenant_id = p_tenant_id
+      AND store_id = p_store_id
+      AND id = v_job.printer_id
+    FOR SHARE;
   END IF;
 
   IF v_job.status <> 'processing'
@@ -543,13 +643,7 @@ BEGIN
     RAISE EXCEPTION 'print_job_payload_mismatch' USING ERRCODE = 'P0001';
   END IF;
 
-  SELECT * INTO v_printer
-  FROM public.store_printers
-  WHERE tenant_id = p_tenant_id
-    AND store_id = p_store_id
-    AND id = v_job.printer_id;
-
-  IF NOT FOUND OR NOT v_printer.is_active THEN
+  IF v_printer.id IS NULL OR NOT v_printer.is_active THEN
     RAISE EXCEPTION 'printer_inactive' USING ERRCODE = 'P0001';
   END IF;
 
@@ -622,7 +716,85 @@ BEGIN
 END;
 $$;
 
--- 9. complete_print_job com idempotência e proteção contra contorno Bluetooth
+-- 10. renew_print_job_lease (F04: rejeita lease expirado e agente revogado, preservando assinatura)
+CREATE OR REPLACE FUNCTION public.renew_print_job_lease(
+  p_tenant_id uuid,
+  p_store_id uuid,
+  p_agent_id uuid,
+  p_job_id uuid,
+  p_lease_token text,
+  p_lease_seconds integer DEFAULT 60
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_agent public.print_agents%ROWTYPE;
+  v_job public.print_jobs%ROWTYPE;
+  v_now timestamptz := now();
+  v_lease interval := make_interval(secs => LEAST(GREATEST(COALESCE(p_lease_seconds, 60), 15), 300));
+  v_expires_at timestamptz := v_now + v_lease;
+BEGIN
+  SELECT * INTO v_agent
+  FROM public.print_agents
+  WHERE tenant_id = p_tenant_id
+    AND store_id = p_store_id
+    AND id = p_agent_id
+  FOR SHARE;
+
+  IF NOT FOUND OR v_agent.status <> 'active' THEN
+    RAISE EXCEPTION 'print_agent_unauthorized' USING ERRCODE = 'P0001';
+  END IF;
+
+  IF v_agent.agent_type = 'android_mobile' THEN
+    IF NOT public._verify_android_agent_access(p_tenant_id, p_store_id, v_agent.owner_user_id) THEN
+      RAISE EXCEPTION 'print_agent_membership_revoked' USING ERRCODE = 'P0001';
+    END IF;
+  END IF;
+
+  SELECT *
+    INTO v_job
+  FROM public.print_jobs
+  WHERE tenant_id = p_tenant_id
+    AND store_id = p_store_id
+    AND id = p_job_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'print_job_not_found' USING ERRCODE = 'P0002';
+  END IF;
+
+  IF v_job.status <> 'processing'
+     OR v_job.claimed_by_agent_id IS DISTINCT FROM p_agent_id
+     OR v_job.lease_token IS DISTINCT FROM p_lease_token
+     OR v_job.is_indeterminate = true THEN
+    RAISE EXCEPTION 'print_job_lease_mismatch' USING ERRCODE = 'P0001';
+  END IF;
+
+  IF v_job.lease_expires_at IS NULL OR v_job.lease_expires_at < v_now THEN
+    RAISE EXCEPTION 'print_job_lease_expired' USING ERRCODE = 'P0001';
+  END IF;
+
+  UPDATE public.print_jobs
+  SET lease_expires_at = v_expires_at,
+      updated_at = v_now
+  WHERE id = v_job.id;
+
+  UPDATE public.print_agents
+  SET last_seen_at = v_now,
+      updated_at = v_now
+  WHERE id = p_agent_id;
+
+  RETURN jsonb_build_object(
+    'ok', true,
+    'jobId', v_job.id,
+    'leaseExpiresAt', v_expires_at
+  );
+END;
+$$;
+
+-- 11. complete_print_job (F04/F07: valida agente ativo, validade temporal e bloqueia hardware_confirmed falso no Bluetooth)
 CREATE OR REPLACE FUNCTION public.complete_print_job(
   p_tenant_id uuid,
   p_store_id uuid,
@@ -637,12 +809,24 @@ SECURITY DEFINER
 SET search_path = ''
 AS $$
 DECLARE
+  v_agent public.print_agents%ROWTYPE;
   v_job public.print_jobs%ROWTYPE;
   v_attempt public.print_job_attempts%ROWTYPE;
   v_now timestamptz := now();
 BEGIN
   IF p_delivery_confirmation NOT IN ('device_handoff', 'hardware_confirmed') THEN
     RAISE EXCEPTION 'invalid_delivery_confirmation' USING ERRCODE = 'P0001';
+  END IF;
+
+  SELECT * INTO v_agent
+  FROM public.print_agents
+  WHERE tenant_id = p_tenant_id
+    AND store_id = p_store_id
+    AND id = p_agent_id
+  FOR SHARE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'print_agent_unauthorized' USING ERRCODE = 'P0001';
   END IF;
 
   SELECT *
@@ -681,15 +865,33 @@ BEGIN
     RAISE EXCEPTION 'print_job_lease_mismatch' USING ERRCODE = 'P0001';
   END IF;
 
+  IF v_agent.status <> 'active' THEN
+    RAISE EXCEPTION 'print_agent_unauthorized' USING ERRCODE = 'P0001';
+  END IF;
+
+  IF v_agent.agent_type = 'android_mobile' THEN
+    IF NOT public._verify_android_agent_access(p_tenant_id, p_store_id, v_agent.owner_user_id) THEN
+      RAISE EXCEPTION 'print_agent_membership_revoked' USING ERRCODE = 'P0001';
+    END IF;
+  END IF;
+
   IF v_job.status <> 'processing'
      OR v_job.claimed_by_agent_id IS DISTINCT FROM p_agent_id
      OR v_job.lease_token IS DISTINCT FROM p_lease_token THEN
     RAISE EXCEPTION 'print_job_lease_mismatch' USING ERRCODE = 'P0001';
   END IF;
 
-  IF v_job.claimed_connection_type = 'bluetooth_classic'
-     AND v_job.attempt_phase <> 'dispatch_authorized' THEN
-    RAISE EXCEPTION 'print_job_dispatch_not_authorized' USING ERRCODE = 'P0001';
+  IF v_job.lease_expires_at IS NULL OR v_job.lease_expires_at < v_now THEN
+    RAISE EXCEPTION 'print_job_lease_expired' USING ERRCODE = 'P0001';
+  END IF;
+
+  IF v_job.claimed_connection_type = 'bluetooth_classic' THEN
+    IF v_job.attempt_phase <> 'dispatch_authorized' THEN
+      RAISE EXCEPTION 'print_job_dispatch_not_authorized' USING ERRCODE = 'P0001';
+    END IF;
+    IF p_delivery_confirmation = 'hardware_confirmed' THEN
+      RAISE EXCEPTION 'invalid_delivery_confirmation' USING ERRCODE = 'P0001';
+    END IF;
   END IF;
 
   UPDATE public.print_jobs
@@ -738,7 +940,7 @@ BEGIN
 END;
 $$;
 
--- 10. fail_print_job: protege resultado indeterminado após autorização de envio
+-- 12. fail_print_job (F04: valida agente e lease válido; protege resultado indeterminado após autorização de envio)
 CREATE OR REPLACE FUNCTION public.fail_print_job(
   p_tenant_id uuid,
   p_store_id uuid,
@@ -754,6 +956,7 @@ SECURITY DEFINER
 SET search_path = ''
 AS $$
 DECLARE
+  v_agent public.print_agents%ROWTYPE;
   v_job public.print_jobs%ROWTYPE;
   v_now timestamptz := now();
   v_can_retry boolean;
@@ -763,6 +966,17 @@ DECLARE
   v_err_code text := left(btrim(COALESCE(p_error_code, 'PRINT_ERROR')), 60);
   v_err_msg text := left(btrim(COALESCE(p_error_message, 'Falha de impressão')), 240);
 BEGIN
+  SELECT * INTO v_agent
+  FROM public.print_agents
+  WHERE tenant_id = p_tenant_id
+    AND store_id = p_store_id
+    AND id = p_agent_id
+  FOR SHARE;
+
+  IF NOT FOUND OR v_agent.status <> 'active' THEN
+    RAISE EXCEPTION 'print_agent_unauthorized' USING ERRCODE = 'P0001';
+  END IF;
+
   SELECT *
     INTO v_job
   FROM public.print_jobs
@@ -779,6 +993,13 @@ BEGIN
      OR v_job.claimed_by_agent_id IS DISTINCT FROM p_agent_id
      OR v_job.lease_token IS DISTINCT FROM p_lease_token THEN
     RAISE EXCEPTION 'print_job_lease_mismatch' USING ERRCODE = 'P0001';
+  END IF;
+
+  -- Se o lease já expirou antes de dispatch_authorized, rejeita falha ordinária tardia
+  IF (v_job.lease_expires_at IS NULL OR v_job.lease_expires_at < v_now)
+     AND v_job.attempt_phase <> 'dispatch_authorized'
+     AND (v_job.dispatch_authorized_attempt IS NULL OR v_job.dispatch_authorized_attempt <> v_job.attempt_count) THEN
+    RAISE EXCEPTION 'print_job_lease_expired' USING ERRCODE = 'P0001';
   END IF;
 
   -- Após autorização de envio, falha resulta em estado indeterminado (sem retry automático)
@@ -879,7 +1100,7 @@ BEGIN
 END;
 $$;
 
--- 11. Reconciliação de confirmação após envio (limitada à tentativa original, sem reenvio)
+-- 13. Reconciliação de confirmação após envio (F07: exige leaseToken, bloqueia sobrescrita de resolução humana)
 CREATE OR REPLACE FUNCTION public.reconcile_print_job_completion(
   p_tenant_id uuid,
   p_store_id uuid,
@@ -896,7 +1117,7 @@ SET search_path = ''
 AS $$
 DECLARE
   v_now timestamptz := now();
-  v_agent_status text;
+  v_agent public.print_agents%ROWTYPE;
   v_job public.print_jobs%ROWTYPE;
   v_attempt public.print_job_attempts%ROWTYPE;
 BEGIN
@@ -904,14 +1125,25 @@ BEGIN
     RAISE EXCEPTION 'invalid_delivery_confirmation' USING ERRCODE = 'P0001';
   END IF;
 
-  SELECT status INTO v_agent_status
+  IF p_lease_token IS NULL OR char_length(btrim(p_lease_token)) < 8 THEN
+    RAISE EXCEPTION 'print_job_reconciliation_unauthorized' USING ERRCODE = 'P0001';
+  END IF;
+
+  SELECT * INTO v_agent
   FROM public.print_agents
   WHERE tenant_id = p_tenant_id
     AND store_id = p_store_id
-    AND id = p_agent_id;
+    AND id = p_agent_id
+  FOR SHARE;
 
-  IF v_agent_status IS NULL OR v_agent_status <> 'active' THEN
+  IF NOT FOUND OR v_agent.status <> 'active' THEN
     RAISE EXCEPTION 'print_agent_unauthorized' USING ERRCODE = 'P0001';
+  END IF;
+
+  IF v_agent.agent_type = 'android_mobile' THEN
+    IF NOT public._verify_android_agent_access(p_tenant_id, p_store_id, v_agent.owner_user_id) THEN
+      RAISE EXCEPTION 'print_agent_membership_revoked' USING ERRCODE = 'P0001';
+    END IF;
   END IF;
 
   SELECT * INTO v_job
@@ -929,15 +1161,33 @@ BEGIN
     RAISE EXCEPTION 'print_job_attempt_mismatch' USING ERRCODE = 'P0001';
   END IF;
 
+  IF v_job.claimed_connection_type = 'bluetooth_classic' AND p_delivery_confirmation = 'hardware_confirmed' THEN
+    RAISE EXCEPTION 'invalid_delivery_confirmation' USING ERRCODE = 'P0001';
+  END IF;
+
   SELECT * INTO v_attempt
   FROM public.print_job_attempts
   WHERE job_id = v_job.id
     AND attempt_number = p_attempt_number
     AND agent_id = p_agent_id
-    AND (p_lease_token IS NULL OR lease_token = p_lease_token);
+    AND lease_token = p_lease_token;
 
   IF NOT FOUND OR v_attempt.phase NOT IN ('dispatch_authorized', 'indeterminate', 'completed') THEN
     RAISE EXCEPTION 'print_job_reconciliation_unauthorized' USING ERRCODE = 'P0001';
+  END IF;
+
+  -- Impede reconciliação tardia de sobrescrever resolução humana já consolidada
+  IF v_job.resolved_at IS NOT NULL AND v_job.resolved_by_user_id IS NOT NULL THEN
+    IF v_job.status = 'completed' AND v_job.delivery_confirmation = p_delivery_confirmation THEN
+      RETURN jsonb_build_object(
+        'ok', true,
+        'replayed', true,
+        'jobId', v_job.id,
+        'status', 'completed',
+        'deliveryConfirmation', v_job.delivery_confirmation
+      );
+    END IF;
+    RAISE EXCEPTION 'print_job_already_resolved' USING ERRCODE = 'P0001';
   END IF;
 
   IF v_job.status = 'completed' THEN
@@ -1000,7 +1250,7 @@ BEGIN
 END;
 $$;
 
--- 12. Resolução operacional explícita de resultado indeterminado
+-- 14. Resolução operacional explícita de resultado indeterminado (F07)
 CREATE OR REPLACE FUNCTION public.resolve_indeterminate_print_job(
   p_tenant_id uuid,
   p_store_id uuid,
@@ -1032,6 +1282,20 @@ BEGIN
     RAISE EXCEPTION 'print_job_not_found' USING ERRCODE = 'P0002';
   END IF;
 
+  -- Idempotente se já resolvido com a mesma ação; conflito se ação divergente
+  IF v_job.resolved_at IS NOT NULL THEN
+    IF v_job.resolution_action = p_resolution THEN
+      RETURN jsonb_build_object(
+        'ok', true,
+        'replayed', true,
+        'jobId', v_job.id,
+        'status', v_job.status,
+        'resolution', v_job.resolution_action
+      );
+    END IF;
+    RAISE EXCEPTION 'print_job_already_resolved' USING ERRCODE = 'P0001';
+  END IF;
+
   IF NOT v_job.is_indeterminate OR v_job.status <> 'failed' THEN
     RAISE EXCEPTION 'print_job_not_indeterminate' USING ERRCODE = 'P0001';
   END IF;
@@ -1045,6 +1309,7 @@ BEGIN
           WHEN delivery_confirmation = 'none' THEN 'device_handoff'
           ELSE delivery_confirmation
         END,
+        hardware_status_note = COALESCE(hardware_status_note, 'Confirmado manualmente pelo operador'),
         completed_at = COALESCE(completed_at, v_now),
         resolved_at = v_now,
         resolved_by_user_id = p_actor_user_id,
@@ -1053,17 +1318,25 @@ BEGIN
         updated_at = v_now
     WHERE id = v_job.id;
 
+    UPDATE public.print_job_attempts
+    SET phase = 'completed',
+        completed_at = COALESCE(completed_at, v_now),
+        delivery_confirmation = COALESCE(delivery_confirmation, 'device_handoff'),
+        updated_at = v_now
+    WHERE job_id = v_job.id
+      AND attempt_number = v_job.attempt_count;
+
     INSERT INTO public.print_job_events (
       tenant_id, store_id, job_id, printer_id, actor_user_id,
       event_type, status_before, status_after, delivery_confirmation, details, created_at
     ) VALUES (
       p_tenant_id, p_store_id, v_job.id, v_job.printer_id, p_actor_user_id,
       'resolved_confirmed_printed', 'failed', 'completed', 'device_handoff',
-      jsonb_build_object('note', p_note),
+      jsonb_build_object('note', p_note, 'humanResolution', true),
       v_now
     );
 
-    RETURN jsonb_build_object('ok', true, 'jobId', v_job.id, 'status', 'completed', 'resolution', 'confirmed_printed');
+    RETURN jsonb_build_object('ok', true, 'replayed', false, 'jobId', v_job.id, 'status', 'completed', 'resolution', 'confirmed_printed');
   END IF;
 
   UPDATE public.print_jobs
@@ -1080,15 +1353,15 @@ BEGIN
   ) VALUES (
     p_tenant_id, p_store_id, v_job.id, v_job.printer_id, p_actor_user_id,
     'resolved_marked_failed', 'failed', 'failed', v_job.delivery_confirmation,
-    jsonb_build_object('note', p_note),
+    jsonb_build_object('note', p_note, 'humanResolution', true),
     v_now
   );
 
-  RETURN jsonb_build_object('ok', true, 'jobId', v_job.id, 'status', 'failed', 'resolution', 'marked_failed');
+  RETURN jsonb_build_object('ok', true, 'replayed', false, 'jobId', v_job.id, 'status', 'failed', 'resolution', 'marked_failed');
 END;
 $$;
 
--- 13. Retry seguro atômico (bloqueia retry comum em trabalhos indeterminados)
+-- 15. Retry seguro atômico (F01: nunca reseta attempt_count; amplia max_attempts mantendo histórico monotônico)
 CREATE OR REPLACE FUNCTION public.retry_print_job(
   p_tenant_id uuid,
   p_store_id uuid,
@@ -1102,6 +1375,7 @@ AS $$
 DECLARE
   v_now timestamptz := now();
   v_job public.print_jobs%ROWTYPE;
+  v_next_max integer;
 BEGIN
   SELECT * INTO v_job
   FROM public.print_jobs
@@ -1116,7 +1390,8 @@ BEGIN
 
   IF v_job.is_indeterminate
      OR v_job.attempt_phase = 'indeterminate'
-     OR v_job.dispatch_authorized_attempt IS NOT NULL THEN
+     OR v_job.dispatch_authorized_attempt IS NOT NULL
+     OR v_job.resolution_action IS NOT NULL THEN
     RAISE EXCEPTION 'print_job_indeterminate_retry_blocked' USING ERRCODE = 'P0001';
   END IF;
 
@@ -1124,10 +1399,16 @@ BEGIN
     RAISE EXCEPTION 'print_job_not_failed' USING ERRCODE = 'P0001';
   END IF;
 
+  IF v_job.attempt_count >= 100 THEN
+    RAISE EXCEPTION 'print_job_max_retries_reached' USING ERRCODE = 'P0001';
+  END IF;
+
+  v_next_max := LEAST(100, GREATEST(v_job.max_attempts, v_job.attempt_count + 3));
+
   UPDATE public.print_jobs
   SET status = 'pending',
       attempt_phase = 'none',
-      attempt_count = 0,
+      max_attempts = v_next_max,
       next_retry_at = NULL,
       lease_token = NULL,
       lease_expires_at = NULL,
@@ -1142,15 +1423,15 @@ BEGIN
   ) VALUES (
     p_tenant_id, p_store_id, v_job.id, v_job.printer_id, p_actor_user_id,
     'manual_retry_requested', 'failed', 'pending', v_job.delivery_confirmation,
-    jsonb_build_object('previousAttemptCount', v_job.attempt_count),
+    jsonb_build_object('previousAttemptCount', v_job.attempt_count, 'nextMaxAttempts', v_next_max),
     v_now
   );
 
-  RETURN jsonb_build_object('ok', true, 'jobId', v_job.id, 'status', 'pending');
+  RETURN jsonb_build_object('ok', true, 'jobId', v_job.id, 'status', 'pending', 'attemptCount', v_job.attempt_count, 'maxAttempts', v_next_max);
 END;
 $$;
 
--- 14. cancel_print_job: protege contra cancelamento após dispatch_authorized
+-- 16. cancel_print_job: protege contra cancelamento após dispatch_authorized
 CREATE OR REPLACE FUNCTION public.cancel_print_job(
   p_tenant_id uuid,
   p_store_id uuid,
@@ -1180,6 +1461,7 @@ BEGIN
 
   IF v_job.status IN ('completed', 'canceled')
      OR v_job.attempt_phase = 'dispatch_authorized'
+     OR v_job.dispatch_authorized_attempt IS NOT NULL
      OR v_job.is_indeterminate = true THEN
     RAISE EXCEPTION 'print_job_not_cancelable' USING ERRCODE = 'P0001';
   END IF;
@@ -1210,7 +1492,302 @@ BEGIN
 END;
 $$;
 
--- 15. ACL explícita para as novas RPCs
+-- 17. Associação transacional atômica e exclusividade física (F03: lock order print_agents -> store_printers -> print_jobs)
+CREATE OR REPLACE FUNCTION public.set_print_agent_printers(
+  p_tenant_id uuid,
+  p_store_id uuid,
+  p_agent_id uuid,
+  p_actor_user_id uuid,
+  p_printer_ids uuid[]
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_now timestamptz := now();
+  v_agent public.print_agents%ROWTYPE;
+  v_unique_ids uuid[];
+  v_found_count integer;
+  v_incompatible_id uuid;
+  v_inflight_id uuid;
+  v_printer RECORD;
+BEGIN
+  SELECT COALESCE(array_agg(DISTINCT u), '{}'::uuid[])
+    INTO v_unique_ids
+  FROM unnest(COALESCE(p_printer_ids, '{}'::uuid[])) AS u;
+
+  -- 1) Lock print_agents
+  SELECT * INTO v_agent
+  FROM public.print_agents
+  WHERE tenant_id = p_tenant_id
+    AND store_id = p_store_id
+    AND id = p_agent_id
+  FOR UPDATE;
+
+  IF NOT FOUND OR v_agent.status <> 'active' THEN
+    RAISE EXCEPTION 'print_agent_not_found' USING ERRCODE = 'P0002';
+  END IF;
+
+  -- 2) Lock store_printers em ordem determinística (evita deadlocks)
+  IF cardinality(v_unique_ids) > 0 THEN
+    SELECT count(*) INTO v_found_count
+    FROM (
+      SELECT id
+      FROM public.store_printers
+      WHERE tenant_id = p_tenant_id
+        AND store_id = p_store_id
+        AND id = ANY(v_unique_ids)
+      ORDER BY id
+      FOR UPDATE
+    ) locked_printers;
+
+    IF v_found_count <> cardinality(v_unique_ids) THEN
+      RAISE EXCEPTION 'printer_not_found' USING ERRCODE = 'P0002';
+    END IF;
+
+    SELECT id INTO v_incompatible_id
+    FROM public.store_printers
+    WHERE tenant_id = p_tenant_id
+      AND store_id = p_store_id
+      AND id = ANY(v_unique_ids)
+      AND NOT (connection_type = ANY(v_agent.allowed_transports))
+    LIMIT 1;
+
+    IF v_incompatible_id IS NOT NULL THEN
+      RAISE EXCEPTION 'printer_transport_incompatible' USING ERRCODE = 'P0001';
+    END IF;
+  END IF;
+
+  -- 3) Impede transferência/desassociação enquanto houver envio físico autorizado em andamento
+  SELECT pj.id INTO v_inflight_id
+  FROM public.print_jobs pj
+  WHERE pj.tenant_id = p_tenant_id
+    AND pj.store_id = p_store_id
+    AND pj.status = 'processing'
+    AND pj.attempt_phase = 'dispatch_authorized'
+    AND (
+      pj.printer_id = ANY(v_unique_ids)
+      OR (
+        pj.claimed_by_agent_id = p_agent_id
+        AND NOT (pj.printer_id = ANY(v_unique_ids))
+      )
+    )
+  LIMIT 1
+  FOR SHARE;
+
+  IF v_inflight_id IS NOT NULL THEN
+    RAISE EXCEPTION 'printer_dispatch_in_flight' USING ERRCODE = 'P0001';
+  END IF;
+
+  -- Remove associações antigas do próprio agente e transferências das impressoras/MACs alvo
+  DELETE FROM public.print_agent_printers
+  WHERE tenant_id = p_tenant_id
+    AND store_id = p_store_id
+    AND (
+      agent_id = p_agent_id
+      OR printer_id = ANY(v_unique_ids)
+      OR bluetooth_mac IN (
+        SELECT upper(connection_target)
+        FROM public.store_printers
+        WHERE tenant_id = p_tenant_id
+          AND store_id = p_store_id
+          AND id = ANY(v_unique_ids)
+          AND connection_type = 'bluetooth_classic'
+      )
+    );
+
+  IF cardinality(v_unique_ids) > 0 THEN
+    FOR v_printer IN
+      SELECT id, connection_type, connection_target
+      FROM public.store_printers
+      WHERE tenant_id = p_tenant_id
+        AND store_id = p_store_id
+        AND id = ANY(v_unique_ids)
+    LOOP
+      INSERT INTO public.print_agent_printers (
+        tenant_id, store_id, agent_id, printer_id, bluetooth_mac, created_by_user_id, created_at
+      ) VALUES (
+        p_tenant_id,
+        p_store_id,
+        p_agent_id,
+        v_printer.id,
+        CASE WHEN v_printer.connection_type = 'bluetooth_classic' THEN upper(v_printer.connection_target) ELSE NULL END,
+        p_actor_user_id,
+        v_now
+      );
+    END LOOP;
+  END IF;
+
+  INSERT INTO public.print_job_events (
+    tenant_id, store_id, agent_id, actor_user_id,
+    event_type, details, created_at
+  ) VALUES (
+    p_tenant_id, p_store_id, p_agent_id, p_actor_user_id,
+    'agent_printers_updated',
+    jsonb_build_object('printerIds', v_unique_ids),
+    v_now
+  );
+
+  RETURN jsonb_build_object('agentId', p_agent_id, 'printerIds', v_unique_ids);
+END;
+$$;
+
+-- 18. Revogação atômica de agente (F03: preserva resultado indeterminado)
+CREATE OR REPLACE FUNCTION public.revoke_print_agent(
+  p_tenant_id uuid,
+  p_store_id uuid,
+  p_agent_id uuid,
+  p_actor_user_id uuid
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_now timestamptz := now();
+  v_agent public.print_agents%ROWTYPE;
+BEGIN
+  SELECT * INTO v_agent
+  FROM public.print_agents
+  WHERE tenant_id = p_tenant_id
+    AND store_id = p_store_id
+    AND id = p_agent_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'print_agent_not_found' USING ERRCODE = 'P0002';
+  END IF;
+
+  UPDATE public.print_agents
+  SET status = 'revoked',
+      revoked_at = COALESCE(revoked_at, v_now),
+      updated_at = v_now
+  WHERE id = p_agent_id;
+
+  DELETE FROM public.print_agent_printers
+  WHERE tenant_id = p_tenant_id
+    AND store_id = p_store_id
+    AND agent_id = p_agent_id;
+
+  INSERT INTO public.print_job_events (
+    tenant_id, store_id, agent_id, actor_user_id,
+    event_type, details, created_at
+  ) VALUES (
+    p_tenant_id, p_store_id, p_agent_id, p_actor_user_id,
+    'agent_revoked',
+    jsonb_build_object('name', v_agent.name),
+    v_now
+  );
+
+  RETURN jsonb_build_object(
+    'id', v_agent.id,
+    'status', 'revoked',
+    'revokedAt', COALESCE(v_agent.revoked_at, v_now)
+  );
+END;
+$$;
+
+-- 19. Troca atômica de pareamento Android (F06: consumo único + criação + associação em uma transação)
+CREATE OR REPLACE FUNCTION public.exchange_android_agent_pairing(
+  p_code_hash text,
+  p_device_installation_id text,
+  p_token_hash text,
+  p_token_prefix text,
+  p_platform text DEFAULT 'android',
+  p_agent_version text DEFAULT NULL
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_now timestamptz := now();
+  v_tok public.print_agent_pairing_tokens%ROWTYPE;
+  v_agent_id uuid;
+  v_agent public.print_agents%ROWTYPE;
+BEGIN
+  SELECT * INTO v_tok
+  FROM public.print_agent_pairing_tokens
+  WHERE code_hash = p_code_hash
+  FOR UPDATE;
+
+  IF NOT FOUND OR v_tok.consumed_at IS NOT NULL OR v_tok.expires_at <= v_now THEN
+    RAISE EXCEPTION 'pairing_token_invalid_or_expired' USING ERRCODE = 'P0001';
+  END IF;
+
+  IF v_tok.device_installation_id IS NOT NULL
+     AND p_device_installation_id IS DISTINCT FROM v_tok.device_installation_id THEN
+    RAISE EXCEPTION 'pairing_installation_mismatch' USING ERRCODE = 'P0001';
+  END IF;
+
+  IF NOT public._verify_android_agent_access(v_tok.tenant_id, v_tok.store_id, v_tok.user_id) THEN
+    RAISE EXCEPTION 'pairing_operator_unauthorized' USING ERRCODE = 'P0001';
+  END IF;
+
+  UPDATE public.print_agent_pairing_tokens
+  SET consumed_at = v_now
+  WHERE id = v_tok.id;
+
+  INSERT INTO public.print_agents (
+    tenant_id, store_id, name, token_hash, token_prefix, status,
+    agent_type, allowed_transports, owner_user_id, device_installation_id,
+    platform, agent_version, created_by_user_id, created_at, updated_at
+  ) VALUES (
+    v_tok.tenant_id, v_tok.store_id, v_tok.agent_name, p_token_hash, p_token_prefix, 'active',
+    'android_mobile', ARRAY['bluetooth_classic']::text[], v_tok.user_id, p_device_installation_id,
+    COALESCE(p_platform, 'android'), p_agent_version, v_tok.user_id, v_now, v_now
+  )
+  RETURNING * INTO v_agent;
+
+  v_agent_id := v_agent.id;
+
+  UPDATE public.print_agent_pairing_tokens
+  SET created_agent_id = v_agent_id
+  WHERE id = v_tok.id;
+
+  IF cardinality(v_tok.printer_ids) > 0 THEN
+    PERFORM public.set_print_agent_printers(
+      v_tok.tenant_id,
+      v_tok.store_id,
+      v_agent_id,
+      v_tok.user_id,
+      v_tok.printer_ids
+    );
+  END IF;
+
+  INSERT INTO public.print_job_events (
+    tenant_id, store_id, agent_id, actor_user_id,
+    event_type, details, created_at
+  ) VALUES (
+    v_tok.tenant_id, v_tok.store_id, v_agent_id, v_tok.user_id,
+    'android_agent_paired',
+    jsonb_build_object('tokenPrefix', p_token_prefix, 'printerCount', cardinality(v_tok.printer_ids)),
+    v_now
+  );
+
+  RETURN jsonb_build_object(
+    'agentId', v_agent.id,
+    'tenantId', v_agent.tenant_id,
+    'storeId', v_agent.store_id,
+    'userId', v_tok.user_id,
+    'name', v_agent.name,
+    'tokenPrefix', v_agent.token_prefix,
+    'printerIds', v_tok.printer_ids,
+    'createdAt', v_agent.created_at
+  );
+END;
+$$;
+
+-- 20. ACL explícita para todas as novas funções
+REVOKE ALL ON FUNCTION public._sync_print_agent_printer_bt_mac()
+  FROM PUBLIC, anon, authenticated;
+
+REVOKE ALL ON FUNCTION public._verify_android_agent_access(uuid, uuid, uuid)
+  FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public._verify_android_agent_access(uuid, uuid, uuid)
+  TO service_role;
+
 REVOKE ALL ON FUNCTION public.authorize_print_job_dispatch(
   uuid, uuid, uuid, uuid, text, integer, uuid, text
 ) FROM PUBLIC, anon, authenticated;
@@ -1237,6 +1814,27 @@ REVOKE ALL ON FUNCTION public.retry_print_job(
 ) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.retry_print_job(
   uuid, uuid, uuid, uuid
+) TO service_role;
+
+REVOKE ALL ON FUNCTION public.set_print_agent_printers(
+  uuid, uuid, uuid, uuid, uuid[]
+) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.set_print_agent_printers(
+  uuid, uuid, uuid, uuid, uuid[]
+) TO service_role;
+
+REVOKE ALL ON FUNCTION public.revoke_print_agent(
+  uuid, uuid, uuid, uuid
+) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.revoke_print_agent(
+  uuid, uuid, uuid, uuid
+) TO service_role;
+
+REVOKE ALL ON FUNCTION public.exchange_android_agent_pairing(
+  text, text, text, text, text, text
+) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.exchange_android_agent_pairing(
+  text, text, text, text, text, text
 ) TO service_role;
 
 COMMIT;

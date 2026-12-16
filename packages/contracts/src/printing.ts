@@ -228,20 +228,20 @@ export const createPrintAgentSchema = z.object({
   name: z.string().trim().min(2).max(80),
   hostname: z.string().trim().max(120).optional(),
   platform: z.string().trim().max(60).optional(),
-  agentType: printAgentTypeEnum.default('windows_desktop'),
+  agentType: z.literal('windows_desktop').default('windows_desktop'),
 });
 export type CreatePrintAgentInput = z.input<typeof createPrintAgentSchema>;
 
 export const createAndroidAgentBootstrapSchema = z.object({
   name: z.string().trim().min(2).max(80).default('Gestor Android'),
-  deviceInstallationId: z.string().trim().min(8).max(128).optional(),
+  deviceInstallationId: z.string().trim().min(8).max(128),
   printerIds: z.array(z.string().uuid()).max(20).optional(),
 });
 export type CreateAndroidAgentBootstrapInput = z.infer<typeof createAndroidAgentBootstrapSchema>;
 
 export const exchangeAndroidAgentPairingSchema = z.object({
   pairingCode: z.string().trim().min(16).max(160),
-  deviceInstallationId: z.string().trim().min(8).max(128).optional(),
+  deviceInstallationId: z.string().trim().min(8).max(128),
   platform: z.string().trim().max(60).optional(),
   agentVersion: z.string().trim().max(40).optional(),
 });
@@ -262,7 +262,7 @@ export type AgentAuthorizeDispatchInput = z.infer<typeof agentAuthorizeDispatchS
 
 export const agentReconcileCompletionSchema = z.object({
   attemptNumber: z.number().int().min(1).max(100),
-  leaseToken: z.string().trim().min(8).max(128).optional(),
+  leaseToken: z.string().trim().min(8).max(128),
   deliveryConfirmation: z.enum(['device_handoff', 'hardware_confirmed']),
   hardwareStatusNote: z.string().trim().max(240).optional(),
 });
