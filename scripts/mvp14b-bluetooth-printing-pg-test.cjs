@@ -386,17 +386,52 @@ async function main() {
       sql(`SELECT public.enqueue_print_job('${tenant1}','${store1}','${btPrinter1}',NULL,NULL,'kitchen','kitchen_ticket','80mm','manual',false,NULL,0,1,'idem-r01-race',3,'TEXT','dGVzdA==','${payloadHash}','${user1}',NULL)::text`),
     );
 
-    // Helper: run a SQL transaction that holds a lock for 700ms while a second SQL statement contends on the exact same rows
-    const runHeldRace = async (holderSql, contenderSql) => {
+    // Helper: deterministic lock-barrier concurrency runner (verifies holder lock + pg_locks waiter before COMMIT)
+    const runHeldRace = async (holderSql, contenderSql, opts = {}) => {
+      const expectWaiter = opts.expectWaiter !== false;
       const pHolder = spawn('docker', ['exec', '-i', container, 'psql', '-U', 'supabase_admin', '-d', 'postgres', '-X', '-qAt', '-v', 'ON_ERROR_STOP=1']);
       let hErr = '';
-      pHolder.stderr.on('data', (d) => (hErr += d));
+      let hOut = '';
+      let onHolderLocked;
+      const holderLocked = new Promise((resolve) => {
+        onHolderLocked = resolve;
+      });
+      pHolder.stdout.on('data', (d) => {
+        hOut += d.toString();
+        if (hOut.includes('HOLDER_LOCKED')) onHolderLocked();
+      });
+      pHolder.stderr.on('data', (d) => (hErr += d.toString()));
       const holderDone = new Promise((resolve) => pHolder.on('close', (code) => resolve({ code, err: hErr })));
-      pHolder.stdin.write(`BEGIN;\n${holderSql}\nSELECT pg_sleep(0.7);\nCOMMIT;\n`);
+
+      pHolder.stdin.write(`BEGIN;\n${holderSql}\nSELECT 'HOLDER_LOCKED';\n`);
+      await Promise.race([
+        holderLocked,
+        new Promise((_, rej) => setTimeout(() => rej(new Error(`Holder did not lock in time: ${hErr}`)), 5000)),
+      ]);
+
+      const contenderPromise = runAsyncSql(contenderSql);
+
+      if (expectWaiter) {
+        let waiterConfirmed = false;
+        const deadline = Date.now() + 4000;
+        while (Date.now() < deadline) {
+          const waiting = Number(sql(`SELECT count(*) FROM pg_locks WHERE granted = false;`));
+          if (waiting >= 1) {
+            waiterConfirmed = true;
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 40));
+        }
+        assert.ok(waiterConfirmed, 'Deterministic lock barrier failed: contender did not block on pg_locks');
+      }
+
+      if (opts.beforeCommitSql) {
+        pHolder.stdin.write(`${opts.beforeCommitSql}\n`);
+      }
+      pHolder.stdin.write(`COMMIT;\n`);
       pHolder.stdin.end();
-      await new Promise((r) => setTimeout(r, 200));
-      const contenderRes = await runAsyncSql(contenderSql);
-      const holderRes = await holderDone;
+
+      const [contenderRes, holderRes] = await Promise.all([contenderPromise, holderDone]);
       assert.equal(holderRes.code, 0, `Holder failed: ${holderRes.err}`);
       return contenderRes;
     };
@@ -446,6 +481,29 @@ async function main() {
     assert.notEqual(r02UpdateInFlight.code, 0);
     assert.ok(r02UpdateInFlight.err.includes('printer_dispatch_in_flight'));
 
+    // 6) R02: Transfer via ANOTHER printer_id (btPrinterDupMac) sharing the same MAC while btPrinter1 has dispatch_authorized MUST be blocked
+    //    AND androidAgent1's association with btPrinter1 must stay intact
+    fails(
+      `SELECT public.set_print_agent_printers('${tenant1}','${store1}','${androidAgent2}','${user1}',ARRAY['${btPrinterDupMac}']::uuid[]);`,
+      'printer_dispatch_in_flight',
+    );
+    assert.equal(
+      sql(`SELECT agent_id FROM public.print_agent_printers WHERE printer_id = '${btPrinter1}';`),
+      androidAgent1,
+    );
+
+    // 7) R02: delete_or_deactivate_store_printer MUST also be blocked while dispatch_authorized is active
+    fails(
+      `SELECT public.delete_or_deactivate_store_printer('${tenant1}','${store1}','${btPrinter1}','${user1}');`,
+      'printer_dispatch_in_flight',
+    );
+
+    // 8) R06: android_mobile agent cannot be associated with >1 printer
+    fails(
+      `SELECT public.set_print_agent_printers('${tenant1}','${store1}','${androidAgent1}','${user1}',ARRAY['${btPrinter1}','${btPrinterDupMac}']::uuid[]);`,
+      'android_agent_single_printer_only',
+    );
+
     // Complete r01Job, then verify update_store_printer updates MAC atomically & blocks duplicate MAC collision
     sql(`SELECT public.complete_print_job('${tenant1}','${store1}','${androidAgent1}','${r01Job.jobId}','${r01Lease}','device_handoff',NULL);`);
     sql(`SELECT public.update_store_printer('${tenant1}','${store1}','${btPrinter1}','${user1}','BT Cozinha','kitchen','80mm',48,'bluetooth_classic','AA:BB:CC:DD:EE:77',false,true,false,1,false,false,false,false,false,false,true,NULL,NULL);`);
@@ -455,7 +513,29 @@ async function main() {
       'printer_mac_already_assigned',
     );
 
-    // === R05: RBAC + Entitlements enforced inside SQL ===
+    // R02: delete_or_deactivate_store_printer deletes unused printer, deactivates printer with history
+    const delUnused = JSON.parse(sql(`SELECT public.delete_or_deactivate_store_printer('${tenant1}','${store1}','${btPrinterDupMac}','${user1}')::text;`));
+    assert.equal(delUnused.mode, 'deleted');
+
+    // R06: resolve_indeterminate_print_job('marked_failed') updates BOTH print_jobs and print_job_attempts & keeps retry blocked
+    const r06Job = JSON.parse(
+      sql(`SELECT public.enqueue_print_job('${tenant1}','${store1}','${btPrinter1}',NULL,NULL,'kitchen','kitchen_ticket','80mm','manual',false,NULL,0,1,'idem-r06-marked-failed',3,'TEXT','dGVzdA==','${payloadHash}','${user1}',NULL)::text`),
+    );
+    const r06Claim = JSON.parse(sql(`SELECT public.claim_print_jobs('${tenant1}','${store1}','${androidAgent1}',1,60,NULL)::text`));
+    const r06Lease = r06Claim.jobs[0].leaseToken;
+    // R02: authorize_print_job_dispatch with p_printer_id = NULL succeeds without lock-order inversion
+    const r06Auth = JSON.parse(sql(`SELECT public.authorize_print_job_dispatch('${tenant1}','${store1}','${androidAgent1}','${r06Job.jobId}','${r06Lease}',1,NULL,'${payloadHash}')::text`));
+    assert.equal(r06Auth.ok, true);
+    sql(`SELECT public.fail_print_job('${tenant1}','${store1}','${androidAgent1}','${r06Job.jobId}','${r06Lease}','BT_WRITE_DROP','Queda durante envio',15);`);
+    const r06Res = JSON.parse(sql(`SELECT public.resolve_indeterminate_print_job('${tenant1}','${store1}','${r06Job.jobId}','${user1}','marked_failed','Cliente confirmou que não imprimiu')::text;`));
+    assert.equal(r06Res.resolution, 'marked_failed');
+    assert.equal(sql(`SELECT phase FROM public.print_job_attempts WHERE job_id = '${r06Job.jobId}' AND attempt_number = 1;`), 'resolved_failed');
+    fails(
+      `SELECT public.retry_print_job('${tenant1}','${store1}','${r06Job.jobId}','${user1}');`,
+      'print_job_indeterminate_retry_blocked',
+    );
+
+    // === R05: RBAC + Entitlements (plan_versions.module_keys precedence + addons + grace + post-lock revocation) ===
     assert.equal(sql(`SELECT public._verify_android_agent_access('${tenant1}','${store1}','${user1}','printing:manage')`), 't');
     // Driver role has neither printing:print nor printing:manage
     const driverUser = '55555555-5555-4555-8555-555555555557';
@@ -469,8 +549,56 @@ async function main() {
     `);
     assert.equal(sql(`SELECT public._verify_android_agent_access('${tenant1}','${store1}','${driverUser}','printing:print')`), 'f');
 
+    // R05: Non-empty plan_versions.module_keys WITHOUT 'orders' must DENY even when legacy plan_entitlements HAS 'orders'
+    const pvNoOrders = '77777777-7777-4777-8777-777777777701';
+    const pvEmpty = '77777777-7777-4777-8777-777777777702';
+    sql(`
+      INSERT INTO public.plan_versions (id, plan_id, plan_code, version, model, base_fee_cents, module_keys)
+      SELECT '${pvNoOrders}', plan_id, 'starter_no_orders', 99, 'fixed', 9900, ARRAY['catalog','kds']::text[]
+      FROM public.subscriptions WHERE tenant_id = '${tenant1}' LIMIT 1;
+      INSERT INTO public.plan_versions (id, plan_id, plan_code, version, model, base_fee_cents, module_keys)
+      SELECT '${pvEmpty}', plan_id, 'starter_empty', 100, 'fixed', 9900, '{}'::text[]
+      FROM public.subscriptions WHERE tenant_id = '${tenant1}' LIMIT 1;
+      UPDATE public.subscriptions SET plan_version_id = '${pvNoOrders}' WHERE tenant_id = '${tenant1}';
+    `);
+    assert.equal(sql(`SELECT public._verify_android_agent_access('${tenant1}','${store1}','${user1}','printing:print')`), 'f');
+
+    // Same scenario WITH active 'orders' addon MUST ALLOW
+    sql(`
+      INSERT INTO public.subscription_addons (subscription_id, tenant_id, addon_code, addon_name, module_key, monthly_fee_cents, status)
+      SELECT id, tenant_id, 'orders_addon', 'Pedidos Add-on', 'orders', 1900, 'active' FROM public.subscriptions WHERE tenant_id = '${tenant1}' LIMIT 1;
+    `);
+    assert.equal(sql(`SELECT public._verify_android_agent_access('${tenant1}','${store1}','${user1}','printing:print')`), 't');
+
+    // Remove addon and switch to empty plan_versions.module_keys -> legitimate fallback to plan_entitlements MUST ALLOW
+    sql(`
+      DELETE FROM public.subscription_addons WHERE subscription_id IN (SELECT id FROM public.subscriptions WHERE tenant_id = '${tenant1}');
+      UPDATE public.subscriptions SET plan_version_id = '${pvEmpty}' WHERE tenant_id = '${tenant1}';
+    `);
+    assert.equal(sql(`SELECT public._verify_android_agent_access('${tenant1}','${store1}','${user1}','printing:print')`), 't');
+
+    // Subscription status 'grace' with valid grace_ends_at MUST ALLOW; expired MUST DENY
+    sql(`UPDATE public.subscriptions SET status = 'grace', grace_ends_at = now() + interval '1 day' WHERE tenant_id = '${tenant1}';`);
+    assert.equal(sql(`SELECT public._verify_android_agent_access('${tenant1}','${store1}','${user1}','printing:print')`), 't');
+    sql(`UPDATE public.subscriptions SET status = 'active', grace_ends_at = NULL WHERE tenant_id = '${tenant1}';`);
+
+    // R05 deterministic lock-barrier: authorize waits on print_jobs lock while membership/entitlement is revoked -> MUST DENY after lock wakes
+    const r05RaceJob = JSON.parse(
+      sql(`SELECT public.enqueue_print_job('${tenant1}','${store1}','${btPrinter1}',NULL,NULL,'kitchen','kitchen_ticket','80mm','manual',false,NULL,0,1,'idem-r05-postlock',3,'TEXT','dGVzdA==','${payloadHash}','${user1}',NULL)::text`),
+    );
+    const r05Claim = JSON.parse(sql(`SELECT public.claim_print_jobs('${tenant1}','${store1}','${androidAgent1}',1,60,NULL)::text`));
+    const r05Lease = r05Claim.jobs[0].leaseToken;
+    const r05PostLockRevoke = await runHeldRace(
+      `SELECT id FROM public.print_jobs WHERE id = '${r05RaceJob.jobId}' FOR UPDATE;`,
+      `SELECT public.authorize_print_job_dispatch('${tenant1}','${store1}','${androidAgent1}','${r05RaceJob.jobId}','${r05Lease}',1,'${btPrinter1}','${payloadHash}');`,
+      {
+        beforeCommitSql: `UPDATE public.subscriptions SET status = 'canceled' WHERE tenant_id = '${tenant1}';`,
+      },
+    );
+    assert.notEqual(r05PostLockRevoke.code, 0);
+    assert.ok(r05PostLockRevoke.err.includes('print_agent_membership_revoked'));
+
     // Revoking 'orders' entitlement blocks Android claim immediately
-    sql(`UPDATE public.subscriptions SET status = 'canceled' WHERE tenant_id = '${tenant1}';`);
     assert.equal(sql(`SELECT public._verify_android_agent_access('${tenant1}','${store1}','${user1}','printing:print')`), 'f');
     fails(
       `SELECT public.claim_print_jobs('${tenant1}','${store1}','${androidAgent1}',1,60,NULL);`,

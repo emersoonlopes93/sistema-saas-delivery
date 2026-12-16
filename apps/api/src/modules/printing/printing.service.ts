@@ -352,6 +352,9 @@ export class PrintingService {
     if (error?.message?.includes('printer_not_found')) {
       throw new NotFoundException('Impressora não encontrada nesta unidade');
     }
+    if (error?.message?.includes('android_agent_single_printer_only')) {
+      throw new BadRequestException('Agentes Android podem manter no máximo uma impressora Bluetooth associada por vez');
+    }
     if (error?.message?.includes('printer_dispatch_in_flight')) {
       throw new ConflictException(
         'Não é possível alterar transporte, endereço ou desativar impressora enquanto houver envio em andamento',
@@ -373,85 +376,27 @@ export class PrintingService {
   }
 
   async deletePrinter(tenantId: string, storeId: string, printerId: string, actorUserId: string) {
-    const existingRes = await this.db
-      .from('store_printers')
-      .select('id, name, is_active')
-      .eq('tenant_id', tenantId)
-      .eq('store_id', storeId)
-      .eq('id', printerId)
-      .maybeSingle();
-
-    if (existingRes.error) {
-      throw new InternalServerErrorException('Não foi possível consultar a impressora');
-    }
-    if (!existingRes.data) {
-      throw new NotFoundException('Impressora não encontrada nesta unidade');
-    }
-
-    const jobsCheck = await this.db
-      .from('print_jobs')
-      .select('id')
-      .eq('tenant_id', tenantId)
-      .eq('store_id', storeId)
-      .eq('printer_id', printerId)
-      .limit(1);
-
-    if (jobsCheck.error) {
-      throw new InternalServerErrorException('Não foi possível verificar o histórico da impressora');
-    }
-
-    // Impressoras com trabalhos persistidos são desativadas logicamente para preservar histórico e auditoria.
-    if ((jobsCheck.data ?? []).length > 0) {
-      const { error: deactivateErr } = await this.db
-        .from('store_printers')
-        .update({
-          is_active: false,
-          is_default_for_destination: false,
-        })
-        .eq('tenant_id', tenantId)
-        .eq('store_id', storeId)
-        .eq('id', printerId);
-
-      if (deactivateErr) {
-        throw new InternalServerErrorException('Não foi possível desativar a impressora');
-      }
-
-      await this.recordAuditEvent({
-        tenantId,
-        storeId,
-        printerId,
-        actorUserId,
-        eventType: 'printer_deactivated',
-        details: {
-          name: existingRes.data.name,
-          reason: 'preserved_print_history',
-        },
-      });
-
-      return { ok: true, mode: 'deactivated' as const };
-    }
-
-    const { error } = await this.db
-      .from('store_printers')
-      .delete()
-      .eq('tenant_id', tenantId)
-      .eq('store_id', storeId)
-      .eq('id', printerId);
-
-    if (error) {
-      throw new InternalServerErrorException('Não foi possível remover a impressora');
-    }
-
-    await this.recordAuditEvent({
-      tenantId,
-      storeId,
-      printerId: null,
-      actorUserId,
-      eventType: 'printer_deleted',
-      details: { deletedPrinterId: printerId, name: existingRes.data.name },
+    const { data, error } = await this.db.rpc('delete_or_deactivate_store_printer', {
+      p_tenant_id: tenantId,
+      p_store_id: storeId,
+      p_printer_id: printerId,
+      p_actor_user_id: actorUserId,
     });
 
-    return { ok: true, mode: 'deleted' as const };
+    if (error?.message?.includes('printer_not_found')) {
+      throw new NotFoundException('Impressora não encontrada nesta unidade');
+    }
+    if (error?.message?.includes('printer_dispatch_in_flight')) {
+      throw new ConflictException(
+        'Não é possível remover ou desativar a impressora enquanto houver envio físico autorizado em andamento',
+      );
+    }
+    if (error) {
+      throw new InternalServerErrorException('Não foi possível remover ou desativar a impressora');
+    }
+
+    const mode = (data as any)?.mode === 'deactivated' ? ('deactivated' as const) : ('deleted' as const);
+    return { ok: true, mode };
   }
 
   async listAgents(tenantId: string, storeId: string): Promise<{ items: PrintAgentSummary[] }> {
@@ -679,6 +624,9 @@ export class PrintingService {
     ) {
       throw new ConflictException('Código de pareamento inválido, expirado, de outro aparelho ou sem autorização');
     }
+    if (error?.message?.includes('android_agent_single_printer_only')) {
+      throw new BadRequestException('Agentes Android podem manter no máximo uma impressora Bluetooth associada por vez');
+    }
     if (error?.message?.includes('printer_dispatch_in_flight')) {
       throw new ConflictException('Impressora em envio ativo; aguarde a conclusão antes de parear');
     }
@@ -746,6 +694,9 @@ export class PrintingService {
     }
     if (error?.message?.includes('printer_transport_incompatible')) {
       throw new BadRequestException('Tipo de transporte da impressora incompatível com as capacidades deste agente');
+    }
+    if (error?.message?.includes('android_agent_single_printer_only')) {
+      throw new BadRequestException('Agentes Android podem manter no máximo uma impressora Bluetooth associada por vez');
     }
     if (error?.message?.includes('printer_dispatch_in_flight')) {
       throw new ConflictException('Não é possível transferir ou desvincular impressora com envio em andamento');

@@ -173,6 +173,9 @@ jobs:
       - name: Validate MVP-14 Print Agent API base URL migration on disposable PostgreSQL 17.11
         run: node scripts/mvp14-print-agent-pg-test.cjs
 
+      - name: Verify MVP-14B Android Bluetooth printing, concurrency and ACL on disposable PostgreSQL 17.11
+        run: node scripts/mvp14b-bluetooth-printing-pg-test.cjs
+
       - name: Verify MVP-18A inventory opening, valuation, physical count and DRE on disposable PostgreSQL 17.11
         run: node scripts/mvp18a-inventory-pg-test.cjs
 

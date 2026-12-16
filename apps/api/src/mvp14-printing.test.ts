@@ -465,47 +465,34 @@ test('MVP-14 integração PosService.createOrder não falha se auto-print falhar
   });
 });
 
-test('MVP-14 deletePrinter desativa logicamente impressora com histórico e remove apenas sem jobs', async () => {
-  const auditEvents: any[] = [];
-  let updatedPayload: any = null;
-  let deletedId: string | null = null;
+test('MVP-14 deletePrinter desativa logicamente impressora com histórico, remove sem jobs e bloqueia dispatch em andamento', async () => {
+  const rpcCalls: any[] = [];
 
-  const makeDb = (hasJobs: boolean) => ({
-    from: (table: string) =>
-      createQueryBuilder((st) => {
-        if (table === 'store_printers' && st.op === 'select') {
-          return { data: { id: 'prn-1', name: 'Cozinha', is_active: true }, error: null };
-        }
-        if (table === 'print_jobs' && st.op === 'select') {
-          return { data: hasJobs ? [{ id: 'job-1' }] : [], error: null };
-        }
-        if (table === 'store_printers' && st.op === 'update') {
-          updatedPayload = st.payload;
-          return { data: null, error: null };
-        }
-        if (table === 'store_printers' && st.op === 'delete') {
-          deletedId = st.filters.find((f: any) => f[1] === 'id')?.[2];
-          return { data: null, error: null };
-        }
-        if (table === 'print_job_events' && st.op === 'insert') {
-          auditEvents.push(st.payload);
-          return { data: null, error: null };
-        }
-        return { data: null, error: null };
-      }),
+  const makeDb = (mode: 'deactivated' | 'deleted' | 'in_flight') => ({
+    rpc: async (fn: string, args: any) => {
+      rpcCalls.push({ fn, args });
+      if (mode === 'in_flight') {
+        return { data: null, error: { message: 'printer_dispatch_in_flight' } };
+      }
+      return { data: { ok: true, mode }, error: null };
+    },
   });
 
-  const svcWithJobs = new PrintingService({ getAdminClient: () => makeDb(true) } as any);
+  const svcWithJobs = new PrintingService({ getAdminClient: () => makeDb('deactivated') } as any);
   const resDeactivated = await svcWithJobs.deletePrinter('t-1', 's-1', 'prn-1', 'u-1');
   assert.deepEqual(resDeactivated, { ok: true, mode: 'deactivated' });
-  assert.equal(updatedPayload.is_active, false);
-  assert.equal(auditEvents[0].event_type, 'printer_deactivated');
+  assert.equal(rpcCalls[0].fn, 'delete_or_deactivate_store_printer');
+  assert.equal(rpcCalls[0].args.p_printer_id, 'prn-1');
 
-  const svcNoJobs = new PrintingService({ getAdminClient: () => makeDb(false) } as any);
+  const svcNoJobs = new PrintingService({ getAdminClient: () => makeDb('deleted') } as any);
   const resDeleted = await svcNoJobs.deletePrinter('t-1', 's-1', 'prn-1', 'u-1');
   assert.deepEqual(resDeleted, { ok: true, mode: 'deleted' });
-  assert.equal(deletedId, 'prn-1');
-  assert.equal(auditEvents[1].event_type, 'printer_deleted');
+
+  const svcInFlight = new PrintingService({ getAdminClient: () => makeDb('in_flight') } as any);
+  await assert.rejects(
+    () => svcInFlight.deletePrinter('t-1', 's-1', 'prn-1', 'u-1'),
+    ConflictException,
+  );
 });
 
 test('MVP-14 renewJobLeaseByAgent valida fencing e label ESC/POS não afirma impressão mecânica', async () => {
