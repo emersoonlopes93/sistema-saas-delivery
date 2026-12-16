@@ -359,15 +359,7 @@ public class PrintForegroundService extends Service {
                 }
 
                 long sleepMs = result.processedJob && result.lastError == null ? 300L : backoffMs;
-                synchronized (run.wakeLock) {
-                    if (!run.wakeRequested && COORDINATOR.isCurrent(run) && vault.getGeneration() == run.generation) {
-                        try {
-                            run.wakeLock.wait(sleepMs);
-                        } catch (InterruptedException ignored) {
-                        }
-                    }
-                    run.wakeRequested = false;
-                }
+                run.awaitWake(sleepMs, () -> vault.getGeneration() == run.generation);
             }
         } finally {
             transport.shutdown();

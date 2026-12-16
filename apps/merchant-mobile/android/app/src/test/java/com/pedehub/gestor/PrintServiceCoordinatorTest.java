@@ -186,4 +186,87 @@ public class PrintServiceCoordinatorTest {
             coord.shutdownForTests();
         }
     }
+
+    @Test
+    public void concurrentAwaitWakeAndRequestStopNeverDeadlocksAndExitsCleanly() throws Exception {
+        PrintServiceCoordinator coord = new PrintServiceCoordinator(1000L);
+        try {
+            AtomicLong gen = new AtomicLong(1L);
+            CountDownLatch insideWakeLock = new CountDownLatch(1);
+            CountDownLatch stopStarted = new CountDownLatch(1);
+            CountDownLatch stopCompleted = new CountDownLatch(1);
+            CountDownLatch workerExited = new CountDownLatch(1);
+
+            coord.requestStart(1L, gen::get, run -> {
+                try {
+                    while (coord.isCurrent(run) && gen.get() == run.generation) {
+                        run.awaitWake(5000L, () -> {
+                            insideWakeLock.countDown();
+                            try {
+                                // Hold wakeLock while STOP thread enters requestStop() — this exact interleaving
+                                // deadlocked when awaitWake called coord.isCurrent() and requestStop() held coord.lock.
+                                stopStarted.await(1, TimeUnit.SECONDS);
+                            } catch (InterruptedException ignored) {
+                            }
+                            return gen.get() == run.generation;
+                        });
+                    }
+                } finally {
+                    workerExited.countDown();
+                }
+            }, null);
+
+            assertTrue("Worker must enter wakeLock section", insideWakeLock.await(2, TimeUnit.SECONDS));
+
+            Thread stopThread = new Thread(() -> {
+                stopStarted.countDown();
+                coord.requestStop();
+                stopCompleted.countDown();
+            }, "TestStopThread");
+            stopThread.start();
+
+            assertTrue("STOP must complete without deadlocking on wakeLock/coordinator.lock",
+                stopCompleted.await(2, TimeUnit.SECONDS));
+            assertTrue("Worker must exit cleanly after STOP",
+                workerExited.await(2, TimeUnit.SECONDS));
+            stopThread.join(1000L);
+            assertFalse("STOP thread must terminate cleanly without blocking", stopThread.isAlive());
+        } finally {
+            coord.shutdownForTests();
+        }
+    }
+
+    @Test
+    public void wakeBeforeAwaitWakeDoesNotLoseNotification() throws Exception {
+        PrintServiceCoordinator coord = new PrintServiceCoordinator(1000L);
+        try {
+            AtomicLong gen = new AtomicLong(1L);
+            CountDownLatch workerReady = new CountDownLatch(1);
+            CountDownLatch wakeIssued = new CountDownLatch(1);
+            CountDownLatch wokeImmediately = new CountDownLatch(1);
+
+            coord.requestStart(1L, gen::get, run -> {
+                workerReady.countDown();
+                try {
+                    wakeIssued.await(2, TimeUnit.SECONDS);
+                } catch (InterruptedException ignored) {
+                }
+                long startNanos = System.nanoTime();
+                run.awaitWake(10_000L, () -> gen.get() == run.generation);
+                long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
+                if (elapsedMs < 1000L) {
+                    wokeImmediately.countDown();
+                }
+            }, null);
+
+            assertTrue(workerReady.await(2, TimeUnit.SECONDS));
+            coord.requestWake();
+            wakeIssued.countDown();
+
+            assertTrue("Pre-wait requestWake() must not be lost by awaitWake()",
+                wokeImmediately.await(2, TimeUnit.SECONDS));
+        } finally {
+            coord.shutdownForTests();
+        }
+    }
 }

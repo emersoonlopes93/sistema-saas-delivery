@@ -4,6 +4,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 import java.util.function.LongSupplier;
 
 /**
@@ -69,6 +70,24 @@ final class PrintServiceCoordinator {
             }
         }
 
+        /**
+         * Waits up to sleepMs unless woken, cancelled, or stillValid becomes false.
+         * Never acquires coordinator.lock while holding wakeLock (prevents lock-order inversion).
+         */
+        void awaitWake(long sleepMs, BooleanSupplier stillValid) {
+            synchronized (wakeLock) {
+                if (!wakeRequested
+                    && !cancelled.get()
+                    && (stillValid == null || stillValid.getAsBoolean())) {
+                    try {
+                        wakeLock.wait(sleepMs);
+                    } catch (InterruptedException ignored) {
+                    }
+                }
+                wakeRequested = false;
+            }
+        }
+
         boolean isCancelled() {
             return cancelled.get();
         }
@@ -98,20 +117,33 @@ final class PrintServiceCoordinator {
     ) {
         final long ticket;
         final boolean waitingPrev;
+        ManagedRun toWake = null;
+        ManagedRun toCancel = null;
         synchronized (lock) {
             if (activeRun != null
                 && !activeRun.isCancelled()
                 && activeRun.generation == expectedGeneration
                 && activeRun.thread != null
                 && activeRun.thread.isAlive()) {
-                activeRun.wake();
-                return;
+                toWake = activeRun;
+                ticket = -1L;
+                waitingPrev = false;
+            } else {
+                ticket = commandEpoch.incrementAndGet();
+                if (activeRun != null) {
+                    activeRun.cancelled.set(true);
+                    toCancel = activeRun;
+                }
+                waitingPrev = activeRun != null && activeRun.thread != null && activeRun.thread.isAlive();
             }
-            ticket = commandEpoch.incrementAndGet();
-            if (activeRun != null) {
-                activeRun.cancel();
-            }
-            waitingPrev = activeRun != null && activeRun.thread != null && activeRun.thread.isAlive();
+        }
+
+        if (toWake != null) {
+            toWake.wake();
+            return;
+        }
+        if (toCancel != null) {
+            toCancel.cancel();
         }
 
         if (callbacks != null) {
@@ -157,12 +189,18 @@ final class PrintServiceCoordinator {
             }, "PedeHubPrintWorker-" + nextRun.runId);
             nextRun.thread = workerThread;
 
+            boolean aborted = false;
             synchronized (lock) {
                 if (commandEpoch.get() != ticket || currentGenerationSupplier.getAsLong() != expectedGeneration) {
-                    nextRun.cancel();
-                    return;
+                    nextRun.cancelled.set(true);
+                    aborted = true;
+                } else {
+                    activeRun = nextRun;
                 }
-                activeRun = nextRun;
+            }
+            if (aborted) {
+                nextRun.cancel();
+                return;
             }
 
             if (callbacks != null) {
@@ -173,28 +211,42 @@ final class PrintServiceCoordinator {
     }
 
     void requestWake() {
+        ManagedRun toWake = null;
         synchronized (lock) {
             if (activeRun != null && !activeRun.isCancelled()) {
-                activeRun.wake();
+                toWake = activeRun;
             }
+        }
+        if (toWake != null) {
+            toWake.wake();
         }
     }
 
     void requestStop() {
+        ManagedRun toCancel = null;
         synchronized (lock) {
             commandEpoch.incrementAndGet();
             if (activeRun != null) {
-                activeRun.cancel();
+                activeRun.cancelled.set(true);
+                toCancel = activeRun;
             }
+        }
+        if (toCancel != null) {
+            toCancel.cancel();
         }
     }
 
     void onServiceDestroyed() {
+        ManagedRun toCancel = null;
         synchronized (lock) {
             commandEpoch.incrementAndGet();
             if (activeRun != null) {
-                activeRun.cancel();
+                activeRun.cancelled.set(true);
+                toCancel = activeRun;
             }
+        }
+        if (toCancel != null) {
+            toCancel.cancel();
         }
     }
 
@@ -205,16 +257,21 @@ final class PrintServiceCoordinator {
     }
 
     boolean finishRunIfCurrent(ManagedRun run, Runnable onCurrent) {
+        boolean matched;
         synchronized (lock) {
-            if (run == null || activeRun != run) {
-                return false;
+            matched = run != null && activeRun == run;
+            if (matched) {
+                run.cancelled.set(true);
             }
-            run.cancel();
-            if (onCurrent != null) {
-                onCurrent.run();
-            }
-            return true;
         }
+        if (!matched) {
+            return false;
+        }
+        run.cancel();
+        if (onCurrent != null) {
+            onCurrent.run();
+        }
+        return true;
     }
 
     private void onRunExited(ManagedRun run) {
