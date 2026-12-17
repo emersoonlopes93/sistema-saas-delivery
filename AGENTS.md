@@ -19,9 +19,16 @@ Este arquivo define as regras operacionais permanentes para agentes e colaborado
    - Nunca usar `git reset --hard`, `git clean -fd`, `git push --force` ou trocar de branch descartando trabalho local/remoto.
 2. **Commits coerentes e economia de Preview (Vercel):**
    - Agrupar correções e entregas relacionadas em commits coerentes antes do `git push`, evitando múltiplos pushes incrementais que consomem a cota de Preview Deployments da Vercel.
-3. **Build e testes locais obrigatórios antes do push:**
-   - Executar `pnpm.cmd install --frozen-lockfile`, `pnpm.cmd -r run build`, `pnpm.cmd test`, `node scripts/check-env-docs.cjs` e `git diff --check`.
-   - Para mudanças de banco/SQL/RPC, validar obrigatoriamente em instância **PostgreSQL 17.11 descartável via Docker** antes de propor aplicação no Supabase Self-Hosted DEV. O Cloud é preservado exclusivamente para recuperação.
+3. **Validação local proporcional ao impacto antes do push:**
+   - **Alterações exclusivamente documentais** (`STATUS_DO_PROJETO.md`, `docs/ROADMAP.md`, `docs/MATRIZ_FUNCIONALIDADES.md`, `AGENTS.md` e relatórios `.md` explícitos em `docs/`):
+     - Executar apenas `git diff --check`, verificação de consistência documental e `node scripts/check-env-docs.cjs` (quando aplicável).
+     - **Não** executar `pnpm install --frozen-lockfile`, `pnpm -r run build`, testes PostgreSQL, Playwright, Gradle ou instaladores Windows.
+   - **Alterações funcionais direcionadas** (ex.: apenas `apps/merchant-mobile`, `apps/merchant-web`, `apps/storefront` ou `apps/print-agent` sem tocar contratos compartilhados ou banco):
+     - Executar builds e testes direcionados aos componentes alterados e consumidores afetados, além de `git diff --check`.
+     - Evitar repetir localmente baterias pesadas de módulos não afetados que serão executadas pela CI, exceto quando indispensáveis para validar a implementação ou uma operação remota.
+   - **Alterações críticas / alto impacto** (segurança, autenticação, RBAC e isolamento multi-tenant, migrations e RPCs, financeiro e pagamentos, contratos compartilhados `packages/*`, infraestrutura e workflows):
+     - Manter as validações completas aplicáveis, incluindo **PostgreSQL 17.11 descartável via Docker** para mudanças de banco/SQL/RPC antes de propor aplicação no Supabase Self-Hosted DEV (o Cloud é preservado exclusivamente para recuperação).
+   - **Reaproveitamento de evidências de CI:** quando houver equivalência comprovada de árvore Git e contexto de validação (ex.: merge documental ou PR já validada sem alterações posteriores), não repetir regressões pesadas desnecessariamente. Consultar [docs/CI_AND_ENGINEERING_FLOW.md](docs/CI_AND_ENGINEERING_FLOW.md).
 4. **Atualização documental ao fim de cada incremento:**
    - Atualizar [STATUS_DO_PROJETO.md](STATUS_DO_PROJETO.md), [docs/ROADMAP.md](docs/ROADMAP.md), [docs/MATRIZ_FUNCIONALIDADES.md](docs/MATRIZ_FUNCIONALIDADES.md) e, quando aplicável, [docs/AMBIENTE_E_VARIAVEIS.md](docs/AMBIENTE_E_VARIAVEIS.md) antes de encerrar a entrega.
    - Nunca confundir **código implementado** com **banco implantado**, **aplicação publicada**, **homologação externa** ou **ativação comercial**.

@@ -80,6 +80,7 @@ function main() {
       resolve(__dirname, 'run-offline-tests.test.cjs'),
       resolve(__dirname, 'merchant-performance.test.cjs'),
       resolve(__dirname, 'mvp21a-applinks.test.cjs'),
+      resolve(__dirname, 'ci-classify-changes.test.cjs'),
     ],
     { stdio: 'inherit' },
   );
