@@ -462,6 +462,10 @@ async function main() {
       false,
     );
     await page.evaluate(() => (window.location.hash = "/printing"));
+    await page.getByRole("tab", { name: /Fila/ }).click();
+    await page
+      .getByRole("button", { name: "Toda a unidade (inclui Windows)" })
+      .click();
     await page
       .getByRole("button", { name: "Tentar novamente", exact: true })
       .click();

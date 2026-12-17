@@ -1,31 +1,48 @@
-import { useState } from "react";
-import { NavLink, useNavigate } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { Link, NavLink, useNavigate } from "react-router-dom";
 import {
   ArrowLeftRight,
   Bell,
   Building2,
   ChevronDown,
   ChevronRight,
+  ClipboardList,
   Clock,
-  MapPin,
-  Palette,
+  Moon,
   Printer,
-  QrCode,
   Settings,
   Store,
-  Truck,
+  Sun,
   UserRound,
   UtensilsCrossed,
   BarChart3,
   Check,
+  PauseCircle,
+  Power,
+  PlayCircle,
 } from "lucide-react";
-import type {
-  CommercialDashboardResponse,
-  DashboardPeriod,
-  OperationalNotificationsFeedResponse,
+import {
+  describeStoreOperatingState,
+  type CommercialDashboardResponse,
+  type DashboardPeriod,
+  type OperationalNotificationsFeedResponse,
+  type StoreOperatingState,
 } from "@saas/contracts";
 import { Permissions } from "@saas/permissions";
+import { api, queries } from "./client";
 import { useSession } from "./session";
+import { applyTheme } from "./theme";
+import {
+  buildStoreStatusPayload,
+  getAllowedStoreActions,
+  getThemePreference,
+  isDarkEffective,
+  persistThemePreference,
+  toggleLightDark,
+  type PauseDurationMinutes,
+  type StoreStatusActionKind,
+  type ThemePreference,
+} from "./ui-refinement";
 import {
   DataState,
   Message,
@@ -157,11 +174,238 @@ export function AlertBell() {
           : "Central de alertas"
       }
     >
-      <Bell size={21} />
+      <Bell size={20} />
       {unread > 0 && (
         <span className="bell-badge">{unread > 99 ? "99+" : unread}</span>
       )}
     </NavLink>
+  );
+}
+
+/** Compact Light/Dark theme toggle button placed next to AlertBell in topbar. */
+export function ThemeQuickToggle() {
+  const [pref, setPref] = useState<ThemePreference>(() => getThemePreference());
+
+  useEffect(() => {
+    const sync = () => setPref(getThemePreference());
+    window.addEventListener("storage", sync);
+    window.addEventListener("pedehub:theme-changed", sync);
+    return () => {
+      window.removeEventListener("storage", sync);
+      window.removeEventListener("pedehub:theme-changed", sync);
+    };
+  }, []);
+
+  const dark = isDarkEffective(pref);
+  return (
+    <button
+      type="button"
+      className="topbar-icon-btn"
+      aria-label={dark ? "Alternar para tema claro" : "Alternar para tema escuro"}
+      title={dark ? "Tema escuro ativo (toque para claro)" : "Tema claro ativo (toque para escuro)"}
+      onClick={() => {
+        const next = toggleLightDark(pref);
+        setPref(next);
+        persistThemePreference(next, applyTheme);
+        window.dispatchEvent(new Event("pedehub:theme-changed"));
+      }}
+    >
+      {dark ? <Sun size={19} /> : <Moon size={19} />}
+    </button>
+  );
+}
+
+const PAUSE_DURATIONS: Array<{ value: PauseDurationMinutes; label: string }> = [
+  { value: 15, label: "15 min" },
+  { value: 30, label: "30 min" },
+  { value: 60, label: "1 hora" },
+  { value: null, label: "Até retomar" },
+];
+
+/** Clickable store operating status pill + modal bottom sheet aligned with Merchant Web. */
+export function StoreStatusControls() {
+  const { scope } = useSession();
+  const can = useCan();
+  const online = useOnline();
+  const navigate = useNavigate();
+  const canView = can(Permissions.STORE_VIEW);
+  const canManage = can(Permissions.STORE_SETTINGS_MANAGE);
+
+  const operating = useResource<StoreOperatingState>(
+    "operating",
+    "/operating-hours/status",
+    canView,
+    true,
+  );
+
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const [pauseMinutes, setPauseMinutes] = useState<PauseDurationMinutes>(30);
+
+  if (!scope || !canView) return null;
+
+  const data = operating.data;
+  const desc = data ? describeStoreOperatingState(data) : null;
+  const toneClass =
+    data?.status === "open"
+      ? "status-open"
+      : data?.status === "paused"
+        ? "status-paused"
+        : data?.status === "closed"
+          ? "status-closed"
+          : "status-loading";
+
+  const allowedActions: StoreStatusActionKind[] = data ? getAllowedStoreActions(data) : [];
+
+  const applyAction = async (action: StoreStatusActionKind) => {
+    if (!data || busy || !online || !canManage) return;
+    if (action === "close") {
+      if (!window.confirm("Fechar a loja agora? Novos pedidos do Cardápio Digital serão bloqueados.")) {
+        return;
+      }
+    }
+    setBusy(true);
+    setErr("");
+    try {
+      const payload = buildStoreStatusPayload(data, action, pauseMinutes);
+      await api<StoreOperatingState>("/operating-hours/status", {
+        method: "PUT",
+        body: payload,
+      });
+      await operating.refetch();
+      void queries.invalidateQueries({ queryKey: [scope.tenantId, scope.storeId, "operating"] });
+      setOpen(false);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Não foi possível atualizar o estado operacional.");
+      await operating.refetch();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <button
+        type="button"
+        className={`store-status-pill ${toneClass}`}
+        aria-label="Estado operacional da loja"
+        onClick={() => {
+          setErr("");
+          setOpen(true);
+        }}
+      >
+        <span className="status-dot" aria-hidden="true" />
+        <span>{desc ? desc.badgeLabel : "Status"}</span>
+        <ChevronDown size={14} aria-hidden="true" />
+      </button>
+
+      <Sheet
+        open={open}
+        title="Estado operacional da loja"
+        onClose={() => setOpen(false)}
+        footer={
+          <button
+            type="button"
+            className="ghost-btn"
+            onClick={() => {
+              setOpen(false);
+              navigate("/settings/hours");
+            }}
+          >
+            <Clock size={16} />
+            Configurar horários completos
+          </button>
+        }
+      >
+        {data && desc ? (
+          <div className="stack">
+            <div className={`status-summary-box ${toneClass}`}>
+              <strong>{desc.panelLabel}</strong>
+              <p>{desc.reasonText}</p>
+            </div>
+
+            {err && <Message error>{err}</Message>}
+
+            {canManage ? (
+              <>
+                {allowedActions.includes("pause") && (
+                  <div className="stack">
+                    <p className="muted">
+                      <strong>Pausar temporariamente:</strong> suspende o recebimento de novos
+                      pedidos sem alterar sua grade de horários.
+                    </p>
+                    <div className="chips" role="group" aria-label="Duração da pausa">
+                      {PAUSE_DURATIONS.map((opt) => (
+                        <button
+                          key={String(opt.value)}
+                          type="button"
+                          className={pauseMinutes === opt.value ? "chip active" : "chip"}
+                          onClick={() => setPauseMinutes(opt.value)}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      className="action-btn warn"
+                      disabled={busy || !online}
+                      onClick={() => void applyAction("pause")}
+                    >
+                      <PauseCircle size={18} />
+                      Pausar temporariamente
+                    </button>
+                  </div>
+                )}
+
+                {allowedActions.includes("resume") && (
+                  <button
+                    type="button"
+                    className="action-btn primary"
+                    disabled={busy || !online}
+                    onClick={() => void applyAction("resume")}
+                  >
+                    <PlayCircle size={18} />
+                    Retomar atendimento (seguir horário)
+                  </button>
+                )}
+
+                {allowedActions.includes("open") && (
+                  <button
+                    type="button"
+                    className="action-btn primary"
+                    disabled={busy || !online}
+                    onClick={() => void applyAction("open")}
+                  >
+                    <PlayCircle size={18} />
+                    Abrir loja manualmente
+                  </button>
+                )}
+
+                {allowedActions.includes("close") && (
+                  <button
+                    type="button"
+                    className="action-btn danger"
+                    disabled={busy || !online}
+                    onClick={() => void applyAction("close")}
+                  >
+                    <Power size={18} />
+                    Fechar loja manualmente
+                  </button>
+                )}
+              </>
+            ) : (
+              <Message>
+                Seu papel permite visualizar o estado operacional, mas não alterá-lo.
+              </Message>
+            )}
+          </div>
+        ) : (
+          <Message>Consultando estado operacional da unidade…</Message>
+        )}
+      </Sheet>
+    </>
   );
 }
 
@@ -290,7 +534,7 @@ interface MoreSection {
   items: MoreEntry[];
 }
 
-/** "Mais": grouped store settings, units, printing, alerts and account tools. */
+/** "Mais": central de acesso agrupada sem duplicar os subitens de Configurações. */
 export function More() {
   const can = useCan();
   const { scope, memberships, chooseContext } = useSession();
@@ -299,7 +543,52 @@ export function More() {
 
   const sections: MoreSection[] = [
     {
-      title: "Empresa e unidades",
+      title: "Operação",
+      items: [
+        {
+          key: "orders",
+          to: "/orders",
+          label: "Pedidos",
+          hint: "Acompanhar, aceitar e despachar pedidos",
+          icon: ClipboardList,
+          show: can(Permissions.ORDERS_VIEW),
+        },
+        {
+          key: "catalog",
+          to: "/catalog",
+          label: "Cardápio",
+          hint: "Produtos, categorias, preços e disponibilidade",
+          icon: UtensilsCrossed,
+          show: can(Permissions.CATALOG_VIEW),
+        },
+        {
+          key: "sales",
+          to: "/sales",
+          label: "Vendas e desempenho",
+          hint: "Resumo financeiro e pedidos por período",
+          icon: BarChart3,
+          show: can(Permissions.ORDERS_VIEW) && can(Permissions.STORE_SETTINGS_MANAGE),
+        },
+        {
+          key: "printing",
+          to: "/printing",
+          label: "Central de impressão",
+          hint: "Impressoras Bluetooth, dispositivo e fila",
+          icon: Printer,
+          show: can(Permissions.PRINTING_VIEW),
+        },
+        {
+          key: "alerts",
+          to: "/alerts",
+          label: "Central de alertas",
+          hint: "Notificações operacionais da unidade",
+          icon: Bell,
+          show: true,
+        },
+      ],
+    },
+    {
+      title: "Gestão",
       items: [
         {
           key: "company",
@@ -328,89 +617,29 @@ export function More() {
       ],
     },
     {
-      title: "Configurações da loja",
+      title: "Configurações",
       items: [
         {
           key: "settings-home",
           to: "/settings",
-          label: "Painel de configurações",
-          hint: "Visão geral das configurações da unidade",
+          label: "Configurações da loja",
+          hint: "Horários, entrega, áreas, pagamentos, visual e QR Code",
           icon: Settings,
           show:
             can(Permissions.STORE_SETTINGS_MANAGE) ||
-            can(Permissions.STORE_VIEW),
-        },
-        {
-          key: "hours",
-          to: "/settings/hours",
-          label: "Horários de funcionamento",
-          hint: "Turnos, madrugada, pausa e feriados",
-          icon: Clock,
-          show: can(Permissions.STORE_VIEW),
-        },
-        {
-          key: "orders-settings",
-          to: "/settings/orders",
-          label: "Entrega, retirada e pagamentos",
-          hint: "Modalidades, pedido mínimo e Pix manual",
-          icon: Truck,
-          show: can(Permissions.STORE_SETTINGS_MANAGE),
-        },
-        {
-          key: "delivery-areas",
-          to: "/settings/delivery-areas",
-          label: "Áreas de entrega geográficas",
-          hint: "Raios, polígonos e teste de endereço",
-          icon: MapPin,
-          show: can(Permissions.STORE_SETTINGS_MANAGE),
-        },
-        {
-          key: "branding",
-          to: "/settings/branding",
-          label: "Identidade visual",
-          hint: "Logo, banner, cores e descrição",
-          icon: Palette,
-          show: can(Permissions.STORE_VIEW),
-        },
-        {
-          key: "menu-link",
-          to: "/settings/menu-link",
-          label: "Link e QR Code do cardápio",
-          hint: "Compartilhar endereço público e SVG",
-          icon: QrCode,
-          show: can(Permissions.STORE_VIEW),
+            can(Permissions.STORE_VIEW) ||
+            can(Permissions.TENANT_VIEW),
         },
       ],
     },
     {
-      title: "Impressão e alertas",
-      items: [
-        {
-          key: "printing",
-          to: "/printing",
-          label: "Central de impressão",
-          hint: "Impressoras Bluetooth, agente Android e fila",
-          icon: Printer,
-          show: can(Permissions.PRINTING_VIEW),
-        },
-        {
-          key: "alerts",
-          to: "/alerts",
-          label: "Central de alertas",
-          hint: "Notificações operacionais da unidade",
-          icon: Bell,
-          show: true,
-        },
-      ],
-    },
-    {
-      title: "Conta e aplicativo",
+      title: "Conta e suporte",
       items: [
         {
           key: "account",
           to: "/account",
           label: "Conta, tema e preferências",
-          hint: "Tema claro, escuro ou automático, som e notificações",
+          hint: "Tema claro, escuro ou automático, alertas e sessão",
           icon: UserRound,
           show: true,
         },
@@ -426,41 +655,44 @@ export function More() {
     .filter((section) => section.items.length > 0);
 
   return (
-    <>
-      <div className="page-title">
+    <div className="settings-page">
+      <header className="settings-header">
         <div>
           <p className="eyebrow">{scope?.tenantName || "PEDEHUB"}</p>
           <h1>Mais</h1>
+          <p>{scope?.storeName || "Central de acesso da unidade"}</p>
         </div>
-      </div>
+      </header>
       <div className="more-sections">
         {visibleSections.map((section) => (
           <section className="more-section" key={section.title}>
             <h2 className="more-section-title">{section.title}</h2>
-            <div className="more-list">
+            <nav className="settings-menu-grid" aria-label={section.title}>
               {section.items.map((item) => {
                 const Icon = item.icon;
                 const content = (
                   <>
-                    <Icon size={22} />
-                    <div>
+                    <span className="settings-menu-icon" aria-hidden="true">
+                      <Icon size={20} />
+                    </span>
+                    <span className="settings-menu-text">
                       <strong>{item.label}</strong>
-                      <p className="muted">{item.hint}</p>
-                    </div>
-                    <ChevronRight size={18} />
+                      <span>{item.hint}</span>
+                    </span>
+                    <ChevronRight size={18} color="var(--muted)" aria-hidden="true" />
                   </>
                 );
                 if (item.to) {
                   return (
-                    <NavLink className="list-card" key={item.key} to={item.to}>
+                    <Link className="settings-menu-item" key={item.key} to={item.to}>
                       {content}
-                    </NavLink>
+                    </Link>
                   );
                 }
                 return (
                   <button
                     type="button"
-                    className="list-card"
+                    className="settings-menu-item settings-menu-btn"
                     key={item.key}
                     onClick={item.onClick}
                   >
@@ -468,11 +700,11 @@ export function More() {
                   </button>
                 );
               })}
-            </div>
+            </nav>
           </section>
         ))}
       </div>
-    </>
+    </div>
   );
 }
 
