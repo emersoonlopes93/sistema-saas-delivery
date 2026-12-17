@@ -1,6 +1,6 @@
 # MVP-14B — Impressão Bluetooth ESC/POS diretamente pelo Gestor Android
 
-**Estado atual:** Implementado localmente na branch `feat/mvp14b-android-bluetooth-printing` (worktree `C:\Projetos\Sistema-SaaS-MVP14B`, sobre `main@e3792cf07765f619176eb04c68ec26076a51b8d3`). **Não integrado na `main`, migration `#71` não aplicada remotamente, não publicado em DEV/PROD e não homologado fisicamente em impressora Bluetooth real.**
+**Estado atual:** **ENCERRADO E HOMOLOGADO NO AMBIENTE DEV (29/29 itens aprovados).** PR #89 e PR #90 integradas na `main` (`15565f81ae47f3087c9f3333df3f40d25c161eba`, árvore `0bb4c7dbc3cc39f491d559800d0604cdfee614bb`, CI pós-merge `SUCCESS`), migration `#71` aplicada e validada no Supabase Self-Hosted DEV (`71/71` migrations), API DEV (Dokploy) e Merchant Web publicados, e homologação física e visual aprovada pelo proprietário (**MVP-14B: 21/21** + **Redesign Android: 8/8**). Pendência de infraestrutura registrada separadamente: divergência identificada no domínio `pedehub.vercel.app`. **Próximo incremento planejado:** `MVP-21C — Autonomia mobile`.
 
 ---
 
@@ -58,23 +58,27 @@ Reutiliza integralmente a fila central existente (`store_printers`, `print_agent
 - **PostgreSQL 17.11 descartável (`node scripts/mvp14b-bluetooth-printing-pg-test.cjs`):** 71 migrations + revalidação integral de `20261208213223_mvp21a_printing_rpc_acl.sql` — **APROVADO**.
 - **Monorepo (`pnpm.cmd -r run build` + `pnpm.cmd test` + `node scripts/check-env-docs.cjs` + `git diff --check`):** 15/15 builds, 516/516 testes da API + suítes de contratos, print-agent, merchant-mobile e scripts — **APROVADO**.
 - **Android (`assembleDevDebug`, `lintDevDebug`, `testDevDebugUnitTest`):** 0 erros de lint, testes JUnit (`PrintWorkerCoreTest`) aprovados.
-- **APK DEV Candidato:**
-  - Caminho: `C:\Projetos\Sistema-SaaS-MVP14B\apps\merchant-mobile\android\app\build\outputs\apk\dev\debug\app-dev-debug.apk`
+- **APK DEV Definitivo Homologado (MVP-14B + Redesign Android, 29/29 itens aprovados):**
+  - Caminho: `C:\Projetos\Sistema-SaaS-UI-Refinement\apps\merchant-mobile\android\app\build\outputs\apk\dev\debug\app-dev-debug.apk`
   - Package: `com.pedehub.gestor.dev` (`versionCode 1`, `versionName 0.1.0-dev`)
-  - Tamanho: `6.899.467` bytes
-  - SHA-256: `A2D4408D4193E2E088B5FF18BE6722C70421AD557CEFE1FC8E6A2D50F5929505`
+  - Tamanho: `6.585.592` bytes
+  - SHA-256: `FD22CEEC0911373AB4E7D96C3D2766CCD0C74DCAC55DFDA78033ADFDC90DEAAF`
   - Assinatura: `CN=Android Debug` (SHA-256 `d2a8729c9c55b7c004f3912e2b3230b1744d3deb33a9cd48022b27e4ecc6fd8f`, compatível com atualização sem desinstalar).
-- **APK Baseline Preservado:** `C:\Projetos\Sistema-SaaS-MVP21B1\apps\merchant-mobile\android\app\build\outputs\apk\dev\debug\app-dev-debug.apk` (SHA-256 `406B47056A0C96831F32518C9DBF0CF0112AD4D16D6D7847A626C1F71BC39367`).
+- **APK Intermediário MVP-14B (21/21 físico preservado):** `C:\Projetos\Sistema-SaaS-MVP14B\apps\merchant-mobile\android\app\build\outputs\apk\dev\debug\app-dev-debug.apk` (`6.899.467` bytes, SHA-256 `A2D4408D4193E2E088B5FF18BE6722C70421AD557CEFE1FC8E6A2D50F5929505`).
+- **APK Baseline Anterior (MVP-21B.1):** `C:\Projetos\Sistema-SaaS-MVP21B1\apps\merchant-mobile\android\app\build\outputs\apk\dev\debug\app-dev-debug.apk` (SHA-256 `406B47056A0C96831F32518C9DBF0CF0112AD4D16D6D7847A626C1F71BC39367`).
 
 ---
 
-## 6. Plano de Rollout, Rollback e Gates Pendentes
+## 6. Gates Concluídos, Plano de Rollback e Próximo Incremento
 
-- **Gates pendentes:**
-  1. Revisão independente e merge da branch `feat/mvp14b-android-bluetooth-printing` na `main` (CI verde).
-  2. Backup lógico testado + `scripts/migration-gate.cjs` + aplicação da migration `20261216120000_mvp14b_android_bluetooth_printing.sql` no Self-Hosted DEV (`70 → 71`).
-  3. Deploy da API (Dokploy) e Merchant Web (Vercel).
-  4. Instalação do APK DEV candidato e homologação física em impressora Bluetooth real (20 itens do checklist humano).
+- **Gates concluídos no DEV:**
+  1. PR #89 (MVP-14B) e PR #90 (Redesign Android) integradas na `main` (`15565f81ae47f3087c9f3333df3f40d25c161eba`, CI pós-merge `SUCCESS`).
+  2. Backup lógico testado + `scripts/migration-gate.cjs` + aplicação da migration `20261216120000_mvp14b_android_bluetooth_printing.sql` no Self-Hosted DEV (`71/71`).
+  3. Deploy DEV da API (Dokploy) e Merchant Web.
+  4. Homologação física e visual aprovada pelo proprietário: **29/29 itens** (**MVP-14B: 21/21** + **Redesign Android: 8/8** — atualização sem desinstalar e sessão preservada, nova Home e organização visual, modal de estado da loja, alternância Light/Dark, Central de impressão e separação Android/Windows, modal de adicionar/editar impressora, impressão Bluetooth real e Menu Mais/Configurações sem duplicidades).
+- **Pendências fora deste escopo:**
+  - **Infraestrutura:** divergência identificada no domínio `pedehub.vercel.app` (registrada para tratamento em etapa dedicada de infraestrutura, sem alteração de domínios neste encerramento).
+  - **Próximo incremento do roadmap:** `MVP-21C — Autonomia mobile`.
 - **Rollback seguro e plano de contingência:**
   1. **Desativação operacional do Bluetooth (sem deploy nem alteração de banco):** parar o `PrintForegroundService` no Gestor Android, revogar o agente Android (`POST /api/printing/agents/:agentId/revoke`), desvincular a impressora em `print_agent_printers` ou desativar a impressora `bluetooth_classic` (`is_active = false`). Trabalhos `indeterminate` permanecem bloqueados contra reenvio automático, e a operação Windows (`tcp_raw`, `windows_spooler`, `simulator`) segue intacta.
   2. **Política de rollback de serviços (API / Merchant Web / APK):** após a aplicação futura da migration `#71`, **não realizar downgrade da API** para uma revisão anterior incompatível com a semântica de proteção de trabalhos Bluetooth `indeterminate` (que poderia reintroduzir caminhos antigos de retry/reenfileiramento). Em caso de incidente operacional com Bluetooth, aplicar primeiro a desativação operacional (passo 1) e, se necessário, correção forward-only mantendo as travas de `indeterminate`. Antes de existir qualquer uso Bluetooth (zero registros `bluetooth_classic` ou `is_indeterminate = true`), o rollback convencional da aplicação continua compatível com o agente Windows.
