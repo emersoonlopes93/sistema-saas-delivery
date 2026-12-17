@@ -171,6 +171,24 @@ export default function PosPage() {
   // Cart & Server Quote
   const [cart, setCart] = React.useState<CartItem[]>([]);
   const [mobileCartOpen, setMobileCartOpen] = React.useState(false);
+  const mobileCartDialogRef = React.useRef<HTMLDialogElement>(null);
+  const mobileCartTriggerRef = React.useRef<HTMLButtonElement>(null);
+  const wasMobileCartOpenRef = React.useRef(false);
+
+  React.useEffect(() => {
+    const dialog = mobileCartDialogRef.current;
+    if (!dialog) return;
+    if (mobileCartOpen) {
+      if (!dialog.open) dialog.showModal();
+      wasMobileCartOpenRef.current = true;
+    } else {
+      if (dialog.open) dialog.close();
+      if (wasMobileCartOpenRef.current) {
+        wasMobileCartOpenRef.current = false;
+        mobileCartTriggerRef.current?.focus();
+      }
+    }
+  }, [mobileCartOpen]);
   const [pizzaEditor,setPizzaEditor]=React.useState<{detail:PizzaPublicDetail;line?:CartItem;scope:string}|null>(null);
   const activePizza=pizzaEditor?.scope===catalogScope?pizzaEditor:null;
   const quotePizza=React.useCallback(async(selection:PizzaConfiguration):Promise<PizzaSnapshot & {compositionHash:string}>=>{
@@ -178,6 +196,7 @@ export default function PosPage() {
     return apiClient(`/pos/pizzas/${activePizza.detail.id}/quote`,{tenantId,storeId,method:'POST',body:JSON.stringify(selection)});
   },[activePizza,tenantId,storeId]);
   async function openPizza(id:string,line?:CartItem) {
+    setMobileCartOpen(false);
     try{const detail=await apiClient<PizzaPublicDetail>(`/pos/pizzas/${id}`,{tenantId,storeId});setPizzaEditor({detail,line,scope:catalogScope});}
     catch(err){setError(err instanceof Error?err.message:'Pizza indisponível.');}
   }
@@ -909,42 +928,33 @@ export default function PosPage() {
           )}
         </div>
 
-        {/* Cart & Checkout Panel (desktop sidebar + mobile bottom sheet) */}
-        <div
-          className={cn(
-            'space-y-4',
-            mobileCartOpen
-              ? 'fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-0 backdrop-blur-sm lg:static lg:z-auto lg:block lg:bg-transparent lg:backdrop-blur-none'
-              : 'hidden lg:block',
-          )}
-          onClick={(e) => {
-            if (mobileCartOpen && e.target === e.currentTarget) setMobileCartOpen(false);
-          }}
-        >
-          <Card className="flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-2xl lg:sticky lg:top-20 lg:max-h-none lg:overflow-visible lg:rounded-xl">
-            <CardHeader className="shrink-0 border-b border-border pb-3">
-              <CardTitle className="flex items-center justify-between text-base">
-                <span className="flex items-center gap-2">
-                  <ShoppingCart className="h-4 w-4 text-primary" />
-                  Pedido de Balcão
-                </span>
-                <div className="flex items-center gap-2">
-                  <Badge variant="secondary">{cart.length} item(ns)</Badge>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    className="h-8 w-8 p-0 lg:hidden"
-                    onClick={() => setMobileCartOpen(false)}
-                    aria-label="Fechar resumo do pedido"
-                  >
-                    <X className="h-4 w-4" />
-                  </Button>
-                </div>
-              </CardTitle>
-            </CardHeader>
+        {/* Cart & Checkout Panel (desktop sidebar + accessible mobile dialog) */}
+        {(() => {
+          const cartCard = (
+            <Card className="flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-2xl lg:sticky lg:top-20 lg:max-h-none lg:overflow-visible lg:rounded-xl">
+              <CardHeader className="shrink-0 border-b border-border pb-3">
+                <CardTitle className="flex items-center justify-between text-base">
+                  <span className="flex items-center gap-2">
+                    <ShoppingCart className="h-4 w-4 text-primary" />
+                    Pedido de Balcão
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <Badge variant="secondary">{cart.length} item(ns)</Badge>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-8 w-8 p-0 lg:hidden"
+                      onClick={() => setMobileCartOpen(false)}
+                      aria-label="Fechar resumo do pedido"
+                    >
+                      <X className="h-4 w-4" />
+                    </Button>
+                  </div>
+                </CardTitle>
+              </CardHeader>
 
-            <CardContent className="flex-1 space-y-5 overflow-y-auto p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] lg:overflow-visible lg:pb-4">
+              <CardContent className="flex-1 space-y-5 overflow-y-auto p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] lg:overflow-visible lg:pb-4">
               {/* Customer section */}
               <div className="space-y-2 rounded-lg border border-border/80 bg-muted/30 p-3">
                 <div className="flex items-center justify-between">
@@ -1441,7 +1451,28 @@ export default function PosPage() {
               </form>
             </CardContent>
           </Card>
-        </div>
+          );
+          return (
+            <>
+              <div className="hidden space-y-4 lg:block">{mobileCartOpen ? null : cartCard}</div>
+              <dialog
+                ref={mobileCartDialogRef}
+                aria-label="Pedido de Balcão"
+                onClose={() => setMobileCartOpen(false)}
+                onCancel={(e) => {
+                  e.preventDefault();
+                  setMobileCartOpen(false);
+                }}
+                onClick={(e) => {
+                  if (e.target === e.currentTarget) setMobileCartOpen(false);
+                }}
+                className="m-0 mt-auto w-full max-w-none border-0 bg-transparent p-0 backdrop:bg-black/60 backdrop:backdrop-blur-sm lg:hidden"
+              >
+                {mobileCartOpen ? cartCard : null}
+              </dialog>
+            </>
+          );
+        })()}
       </div>
 
       {/* Mobile Sticky Cart Bar */}
@@ -1458,10 +1489,15 @@ export default function PosPage() {
             </p>
           </div>
           <Button
+            ref={mobileCartTriggerRef}
             type="button"
             variant="primary"
             className="min-h-11 shrink-0 px-4"
-            onClick={() => setMobileCartOpen(true)}
+            onClick={() => {
+              setConfiguringProduct(null);
+              setPizzaEditor(null);
+              setMobileCartOpen(true);
+            }}
             data-testid="pos-mobile-open-cart"
           >
             <ShoppingCart className="mr-2 h-4 w-4" />

@@ -203,6 +203,7 @@ export default function AreaMap({
   const [ready, setReady] = React.useState(false);
   const [error, setError] = React.useState('');
   const [mode, setMode] = React.useState('static');
+  const geometrySnapshotRef = React.useRef<Extract<DeliveryAreaShape, { kind: 'polygon' }>['geometry'] | null>(null);
 
   React.useEffect(() => {
     if (!container.current) return;
@@ -373,7 +374,14 @@ export default function AreaMap({
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap gap-2">
-        <Button type="button" variant={mode === 'static' ? 'primary' : 'outline'} size="sm" className="min-h-10" disabled={!ready} onClick={() => setDrawMode('static')}>
+        <Button
+          type="button"
+          variant={mode === 'static' ? 'primary' : 'outline'}
+          size="sm"
+          className="min-h-10"
+          disabled={!ready}
+          onClick={() => setDrawMode('static')}
+        >
           Navegar pelo mapa
         </Button>
         <Button
@@ -383,16 +391,17 @@ export default function AreaMap({
           className="min-h-10"
           disabled={!ready}
           onClick={() => {
+            geometrySnapshotRef.current = geometry?.kind === 'polygon' ? structuredClone(geometry.geometry) : null;
             drawRef.current?.clear();
             setDrawMode('polygon');
           }}
         >
           Desenhar área
         </Button>
-        {mode !== 'static' && (
+        {mode === 'select' && (
           <Button
             type="button"
-            variant="outline"
+            variant="primary"
             size="sm"
             className="min-h-10"
             disabled={!ready}
@@ -401,7 +410,26 @@ export default function AreaMap({
               setDrawMode('static');
             }}
           >
-            Cancelar desenho
+            Concluir edição
+          </Button>
+        )}
+        {mode !== 'static' && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="min-h-10"
+            disabled={!ready}
+            onClick={() => {
+              const previousMode = mode;
+              drawRef.current?.clear();
+              setDrawMode('static');
+              if (previousMode === 'select' && geometrySnapshotRef.current) {
+                callbacks.current.onPolygon(geometrySnapshotRef.current);
+              }
+            }}
+          >
+            {mode === 'select' ? 'Descartar alterações' : 'Cancelar desenho'}
           </Button>
         )}
         <Button
@@ -412,6 +440,7 @@ export default function AreaMap({
           disabled={!ready || geometry?.kind !== 'polygon'}
           onClick={() => {
             if (geometry?.kind !== 'polygon' || !drawRef.current) return;
+            geometrySnapshotRef.current = structuredClone(geometry.geometry);
             drawRef.current.clear();
             drawRef.current.addFeatures([{ type: 'Feature', id: 'selected-area', properties: { mode: 'polygon' }, geometry: geometry.geometry }]);
             setDrawMode('select');

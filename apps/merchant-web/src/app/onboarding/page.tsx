@@ -18,6 +18,38 @@ import { getSupabaseBrowserClient } from '@/lib/supabase';
 
 const ONBOARDING_DRAFT_PREFIX = 'pedehub_onboarding_draft_v1';
 
+type OnboardingDraft = {
+  step: 1 | 2;
+  tenantName: string;
+  tenantSlug: string;
+  storeName: string;
+  storeSlug: string;
+  storeCity: string;
+  storeState: string;
+};
+
+function parseOnboardingDraft(raw: string): OnboardingDraft | null {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const d = parsed as Record<string, unknown>;
+    if (d.step !== 1 && d.step !== 2) return null;
+    const str = (key: string, max = 120) =>
+      typeof d[key] === 'string' ? (d[key] as string).slice(0, max) : '';
+    return {
+      step: d.step,
+      tenantName: str('tenantName'),
+      tenantSlug: str('tenantSlug'),
+      storeName: str('storeName'),
+      storeSlug: str('storeSlug'),
+      storeCity: str('storeCity', 80),
+      storeState: str('storeState', 2),
+    };
+  } catch {
+    return null;
+  }
+}
+
 function clearForeignOnboardingDrafts(activeUserId: string | null) {
   try {
     const keepKey = activeUserId ? `${ONBOARDING_DRAFT_PREFIX}:${activeUserId}` : null;
@@ -37,8 +69,12 @@ export default function OnboardingPage() {
   const [step, setStep] = React.useState<1 | 2>(1);
   const [isLoading, setIsLoading] = React.useState(false);
   const [isHydrated, setIsHydrated] = React.useState(false);
+  const [authState, setAuthState] = React.useState<'checking' | 'ready' | 'redirecting' | 'unauthenticated'>('checking');
   const [draftUserId, setDraftUserId] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
+  const sessionEpochRef = React.useRef(0);
+  const activeUserRef = React.useRef<string | null>(null);
+  const completedRef = React.useRef(false);
 
   // Tenant state
   const [tenantName, setTenantName] = React.useState('');
@@ -52,76 +88,124 @@ export default function OnboardingPage() {
   const [storeCity, setStoreCity] = React.useState('');
   const [storeState, setStoreState] = React.useState('');
 
-  React.useEffect(() => {
-    setIsHydrated(true);
-    let active = true;
+  const resetInMemoryFields = React.useCallback(() => {
+    setStep(1);
+    setTenantName('');
+    setTenantSlug('');
+    setTenantDocument('');
+    setStoreName('');
+    setStoreSlug('');
+    setStorePhone('');
+    setStoreCity('');
+    setStoreState('');
+    setError(null);
+  }, []);
+
+  const resolveAndVerifyIdentity = React.useCallback(async (expectedEpoch: number) => {
     const supabase = getSupabaseBrowserClient();
-    const authSub = supabase?.auth.onAuthStateChange((event) => {
-      if (event === 'SIGNED_OUT') {
-        clearForeignOnboardingDrafts(null);
-        setDraftUserId(null);
+    const isCurrent = () => expectedEpoch === sessionEpochRef.current && !completedRef.current;
+    if (!supabase) {
+      if (isCurrent()) {
+        setAuthState('unauthenticated');
         router.replace('/login?next=/onboarding');
       }
-    });
+      return;
+    }
+    const userRes = await supabase.auth.getUser().catch(() => null);
+    const userId = userRes?.data?.user?.id ?? null;
+    if (!isCurrent()) return;
 
-    const verifySession = async () => {
-      const userRes = supabase ? await supabase.auth.getUser() : null;
-      const userId = userRes?.data?.user?.id ?? null;
-      if (!active) return;
-      if (!userId) {
+    if (!userId) {
+      activeUserRef.current = null;
+      setDraftUserId(null);
+      setAuthState('unauthenticated');
+      clearForeignOnboardingDrafts(null);
+      resetInMemoryFields();
+      router.replace('/login?next=/onboarding');
+      return;
+    }
+
+    if (activeUserRef.current !== null && activeUserRef.current !== userId) {
+      resetInMemoryFields();
+    }
+    activeUserRef.current = userId;
+    clearForeignOnboardingDrafts(userId);
+    setDraftUserId(userId);
+
+    try {
+      const raw = sessionStorage.getItem(`${ONBOARDING_DRAFT_PREFIX}:${userId}`);
+      const draft = raw ? parseOnboardingDraft(raw) : null;
+      if (draft && isCurrent()) {
+        setStep(draft.step);
+        setTenantName(draft.tenantName);
+        setTenantSlug(draft.tenantSlug);
+        setStoreName(draft.storeName);
+        setStoreSlug(draft.storeSlug);
+        setStoreCity(draft.storeCity);
+        setStoreState(draft.storeState);
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+
+    try {
+      const tenants = await apiClient<Array<{ tenantId: string; tenantStatus: string }>>('/onboarding/user-tenants');
+      if (!isCurrent()) return;
+      if (Array.isArray(tenants) && tenants.some((t) => t.tenantStatus === 'active')) {
+        completedRef.current = true;
+        setAuthState('redirecting');
         clearForeignOnboardingDrafts(null);
+        router.replace('/dashboard');
+        return;
+      }
+    } catch {
+      // Keep user on onboarding if tenant check fails transiently
+    }
+
+    if (isCurrent()) {
+      setAuthState('ready');
+    }
+  }, [resetInMemoryFields, router]);
+
+  React.useEffect(() => {
+    setIsHydrated(true);
+    const initialEpoch = ++sessionEpochRef.current;
+    const supabase = getSupabaseBrowserClient();
+    const authSub = supabase?.auth.onAuthStateChange((event, session) => {
+      const nextUserId = session?.user?.id ?? null;
+      if (event === 'SIGNED_OUT') {
+        sessionEpochRef.current += 1;
+        activeUserRef.current = null;
+        setDraftUserId(null);
+        setAuthState('unauthenticated');
+        clearForeignOnboardingDrafts(null);
+        resetInMemoryFields();
         router.replace('/login?next=/onboarding');
         return;
       }
-      clearForeignOnboardingDrafts(userId);
-      setDraftUserId(userId);
-      try {
-        const raw = sessionStorage.getItem(`${ONBOARDING_DRAFT_PREFIX}:${userId}`);
-        if (raw) {
-          const draft = JSON.parse(raw) as Partial<{
-            step: 1 | 2;
-            tenantName: string;
-            tenantSlug: string;
-            tenantDocument: string;
-            storeName: string;
-            storeSlug: string;
-            storePhone: string;
-            storeCity: string;
-            storeState: string;
-          }>;
-          if (draft.step === 1 || draft.step === 2) setStep(draft.step);
-          if (typeof draft.tenantName === 'string') setTenantName(draft.tenantName);
-          if (typeof draft.tenantSlug === 'string') setTenantSlug(draft.tenantSlug);
-          if (typeof draft.tenantDocument === 'string') setTenantDocument(draft.tenantDocument);
-          if (typeof draft.storeName === 'string') setStoreName(draft.storeName);
-          if (typeof draft.storeSlug === 'string') setStoreSlug(draft.storeSlug);
-          if (typeof draft.storePhone === 'string') setStorePhone(draft.storePhone);
-          if (typeof draft.storeCity === 'string') setStoreCity(draft.storeCity);
-          if (typeof draft.storeState === 'string') setStoreState(draft.storeState);
-        }
-      } catch {
-        // Ignore malformed draft
+      if (
+        (event === 'SIGNED_IN' || event === 'USER_UPDATED' || event === 'TOKEN_REFRESHED') &&
+        nextUserId &&
+        activeUserRef.current !== null &&
+        nextUserId !== activeUserRef.current
+      ) {
+        const nextEpoch = ++sessionEpochRef.current;
+        setAuthState('checking');
+        resetInMemoryFields();
+        clearForeignOnboardingDrafts(nextUserId);
+        void resolveAndVerifyIdentity(nextEpoch);
       }
-      try {
-        const tenants = await apiClient<Array<{ tenantId: string; tenantStatus: string }>>('/onboarding/user-tenants');
-        if (!active) return;
-        if (Array.isArray(tenants) && tenants.some((t) => t.tenantStatus === 'active')) {
-          try { sessionStorage.removeItem(`${ONBOARDING_DRAFT_PREFIX}:${userId}`); } catch { /* ignore */ }
-          router.replace('/dashboard');
-        }
-      } catch {
-        // Keep user on onboarding if check fails transiently
-      }
-    };
-    void verifySession();
+    });
+
+    void resolveAndVerifyIdentity(initialEpoch);
     return () => {
-      active = false;
+      sessionEpochRef.current += 1;
       authSub?.data.subscription.unsubscribe();
     };
-  }, [router]);
+  }, [resetInMemoryFields, resolveAndVerifyIdentity, router]);
 
   React.useEffect(() => {
-    if (!isHydrated || !draftUserId) return;
+    if (!isHydrated || !draftUserId || authState !== 'ready' || completedRef.current) return;
     try {
       sessionStorage.setItem(
         `${ONBOARDING_DRAFT_PREFIX}:${draftUserId}`,
@@ -129,10 +213,8 @@ export default function OnboardingPage() {
           step,
           tenantName,
           tenantSlug,
-          tenantDocument,
           storeName,
           storeSlug,
-          storePhone,
           storeCity,
           storeState,
         }),
@@ -140,7 +222,7 @@ export default function OnboardingPage() {
     } catch {
       // Ignore storage quota errors
     }
-  }, [isHydrated, draftUserId, step, tenantName, tenantSlug, tenantDocument, storeName, storeSlug, storePhone, storeCity, storeState]);
+  }, [isHydrated, draftUserId, authState, step, tenantName, tenantSlug, storeName, storeSlug, storeCity, storeState]);
 
   // Auto-generate slugs
   const handleTenantNameChange = (val: string) => {
@@ -155,7 +237,7 @@ export default function OnboardingPage() {
 
   const handleNextStep = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isHydrated || isLoading) return;
+    if (!isHydrated || isLoading || authState !== 'ready' || !draftUserId) return;
     if (!tenantName.trim() || !tenantSlug.trim()) {
       setError('Por favor preencha o nome e o identificador da empresa');
       return;
@@ -170,7 +252,8 @@ export default function OnboardingPage() {
 
   const handleFinalSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isHydrated || isLoading) return;
+    if (!isHydrated || isLoading || authState !== 'ready' || !draftUserId) return;
+    const submitEpoch = sessionEpochRef.current;
     setIsLoading(true);
     setError(null);
 
@@ -196,8 +279,10 @@ export default function OnboardingPage() {
         method: 'POST',
         body: JSON.stringify(payload),
       });
+      if (submitEpoch !== sessionEpochRef.current) return;
 
       // Salva contexto ativo resolvido
+      completedRef.current = true;
       localStorage.setItem('saas_tenant_id', response.tenant.id);
       localStorage.setItem('saas_tenant_name', response.tenant.name);
       localStorage.setItem('saas_tenant_slug', response.tenant.slug);
@@ -208,9 +293,13 @@ export default function OnboardingPage() {
 
       router.push('/dashboard');
     } catch (err: any) {
-      setError(err.message || 'Falha ao concluir onboarding');
+      if (submitEpoch === sessionEpochRef.current) {
+        setError(err.message || 'Falha ao concluir onboarding');
+      }
     } finally {
-      setIsLoading(false);
+      if (submitEpoch === sessionEpochRef.current) {
+        setIsLoading(false);
+      }
     }
   };
 
@@ -256,7 +345,7 @@ export default function OnboardingPage() {
         <Card className="border-border shadow-xl">
           <CardContent className="pt-6">
             {step === 1 ? (
-              <form onSubmit={handleNextStep} data-hydrated={isHydrated ? 'true' : 'false'} data-draft-ready={draftUserId ? 'true' : 'false'} className="space-y-4">
+              <form onSubmit={handleNextStep} data-hydrated={isHydrated ? 'true' : 'false'} data-draft-ready={authState === 'ready' && draftUserId ? 'true' : 'false'} className="space-y-4">
                 <div className="flex items-center gap-2 pb-2 border-b border-border text-foreground font-semibold">
                   <Building2 className="h-5 w-5 text-primary" />
                   <span>Dados da Empresa (Tenant)</span>
@@ -301,13 +390,13 @@ export default function OnboardingPage() {
                   />
                 </div>
 
-                <Button type="submit" variant="primary" className="w-full mt-4 gap-2">
+                <Button type="submit" variant="primary" className="w-full mt-4 gap-2" disabled={!isHydrated || authState !== 'ready' || isLoading}>
                   Próximo: Cadastrar Loja
                   <ArrowRight className="h-4 w-4" />
                 </Button>
               </form>
             ) : (
-              <form onSubmit={handleFinalSubmit} data-hydrated={isHydrated ? 'true' : 'false'} data-draft-ready={draftUserId ? 'true' : 'false'} className="space-y-4">
+              <form onSubmit={handleFinalSubmit} data-hydrated={isHydrated ? 'true' : 'false'} data-draft-ready={authState === 'ready' && draftUserId ? 'true' : 'false'} className="space-y-4">
                 <div className="flex items-center gap-2 pb-2 border-b border-border text-foreground font-semibold">
                   <Store className="h-5 w-5 text-primary" />
                   <span>Unidade Operacional (Primeira Loja)</span>
@@ -386,6 +475,7 @@ export default function OnboardingPage() {
                     variant="primary"
                     className="min-h-11 flex-1 sm:min-h-10"
                     isLoading={isLoading}
+                    disabled={!isHydrated || authState !== 'ready' || isLoading}
                   >
                     Concluir e Acessar Painel
                   </Button>

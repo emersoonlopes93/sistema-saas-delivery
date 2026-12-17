@@ -6,7 +6,7 @@ export default defineConfig(({ command, mode }) => {
   if (command === "build") {
     if (env.VITE_MOBILE_BROWSER_TEST === "true")
       throw new Error("Browser test storage is forbidden in packaged builds.");
-    for (const name of ["VITE_API_URL", "VITE_SUPABASE_URL"])
+    for (const name of ["VITE_API_URL", "VITE_SUPABASE_URL", "VITE_MERCHANT_WEB_URL"])
       if (env[name] && !env[name].startsWith("https://"))
         throw new Error(`${name} requires HTTPS.`);
     const key = env.VITE_SUPABASE_PUBLISHABLE_KEY;

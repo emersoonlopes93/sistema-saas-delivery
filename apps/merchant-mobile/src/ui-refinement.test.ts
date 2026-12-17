@@ -5,6 +5,8 @@ import {
   buildPauseUntilIso,
   buildMerchantWebUrl,
   buildStoreStatusPayload,
+  resolveMerchantWebOrigin,
+  tryBuildMerchantWebUrl,
   classifyJobTransport,
   filterJobsByScopeAndStatus,
   getAllowedStoreActions,
@@ -84,19 +86,27 @@ function makeJob(overrides: Partial<PrintJobSummary>): PrintJobSummary {
   };
 }
 
-test("buildMerchantWebUrl enforces HTTPS, allowlist, and blocks open redirects or tokens", () => {
-  assert.equal(buildMerchantWebUrl("/pos"), "https://pedehub.vercel.app/pos");
-  assert.equal(buildMerchantWebUrl("/cash"), "https://pedehub.vercel.app/cash");
-  assert.equal(buildMerchantWebUrl("/kds"), "https://pedehub.vercel.app/kds");
-  assert.equal(buildMerchantWebUrl("/settings/team"), "https://pedehub.vercel.app/settings/team");
-  assert.equal(buildMerchantWebUrl("/integrations"), "https://pedehub.vercel.app/integrations");
-  assert.equal(buildMerchantWebUrl("/support"), "https://pedehub.vercel.app/support");
-  assert.throws(() => buildMerchantWebUrl("/pos?token=secret"), /Destino inválido/);
-  assert.throws(() => buildMerchantWebUrl("/pos#jwt=123"), /Destino inválido/);
-  assert.throws(() => buildMerchantWebUrl("//evil.example.com/pos"), /Destino inválido/);
-  assert.throws(() => buildMerchantWebUrl("/admin"), /Destino não autorizado/);
-  assert.throws(() => buildMerchantWebUrl("/kds", "http://insecure.example.com"), /HTTPS/);
-  assert.throws(() => buildMerchantWebUrl("/kds", "https://user:pass@pedehub.vercel.app"), /credenciais/);
+test("buildMerchantWebUrl and resolveMerchantWebOrigin enforce trusted origin per environment, allowlist, and block open redirects or tokens", () => {
+  assert.equal(buildMerchantWebUrl("/pos", "https://pedehub.vercel.app", "dev"), "https://pedehub.vercel.app/pos");
+  assert.equal(buildMerchantWebUrl("/cash", "https://pedehub.vercel.app", "dev"), "https://pedehub.vercel.app/cash");
+  assert.equal(buildMerchantWebUrl("/kds", "https://pedehub.vercel.app", "dev"), "https://pedehub.vercel.app/kds");
+  assert.equal(buildMerchantWebUrl("/settings/team", "https://pedehub.vercel.app", "dev"), "https://pedehub.vercel.app/settings/team");
+  assert.equal(buildMerchantWebUrl("/integrations", "https://pedehub.vercel.app", "dev"), "https://pedehub.vercel.app/integrations");
+  assert.equal(buildMerchantWebUrl("/support", "https://pedehub.vercel.app", "dev"), "https://pedehub.vercel.app/support");
+  assert.equal(buildMerchantWebUrl("/pos", "http://127.0.0.1:3000", "test"), "http://127.0.0.1:3000/pos");
+
+  // Missing or untrusted origins must fail safely without silent fallback
+  assert.equal(resolveMerchantWebOrigin("", "dev").ok, false);
+  assert.equal(resolveMerchantWebOrigin("https://pedehub.vercel.app", "production").ok, false);
+  assert.equal(resolveMerchantWebOrigin("https://evil.example.com", "dev").ok, false);
+  assert.equal(tryBuildMerchantWebUrl("/pos", "", "dev").ok, false);
+
+  assert.throws(() => buildMerchantWebUrl("/pos?token=secret", "https://pedehub.vercel.app", "dev"), /Destino inválido/);
+  assert.throws(() => buildMerchantWebUrl("/pos#jwt=123", "https://pedehub.vercel.app", "dev"), /Destino inválido/);
+  assert.throws(() => buildMerchantWebUrl("//evil.example.com/pos", "https://pedehub.vercel.app", "dev"), /Destino inválido/);
+  assert.throws(() => buildMerchantWebUrl("/admin", "https://pedehub.vercel.app", "dev"), /Destino não autorizado/);
+  assert.throws(() => buildMerchantWebUrl("/kds", "http://insecure.example.com", "dev"), /HTTPS/);
+  assert.throws(() => buildMerchantWebUrl("/kds", "https://user:pass@pedehub.vercel.app", "dev"), /credenciais/);
 });
 
 test("toggleLightDark switches deterministically between light and dark", () => {

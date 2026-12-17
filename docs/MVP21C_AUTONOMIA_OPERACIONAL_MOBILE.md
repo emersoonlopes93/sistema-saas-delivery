@@ -85,8 +85,8 @@ A inspeção das rotas do `apps/merchant-web` e `apps/merchant-mobile` identific
 | --- | --- | --- |
 | **Implementação realizada** | Concluída | `apps/merchant-web` (shell, auth, onboarding com rascunho por `userId`, PDV, caixa, pagamentos, KDS, áreas de entrega), `apps/merchant-mobile` (`Painel Web (Recursos avançados)` com allowlist estrita) e `AGENTS.md` (política de worktrees). |
 | **Teste unitário aprovado** | Aprovado | `pnpm.cmd --filter @saas/merchant-mobile test` (**68/68** testes, incluindo allowlist HTTPS e bloqueio de open redirect/tokens em `buildMerchantWebUrl`) e `pnpm.cmd --filter @saas/merchant-web test`. |
-| **Teste de layout aprovado** | Aprovado | `node scripts/mvp21c-responsive-e2e.cjs` (**15 rotas**, larguras `320, 360, 390, 412, 768, 1280` px, temas Light/Dark, zero overflow horizontal). |
-| **Teste funcional com mock aprovado** | Aprovado | `node scripts/mvp21c-responsive-e2e.cjs` com sessão RS256 e API simulada: onboarding (retomada pós-reload, isolamento entre usuários, limpeza ao concluir, redirecionamento de tenant ativo), PDV (sheet, preservação ao fechar, erro 500 + reenvio), caixa (abertura e cartões mobile), KDS (filtro mobile e avanço de status), equipe (modal convite), suporte (modal chamado) e áreas de entrega (`touch-none` apenas em modo desenho). |
+| **Teste de layout aprovado** | Aprovado | `node scripts/mvp21c-responsive-e2e.cjs` (**15 rotas** com conteúdo/títulos reais renderizados: `coreRoutes` em `320, 360, 390, 412, 768, 1280` px em Light Mode; `settingsRoutes` em `320, 390` px em Light Mode; Dark Mode verificado especificamente em `/pos` a `360` px). |
+| **Teste funcional com mock aprovado** | Aprovado | `node scripts/mvp21c-responsive-e2e.cjs` com sessão RS256 e API simulada: onboarding (retomada pós-reload sem telefone/documento persistidos, isolamento entre usuários, limpeza ao concluir, redirecionamento de tenant ativo), PDV (`<dialog>` acessível com Escape restaurando foco, preservação ao fechar, erro 500 + reenvio idempotente com mesma chave/payload), caixa (abertura, cartões mobile e fechamento), KDS (filtro mobile e avanço de status), equipe (modal convite), suporte (modal chamado) e áreas de entrega (`touch-none` apenas em modo desenho). |
 | **Teste integrado com backend real** | Não reexecutado neste incremento | Regras de negócio, API NestJS, contratos, RBAC, banco PostgreSQL (`71/71`) e motor de impressão não foram alterados; regressões de backend dos MVPs anteriores permanecem válidas no baseline. |
 | **Teste físico pendente** | Pendente | Jornada ponta a ponta em aparelho celular real, entrega real de e-mail SMTP (cadastro/convite) e impressão térmica Bluetooth física a partir de venda originada no PDV responsivo. |
 | **Homologação humana pendente** | Pendente | Aprovação do proprietário para C01–C14 em ambiente DEV após publicação. |
@@ -100,20 +100,21 @@ A inspeção das rotas do `apps/merchant-web` e `apps/merchant-mobile` identific
 
 ## 8. Artefato Android Candidato (Não Homologado)
 
-- **Arquivo preservado:** `C:\Projetos\PedeHub-Artefatos\Android\MVP-21C\pedehub-gestor-dev-mvp21c-candidato.apk`
-- **Estado:** **Candidato não homologado** (preservado em diretório próprio sem sobrescrever os APKs anteriores; o APK da PR #92 permanece distinto do APK original da PR #90).
+- **Arquivo candidato atualizado (R01/R02 + novo ícone PedeHub):** `C:\Projetos\PedeHub-Artefatos\Android\MVP-21C\pedehub-gestor-dev-mvp21c-r2-candidato.apk`
+- **Candidato anterior preservado separadamente:** `C:\Projetos\PedeHub-Artefatos\Android\MVP-21C\pedehub-gestor-dev-mvp21c-candidato.apk` (SHA-256 `F530730633F0A98BBB7EE826CFF7CBA40FAF6079AA51BDE9BFDBE9019017E79F`)
+- **Estado:** **Candidato não homologado** (APKs homologados anteriores e APK da PR #92 preservados separadamente; APK original da PR #90 permanece não localizado).
 - **Package ID / Versão:** `com.pedehub.gestor.dev` · `versionCode=1` · `versionName=0.1.0-dev`
-- **Tamanho:** `6.591.997` bytes
-- **SHA-256:** `F530730633F0A98BBB7EE826CFF7CBA40FAF6079AA51BDE9BFDBE9019017E79F`
+- **Tamanho:** `7.147.084` bytes
+- **SHA-256:** `0503C9E84878FC9DF18C8C15D5802ED48530B517529D63105BEF3718EC629E8C`
 - **Certificado DEV (SHA-256):** `d2a8729c9c55b7c004f3912e2b3230b1744d3deb33a9cd48022b27e4ecc6fd8f` (compatível com atualização sem desinstalar)
-- **Assets verificados:** `build-info.json` (`{"environment":"dev","configured":true,"browserTest":false}`) e presença de `Painel Web (Recursos avançados)` no bundle empacotado.
+- **Assets verificados:** `build-info.json` (`{"environment":"dev","configured":true,"browserTest":false}`) e presença de `Abrir Painel Web no navegador` no bundle empacotado, além dos novos ícones `ic_launcher`/`ic_launcher_round`/`ic_launcher_foreground` no Android e `apps/merchant-web/public/icons/*.png`.
 
 ---
 
 ## 9. Checklist de Homologação Humana e Gates Pendentes
 
 - [x] Commit local consolidado na branch `feat/mvp21c-mobile-operational-autonomy`.
-- [ ] Publicação da branch e abertura de PR (após autorização).
+- [x] Publicação da branch e abertura da Draft PR #94.
 - [ ] Merge na `main` após revisão e CI verde.
 - [ ] Deploy coordenado dos componentes afetados (`merchant-web`).
 - [ ] Homologação humana ponta a ponta pelo celular (C01–C14), incluindo confirmação de e-mail SMTP real e impressão Bluetooth física integrada ao PDV.

@@ -114,7 +114,9 @@ async function setupAuthAndMocks(context, page, opts = {}) {
 
   const state = {
     posAttempts: 0,
+    posRequests: [],
     cashOpen: false,
+    cashClosed: false,
     kdsStatus: 'accepted',
     inviteSent: false,
     ticketCreated: false,
@@ -177,9 +179,20 @@ async function setupAuthAndMocks(context, page, opts = {}) {
     if (p === '/operating-hours') {
       return route.fulfill({
         json: {
+          version: 1,
           timezone: 'America/Sao_Paulo',
-          weeklySchedule: [
-            { dayOfWeek: 1, isClosed: false, shifts: [{ openTime: '18:00', closeTime: '23:00', spansNextDay: false }] },
+          manualOverride: 'none',
+          manualOverrideReason: null,
+          manualOverrideUntil: null,
+          isPaused: false,
+          pauseReason: null,
+          pauseUntil: null,
+          scheduleEnforced: true,
+          deliveryOutsideHoursPolicy: 'reject',
+          pickupOutsideHoursPolicy: 'reject',
+          state: { status: 'open', reason: 'Aberta dentro do horário configurado' },
+          weekly: [
+            { dayOfWeek: 1, isClosed: false, shifts: [{ openTime: '18:00', closeTime: '23:00', spansNextDay: false, breaks: [] }] },
           ],
           exceptions: [],
         },
@@ -232,6 +245,10 @@ async function setupAuthAndMocks(context, page, opts = {}) {
     }
     if (p === '/pos/orders' && method === 'POST') {
       state.posAttempts += 1;
+      state.posRequests.push({
+        body: route.request().postData() || '',
+        idempotencyHeader: route.request().headers()['idempotency-key'] || '',
+      });
       if (state.posAttempts === 1) {
         return route.fulfill({ status: 500, json: { message: 'Falha transitória simulada' } });
       }
@@ -250,6 +267,11 @@ async function setupAuthAndMocks(context, page, opts = {}) {
     if (p === '/cash/open' && method === 'POST') {
       state.cashOpen = true;
       return route.fulfill({ status: 201, json: { id: 'cash-1' } });
+    }
+    if (p === '/cash/close' && method === 'POST') {
+      state.cashOpen = false;
+      state.cashClosed = true;
+      return route.fulfill({ status: 200, json: { id: 'cash-1', status: 'closed' } });
     }
     if (p === '/cash/current') {
       return route.fulfill({
@@ -377,17 +399,20 @@ async function setupAuthAndMocks(context, page, opts = {}) {
         },
       });
     }
-    if (p === '/store-order-settings') {
+    if (p === '/orders/settings') {
       return route.fulfill({
         json: {
-          pickupEnabled: true,
           deliveryEnabled: true,
+          pickupEnabled: true,
           cashEnabled: true,
           pixEnabled: true,
           cardEnabled: true,
-          deliveryZones: [],
+          minimumOrderCents: 0,
         },
       });
+    }
+    if (p === '/orders/delivery-zones') {
+      return route.fulfill({ json: { items: [] } });
     }
     return route.fulfill({ json: {} });
   });
@@ -473,10 +498,17 @@ async function main() {
       const raw = sessionStorage.getItem(`pedehub_onboarding_draft_v1:${uid}`);
       return { raw, hasLegacy: sessionStorage.getItem('pedehub_onboarding_draft_v1') !== null };
     }, USER_ID);
-    assert.ok(storageInfo.raw && !storageInfo.raw.includes('refresh-test') && !storageInfo.raw.includes('access_token'));
+    assert.ok(
+      storageInfo.raw &&
+        !storageInfo.raw.includes('refresh-test') &&
+        !storageInfo.raw.includes('access_token') &&
+        !storageInfo.raw.includes('11987654321'),
+      'Rascunho não deve conter tokens nem telefone',
+    );
     assert.equal(storageInfo.hasLegacy, false);
 
-    // Complete onboarding and confirm draft cleanup
+    // Re-enter minimized phone field after reload, then complete onboarding and confirm draft cleanup
+    await onbPage.fill('#storePhone', '11987654321');
     await onbPage.click('button[type="submit"]');
     await onbPage.waitForURL('**/dashboard', { timeout: 15000 });
     assert.equal(onbState.onboardingCompleted, true);
@@ -500,6 +532,7 @@ async function main() {
     // 3. Authenticated responsive layout sweep across representative widths + settings routes
     const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
     const page = await context.newPage();
+    page.setDefaultNavigationTimeout(90000);
     const pageErrors = [];
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
@@ -509,34 +542,54 @@ async function main() {
     await page.goto(`${origin}/onboarding`, { waitUntil: 'domcontentloaded' });
     await page.waitForURL('**/dashboard', { timeout: 15000 });
 
-    const coreRoutes = ['/pos', '/cash', '/payments', '/kds', '/settings/team', '/support'];
+    const coreRoutes = [
+      { route: '/pos', selector: 'h1:has-text("PDV")' },
+      { route: '/cash', selector: 'h1:has-text("Caixa")' },
+      { route: '/payments', selector: 'h1:has-text("Pagamentos")' },
+      { route: '/kds', selector: 'h1:has-text("KDS")' },
+      { route: '/settings/team', selector: 'h1:has-text("Equipe")' },
+      { route: '/support', selector: 'h1:has-text("Ajuda e Suporte")' },
+    ];
     for (const width of WIDTHS) {
       await page.setViewportSize({ width, height: 844 });
-      for (const route of coreRoutes) {
-        await page.goto(`${origin}${route}`, { waitUntil: 'domcontentloaded' });
-        await page.waitForSelector('main');
-        await page.waitForTimeout(150);
-        await assertNoHorizontalOverflow(page, route, width, 'light');
+      for (const item of coreRoutes) {
+        await page.goto(`${origin}${item.route}`, { waitUntil: 'domcontentloaded' });
+        try {
+          await page.locator(item.selector).waitFor({ state: 'visible', timeout: 60000 });
+        } catch (err) {
+          const bodyText = await page.evaluate(() => document.body.innerText.slice(0, 300));
+          throw new Error(`${item.route} (${width}px) falhou ao aguardar ${item.selector}. URL=${page.url()} ERRORS=${JSON.stringify(pageErrors)} BODY=${JSON.stringify(bodyText)}`);
+        }
+        await assertNoHorizontalOverflow(page, item.route, width, 'light');
       }
     }
 
     const settingsRoutes = [
-      '/settings',
-      '/settings/company',
-      '/settings/store',
-      '/settings/hours',
-      '/settings/orders',
-      '/settings/delivery-areas',
+      { route: '/settings', selector: 'h1:has-text("Configurações")' },
+      { route: '/settings/company', selector: 'h1:has-text("Empresa")' },
+      { route: '/settings/store', selector: 'h1:has-text("Unidade")' },
+      { route: '/settings/hours', selector: 'h1:has-text("Horários")' },
+      { route: '/settings/orders', selector: 'h1:has-text("Atendimento")' },
+      { route: '/settings/delivery-areas', selector: 'h1:has-text("Áreas de entrega")' },
     ];
     for (const width of [320, 390]) {
       await page.setViewportSize({ width, height: 844 });
-      for (const route of settingsRoutes) {
-        await page.goto(`${origin}${route}`, { waitUntil: 'domcontentloaded' });
-        await page.waitForSelector('main');
-        await page.waitForTimeout(150);
-        await assertNoHorizontalOverflow(page, route, width, 'light');
+      for (const item of settingsRoutes) {
+        await page.goto(`${origin}${item.route}`, { waitUntil: 'domcontentloaded' });
+        try {
+          await page.locator(item.selector).waitFor({ state: 'visible', timeout: 60000 });
+        } catch (err) {
+          const bodyText = await page.evaluate(() => document.body.innerText.slice(0, 300));
+          throw new Error(`${item.route} (${width}px) falhou ao aguardar ${item.selector}. URL=${page.url()} ERRORS=${JSON.stringify(pageErrors)} BODY=${JSON.stringify(bodyText)}`);
+        }
+        await assertNoHorizontalOverflow(page, item.route, width, 'light');
       }
     }
+
+    // Verify mobile shell shows both tenantName and storeName for R02 context verification
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`${origin}/pos`, { waitUntil: 'domcontentloaded' });
+    await page.locator('header span:has-text("Pizzaria Teste")').waitFor({ state: 'visible' });
 
     // Delivery areas: verify coordinate form accessible & touch-none not blocking normal page outside draw mode
     await page.setViewportSize({ width: 390, height: 844 });
@@ -552,30 +605,42 @@ async function main() {
     await page.evaluate(() => document.documentElement.classList.add('dark'));
     await assertNoHorizontalOverflow(page, '/pos', 360, 'dark');
 
-    // 4. Functional PDV mobile sheet, error & retry at 390px
+    // 4. Functional PDV mobile accessible <dialog> sheet, Escape focus restore, error & identical idempotent retry at 390px
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`${origin}/pos`, { waitUntil: 'domcontentloaded' });
     await page.locator('[data-testid="pos-product-prod-1"]').waitFor({ state: 'visible' });
     await page.locator('[data-testid="pos-product-prod-1"]').click();
     await page.locator('[data-testid="pos-mobile-open-cart"]').click();
+    await page.locator('dialog[aria-label="Pedido de Balcão"]').waitFor({ state: 'visible' });
     await page.locator('[data-testid="pos-submit-order"]').waitFor({ state: 'visible' });
-    // Close sheet and reopen: item must be preserved
-    await page.locator('[aria-label="Fechar resumo do pedido"]').click();
+    // Escape closes <dialog> and restores focus to trigger
+    await page.keyboard.press('Escape');
+    await page.locator('dialog[aria-label="Pedido de Balcão"]').waitFor({ state: 'hidden' });
+    const focusedTestId = await page.evaluate(() => document.activeElement?.getAttribute('data-testid'));
+    assert.equal(focusedTestId, 'pos-mobile-open-cart');
+    // Reopen and confirm item preserved
     await page.locator('[data-testid="pos-mobile-open-cart"]').click();
     assert.ok((await page.locator('[data-testid="pos-cart-total"]').textContent())?.includes('28,00'));
-    // First submit fails (500), second succeeds (201)
+    // First submit fails (500), second succeeds (201) with identical payload & idempotency key
     await page.locator('[data-testid="pos-submit-order"]').click();
     await page.locator('text=Falha transitória simulada').waitFor({ state: 'visible' });
     await page.locator('[data-testid="pos-submit-order"]').click();
     await page.locator('text=Pedido #102').waitFor({ state: 'visible' });
     assert.equal(apiState.posAttempts, 2);
+    assert.equal(apiState.posRequests[0].body, apiState.posRequests[1].body);
+    assert.equal(apiState.posRequests[0].idempotencyHeader, apiState.posRequests[1].idempotencyHeader);
 
-    // 5. Functional Cash open at 390px
+    // 5. Functional Cash open & close at 390px
     await page.goto(`${origin}/cash`, { waitUntil: 'domcontentloaded' });
     await page.locator('button:has-text("Abrir Caixa")').first().click();
     await page.locator('button:has-text("Confirmar Abertura")').click();
     await page.locator('text=Movimentações da Sessão Atual').waitFor({ state: 'visible' });
     assert.equal(apiState.cashOpen, true);
+    await page.locator('button:has-text("Fechar Caixa")').first().click();
+    await page.fill('input[placeholder="Ex: 128,00"], input[placeholder*="0,00"]', '128,00').catch(() => {});
+    await page.locator('button:has-text("Confirmar Fechamento")').click();
+    await page.locator('button:has-text("Abrir Caixa")').first().waitFor({ state: 'visible' });
+    assert.equal(apiState.cashClosed, true);
 
     // 6. Functional KDS mobile stage filter & status transition at 390px
     await page.goto(`${origin}/kds`, { waitUntil: 'domcontentloaded' });

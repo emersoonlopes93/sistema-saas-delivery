@@ -151,7 +151,13 @@ export function filterJobsByScopeAndStatus(
   });
 }
 
-export const MERCHANT_WEB_ORIGIN = "https://pedehub.vercel.app";
+export type MerchantWebEnvironment = "dev" | "test" | "production";
+
+export const TRUSTED_MERCHANT_WEB_ORIGINS: Record<MerchantWebEnvironment, readonly string[]> = {
+  dev: ["https://pedehub.vercel.app"],
+  test: ["https://pedehub.vercel.app", "http://127.0.0.1:3000", "http://localhost:3000"],
+  production: [],
+};
 
 export const ALLOWED_MERCHANT_WEB_PATHS = new Set<string>([
   "/pos",
@@ -162,16 +168,97 @@ export const ALLOWED_MERCHANT_WEB_PATHS = new Set<string>([
   "/support",
 ]);
 
+export type MerchantWebOriginResolution =
+  | { ok: true; origin: string; env: MerchantWebEnvironment }
+  | { ok: false; reason: string; env: MerchantWebEnvironment };
+
+export function normalizeAppEnv(rawEnv?: string): MerchantWebEnvironment {
+  const normalized = (rawEnv || "").trim().toLowerCase();
+  if (normalized === "production" || normalized === "prod") return "production";
+  if (normalized === "test") return "test";
+  if (normalized === "dev" || normalized === "") return "dev";
+  return "production";
+}
+
+export function resolveMerchantWebOrigin(
+  configuredUrl?: string,
+  rawEnv?: string,
+): MerchantWebOriginResolution {
+  const env = normalizeAppEnv(
+    rawEnv ??
+      (typeof import.meta !== "undefined"
+        ? (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_APP_ENV
+        : undefined),
+  );
+  const rawUrl =
+    configuredUrl ??
+    (typeof import.meta !== "undefined"
+      ? (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_MERCHANT_WEB_URL
+      : undefined);
+
+  if (!rawUrl || !rawUrl.trim()) {
+    return {
+      ok: false,
+      env,
+      reason: `Origem do Painel Web não configurada para o ambiente ${env}.`,
+    };
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return {
+      ok: false,
+      env,
+      reason: "Origem do Painel Web inválida.",
+    };
+  }
+
+  if (parsed.username || parsed.password) {
+    return {
+      ok: false,
+      env,
+      reason: "A URL do Painel Web não pode conter credenciais.",
+    };
+  }
+
+  if (parsed.pathname !== "/" || parsed.search || parsed.hash) {
+    return {
+      ok: false,
+      env,
+      reason: "A origem do Painel Web deve conter apenas protocolo, host e porta.",
+    };
+  }
+
+  if (env !== "test" && parsed.protocol !== "https:") {
+    return {
+      ok: false,
+      env,
+      reason: "A URL do Painel Web deve utilizar HTTPS.",
+    };
+  }
+
+  const allowedOrigins = TRUSTED_MERCHANT_WEB_ORIGINS[env];
+  if (!allowedOrigins.includes(parsed.origin)) {
+    return {
+      ok: false,
+      env,
+      reason: `Origem ${parsed.origin} não é confiável para o ambiente ${env}.`,
+    };
+  }
+
+  return { ok: true, origin: parsed.origin, env };
+}
+
 export function buildMerchantWebUrl(
   path: string,
-  baseOrigin: string = MERCHANT_WEB_ORIGIN,
+  configuredOrigin?: string,
+  rawEnv?: string,
 ): string {
-  const parsed = new URL(baseOrigin);
-  if (parsed.protocol !== "https:") {
-    throw new Error("A URL do Painel Web deve utilizar HTTPS.");
-  }
-  if (parsed.username || parsed.password) {
-    throw new Error("A URL do Painel Web não pode conter credenciais.");
+  const resolved = resolveMerchantWebOrigin(configuredOrigin, rawEnv);
+  if (!resolved.ok) {
+    throw new Error(resolved.reason);
   }
   if (path.includes("?") || path.includes("#") || path.startsWith("//")) {
     throw new Error("Destino inválido para o Painel Web.");
@@ -180,5 +267,20 @@ export function buildMerchantWebUrl(
   if (!ALLOWED_MERCHANT_WEB_PATHS.has(normalizedPath)) {
     throw new Error(`Destino não autorizado para o Painel Web: ${normalizedPath}`);
   }
-  return `${parsed.origin}${normalizedPath}`;
+  return `${resolved.origin}${normalizedPath}`;
+}
+
+export function tryBuildMerchantWebUrl(
+  path: string,
+  configuredOrigin?: string,
+  rawEnv?: string,
+): { ok: true; url: string } | { ok: false; reason: string } {
+  try {
+    return { ok: true, url: buildMerchantWebUrl(path, configuredOrigin, rawEnv) };
+  } catch (err) {
+    return {
+      ok: false,
+      reason: err instanceof Error ? err.message : "Origem do Painel Web indisponível.",
+    };
+  }
 }

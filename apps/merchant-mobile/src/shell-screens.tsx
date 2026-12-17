@@ -39,13 +39,14 @@ import { api, queries } from "./client";
 import { useSession } from "./session";
 import { applyTheme } from "./theme";
 import {
-  buildMerchantWebUrl,
   buildStoreStatusPayload,
   getAllowedStoreActions,
   getThemePreference,
   isDarkEffective,
   persistThemePreference,
+  resolveMerchantWebOrigin,
   toggleLightDark,
+  tryBuildMerchantWebUrl,
   type PauseDurationMinutes,
   type StoreStatusActionKind,
   type ThemePreference,
@@ -545,8 +546,29 @@ interface MoreSection {
 export function More() {
   const can = useCan();
   const { scope, memberships, chooseContext } = useSession();
+  const entitlements = useResource<{ activeModules: string[] }>(
+    "more-entitlements",
+    "/entitlements",
+    Boolean(scope),
+    false,
+  );
+  const activeModules = entitlements.data?.activeModules;
+  const hasModule = (mod: string) => (activeModules ? activeModules.includes(mod) : true);
+  const webOrigin = resolveMerchantWebOrigin();
+  const [pendingWebShortcut, setPendingWebShortcut] = useState<{
+    label: string;
+    url: string;
+  } | null>(null);
   const hasMultipleUnits =
     memberships.length > 1 || (memberships[0]?.stores.length ?? 0) > 1;
+
+  const webShortcut = (path: string, label: string) => {
+    const built = tryBuildMerchantWebUrl(path);
+    return () => {
+      if (!built.ok) return;
+      setPendingWebShortcut({ label, url: built.url });
+    };
+  };
 
   const sections: MoreSection[] = [
     {
@@ -622,56 +644,61 @@ export function More() {
     },
     {
       title: "Painel Web (Recursos avançados)",
-      items: [
-        {
-          key: "web-pos",
-          externalUrl: buildMerchantWebUrl("/pos"),
-          label: "PDV de Balcão",
-          hint: "Lançar vendas presenciais no navegador seguro",
-          icon: Calculator,
-          show: can(Permissions.POS_ACCESS),
-        },
-        {
-          key: "web-cash",
-          externalUrl: buildMerchantWebUrl("/cash"),
-          label: "Caixa e Pagamentos",
-          hint: "Abertura, sangrias, suprimentos e fechamento",
-          icon: Wallet,
-          show: can(Permissions.CASH_VIEW),
-        },
-        {
-          key: "web-kds",
-          externalUrl: buildMerchantWebUrl("/kds"),
-          label: "KDS Cozinha",
-          hint: "Fila de preparo e status de produção",
-          icon: ChefHat,
-          show: can(Permissions.KDS_VIEW),
-        },
-        {
-          key: "web-team",
-          externalUrl: buildMerchantWebUrl("/settings/team"),
-          label: "Equipe e Permissões",
-          hint: "Convites, papéis RBAC e vínculo por unidade",
-          icon: Users,
-          show: can(Permissions.TENANT_MEMBERS_MANAGE),
-        },
-        {
-          key: "web-integrations",
-          externalUrl: buildMerchantWebUrl("/integrations"),
-          label: "Integrações",
-          hint: "Hub de integrações e mapeamentos",
-          icon: Plug,
-          show: can(Permissions.INTEGRATIONS_VIEW),
-        },
-        {
-          key: "web-support",
-          externalUrl: buildMerchantWebUrl("/support"),
-          label: "Ajuda e Suporte",
-          hint: "Chamados técnicos e comerciais",
-          icon: LifeBuoy,
-          show: can(Permissions.STORE_VIEW),
-        },
-      ],
+      items: webOrigin.ok
+        ? [
+            {
+              key: "web-pos",
+              onClick: webShortcut("/pos", "PDV de Balcão"),
+              label: "PDV de Balcão",
+              hint: "Lançar vendas presenciais no navegador seguro",
+              icon: Calculator,
+              show: can(Permissions.POS_ACCESS) && hasModule("pos") && hasModule("orders"),
+            },
+            {
+              key: "web-cash",
+              onClick: webShortcut("/cash", "Caixa e Pagamentos"),
+              label: "Caixa e Pagamentos",
+              hint: "Abertura, sangrias, suprimentos e fechamento",
+              icon: Wallet,
+              show: can(Permissions.CASH_VIEW),
+            },
+            {
+              key: "web-kds",
+              onClick: webShortcut("/kds", "KDS Cozinha"),
+              label: "KDS Cozinha",
+              hint: "Fila de preparo e status de produção",
+              icon: ChefHat,
+              show: can(Permissions.KDS_VIEW) && hasModule("kds") && hasModule("orders"),
+            },
+            {
+              key: "web-team",
+              onClick: webShortcut("/settings/team", "Equipe e Permissões"),
+              label: "Equipe e Permissões",
+              hint: "Convites, papéis RBAC e vínculo por unidade",
+              icon: Users,
+              show: can(Permissions.TENANT_MEMBERS_MANAGE),
+            },
+            {
+              key: "web-integrations",
+              onClick: webShortcut("/integrations", "Integrações"),
+              label: "Integrações",
+              hint: "Hub de integrações e mapeamentos",
+              icon: Plug,
+              show:
+                can(Permissions.INTEGRATIONS_VIEW) &&
+                hasModule("integrations") &&
+                hasModule("orders"),
+            },
+            {
+              key: "web-support",
+              onClick: webShortcut("/support", "Ajuda e Suporte"),
+              label: "Ajuda e Suporte",
+              hint: "Chamados técnicos e comerciais",
+              icon: LifeBuoy,
+              show: can(Permissions.STORE_VIEW),
+            },
+          ]
+        : [],
     },
   ];
 
@@ -753,7 +780,63 @@ export function More() {
             )}
           </section>
         ))}
+        {!webOrigin.ok && (
+          <section className="more-section">
+            <h2 className="more-section-title">Painel Web (Recursos avançados)</h2>
+            <Message>{webOrigin.reason}</Message>
+          </section>
+        )}
       </div>
+      <Sheet
+        open={Boolean(pendingWebShortcut)}
+        onClose={() => setPendingWebShortcut(null)}
+        title="Abrir Painel Web no navegador"
+      >
+        {pendingWebShortcut && (
+          <div className="stack-gap" style={{ paddingBottom: "0.5rem" }}>
+            <div className="section-card" style={{ margin: 0 }}>
+              <div className="toggle-row">
+                <span>Empresa no app</span>
+                <strong>{scope?.tenantName || "Não identificada"}</strong>
+              </div>
+              <div className="toggle-row">
+                <span>Unidade no app</span>
+                <strong>{scope?.storeName || "Não identificada"}</strong>
+              </div>
+              <div className="toggle-row">
+                <span>Destino</span>
+                <strong>{pendingWebShortcut.label}</strong>
+              </div>
+            </div>
+            <Message>
+              O navegador usa uma sessão independente. Antes de realizar operações
+              críticas, confira no topo do Painel Web se a empresa e a unidade acima
+              estão selecionadas. Nenhuma credencial é enviada na URL.
+            </Message>
+            <div className="row-actions">
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => setPendingWebShortcut(null)}
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={() => {
+                  const target = pendingWebShortcut.url;
+                  setPendingWebShortcut(null);
+                  window.open(target, "_blank", "noopener,noreferrer");
+                }}
+              >
+                <ExternalLink size={16} />
+                Abrir no navegador
+              </button>
+            </div>
+          </div>
+        )}
+      </Sheet>
     </div>
   );
 }
