@@ -59,7 +59,7 @@ jobs:
               node scripts/ci-classify-changes.cjs --base HEAD~1 --head HEAD
             fi
           elif [ "${{ github.event_name }}" = "pull_request" ]; then
-            node scripts/ci-classify-changes.cjs --base "${{ github.event.pull_request.base.sha }}" --head "${{ github.event.pull_request.head.sha }}"
+            node scripts/ci-classify-changes.cjs --base "${{ github.event.pull_request.base.sha }}" --head HEAD
           else
             node scripts/ci-classify-changes.cjs --base "${{ github.event.before }}" --head "${{ github.sha }}"
           fi
@@ -195,7 +195,7 @@ jobs:
           node --test scripts/infra-dev01-fence.test.cjs
 
       - name: Install browser for reconciliation and storefront regressions
-        if: needs.classify.outputs.run_playwright == 'true' || needs.classify.outputs.full_ci == 'true'
+        if: needs.classify.outputs.run_playwright == 'true' || needs.classify.outputs.run_pg == 'true' || needs.classify.outputs.full_ci == 'true'
         run: pnpm exec playwright install --with-deps chromium
 
       - name: Measure merchant navigation on a production build with synthetic HTTP fixtures

@@ -2,6 +2,8 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const {
   classifyChangedFiles,
   getChangedFilesFromGit,
@@ -124,4 +126,19 @@ test('unknown files, empty diff, or zero-SHA base fall back to conservative full
 
   const zeroSha = getChangedFilesFromGit('0000000000000000000000000000000000000000', 'HEAD');
   assert.equal(zeroSha.ok, false);
+});
+
+test('ci.yml installs Chromium whenever run_pg or run_playwright is enabled', () => {
+  const ciYaml = fs.readFileSync(
+    path.resolve(__dirname, '../.github/workflows/ci.yml'),
+    'utf8',
+  );
+  const installBlock = ciYaml.match(
+    /- name: Install browser for reconciliation and storefront regressions[\s\S]*?run: pnpm exec playwright install --with-deps chromium/,
+  );
+  assert.ok(installBlock, 'Chromium install step must exist in ci.yml');
+  assert.match(installBlock[0], /needs\.classify\.outputs\.run_pg == 'true'/);
+  assert.match(installBlock[0], /needs\.classify\.outputs\.run_playwright == 'true'/);
+  assert.match(installBlock[0], /needs\.classify\.outputs\.full_ci == 'true'/);
+  assert.match(ciYaml, /--base "\$\{\{ github\.event\.pull_request\.base\.sha \}\}" --head HEAD/);
 });
