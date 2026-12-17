@@ -30,7 +30,7 @@ import {
 } from "lucide-react";
 import { CatalogRoutes } from "./catalog";
 import { SettingsRoutes } from "./settings";
-import { AlertBell, More, Sales, UnitSwitcher } from "./shell-screens";
+import { StoreStatusControls, ThemeQuickToggle, AlertBell, More, Sales, UnitSwitcher } from "./shell-screens";
 import { Button } from "@saas/ui";
 import {
   getNextOrderStatus,
@@ -243,9 +243,15 @@ export function MobileApp() {
   return (
     <>
       <header className="topbar">
-        <span className="brand-mark small" aria-hidden="true">P</span>
-        <UnitSwitcher />
-        <AlertBell />
+        <div className="topbar-left">
+          <span className="brand-mark small" aria-hidden="true">P</span>
+          <UnitSwitcher />
+        </div>
+        <div className="topbar-right">
+          <StoreStatusControls />
+          <ThemeQuickToggle />
+          <AlertBell />
+        </div>
       </header>
       <OperationalAlerts
         key={`${session.user.id}:${scope.tenantId}:${scope.storeId}`}
@@ -512,7 +518,6 @@ function PageTitle({
   );
 }
 function Dashboard() {
-  const online = useOnline();
   const { scope } = useSession();
   const can = useCan();
   const orders = useResource<{ items: Order[]; total: number }>(
@@ -521,82 +526,42 @@ function Dashboard() {
     can(Permissions.ORDERS_VIEW),
     true,
   );
-  const operating = useResource<StoreOperatingState>(
-    "operating",
-    "/operating-hours/status",
-    can(Permissions.STORE_VIEW),
-    true,
-  );
   const dashboard = useResource<CommercialDashboardResponse>(
     "dashboard",
     "/orders/dashboard?period=today",
     can(Permissions.ORDERS_VIEW) && can(Permissions.STORE_SETTINGS_MANAGE),
   );
-  const [state, setState] = useState("");
-  const changeStore = async () => {
-    if (!operating.data) return;
-    try {
-      await api("/operating-hours/status", {
-        method: "PUT",
-        body: {
-          expectedVersion: operating.data.version,
-          manualOverride: operating.data.status === "open" ? "closed" : "open",
-          isPaused: false,
-        },
-      });
-      await operating.refetch();
-    } catch (e) {
-      setState(e instanceof Error ? e.message : "Estado não atualizado");
-      await operating.refetch();
-    }
-  };
+  const pendingCount =
+    orders.data?.items.filter((o) => o.operational_status === "pending").length ?? 0;
+
   return (
     <>
-      <PageTitle title="Visão da operação" subtitle={scope?.tenantName}>
+      <PageTitle title="Visão da operação" subtitle={`${scope?.tenantName ?? ""} · ${scope?.storeName ?? ""}`}>
         <button
+          type="button"
+          className="orders-refresh-btn"
           aria-label="Atualizar operação"
           onClick={() => void queries.invalidateQueries()}
         >
-          <RefreshCw size={19} />
+          <RefreshCw size={17} />
+          <span>Atualizar</span>
         </button>
       </PageTitle>
-      <section className="hero">
-        <div>
-          <p className="eyebrow">AGORA NA SUA LOJA</p>
-          <h2>
-            {operating.data
-              ? describeStoreOperatingState(operating.data).panelLabel
-              : "Sua operação"}
-          </h2>
-          <p>
-            {operating.data
-              ? describeStoreOperatingState(operating.data).reasonText
-              : "Acompanhe os pedidos da unidade."}
-          </p>
-        </div>
-        <Store size={40} />
-        {can(Permissions.STORE_SETTINGS_MANAGE) && operating.data && (
-          <button disabled={!online} onClick={() => void changeStore()}>
-            {operating.data.status === "open" ? "Fechar loja" : "Abrir loja"}
-          </button>
-        )}
-      </section>
-      {state && <Message error>{state}</Message>}
+
       {can(Permissions.ORDERS_VIEW) ? (
         <DataState query={orders}>
-          <div className="metrics">
+          <div className="section-title compact-section-title">
+            <h2>Resumo do dia</h2>
+          </div>
+          <div className="metrics home-metrics">
             <article>
               <span>Pedidos ativos</span>
               <strong>{orders.data?.total ?? 0}</strong>
               <small>na unidade</small>
             </article>
-            <article>
+            <article className={pendingCount > 0 ? "metric-highlight" : undefined}>
               <span>Aguardando aceite</span>
-              <strong>
-                {orders.data?.items.filter(
-                  (o) => o.operational_status === "pending",
-                ).length ?? 0}
-              </strong>
+              <strong>{pendingCount}</strong>
               <small>nesta consulta</small>
             </article>
             {dashboard.data && (
@@ -604,18 +569,49 @@ function Dashboard() {
                 <article>
                   <span>Pedidos hoje</span>
                   <strong>{dashboard.data.summary.totalOrders}</strong>
-                  <small>resumo autorizado</small>
+                  <small>{dashboard.data.summary.completedOrders} concluídos</small>
                 </article>
                 <article>
-                  <span>Vendas hoje</span>
+                  <span>Faturamento hoje</span>
                   <strong>{money(dashboard.data.summary.eligibleTotalCents)}</strong>
-                  <small>pedidos válidos</small>
+                  <small>{dashboard.data.summary.eligibleOrders} pedidos válidos</small>
+                </article>
+                <article>
+                  <span>Ticket médio</span>
+                  <strong>{money(dashboard.data.summary.averageTicketCents)}</strong>
+                  <small>hoje</small>
                 </article>
               </>
             )}
           </div>
+
+          <div className="quick-actions-grid" aria-label="Ações rápidas">
+            <NavLink className="quick-action-chip" to="/orders">
+              <ClipboardList size={18} />
+              <span>Pedidos</span>
+            </NavLink>
+            {can(Permissions.CATALOG_VIEW) && (
+              <NavLink className="quick-action-chip" to="/catalog">
+                <UtensilsCrossed size={18} />
+                <span>Cardápio</span>
+              </NavLink>
+            )}
+            {can(Permissions.STORE_SETTINGS_MANAGE) && (
+              <NavLink className="quick-action-chip" to="/sales">
+                <BarChart3 size={18} />
+                <span>Vendas</span>
+              </NavLink>
+            )}
+            {can(Permissions.PRINTING_VIEW) && (
+              <NavLink className="quick-action-chip accent" to="/printing">
+                <Printer size={18} />
+                <span>Impressão</span>
+              </NavLink>
+            )}
+          </div>
+
           <div className="section-title">
-            <h2>Acompanhe de perto</h2>
+            <h2>Pedidos recentes</h2>
             <NavLink to="/orders">
               Ver todos <ChevronRight size={16} />
             </NavLink>
@@ -637,38 +633,6 @@ function Dashboard() {
       ) : (
         <Message>Seu papel não possui acesso a pedidos.</Message>
       )}
-      <div className="shortcut-grid">
-        {can(Permissions.CATALOG_VIEW) && (
-          <NavLink className="panel shortcut" to="/catalog">
-            <UtensilsCrossed />
-            <div>
-              <strong>Cardápio</strong>
-              <p>Produtos, preços e disponibilidade</p>
-            </div>
-            <ChevronRight />
-          </NavLink>
-        )}
-        {(can(Permissions.STORE_SETTINGS_MANAGE) || can(Permissions.STORE_VIEW)) && (
-          <NavLink className="panel shortcut" to="/settings">
-            <Settings />
-            <div>
-              <strong>Configurações da loja</strong>
-              <p>Horários, entrega, pagamento e visual</p>
-            </div>
-            <ChevronRight />
-          </NavLink>
-        )}
-        {can(Permissions.PRINTING_VIEW) && (
-          <NavLink className="panel shortcut" to="/printing">
-            <Printer />
-            <div>
-              <strong>Central de impressão</strong>
-              <p>Fila do Print Agent da unidade</p>
-            </div>
-            <ChevronRight />
-          </NavLink>
-        )}
-      </div>
     </>
   );
 }
