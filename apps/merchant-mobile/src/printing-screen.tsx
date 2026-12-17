@@ -1338,109 +1338,126 @@ export function PrintingScreen() {
             </button>
 
             {showAdvancedFields && (
-              <div className="stack">
-                <label>
-                  Cabeçalho opcional
-                  <input
-                    maxLength={240}
-                    value={form.templateHeader}
-                    onChange={(e) => setForm({ ...form, templateHeader: e.target.value })}
-                  />
-                </label>
-                <label>
-                  Rodapé opcional
-                  <input
-                    maxLength={240}
-                    value={form.templateFooter}
-                    onChange={(e) => setForm({ ...form, templateFooter: e.target.value })}
-                  />
-                </label>
-                <label className="checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={form.cutPaper}
-                    onChange={(e) => setForm({ ...form, cutPaper: e.target.checked })}
-                  />
-                  Cortar papel ao finalizar
-                </label>
-                <label className="checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={form.beepOnPrint}
-                    onChange={(e) => setForm({ ...form, beepOnPrint: e.target.checked })}
-                  />
-                  Emitir bipe ao imprimir
-                </label>
-                <label className="checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={form.isDefaultForDestination}
-                    onChange={(e) =>
-                      setForm({ ...form, isDefaultForDestination: e.target.checked })
-                    }
-                  />
-                  Impressora padrão para este destino
-                </label>
-                <label className="checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={form.isActive}
-                    onChange={(e) => setForm({ ...form, isActive: e.target.checked })}
-                  />
-                  Impressora ativa
-                </label>
+              <div className="adv-sections">
+                <div className="adv-subsection">
+                  <span className="adv-subsection-title">Texto do cupom</span>
+                  <div className="stack">
+                    <label>
+                      Cabeçalho opcional
+                      <input
+                        maxLength={240}
+                        placeholder="Ex: Obrigado pela preferência!"
+                        value={form.templateHeader}
+                        onChange={(e) => setForm({ ...form, templateHeader: e.target.value })}
+                      />
+                    </label>
+                    <label>
+                      Rodapé opcional
+                      <input
+                        maxLength={240}
+                        placeholder="Ex: Volte sempre"
+                        value={form.templateFooter}
+                        onChange={(e) => setForm({ ...form, templateFooter: e.target.value })}
+                      />
+                    </label>
+                  </div>
+                </div>
 
-                <small className="muted">Regras automáticas (opt-in):</small>
-                <label className="checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={form.autoPrintOnOrderCreated}
-                    onChange={(e) =>
-                      setForm({ ...form, autoPrintOnOrderCreated: e.target.checked })
-                    }
-                  />
-                  Imprimir ao criar pedido
-                </label>
-                <label className="checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={form.autoPrintOnOrderAccepted}
-                    onChange={(e) =>
-                      setForm({ ...form, autoPrintOnOrderAccepted: e.target.checked })
-                    }
-                  />
-                  Imprimir ao aceitar pedido
-                </label>
-                <label className="checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={form.autoPrintOnOrderReady}
-                    onChange={(e) =>
-                      setForm({ ...form, autoPrintOnOrderReady: e.target.checked })
-                    }
-                  />
-                  Imprimir quando pedido ficar pronto
-                </label>
-                <label className="checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={form.autoPrintOnPosOrder}
-                    onChange={(e) =>
-                      setForm({ ...form, autoPrintOnPosOrder: e.target.checked })
-                    }
-                  />
-                  Imprimir em vendas PDV
-                </label>
-                <label className="checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={form.autoPrintOnCashClose}
-                    onChange={(e) =>
-                      setForm({ ...form, autoPrintOnCashClose: e.target.checked })
-                    }
-                  />
-                  Imprimir fechamento de caixa
-                </label>
+                <div className="adv-subsection">
+                  <span className="adv-subsection-title">Comportamento da impressora</span>
+                  <div className="adv-toggle-list">
+                    <label className="adv-toggle-row">
+                      <span>Cortar papel ao finalizar</span>
+                      <input
+                        type="checkbox"
+                        checked={form.cutPaper}
+                        onChange={(e) => setForm({ ...form, cutPaper: e.target.checked })}
+                      />
+                    </label>
+                    <label className="adv-toggle-row">
+                      <span>Emitir bipe ao imprimir</span>
+                      <input
+                        type="checkbox"
+                        checked={form.beepOnPrint}
+                        onChange={(e) => setForm({ ...form, beepOnPrint: e.target.checked })}
+                      />
+                    </label>
+                    <label className="adv-toggle-row">
+                      <span>Impressora padrão para este destino</span>
+                      <input
+                        type="checkbox"
+                        checked={form.isDefaultForDestination}
+                        onChange={(e) =>
+                          setForm({ ...form, isDefaultForDestination: e.target.checked })
+                        }
+                      />
+                    </label>
+                    <label className="adv-toggle-row">
+                      <span>Impressora ativa</span>
+                      <input
+                        type="checkbox"
+                        checked={form.isActive}
+                        onChange={(e) => setForm({ ...form, isActive: e.target.checked })}
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                <div className="adv-subsection">
+                  <span className="adv-subsection-title">Regras automáticas (opt-in)</span>
+                  <div className="adv-toggle-list">
+                    <label className="adv-toggle-row">
+                      <span>Imprimir ao criar pedido</span>
+                      <input
+                        type="checkbox"
+                        checked={form.autoPrintOnOrderCreated}
+                        onChange={(e) =>
+                          setForm({ ...form, autoPrintOnOrderCreated: e.target.checked })
+                        }
+                      />
+                    </label>
+                    <label className="adv-toggle-row">
+                      <span>Imprimir ao aceitar pedido</span>
+                      <input
+                        type="checkbox"
+                        checked={form.autoPrintOnOrderAccepted}
+                        onChange={(e) =>
+                          setForm({ ...form, autoPrintOnOrderAccepted: e.target.checked })
+                        }
+                      />
+                    </label>
+                    <label className="adv-toggle-row">
+                      <span>Imprimir quando pedido ficar pronto</span>
+                      <input
+                        type="checkbox"
+                        checked={form.autoPrintOnOrderReady}
+                        onChange={(e) =>
+                          setForm({ ...form, autoPrintOnOrderReady: e.target.checked })
+                        }
+                      />
+                    </label>
+                    <label className="adv-toggle-row">
+                      <span>Imprimir em vendas PDV</span>
+                      <input
+                        type="checkbox"
+                        checked={form.autoPrintOnPosOrder}
+                        onChange={(e) =>
+                          setForm({ ...form, autoPrintOnPosOrder: e.target.checked })
+                        }
+                      />
+                    </label>
+                    <label className="adv-toggle-row">
+                      <span>Imprimir fechamento de caixa</span>
+                      <input
+                        type="checkbox"
+                        checked={form.autoPrintOnCashClose}
+                        onChange={(e) =>
+                          setForm({ ...form, autoPrintOnCashClose: e.target.checked })
+                        }
+                      />
+                    </label>
+                  </div>
+                </div>
               </div>
             )}
           </div>
