@@ -373,12 +373,14 @@ export default function AreaMap({
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap gap-2">
-        <Button type="button" variant="outline" disabled={!ready} onClick={() => setDrawMode('static')}>
+        <Button type="button" variant={mode === 'static' ? 'primary' : 'outline'} size="sm" className="min-h-10" disabled={!ready} onClick={() => setDrawMode('static')}>
           Navegar pelo mapa
         </Button>
         <Button
           type="button"
-          variant="outline"
+          variant={mode === 'polygon' ? 'primary' : 'outline'}
+          size="sm"
+          className="min-h-10"
           disabled={!ready}
           onClick={() => {
             drawRef.current?.clear();
@@ -387,9 +389,26 @@ export default function AreaMap({
         >
           Desenhar área
         </Button>
+        {mode !== 'static' && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="min-h-10"
+            disabled={!ready}
+            onClick={() => {
+              drawRef.current?.clear();
+              setDrawMode('static');
+            }}
+          >
+            Cancelar desenho
+          </Button>
+        )}
         <Button
           type="button"
-          variant="outline"
+          variant={mode === 'select' ? 'primary' : 'outline'}
+          size="sm"
+          className="min-h-10"
           disabled={!ready || geometry?.kind !== 'polygon'}
           onClick={() => {
             if (geometry?.kind !== 'polygon' || !drawRef.current) return;
@@ -404,12 +423,16 @@ export default function AreaMap({
       </div>
       <p className="text-sm text-muted-foreground">
         {mode === 'polygon'
-          ? 'Toque para adicionar vértices; finalize no primeiro ponto. Escape cancela.'
+          ? 'Toque para adicionar vértices; toque no primeiro ponto para finalizar ou use Cancelar desenho.'
           : mode === 'select'
-            ? 'Selecione a área desenhada para arrastar ou remover vértices e inserir pontos intermediários.'
-            : 'Arraste para navegar. Clique para informar o centro de um raio.'}
+            ? 'Toque na área desenhada para arrastar ou remover vértices e inserir pontos intermediários.'
+            : 'Arraste para navegar. Toque para informar o centro de um raio.'}
       </p>
-      <div ref={container} className="h-[380px] min-w-0 rounded-xl border border-border bg-muted" aria-label="Editor geográfico de áreas de entrega" />
+      <div
+        ref={container}
+        className={`h-[300px] min-w-0 rounded-xl border border-border bg-muted sm:h-[380px] ${mode !== 'static' ? 'touch-none' : ''}`}
+        aria-label="Editor geográfico de áreas de entrega"
+      />
       {error && (
         <p role="status" className="text-sm text-amber-700 dark:text-amber-400">
           {error}

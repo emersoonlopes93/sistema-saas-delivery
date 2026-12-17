@@ -455,7 +455,7 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
     localStorage.setItem('saas_tenant_id', id); localStorage.setItem('saas_tenant_name', membership.tenantName); localStorage.removeItem('saas_store_id');
     await reload(); router.push('/dashboard');
   }
-  async function logout() { if (assisted) { document.getElementById('assisted-exit-form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); return; } if (assistedEdit) { document.getElementById('assisted-edit-exit-form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); return; } invalidateSessionContext(); setLoading(true); setUserId(''); await clearPwaOnLogout(tenantId, storeId); await getSupabaseBrowserClient()?.auth.signOut(); for (const key of ['saas_tenant_id','saas_tenant_name','saas_tenant_slug','saas_store_id','saas_store_name','saas_store_slug']) localStorage.removeItem(key); router.replace('/login'); router.refresh(); }
+  async function logout() { if (assisted) { document.getElementById('assisted-exit-form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); return; } if (assistedEdit) { document.getElementById('assisted-edit-exit-form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); return; } invalidateSessionContext(); setLoading(true); setUserId(''); await clearPwaOnLogout(tenantId, storeId); await getSupabaseBrowserClient()?.auth.signOut(); for (const key of ['saas_tenant_id','saas_tenant_name','saas_tenant_slug','saas_store_id','saas_store_name','saas_store_slug']) localStorage.removeItem(key); try { for (let i = sessionStorage.length - 1; i >= 0; i -= 1) { const k = sessionStorage.key(i); if (k?.startsWith('pedehub_onboarding_draft_v1')) sessionStorage.removeItem(k); } } catch { /* ignore */ } router.replace('/login'); router.refresh(); }
   const navGroups = [
     {
       id: 'overview',
@@ -656,8 +656,7 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
         className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-1 text-xs font-medium whitespace-nowrap ${toneClass}`}
       >
         <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-        <span className="hidden md:inline">{label}</span>
-        <span className="md:hidden">{label}</span>
+        <span className="max-[379px]:sr-only">{label}</span>
       </span>
     );
     return can(Permissions.STORE_SETTINGS_MANAGE) ? (
@@ -697,10 +696,10 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
             </form>
           </div>
         )}
-        <header className="sticky top-0 z-30 flex min-h-16 items-center justify-between gap-1.5 border-b border-border bg-background px-2.5 sm:gap-3 sm:px-7">
-          <div className="flex min-w-0 items-center gap-2 sm:gap-3"><button type="button" className="rounded-lg p-2 hover:bg-muted md:hidden" onClick={() => setDrawer(true)} aria-label="Abrir navegação"><Menu className="h-5 w-5" /></button><div className="hidden min-w-0 text-sm text-muted-foreground sm:block"><span>Painel</span><span className="px-2">/</span><span className="font-medium text-foreground">{breadcrumb}</span></div></div>
-          <div className="flex min-w-0 items-center gap-1 sm:gap-3">{memberships.length > 1 && <label className="sr-only" htmlFor="shell-tenant">Empresa</label>}{memberships.length > 1 && <select id="shell-tenant" className="min-w-0 max-w-[72px] truncate rounded-lg border border-border bg-card px-1.5 py-1.5 text-xs sm:max-w-40 sm:px-2 sm:py-2 sm:text-sm" value={tenantId} onChange={e => void changeTenant(e.target.value)}>{memberships.filter(item => item.tenantStatus === 'active').map(item => <option key={item.tenantId} value={item.tenantId}>{item.tenantName}</option>)}</select>}
-            <div className="hidden text-right sm:block"><p className="max-w-40 truncate text-xs text-muted-foreground">{tenantName || 'Empresa'}</p><p className="text-xs font-medium">Loja ativa</p></div><label htmlFor="shell-store" className="sr-only">Loja ativa</label><select id="shell-store" value={storeId} onChange={e => changeStore(e.target.value)} className="min-w-0 max-w-[88px] truncate rounded-lg border border-border bg-card px-1.5 py-1.5 text-xs sm:max-w-44 sm:px-2 sm:py-2 sm:text-sm" disabled={!stores.length || !!assisted || !!assistedEdit}><option value="" disabled>Selecione</option>{stores.map(store => <option value={store.id} key={store.id}>{store.name}</option>)}</select>{operatingBadgeNode}{!assisted && !assistedEdit && <NotificationCenter tenantId={tenantId} storeId={storeId} userId={userId} role={role} catalogEnabled={catalogEnabled} can={can} />}<ThemeToggle />
+        <header className="sticky top-0 z-30 flex min-h-16 items-center justify-between gap-1 border-b border-border bg-background px-2 sm:gap-3 sm:px-7">
+          <div className="flex min-w-0 items-center gap-1.5 sm:gap-3"><button type="button" className="grid h-10 w-10 shrink-0 place-items-center rounded-lg hover:bg-muted md:hidden" onClick={() => setDrawer(true)} aria-label="Abrir navegação"><Menu className="h-5 w-5" /></button><div className="hidden min-w-0 text-sm text-muted-foreground sm:block"><span>Painel</span><span className="px-2">/</span><span className="truncate font-medium text-foreground">{breadcrumb}</span></div></div>
+          <div className="flex min-w-0 items-center gap-1 sm:gap-3">{memberships.length > 1 && <label className="sr-only" htmlFor="shell-tenant">Empresa</label>}{memberships.length > 1 && <select id="shell-tenant" className="h-9 min-w-0 max-w-[72px] truncate rounded-lg border border-border bg-card px-1.5 text-xs sm:h-10 sm:max-w-40 sm:px-2 sm:text-sm" value={tenantId} onChange={e => void changeTenant(e.target.value)}>{memberships.filter(item => item.tenantStatus === 'active').map(item => <option key={item.tenantId} value={item.tenantId}>{item.tenantName}</option>)}</select>}
+            <div className="hidden text-right sm:block"><p className="max-w-40 truncate text-xs text-muted-foreground">{tenantName || 'Empresa'}</p><p className="text-xs font-medium">Loja ativa</p></div><label htmlFor="shell-store" className="sr-only">Loja ativa</label><select id="shell-store" value={storeId} onChange={e => changeStore(e.target.value)} className="h-9 min-w-0 max-w-[92px] truncate rounded-lg border border-border bg-card px-1.5 text-xs sm:h-10 sm:max-w-44 sm:px-2 sm:text-sm" disabled={!stores.length || !!assisted || !!assistedEdit}><option value="" disabled>Selecione</option>{stores.map(store => <option value={store.id} key={store.id}>{store.name}</option>)}</select>{operatingBadgeNode}{!assisted && !assistedEdit && <NotificationCenter tenantId={tenantId} storeId={storeId} userId={userId} role={role} catalogEnabled={catalogEnabled} can={can} />}<ThemeToggle />
             <div className="relative shrink-0"><button type="button" aria-label="Menu do usuário" aria-expanded={menuOpen} onClick={() => setMenuOpen(v => !v)} className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-border bg-card text-primary"><Building2 className="h-4 w-4" /></button>{menuOpen && <div className="absolute right-0 top-11 w-48 rounded-xl border border-border bg-popover p-1 shadow-lg">{!assisted && !assistedEdit && <button type="button" title="Sair do sistema" onClick={() => void logout()} className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm hover:bg-muted"><LogOut className="h-4 w-4" /> Sair da conta</button>}
             {assisted && <button type="submit" form="assisted-exit-form" className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm hover:bg-muted"><LogOut className="h-4 w-4" /> Sair do acesso</button>}
             {assistedEdit && <button type="submit" form="assisted-edit-exit-form" className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm hover:bg-muted"><LogOut className="h-4 w-4" /> Sair da edição</button>}</div>}</div>
@@ -710,12 +709,12 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
           aria-busy={navigationPending}
           className={
             pathname === '/catalog' || pathname.startsWith('/catalog/')
-              ? 'mx-auto w-full max-w-[1840px] px-3 py-5 sm:px-5 lg:px-6 lg:py-7'
-              : 'mx-auto w-full px-4 py-7 sm:px-6 lg:px-6 lg:py-9'
+              ? 'mx-auto w-full max-w-[1840px] px-3 py-4 pb-[calc(1.25rem+env(safe-area-inset-bottom))] sm:px-5 lg:px-6 lg:py-7'
+              : 'mx-auto w-full px-3 py-4 pb-[calc(1.25rem+env(safe-area-inset-bottom))] sm:px-6 sm:py-7 lg:px-6 lg:py-9'
           }
         >
           {revalidationError && !error && !loading && <p role="status" className="mb-3 text-sm text-muted-foreground">{revalidationError}</p>}
-          {navigationPending && <p role="status" className="mb-3 text-sm text-muted-foreground">Abrindo p?gina?</p>}
+          {navigationPending && <p role="status" className="mb-3 text-sm text-muted-foreground">Abrindo página…</p>}
           {loading ? <p role="status">Carregando contexto administrativo…</p> : error ? <p role="alert">{error}</p> :
             <MerchantQueryProvider epoch={contextEpoch} key={JSON.stringify([userId, tenantId, role, assisted?.sessionId, assistedEdit?.sessionId, assistedEdit?.grantedActions, catalogEnabled, posEnabled, kdsEnabled, inventoryEnabled, financeEnabled, crmLoyaltyEnabled, integrationsEnabled])}
               scope={{ identity: userId, tenantId, storeId, mode: assisted ? 'read' : assistedEdit ? 'edit' : 'normal', sessionId: assisted?.sessionId ?? assistedEdit?.sessionId ?? '', permissions: JSON.stringify([role, assistedEdit?.grantedActions, catalogEnabled, posEnabled, kdsEnabled, inventoryEnabled, financeEnabled, crmLoyaltyEnabled, integrationsEnabled]) }}>

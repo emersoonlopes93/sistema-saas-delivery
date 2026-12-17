@@ -1,0 +1,613 @@
+const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const crypto = require('node:crypto');
+const http = require('node:http');
+const path = require('node:path');
+const { chromium } = require('@playwright/test');
+
+const root = path.resolve(__dirname, '..');
+const webDir = path.join(root, 'apps/merchant-web');
+const port = 3091;
+const authPort = 3092;
+const origin = `http://127.0.0.1:${port}`;
+const authOrigin = `http://127.0.0.1:${authPort}`;
+
+const TENANT_ID = '11111111-1111-4111-8111-000000000001';
+const STORE_ID = '22222222-2222-4222-8222-000000000001';
+const USER_ID = '33333333-3333-4333-8333-000000000001';
+const USER_ID_2 = '33333333-3333-4333-8333-000000000002';
+
+const WIDTHS = [320, 360, 390, 412, 768, 1280];
+
+const { publicKey: rsaPub, privateKey: rsaPriv } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+const jwkPub = { ...rsaPub.export({ format: 'jwk' }), kid: 'e2e-key', alg: 'RS256', use: 'sig' };
+
+function makeRs256Jwt(sub = USER_ID, email = 'dono@pedehub.test') {
+  const b64 = (v) => Buffer.from(JSON.stringify(v)).toString('base64url');
+  const signingInput = `${b64({ alg: 'RS256', typ: 'JWT', kid: 'e2e-key' })}.${b64({
+    sub,
+    email,
+    role: 'authenticated',
+    aud: 'authenticated',
+    iat: Math.floor(Date.now() / 1000) - 60,
+    exp: Math.floor(Date.now() / 1000) + 7200,
+  })}`;
+  const sig = crypto.sign('RSA-SHA256', Buffer.from(signingInput), rsaPriv).toString('base64url');
+  return `${signingInput}.${sig}`;
+}
+
+async function waitForServer(url, getLogs) {
+  for (let i = 0; i < 60; i += 1) {
+    try {
+      const res = await fetch(url);
+      if (res.ok || res.status === 307 || res.status === 308) return;
+    } catch {
+      // retry
+    }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  throw new Error(`Servidor não respondeu em ${url}\n${getLogs()}`);
+}
+
+async function setupAuthAndMocks(context, page, opts = {}) {
+  const userId = opts.userId ?? USER_ID;
+  const email = opts.email ?? 'dono@pedehub.test';
+  const hasActiveTenant = opts.hasActiveTenant ?? true;
+  const jwt = makeRs256Jwt(userId, email);
+
+  const user = {
+    id: userId,
+    email,
+    aud: 'authenticated',
+    role: 'authenticated',
+    app_metadata: { provider: 'email' },
+    user_metadata: { full_name: 'Proprietário Teste' },
+    created_at: new Date().toISOString(),
+  };
+
+  const sessionObj = {
+    access_token: jwt,
+    refresh_token: 'refresh-test',
+    expires_in: 7200,
+    expires_at: Math.floor(Date.now() / 1000) + 7200,
+    token_type: 'bearer',
+    user,
+  };
+  const sessionJson = JSON.stringify(sessionObj);
+  const cookieValue = encodeURIComponent(sessionJson);
+
+  await context.addCookies([
+    { name: 'sb-127-auth-token', value: cookieValue, domain: '127.0.0.1', path: '/' },
+    { name: 'sb-zuysaglsyixtxszmrlex-auth-token', value: cookieValue, domain: '127.0.0.1', path: '/' },
+  ]);
+
+  await page.addInitScript(
+    ({ tenantId, storeId, rawSession, includeTenant }) => {
+      if (includeTenant) {
+        localStorage.setItem('saas_tenant_id', tenantId);
+        localStorage.setItem('saas_tenant_name', 'Pizzaria Teste');
+        localStorage.setItem('saas_store_id', storeId);
+        localStorage.setItem('saas_store_name', 'Unidade Centro');
+      } else {
+        localStorage.removeItem('saas_tenant_id');
+        localStorage.removeItem('saas_store_id');
+      }
+      localStorage.setItem('sb-127-auth-token', rawSession);
+      localStorage.setItem('sb-zuysaglsyixtxszmrlex-auth-token', rawSession);
+    },
+    { tenantId: TENANT_ID, storeId: STORE_ID, rawSession: sessionJson, includeTenant: hasActiveTenant },
+  );
+
+  await page.route('https://*.supabase.co/**', async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname.endsWith('/user')) return route.fulfill({ json: user });
+    if (url.pathname.endsWith('/token')) return route.fulfill({ json: sessionObj });
+    return route.fulfill({ json: {} });
+  });
+
+  await page.route(`${authOrigin}/**`, async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname.endsWith('/user')) return route.fulfill({ json: user });
+    if (url.pathname.endsWith('/token')) return route.fulfill({ json: sessionObj });
+    return route.fulfill({ json: {} });
+  });
+
+  const state = {
+    posAttempts: 0,
+    cashOpen: false,
+    kdsStatus: 'accepted',
+    inviteSent: false,
+    ticketCreated: false,
+    onboardingCompleted: false,
+  };
+
+  await page.route('**/api/**', async (route) => {
+    const reqUrl = new URL(route.request().url());
+    const p = reqUrl.pathname.replace(/^\/api/, '');
+    const method = route.request().method();
+
+    if (p === '/assistance/session' || p === '/assistance/edit-session') {
+      return route.fulfill({ status: 204, body: '' });
+    }
+    if (p === '/onboarding' && method === 'POST') {
+      state.onboardingCompleted = true;
+      return route.fulfill({
+        status: 201,
+        json: {
+          tenant: { id: TENANT_ID, name: 'Pizzaria Teste', slug: 'pizzaria-teste' },
+          store: { id: STORE_ID, name: 'Unidade Centro', slug: 'unidade-centro' },
+        },
+      });
+    }
+    if (p === '/onboarding/user-tenants') {
+      return route.fulfill({
+        json: hasActiveTenant || state.onboardingCompleted
+          ? [
+              {
+                tenantId: TENANT_ID,
+                tenantName: 'Pizzaria Teste',
+                tenantSlug: 'pizzaria-teste',
+                tenantStatus: 'active',
+                role: 'owner',
+                stores: [{ storeId: STORE_ID, storeName: 'Unidade Centro', storeSlug: 'unidade-centro' }],
+              },
+            ]
+          : [],
+      });
+    }
+    if (p === '/entitlements') {
+      return route.fulfill({
+        json: {
+          activeModules: ['catalog', 'orders', 'pos', 'kds', 'inventory', 'finance', 'crm_loyalty', 'integrations'],
+        },
+      });
+    }
+    if (p === '/operating-hours/status') {
+      return route.fulfill({
+        json: {
+          status: 'open',
+          isPaused: false,
+          manualOverride: 'none',
+          version: 1,
+          nextTransitionAt: null,
+          reasonText: 'Aberta dentro do horário configurado',
+        },
+      });
+    }
+    if (p === '/operating-hours') {
+      return route.fulfill({
+        json: {
+          timezone: 'America/Sao_Paulo',
+          weeklySchedule: [
+            { dayOfWeek: 1, isClosed: false, shifts: [{ openTime: '18:00', closeTime: '23:00', spansNextDay: false }] },
+          ],
+          exceptions: [],
+        },
+      });
+    }
+    if (p.startsWith('/notifications')) {
+      return route.fulfill({ json: { items: [], unreadCount: 0 } });
+    }
+    if (p === '/pos/catalog') {
+      return route.fulfill({
+        json: {
+          categories: [{ id: 'cat-1', name: 'Lanches', sortOrder: 1 }],
+          products: [
+            {
+              id: 'prod-1',
+              categoryId: 'cat-1',
+              name: 'X-Burger Artesanal',
+              description: 'Pão brioche, 180g e queijo',
+              imageUrl: null,
+              available: true,
+              minPriceCents: 2800,
+              variants: [{ id: 'var-1', name: 'Tradicional', priceCents: 2800, available: true }],
+              modifierGroups: [],
+            },
+            {
+              id: 'prod-2',
+              categoryId: 'cat-1',
+              name: 'Combo X-Salada',
+              description: 'Com variações',
+              imageUrl: null,
+              available: true,
+              minPriceCents: 3200,
+              variants: [
+                { id: 'var-2a', name: 'Simples', priceCents: 3200, available: true },
+                { id: 'var-2b', name: 'Duplo', priceCents: 4200, available: true },
+              ],
+              modifierGroups: [],
+            },
+          ],
+          pizzas: [],
+          openCashSession: { id: 'cash-1', openedAt: new Date().toISOString(), openingBalanceCents: 10000 },
+          storeOrderSettings: { cashEnabled: true, pixEnabled: true, cardEnabled: true },
+          capabilities: { fractionalPizzaEnabled: true, fractionalPizzaLimitationNote: '' },
+        },
+      });
+    }
+    if (p === '/pos/rewards') return route.fulfill({ json: { items: [] } });
+    if (p === '/pos/quote') {
+      return route.fulfill({ json: { subtotalCents: 2800, discountCents: 0, totalCents: 2800 } });
+    }
+    if (p === '/pos/orders' && method === 'POST') {
+      state.posAttempts += 1;
+      if (state.posAttempts === 1) {
+        return route.fulfill({ status: 500, json: { message: 'Falha transitória simulada' } });
+      }
+      return route.fulfill({
+        status: 201,
+        json: {
+          id: 'ord-pos-1',
+          orderNumber: 102,
+          totalCents: 2800,
+          changeCents: 0,
+          paymentMethod: 'pix',
+          paymentStatus: 'paid',
+        },
+      });
+    }
+    if (p === '/cash/open' && method === 'POST') {
+      state.cashOpen = true;
+      return route.fulfill({ status: 201, json: { id: 'cash-1' } });
+    }
+    if (p === '/cash/current') {
+      return route.fulfill({
+        json: state.cashOpen
+          ? {
+              session: {
+                id: 'cash-1',
+                status: 'open',
+                openedAt: new Date().toISOString(),
+                openedByName: 'Proprietário Teste',
+                openingBalanceCents: 10000,
+                currentBalanceCents: 12800,
+                totalSalesCashCents: 2800,
+                totalSupplyCents: 0,
+                totalBleedCents: 0,
+                movements: [
+                  {
+                    id: 'mov-1',
+                    type: 'sale_cash',
+                    amountCents: 2800,
+                    reason: 'Pedido #101',
+                    performedByName: 'Proprietário Teste',
+                    createdAt: new Date().toISOString(),
+                  },
+                ],
+              },
+            }
+          : { session: null },
+      });
+    }
+    if (p.startsWith('/cash/sessions')) return route.fulfill({ json: { data: [] } });
+    if (p.startsWith('/payments')) {
+      return route.fulfill({
+        json: {
+          data: [
+            {
+              id: 'pay-1',
+              orderNumber: 101,
+              customerName: 'Maria Silva',
+              customerPhone: '11999990000',
+              method: 'cash',
+              amountCents: 2800,
+              status: 'paid',
+              createdAt: new Date().toISOString(),
+            },
+          ],
+          summary: { totalPaidCents: 2800, totalPendingCents: 0, totalRefundedCents: 0, count: 1 },
+        },
+      });
+    }
+    if (p.startsWith('/kds/orders/') && p.endsWith('/status') && method === 'PATCH') {
+      const body = JSON.parse(route.request().postData() || '{}');
+      state.kdsStatus = body.nextStatus || 'preparing';
+      return route.fulfill({ json: { id: 'ord-1', operationalStatus: state.kdsStatus } });
+    }
+    if (p.startsWith('/kds/orders')) {
+      return route.fulfill({
+        json: {
+          items: [
+            {
+              id: 'ord-1',
+              orderNumber: 101,
+              operationalStatus: state.kdsStatus,
+              fulfillmentType: 'pickup',
+              source: 'pos',
+              customerName: 'Balcão',
+              createdAt: new Date().toISOString(),
+              acceptedAt: new Date().toISOString(),
+              items: [{ id: 'it-1', productName: 'X-Burger Artesanal', variantName: 'Tradicional', quantity: 1, modifiers: [] }],
+            },
+          ],
+          counts: {
+            pending: 0,
+            accepted: state.kdsStatus === 'accepted' ? 1 : 0,
+            preparing: state.kdsStatus === 'preparing' ? 1 : 0,
+            ready: 0,
+          },
+        },
+      });
+    }
+    if (p === '/team/invitations' && method === 'POST') {
+      state.inviteSent = true;
+      return route.fulfill({ status: 201, json: { id: 'inv-1' } });
+    }
+    if (p === '/team') {
+      return route.fulfill({
+        json: {
+          actorRole: 'owner',
+          members: [
+            {
+              id: 'mem-1',
+              userId: USER_ID,
+              email: 'dono@pedehub.test',
+              fullName: 'Proprietário Teste',
+              roleCode: 'owner',
+              roleName: 'Proprietário',
+              status: 'active',
+              stores: [{ id: STORE_ID, name: 'Unidade Centro' }],
+            },
+          ],
+          invitations: [],
+          assignableRoles: [{ code: 'manager', name: 'Gerente' }],
+          stores: [{ id: STORE_ID, name: 'Unidade Centro' }],
+        },
+      });
+    }
+    if (p === '/support/tickets' && method === 'POST') {
+      state.ticketCreated = true;
+      return route.fulfill({ status: 201, json: { id: 'tkt-1' } });
+    }
+    if (p.startsWith('/support/tickets')) return route.fulfill({ json: { items: [] } });
+    if (p === '/delivery-areas/mode') return route.fulfill({ json: { mode: 'LEGACY' } });
+    if (p.startsWith('/delivery-areas')) return route.fulfill({ json: { items: [], total: 0 } });
+    if (p === '/tenants/current') {
+      return route.fulfill({ json: { id: TENANT_ID, name: 'Pizzaria Teste', slug: 'pizzaria-teste', document: '' } });
+    }
+    if (p.startsWith('/stores/current') || p === `/stores/${STORE_ID}`) {
+      return route.fulfill({
+        json: {
+          id: STORE_ID,
+          name: 'Unidade Centro',
+          slug: 'unidade-centro',
+          phone: '11999990000',
+          address: { city: 'São Paulo', state: 'SP' },
+        },
+      });
+    }
+    if (p === '/store-order-settings') {
+      return route.fulfill({
+        json: {
+          pickupEnabled: true,
+          deliveryEnabled: true,
+          cashEnabled: true,
+          pixEnabled: true,
+          cardEnabled: true,
+          deliveryZones: [],
+        },
+      });
+    }
+    return route.fulfill({ json: {} });
+  });
+
+  return state;
+}
+
+async function assertNoHorizontalOverflow(page, route, width, theme) {
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  assert.ok(overflow <= 1, `Overflow horizontal detectado em ${route} (${width}px, ${theme}): +${overflow}px`);
+}
+
+async function main() {
+  let server;
+  let authServer;
+  let browser;
+  let logs = '';
+  try {
+    authServer = http.createServer((req, res) => {
+      if (req.url?.includes('jwks.json')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ keys: [jwkPub] }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({}));
+    });
+    await new Promise((resolve) => authServer.listen(authPort, '127.0.0.1', resolve));
+
+    const nextBin = require.resolve('next/dist/bin/next', { paths: [webDir, root] });
+    server = spawn(process.execPath, [nextBin, 'dev', '-H', '127.0.0.1', '-p', String(port)], {
+      cwd: webDir,
+      env: {
+        ...process.env,
+        NODE_ENV: 'test',
+        PORT: String(port),
+        NEXT_PUBLIC_SUPABASE_URL: authOrigin,
+        NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: 'test-anon-key',
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    server.stdout.on('data', (d) => (logs += d.toString()));
+    server.stderr.on('data', (d) => (logs += d.toString()));
+
+    await waitForServer(`${origin}/login`, () => logs);
+    browser = await chromium.launch({ headless: true });
+
+    // 1. Public auth pages
+    const publicContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const publicPage = await publicContext.newPage();
+    for (const width of [320, 390, 1280]) {
+      await publicPage.setViewportSize({ width, height: 844 });
+      for (const route of ['/login', '/signup']) {
+        await publicPage.goto(`${origin}${route}`, { waitUntil: 'domcontentloaded' });
+        await publicPage.waitForSelector('form[data-hydrated="true"]');
+        await assertNoHorizontalOverflow(publicPage, route, width, 'light');
+      }
+    }
+    await publicContext.close();
+
+    // 2. Onboarding: draft resume, user isolation, cleanup on completion, redirect when active
+    const onbContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const onbPage = await onbContext.newPage();
+    const onbState = await setupAuthAndMocks(onbContext, onbPage, { userId: USER_ID, hasActiveTenant: false });
+    await onbPage.goto(`${origin}/onboarding`, { waitUntil: 'domcontentloaded' });
+    await onbPage.waitForSelector('form[data-draft-ready="true"]');
+    await onbPage.waitForSelector('#tenantName');
+    await assertNoHorizontalOverflow(onbPage, '/onboarding', 390, 'light');
+    await onbPage.fill('#tenantName', 'Pizzaria Teste');
+    await onbPage.click('button[type="submit"]');
+    await onbPage.waitForSelector('#storeName');
+    await onbPage.fill('#storePhone', '11987654321');
+    await onbPage.fill('#storeCity', 'São Paulo');
+    await onbPage.fill('#storeState', 'SP');
+    await onbPage.waitForTimeout(150);
+
+    // Reload and verify draft resumption + user-scoped storage without sensitive keys
+    await onbPage.reload({ waitUntil: 'domcontentloaded' });
+    await onbPage.waitForSelector('form[data-draft-ready="true"]');
+    await onbPage.waitForSelector('#storeName');
+    assert.equal(await onbPage.inputValue('#storeName'), 'Pizzaria Teste');
+    const storageInfo = await onbPage.evaluate((uid) => {
+      const raw = sessionStorage.getItem(`pedehub_onboarding_draft_v1:${uid}`);
+      return { raw, hasLegacy: sessionStorage.getItem('pedehub_onboarding_draft_v1') !== null };
+    }, USER_ID);
+    assert.ok(storageInfo.raw && !storageInfo.raw.includes('refresh-test') && !storageInfo.raw.includes('access_token'));
+    assert.equal(storageInfo.hasLegacy, false);
+
+    // Complete onboarding and confirm draft cleanup
+    await onbPage.click('button[type="submit"]');
+    await onbPage.waitForURL('**/dashboard', { timeout: 15000 });
+    assert.equal(onbState.onboardingCompleted, true);
+    const draftAfter = await onbPage.evaluate((uid) => sessionStorage.getItem(`pedehub_onboarding_draft_v1:${uid}`), USER_ID);
+    assert.equal(draftAfter, null);
+
+    // Another user must not inherit drafts from previous user
+    const onbContext2 = await browser.newContext({ viewport: { width: 320, height: 640 } });
+    const onbPage2 = await onbContext2.newPage();
+    await setupAuthAndMocks(onbContext2, onbPage2, { userId: USER_ID_2, hasActiveTenant: false });
+    await onbPage2.addInitScript((uid1) => {
+      sessionStorage.setItem(`pedehub_onboarding_draft_v1:${uid1}`, JSON.stringify({ tenantName: 'Vazado' }));
+    }, USER_ID);
+    await onbPage2.goto(`${origin}/onboarding`, { waitUntil: 'domcontentloaded' });
+    await onbPage2.waitForSelector('#tenantName');
+    assert.equal(await onbPage2.inputValue('#tenantName'), '');
+    await assertNoHorizontalOverflow(onbPage2, '/onboarding', 320, 'light');
+    await onbContext2.close();
+    await onbContext.close();
+
+    // 3. Authenticated responsive layout sweep across representative widths + settings routes
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const page = await context.newPage();
+    const pageErrors = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    const apiState = await setupAuthAndMocks(context, page, { hasActiveTenant: true });
+
+    // User with active tenant visiting /onboarding redirects to /dashboard
+    await page.goto(`${origin}/onboarding`, { waitUntil: 'domcontentloaded' });
+    await page.waitForURL('**/dashboard', { timeout: 15000 });
+
+    const coreRoutes = ['/pos', '/cash', '/payments', '/kds', '/settings/team', '/support'];
+    for (const width of WIDTHS) {
+      await page.setViewportSize({ width, height: 844 });
+      for (const route of coreRoutes) {
+        await page.goto(`${origin}${route}`, { waitUntil: 'domcontentloaded' });
+        await page.waitForSelector('main');
+        await page.waitForTimeout(150);
+        await assertNoHorizontalOverflow(page, route, width, 'light');
+      }
+    }
+
+    const settingsRoutes = [
+      '/settings',
+      '/settings/company',
+      '/settings/store',
+      '/settings/hours',
+      '/settings/orders',
+      '/settings/delivery-areas',
+    ];
+    for (const width of [320, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      for (const route of settingsRoutes) {
+        await page.goto(`${origin}${route}`, { waitUntil: 'domcontentloaded' });
+        await page.waitForSelector('main');
+        await page.waitForTimeout(150);
+        await assertNoHorizontalOverflow(page, route, width, 'light');
+      }
+    }
+
+    // Delivery areas: verify coordinate form accessible & touch-none not blocking normal page outside draw mode
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`${origin}/settings/delivery-areas`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#area-name');
+    const mapHasTouchNoneByDefault = await page.locator('[aria-label="Editor geográfico de áreas de entrega"]').evaluate((el) => el.classList.contains('touch-none'));
+    assert.equal(mapHasTouchNoneByDefault, false);
+
+    // Dark mode check at 360px
+    await page.setViewportSize({ width: 360, height: 800 });
+    await page.goto(`${origin}/pos`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('main');
+    await page.evaluate(() => document.documentElement.classList.add('dark'));
+    await assertNoHorizontalOverflow(page, '/pos', 360, 'dark');
+
+    // 4. Functional PDV mobile sheet, error & retry at 390px
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`${origin}/pos`, { waitUntil: 'domcontentloaded' });
+    await page.locator('[data-testid="pos-product-prod-1"]').waitFor({ state: 'visible' });
+    await page.locator('[data-testid="pos-product-prod-1"]').click();
+    await page.locator('[data-testid="pos-mobile-open-cart"]').click();
+    await page.locator('[data-testid="pos-submit-order"]').waitFor({ state: 'visible' });
+    // Close sheet and reopen: item must be preserved
+    await page.locator('[aria-label="Fechar resumo do pedido"]').click();
+    await page.locator('[data-testid="pos-mobile-open-cart"]').click();
+    assert.ok((await page.locator('[data-testid="pos-cart-total"]').textContent())?.includes('28,00'));
+    // First submit fails (500), second succeeds (201)
+    await page.locator('[data-testid="pos-submit-order"]').click();
+    await page.locator('text=Falha transitória simulada').waitFor({ state: 'visible' });
+    await page.locator('[data-testid="pos-submit-order"]').click();
+    await page.locator('text=Pedido #102').waitFor({ state: 'visible' });
+    assert.equal(apiState.posAttempts, 2);
+
+    // 5. Functional Cash open at 390px
+    await page.goto(`${origin}/cash`, { waitUntil: 'domcontentloaded' });
+    await page.locator('button:has-text("Abrir Caixa")').first().click();
+    await page.locator('button:has-text("Confirmar Abertura")').click();
+    await page.locator('text=Movimentações da Sessão Atual').waitFor({ state: 'visible' });
+    assert.equal(apiState.cashOpen, true);
+
+    // 6. Functional KDS mobile stage filter & status transition at 390px
+    await page.goto(`${origin}/kds`, { waitUntil: 'domcontentloaded' });
+    await page.locator('button:has-text("Na Fila (Aceitos) (1)")').click();
+    await page.locator('[data-testid="kds-order-101"]').waitFor({ state: 'visible' });
+    await page.locator('button:has-text("Iniciar Preparo")').click();
+    assert.equal(apiState.kdsStatus, 'preparing');
+
+    // 7. Functional Team invite & Support ticket modals at 390px
+    await page.goto(`${origin}/settings/team`, { waitUntil: 'domcontentloaded' });
+    await page.locator('button:has-text("Convidar")').first().click();
+    await page.fill('#invite-email', 'caixa@pedehub.test');
+    await page.locator('button:has-text("Enviar convite")').click();
+    assert.equal(apiState.inviteSent, true);
+
+    await page.goto(`${origin}/support`, { waitUntil: 'domcontentloaded' });
+    await page.locator('button:has-text("Abrir Chamado")').click();
+    await page.fill('#sup-subj', 'Teste mobile');
+    await page.fill('#sup-desc', 'Descrição detalhada do chamado pelo celular.');
+    await page.locator('button:has-text("Enviar Chamado")').click();
+    assert.equal(apiState.ticketCreated, true);
+
+    assert.equal(pageErrors.length, 0, `Erros de página detectados: ${pageErrors.join(' | ')}`);
+    console.log('MVP21C_RESPONSIVE_E2E_PASS widths=320,360,390,412,768,1280 routes=15 functional=onboarding,pos,cash,kds,team,support,delivery_areas themes=light,dark');
+  } finally {
+    if (browser) await browser.close();
+    if (server) server.kill();
+    if (authServer) authServer.close();
+  }
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

@@ -150,3 +150,35 @@ export function filterJobsByScopeAndStatus(
     return job.status === statusFilter;
   });
 }
+
+export const MERCHANT_WEB_ORIGIN = "https://pedehub.vercel.app";
+
+export const ALLOWED_MERCHANT_WEB_PATHS = new Set<string>([
+  "/pos",
+  "/cash",
+  "/kds",
+  "/settings/team",
+  "/integrations",
+  "/support",
+]);
+
+export function buildMerchantWebUrl(
+  path: string,
+  baseOrigin: string = MERCHANT_WEB_ORIGIN,
+): string {
+  const parsed = new URL(baseOrigin);
+  if (parsed.protocol !== "https:") {
+    throw new Error("A URL do Painel Web deve utilizar HTTPS.");
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error("A URL do Painel Web não pode conter credenciais.");
+  }
+  if (path.includes("?") || path.includes("#") || path.startsWith("//")) {
+    throw new Error("Destino inválido para o Painel Web.");
+  }
+  const normalizedPath = path.startsWith("/") ? path : `/${path}`;
+  if (!ALLOWED_MERCHANT_WEB_PATHS.has(normalizedPath)) {
+    throw new Error(`Destino não autorizado para o Painel Web: ${normalizedPath}`);
+  }
+  return `${parsed.origin}${normalizedPath}`;
+}

@@ -495,8 +495,76 @@ export default function PaymentsPage() {
               />
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
+            <>
+              <div className="divide-y divide-border md:hidden">
+                {data.data.map((item) => (
+                  <div key={item.id} className="space-y-3 p-4 text-sm">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="font-bold text-foreground">
+                          #{item.orderNumber} · {item.customerName}
+                        </p>
+                        <p className="text-xs text-muted-foreground">{item.customerPhone}</p>
+                      </div>
+                      <Badge variant={PAYMENT_STATUS_BADGE_VARIANT[item.status] ?? 'outline'}>
+                        {PAYMENT_STATUS_LABELS[item.status] ?? item.status}
+                      </Badge>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                      <span className="inline-flex items-center gap-1.5 font-medium">
+                        {item.method === 'cash' && <Banknote className="h-4 w-4 text-emerald-600" />}
+                        {item.method === 'pix' && <QrCode className="h-4 w-4 text-cyan-600" />}
+                        {item.method === 'card' && <CreditCard className="h-4 w-4 text-indigo-600" />}
+                        {PAYMENT_METHOD_LABELS[item.method] ?? item.method}
+                      </span>
+                      <span className="text-base font-bold text-foreground">
+                        {formatCurrencyCentsBRL(item.amountCents)}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <span className="text-xs text-muted-foreground">{formatDate(item.createdAt)}</span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => setSelectedPayment(item)}
+                        >
+                          <Info className="mr-1 h-3.5 w-3.5" />
+                          Detalhes
+                        </Button>
+                        {canManagePayments && item.status === 'pending' && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="text-emerald-600 border-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950"
+                            onClick={() => {
+                              setConfirmingPayment(item);
+                              setConfirmProofRef('');
+                            }}
+                          >
+                            Confirmar
+                          </Button>
+                        )}
+                        {canManagePayments && item.status === 'paid' && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="text-destructive hover:bg-destructive/10"
+                            onClick={() => {
+                              setRefundingPayment(item);
+                              setRefundReason('');
+                            }}
+                          >
+                            Estornar
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div className="hidden overflow-x-auto md:block">
+                <table className="w-full text-left text-sm">
                 <thead className="border-b border-border bg-muted/40 text-xs font-medium text-muted-foreground uppercase tracking-wider">
                   <tr>
                     <th className="px-4 py-3">Pedido</th>
@@ -582,6 +650,7 @@ export default function PaymentsPage() {
                 </tbody>
               </table>
             </div>
+            </>
           )}
 
           {/* Paginação */}

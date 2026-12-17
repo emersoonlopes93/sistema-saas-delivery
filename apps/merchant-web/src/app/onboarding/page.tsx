@@ -16,11 +16,28 @@ import { slugify } from '@saas/utils';
 import { apiClient } from '@/lib/api-client';
 import { getSupabaseBrowserClient } from '@/lib/supabase';
 
+const ONBOARDING_DRAFT_PREFIX = 'pedehub_onboarding_draft_v1';
+
+function clearForeignOnboardingDrafts(activeUserId: string | null) {
+  try {
+    const keepKey = activeUserId ? `${ONBOARDING_DRAFT_PREFIX}:${activeUserId}` : null;
+    for (let i = sessionStorage.length - 1; i >= 0; i -= 1) {
+      const k = sessionStorage.key(i);
+      if (k && k.startsWith(ONBOARDING_DRAFT_PREFIX) && k !== keepKey) {
+        sessionStorage.removeItem(k);
+      }
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
 export default function OnboardingPage() {
   const router = useRouter();
   const [step, setStep] = React.useState<1 | 2>(1);
   const [isLoading, setIsLoading] = React.useState(false);
   const [isHydrated, setIsHydrated] = React.useState(false);
+  const [draftUserId, setDraftUserId] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
 
   // Tenant state
@@ -37,12 +54,93 @@ export default function OnboardingPage() {
 
   React.useEffect(() => {
     setIsHydrated(true);
+    let active = true;
+    const supabase = getSupabaseBrowserClient();
+    const authSub = supabase?.auth.onAuthStateChange((event) => {
+      if (event === 'SIGNED_OUT') {
+        clearForeignOnboardingDrafts(null);
+        setDraftUserId(null);
+        router.replace('/login?next=/onboarding');
+      }
+    });
+
     const verifySession = async () => {
-      const supabase = getSupabaseBrowserClient();
-      if (!supabase || !(await supabase.auth.getUser()).data.user) router.replace('/login?next=/onboarding');
+      const userRes = supabase ? await supabase.auth.getUser() : null;
+      const userId = userRes?.data?.user?.id ?? null;
+      if (!active) return;
+      if (!userId) {
+        clearForeignOnboardingDrafts(null);
+        router.replace('/login?next=/onboarding');
+        return;
+      }
+      clearForeignOnboardingDrafts(userId);
+      setDraftUserId(userId);
+      try {
+        const raw = sessionStorage.getItem(`${ONBOARDING_DRAFT_PREFIX}:${userId}`);
+        if (raw) {
+          const draft = JSON.parse(raw) as Partial<{
+            step: 1 | 2;
+            tenantName: string;
+            tenantSlug: string;
+            tenantDocument: string;
+            storeName: string;
+            storeSlug: string;
+            storePhone: string;
+            storeCity: string;
+            storeState: string;
+          }>;
+          if (draft.step === 1 || draft.step === 2) setStep(draft.step);
+          if (typeof draft.tenantName === 'string') setTenantName(draft.tenantName);
+          if (typeof draft.tenantSlug === 'string') setTenantSlug(draft.tenantSlug);
+          if (typeof draft.tenantDocument === 'string') setTenantDocument(draft.tenantDocument);
+          if (typeof draft.storeName === 'string') setStoreName(draft.storeName);
+          if (typeof draft.storeSlug === 'string') setStoreSlug(draft.storeSlug);
+          if (typeof draft.storePhone === 'string') setStorePhone(draft.storePhone);
+          if (typeof draft.storeCity === 'string') setStoreCity(draft.storeCity);
+          if (typeof draft.storeState === 'string') setStoreState(draft.storeState);
+        }
+      } catch {
+        // Ignore malformed draft
+      }
+      try {
+        const tenants = await apiClient<Array<{ tenantId: string; tenantStatus: string }>>('/onboarding/user-tenants');
+        if (!active) return;
+        if (Array.isArray(tenants) && tenants.some((t) => t.tenantStatus === 'active')) {
+          try { sessionStorage.removeItem(`${ONBOARDING_DRAFT_PREFIX}:${userId}`); } catch { /* ignore */ }
+          router.replace('/dashboard');
+        }
+      } catch {
+        // Keep user on onboarding if check fails transiently
+      }
     };
     void verifySession();
+    return () => {
+      active = false;
+      authSub?.data.subscription.unsubscribe();
+    };
   }, [router]);
+
+  React.useEffect(() => {
+    if (!isHydrated || !draftUserId) return;
+    try {
+      sessionStorage.setItem(
+        `${ONBOARDING_DRAFT_PREFIX}:${draftUserId}`,
+        JSON.stringify({
+          step,
+          tenantName,
+          tenantSlug,
+          tenantDocument,
+          storeName,
+          storeSlug,
+          storePhone,
+          storeCity,
+          storeState,
+        }),
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [isHydrated, draftUserId, step, tenantName, tenantSlug, tenantDocument, storeName, storeSlug, storePhone, storeCity, storeState]);
 
   // Auto-generate slugs
   const handleTenantNameChange = (val: string) => {
@@ -106,6 +204,7 @@ export default function OnboardingPage() {
       localStorage.setItem('saas_store_id', response.store.id);
       localStorage.setItem('saas_store_name', response.store.name);
       localStorage.setItem('saas_store_slug', response.store.slug);
+      clearForeignOnboardingDrafts(null);
 
       router.push('/dashboard');
     } catch (err: any) {
@@ -116,7 +215,7 @@ export default function OnboardingPage() {
   };
 
   return (
-    <div className="min-h-screen flex flex-col justify-center items-center p-4 bg-background">
+    <div className="min-h-dvh flex flex-col justify-center items-center p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] bg-background">
       <div className="absolute top-4 right-4">
         <ThemeToggle />
       </div>
@@ -157,7 +256,7 @@ export default function OnboardingPage() {
         <Card className="border-border shadow-xl">
           <CardContent className="pt-6">
             {step === 1 ? (
-              <form onSubmit={handleNextStep} data-hydrated={isHydrated ? 'true' : 'false'} className="space-y-4">
+              <form onSubmit={handleNextStep} data-hydrated={isHydrated ? 'true' : 'false'} data-draft-ready={draftUserId ? 'true' : 'false'} className="space-y-4">
                 <div className="flex items-center gap-2 pb-2 border-b border-border text-foreground font-semibold">
                   <Building2 className="h-5 w-5 text-primary" />
                   <span>Dados da Empresa (Tenant)</span>
@@ -208,7 +307,7 @@ export default function OnboardingPage() {
                 </Button>
               </form>
             ) : (
-              <form onSubmit={handleFinalSubmit} data-hydrated={isHydrated ? 'true' : 'false'} className="space-y-4">
+              <form onSubmit={handleFinalSubmit} data-hydrated={isHydrated ? 'true' : 'false'} data-draft-ready={draftUserId ? 'true' : 'false'} className="space-y-4">
                 <div className="flex items-center gap-2 pb-2 border-b border-border text-foreground font-semibold">
                   <Store className="h-5 w-5 text-primary" />
                   <span>Unidade Operacional (Primeira Loja)</span>
@@ -272,10 +371,11 @@ export default function OnboardingPage() {
                   </div>
                 </div>
 
-                <div className="flex items-center gap-3 pt-4 border-t border-border">
+                <div className="flex flex-col-reverse gap-2.5 pt-4 border-t border-border sm:flex-row sm:items-center sm:gap-3">
                   <Button
                     type="button"
                     variant="outline"
+                    className="min-h-11 sm:min-h-10"
                     onClick={() => setStep(1)}
                     disabled={isLoading}
                   >
@@ -284,7 +384,7 @@ export default function OnboardingPage() {
                   <Button
                     type="submit"
                     variant="primary"
-                    className="flex-1"
+                    className="min-h-11 flex-1 sm:min-h-10"
                     isLoading={isLoading}
                   >
                     Concluir e Acessar Painel

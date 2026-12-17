@@ -582,8 +582,41 @@ export default function CashPage() {
                   />
                 </div>
               ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-sm">
+                <>
+                  <div className="divide-y divide-border md:hidden">
+                    {movements.map((mov) => {
+                      const typeConfig = MOVEMENT_TYPE_LABELS[mov.type] ?? {
+                        label: mov.type,
+                        positive: true,
+                      };
+                      return (
+                        <div key={mov.id} className="space-y-1.5 p-4 text-sm">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-foreground">{typeConfig.label}</span>
+                            <span
+                              className={
+                                typeConfig.positive
+                                  ? 'font-bold text-emerald-600 dark:text-emerald-400'
+                                  : 'font-bold text-destructive'
+                              }
+                            >
+                              {typeConfig.positive ? '+' : '-'}
+                              {formatCurrencyCentsBRL(mov.amountCents)}
+                            </span>
+                          </div>
+                          {mov.reason && (
+                            <p className="text-xs text-muted-foreground">{mov.reason}</p>
+                          )}
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                            <span>{mov.performedByName || 'Sistema'}</span>
+                            <span>{formatDate(mov.createdAt)}</span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div className="hidden overflow-x-auto md:block">
+                    <table className="w-full text-left text-sm">
                     <thead className="border-b border-border bg-muted/40 text-xs font-medium text-muted-foreground uppercase tracking-wider">
                       <tr>
                         <th className="px-4 py-3">Tipo</th>
@@ -631,6 +664,7 @@ export default function CashPage() {
                     </tbody>
                   </table>
                 </div>
+                </>
               )}
             </CardContent>
           </Card>
@@ -654,8 +688,81 @@ export default function CashPage() {
                 />
               </div>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-sm">
+              <>
+                <div className="divide-y divide-border md:hidden">
+                  {pastSessions.map((session) => {
+                    const diff = session.differenceCents ?? 0;
+                    return (
+                      <div key={session.id} className="space-y-2.5 p-4 text-sm">
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="text-xs">
+                            <p className="font-semibold text-foreground">
+                              {formatDate(session.openedAt)}
+                            </p>
+                            <p className="text-muted-foreground">
+                              até {formatDate(session.closedAt)}
+                            </p>
+                          </div>
+                          {diff === 0 ? (
+                            <Badge variant="outline" className="text-emerald-600 border-emerald-500/30">
+                              Conferido (R$ 0,00)
+                            </Badge>
+                          ) : diff < 0 ? (
+                            <Badge variant="destructive">
+                              Quebra: {formatCurrencyCentsBRL(diff)}
+                            </Badge>
+                          ) : (
+                            <Badge variant="default" className="bg-blue-600 text-white">
+                              Sobra: +{formatCurrencyCentsBRL(diff)}
+                            </Badge>
+                          )}
+                        </div>
+                        <div className="grid grid-cols-3 gap-2 rounded-lg border border-border/70 bg-muted/20 p-2.5 text-xs">
+                          <div>
+                            <p className="text-muted-foreground">Inicial</p>
+                            <p className="font-semibold text-foreground">
+                              {formatCurrencyCentsBRL(session.openingBalanceCents)}
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-muted-foreground">Esperado</p>
+                            <p className="font-semibold text-foreground">
+                              {formatCurrencyCentsBRL(session.expectedBalanceCents ?? 0)}
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-muted-foreground">Contado</p>
+                            <p className="font-bold text-foreground">
+                              {formatCurrencyCentsBRL(session.closingBalanceCents ?? 0)}
+                            </p>
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                          <span>
+                            {session.openedByName || 'Operador'}
+                            {session.closedByName ? ` · Fechou: ${session.closedByName}` : ''}
+                          </span>
+                          {can(Permissions.PRINTING_PRINT) && tenantId && storeId && (
+                            <PrintActionButton
+                              mode="cash"
+                              targetId={session.id}
+                              tenantId={tenantId}
+                              storeId={storeId}
+                              label="Imprimir fechamento"
+                            />
+                          )}
+                        </div>
+                        {(session.differenceReason || session.notes) && (
+                          <p className="text-xs text-muted-foreground">
+                            Obs: {session.differenceReason || session.notes}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+                <div className="hidden overflow-x-auto md:block">
+                  <table className="w-full text-left text-sm">
                   <thead className="border-b border-border bg-muted/40 text-xs font-medium text-muted-foreground uppercase tracking-wider">
                     <tr>
                       <th className="px-4 py-3">Abertura / Fechamento</th>
@@ -728,6 +835,7 @@ export default function CashPage() {
                   </tbody>
                 </table>
               </div>
+              </>
             )}
           </CardContent>
         </Card>

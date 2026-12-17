@@ -5,16 +5,23 @@ import {
   BarChart3,
   Bell,
   Building2,
+  Calculator,
+  ChefHat,
   ChevronDown,
   ChevronRight,
   Clock,
+  ExternalLink,
+  LifeBuoy,
   Moon,
+  Plug,
   Printer,
   Settings,
   Store,
   Sun,
   UserRound,
+  Users,
   UtensilsCrossed,
+  Wallet,
   Check,
   PauseCircle,
   Power,
@@ -32,6 +39,7 @@ import { api, queries } from "./client";
 import { useSession } from "./session";
 import { applyTheme } from "./theme";
 import {
+  buildMerchantWebUrl,
   buildStoreStatusPayload,
   getAllowedStoreActions,
   getThemePreference,
@@ -520,6 +528,7 @@ export function Sales() {
 interface MoreEntry {
   key: string;
   to?: string;
+  externalUrl?: string;
   onClick?: () => void;
   label: string;
   hint: string;
@@ -611,6 +620,59 @@ export function More() {
         },
       ],
     },
+    {
+      title: "Painel Web (Recursos avançados)",
+      items: [
+        {
+          key: "web-pos",
+          externalUrl: buildMerchantWebUrl("/pos"),
+          label: "PDV de Balcão",
+          hint: "Lançar vendas presenciais no navegador seguro",
+          icon: Calculator,
+          show: can(Permissions.POS_ACCESS),
+        },
+        {
+          key: "web-cash",
+          externalUrl: buildMerchantWebUrl("/cash"),
+          label: "Caixa e Pagamentos",
+          hint: "Abertura, sangrias, suprimentos e fechamento",
+          icon: Wallet,
+          show: can(Permissions.CASH_VIEW),
+        },
+        {
+          key: "web-kds",
+          externalUrl: buildMerchantWebUrl("/kds"),
+          label: "KDS Cozinha",
+          hint: "Fila de preparo e status de produção",
+          icon: ChefHat,
+          show: can(Permissions.KDS_VIEW),
+        },
+        {
+          key: "web-team",
+          externalUrl: buildMerchantWebUrl("/settings/team"),
+          label: "Equipe e Permissões",
+          hint: "Convites, papéis RBAC e vínculo por unidade",
+          icon: Users,
+          show: can(Permissions.TENANT_MEMBERS_MANAGE),
+        },
+        {
+          key: "web-integrations",
+          externalUrl: buildMerchantWebUrl("/integrations"),
+          label: "Integrações",
+          hint: "Hub de integrações e mapeamentos",
+          icon: Plug,
+          show: can(Permissions.INTEGRATIONS_VIEW),
+        },
+        {
+          key: "web-support",
+          externalUrl: buildMerchantWebUrl("/support"),
+          label: "Ajuda e Suporte",
+          hint: "Chamados técnicos e comerciais",
+          icon: LifeBuoy,
+          show: can(Permissions.STORE_VIEW),
+        },
+      ],
+    },
   ];
 
   const visibleSections = sections
@@ -645,9 +707,26 @@ export function More() {
                       <strong>{item.label}</strong>
                       <span>{item.hint}</span>
                     </span>
-                    <ChevronRight size={18} color="var(--muted)" aria-hidden="true" />
+                    {item.externalUrl ? (
+                      <ExternalLink size={17} color="var(--muted)" aria-hidden="true" />
+                    ) : (
+                      <ChevronRight size={18} color="var(--muted)" aria-hidden="true" />
+                    )}
                   </>
                 );
+                if (item.externalUrl) {
+                  return (
+                    <a
+                      className="settings-menu-item"
+                      key={item.key}
+                      href={item.externalUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      {content}
+                    </a>
+                  );
+                }
                 if (item.to) {
                   return (
                     <Link className="settings-menu-item" key={item.key} to={item.to}>
@@ -667,6 +746,11 @@ export function More() {
                 );
               })}
             </nav>
+            {section.title.startsWith("Painel Web") && (
+              <p className="muted" style={{ fontSize: "0.78rem", marginTop: "0.5rem" }}>
+                Estes recursos abrem o PedeHub Web no navegador seguro do celular (pode exigir login web).
+              </p>
+            )}
           </section>
         ))}
       </div>
