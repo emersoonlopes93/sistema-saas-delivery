@@ -2,6 +2,7 @@ name: Merchant Android build
 on:
   pull_request:
     paths: ['apps/merchant-mobile/**', 'packages/**', 'pnpm-lock.yaml', '.github/workflows/mobile-android.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

@@ -5,6 +5,12 @@ on:
     branches: [main, 'feat/**']
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      run_full_ci:
+        description: 'Run full CI suite'
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -14,7 +20,52 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  classify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.cls.outputs.docs_only }}
+      full_ci: ${{ steps.cls.outputs.full_ci }}
+      run_contracts: ${{ steps.cls.outputs.run_contracts }}
+      run_db_migrations: ${{ steps.cls.outputs.run_db_migrations }}
+      run_api: ${{ steps.cls.outputs.run_api }}
+      run_merchant_web: ${{ steps.cls.outputs.run_merchant_web }}
+      run_merchant_mobile: ${{ steps.cls.outputs.run_merchant_mobile }}
+      run_storefront: ${{ steps.cls.outputs.run_storefront }}
+      run_platform_admin: ${{ steps.cls.outputs.run_platform_admin }}
+      run_print_agent: ${{ steps.cls.outputs.run_print_agent }}
+      run_infra_scripts: ${{ steps.cls.outputs.run_infra_scripts }}
+      run_pg: ${{ steps.cls.outputs.run_pg }}
+      run_playwright: ${{ steps.cls.outputs.run_playwright }}
+      run_monorepo_build: ${{ steps.cls.outputs.run_monorepo_build }}
+      reason: ${{ steps.cls.outputs.reason }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+
+      - name: Classify changed files
+        id: cls
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            if [ "${{ inputs.run_full_ci }}" = "true" ]; then
+              node scripts/ci-classify-changes.cjs --force-full
+            else
+              node scripts/ci-classify-changes.cjs --base HEAD~1 --head HEAD
+            fi
+          elif [ "${{ github.event_name }}" = "pull_request" ]; then
+            node scripts/ci-classify-changes.cjs --base "${{ github.event.pull_request.base.sha }}" --head HEAD
+          else
+            node scripts/ci-classify-changes.cjs --base "${{ github.event.before }}" --head "${{ github.sha }}"
+          fi
+
   build-and-test:
+    needs: classify
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -27,106 +78,143 @@ jobs:
         with:
           node-version: 22
 
+      - name: Check diff formatting
+        run: git diff --check
+
+      - name: Check env templates, docs sync, and CI classifier
+        run: |
+          node scripts/check-env-docs.cjs
+          node --test scripts/check-env-docs.test.cjs
+          node --test scripts/ci-classify-changes.test.cjs
+
       - name: Install pnpm and dependencies
+        if: needs.classify.outputs.docs_only != 'true'
         run: |
           npm install -g pnpm@12.16.1
           pnpm install --frozen-lockfile --filter @saas/print-agent...
 
-      - name: Check diff formatting
-        run: git diff --check
-
-      - name: Check env templates and docs sync
-        run: |
-          node scripts/check-env-docs.cjs
-          node --test scripts/check-env-docs.test.cjs
-
       - name: Build monorepo
+        if: needs.classify.outputs.docs_only != 'true'
         run: pnpm -r run build
 
-      - name: Run offline unit and contract suites
+      - name: Run targeted offline unit and contract suites
+        if: needs.classify.outputs.docs_only != 'true'
         run: |
-          pnpm --filter @saas/utils test
-          pnpm --filter @saas/contracts test
-          pnpm --filter @saas/permissions test
-          pnpm --filter @saas/print-agent test
-          pnpm --filter @saas/api test
-          pnpm --filter @saas/merchant-mobile test
-          node --experimental-strip-types --test apps/merchant-web/src/app/inventory/cost-calculation.test.cjs
-          node --experimental-strip-types --test apps/storefront/src/lib/pwa-branding.test.ts apps/storefront/src/lib/pwa-icon-route.test.ts "apps/storefront/src/app/menu/[tenantSlug]/[storeSlug]/operating-status.test.ts"
-          node --experimental-strip-types --test apps/merchant-web/src/components/pwa/pwa-update-policy.test.ts
+          if [ "${{ needs.classify.outputs.run_contracts }}" = "true" ] || [ "${{ needs.classify.outputs.full_ci }}" = "true" ]; then
+            pnpm --filter @saas/utils test
+            pnpm --filter @saas/contracts test
+            pnpm --filter @saas/permissions test
+          fi
+          if [ "${{ needs.classify.outputs.run_print_agent }}" = "true" ] || [ "${{ needs.classify.outputs.full_ci }}" = "true" ]; then
+            pnpm --filter @saas/print-agent test
+          fi
+          if [ "${{ needs.classify.outputs.run_api }}" = "true" ] || [ "${{ needs.classify.outputs.full_ci }}" = "true" ]; then
+            pnpm --filter @saas/api test
+          fi
+          if [ "${{ needs.classify.outputs.run_merchant_mobile }}" = "true" ] || [ "${{ needs.classify.outputs.full_ci }}" = "true" ]; then
+            pnpm --filter @saas/merchant-mobile test
+          fi
+          if [ "${{ needs.classify.outputs.run_merchant_web }}" = "true" ] || [ "${{ needs.classify.outputs.full_ci }}" = "true" ]; then
+            node --experimental-strip-types --test apps/merchant-web/src/app/inventory/cost-calculation.test.cjs
+            node --experimental-strip-types --test apps/merchant-web/src/components/pwa/pwa-update-policy.test.ts
+          fi
+          if [ "${{ needs.classify.outputs.run_storefront }}" = "true" ] || [ "${{ needs.classify.outputs.full_ci }}" = "true" ]; then
+            node --experimental-strip-types --test apps/storefront/src/lib/pwa-branding.test.ts apps/storefront/src/lib/pwa-icon-route.test.ts "apps/storefront/src/app/menu/[tenantSlug]/[storeSlug]/operating-status.test.ts"
+          fi
 
       - name: Validate native FCM isolation and fencing on disposable PostgreSQL 17.11
+        if: needs.classify.outputs.run_pg == 'true' || needs.classify.outputs.full_ci == 'true'
         run: node scripts/mvp21a-native-push-pg-test.cjs
 
       - name: Validate printing ACL clean install and upgrade on disposable PostgreSQL 17.11
+        if: needs.classify.outputs.run_pg == 'true' || needs.classify.outputs.full_ci == 'true'
         run: node scripts/mvp21a-printing-acl-pg-test.cjs
 
       - name: Verify security comparison classification
+        if: needs.classify.outputs.run_pg == 'true' || needs.classify.outputs.full_ci == 'true'
         run: node --test scripts/mvp21a-security-compare.test.cjs
 
       - name: Validate systemic application RPC ACL on disposable PostgreSQL 17.11
+        if: needs.classify.outputs.run_pg == 'true' || needs.classify.outputs.full_ci == 'true'
         run: node scripts/mvp21a-systemic-acl-pg-test.cjs
 
       - name: Validate MVP-18A and MVP-21B migration compatibility on disposable PostgreSQL 17.11
+        if: needs.classify.outputs.run_pg == 'true' || needs.classify.outputs.full_ci == 'true'
         run: node scripts/mvp21b-minimum-order-pg-test.cjs
 
       - name: Validate MVP-21B order cursor and source filtering on PostgreSQL and PostgREST
+        if: needs.classify.outputs.run_pg == 'true' || needs.classify.outputs.full_ci == 'true'
         run: node scripts/mvp21b-orders-postgrest-test.cjs
 
       - name: Validate H6 on disposable PostgreSQL 17.11
+        if: needs.classify.outputs.run_pg == 'true' || needs.classify.outputs.full_ci == 'true'
         run: node scripts/h6-db-audit.cjs
 
       - name: Audit DB security baseline on disposable PostgreSQL 17.11
+        if: needs.classify.outputs.run_pg == 'true' || needs.classify.outputs.full_ci == 'true'
         run: node scripts/db-security-audit.cjs
 
       - name: Validate MVP-16B Web Push DB schema, RLS, ownership and fencing
+        if: needs.classify.outputs.run_pg == 'true' || needs.classify.outputs.full_ci == 'true'
         run: node scripts/mvp16b-db-test.cjs
 
       - name: Validate MVP-16D schema, upgrade #53->#54, identity durability and concurrency on PostgreSQL 17.11
+        if: needs.classify.outputs.run_pg == 'true' || needs.classify.outputs.full_ci == 'true'
         run: node scripts/mvp16d-db-test.cjs
 
       - name: Validate MVP-16D.1 Migration #55 (54->55) & Atomic Branding CAS on PostgreSQL 17.11
+        if: needs.classify.outputs.run_pg == 'true' || needs.classify.outputs.full_ci == 'true'
         run: node scripts/mvp16d1-branding-cas-pg-test.cjs
 
       - name: Validate MVP-17.1 Migration #57 (56->57), Catalog UX, Combos, Parity & Locks on PostgreSQL 17.11
+        if: needs.classify.outputs.run_pg == 'true' || needs.classify.outputs.full_ci == 'true'
         run: node scripts/mvp17-catalog-pg-test.cjs
 
       - name: Validate MVP-17 Phase 3 Inventory, Phantom Locks & Checkout on PostgreSQL 17.11
+        if: needs.classify.outputs.run_pg == 'true' || needs.classify.outputs.full_ci == 'true'
         run: node scripts/mvp17-phase3-pg-test.cjs
 
       - name: Validate MVP-17 Phase 4 Conversion Rules, Attribution & Metrics on PostgreSQL 17.11
+        if: needs.classify.outputs.run_pg == 'true' || needs.classify.outputs.full_ci == 'true'
         run: node scripts/mvp17-phase4-pg-test.cjs
 
       - name: Run root offline tests (migration gate, env docs, security headers, backup manifest)
+        if: needs.classify.outputs.docs_only != 'true'
         run: pnpm test
 
       - name: Validate DEV backup prefix isolation, corruption handling, retention and heartbeat
+        if: needs.classify.outputs.run_infra_scripts == 'true' || needs.classify.outputs.full_ci == 'true'
         run: |
           bash -n scripts/infra-dev01-backup.sh
           python3 scripts/infra-dev01-backup.test.py
 
       - name: Validate durable maintenance inbox and socket isolation
+        if: needs.classify.outputs.run_infra_scripts == 'true' || needs.classify.outputs.full_ci == 'true'
         run: |
           node --test scripts/infra-dev01-maintenance.test.cjs
           node --test scripts/infra-dev01-fence.test.cjs
 
       - name: Install browser for reconciliation and storefront regressions
+        if: needs.classify.outputs.run_playwright == 'true' || needs.classify.outputs.run_pg == 'true' || needs.classify.outputs.full_ci == 'true'
         run: pnpm exec playwright install --with-deps chromium
 
       - name: Measure merchant navigation on a production build with synthetic HTTP fixtures
+        if: needs.classify.outputs.run_merchant_web == 'true' || needs.classify.outputs.full_ci == 'true'
         run: node scripts/performance-navigation.cjs ci
         env:
           PERF_SAMPLES: '3'
           MERCHANT_PERFORMANCE_EVIDENCE_DIR: /tmp/merchant-performance
 
       - name: Verify geographic editor with isolated real Auth and PostGIS
+        if: needs.classify.outputs.run_merchant_web == 'true' || needs.classify.outputs.run_pg == 'true' || needs.classify.outputs.full_ci == 'true'
         run: GEO_ONLY=1 node scripts/postgis/run-http-integrated.cjs
 
       - name: Verify mobile operational flows and responsive layouts with synthetic HTTP fixtures
+        if: needs.classify.outputs.run_merchant_mobile == 'true' || needs.classify.outputs.full_ci == 'true'
         run: node scripts/mvp21a-mobile-e2e.cjs
 
       - name: Upload synthetic navigation measurements
-        if: always()
+        if: always() && (needs.classify.outputs.run_merchant_web == 'true' || needs.classify.outputs.full_ci == 'true')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: merchant-performance
@@ -134,22 +222,27 @@ jobs:
           if-no-files-found: ignore
 
       - name: Verify reconciliation background refresh in browser
+        if: needs.classify.outputs.run_merchant_web == 'true' || needs.classify.outputs.full_ci == 'true'
         run: node scripts/h6-ui-test.cjs
 
       - name: Verify MVP-16B PWA manifests, SW cache policy and logout cleanup in browser
+        if: needs.classify.outputs.run_merchant_web == 'true' || needs.classify.outputs.run_storefront == 'true' || needs.classify.outputs.full_ci == 'true'
         run: node scripts/mvp16b-pwa-browser.cjs
 
       - name: Verify MVP-16D Storefront redesign, white-label PWA icons and portal in browser
+        if: needs.classify.outputs.run_storefront == 'true' || needs.classify.outputs.full_ci == 'true'
         run: node scripts/mvp16d-storefront-e2e.cjs
 
       - name: Verify MVP-16D.2 PWA White-label multi-store manifest, icons and cache invalidation
+        if: needs.classify.outputs.run_storefront == 'true' || needs.classify.outputs.full_ci == 'true'
         run: node scripts/mvp16d2-pwa-whitelabel-e2e.cjs
 
       - name: Verify MVP-16D full GoTrue + Mailpit + PostgREST + API + Storefront BFF E2E
+        if: needs.classify.outputs.run_storefront == 'true' || needs.classify.outputs.run_pg == 'true' || needs.classify.outputs.full_ci == 'true'
         run: node scripts/mvp16d-gotrue-e2e.cjs --diagnostic-dir /tmp/mvp16d-gotrue-diagnostics
 
       - name: Upload sanitized MVP-16D GoTrue failure diagnostics
-        if: failure()
+        if: failure() && (needs.classify.outputs.run_storefront == 'true' || needs.classify.outputs.run_pg == 'true' || needs.classify.outputs.full_ci == 'true')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: mvp16d-gotrue-diagnostics
@@ -157,44 +250,57 @@ jobs:
           if-no-files-found: ignore
 
       - name: Verify MVP-16D.1 Branding Editor, QR decode, AudioContext and responsive preview in browser
+        if: needs.classify.outputs.run_merchant_web == 'true' || needs.classify.outputs.full_ci == 'true'
         run: node scripts/mvp16d1-branding-editor-e2e.cjs --screenshot-dir /tmp/mvp16d1-branding-screenshots
 
       - name: Verify MVP-16D.1 Checkout Matrix (HTTP + PG 17.11 + Storefront + Playwright)
+        if: needs.classify.outputs.run_storefront == 'true' || needs.classify.outputs.run_pg == 'true' || needs.classify.outputs.full_ci == 'true'
         run: node scripts/mvp16d1-checkout-matrix-e2e.cjs
 
       - name: Verify MVP-17 Combos, Pizzas, Showcases, Upsell Replace & Attribution E2E (PG 17.11 + Playwright)
+        if: needs.classify.outputs.run_merchant_web == 'true' || needs.classify.outputs.run_storefront == 'true' || needs.classify.outputs.run_pg == 'true' || needs.classify.outputs.full_ci == 'true'
         run: node scripts/mvp17-e2e.cjs
         env:
           MVP17_E2E_EVIDENCE_DIR: /tmp/mvp17-e2e-evidence
 
       - name: Verify fractional pizza transactions and isolation on disposable PostgreSQL 17.11
+        if: needs.classify.outputs.run_pg == 'true' || needs.classify.outputs.full_ci == 'true'
         run: node scripts/mvp17-2-pizza-pg-test.cjs
 
       - name: Validate MVP-14 Print Agent API base URL migration on disposable PostgreSQL 17.11
+        if: needs.classify.outputs.run_pg == 'true' || needs.classify.outputs.full_ci == 'true'
         run: node scripts/mvp14-print-agent-pg-test.cjs
 
       - name: Verify MVP-14B Android Bluetooth printing, concurrency and ACL on disposable PostgreSQL 17.11
+        if: needs.classify.outputs.run_pg == 'true' || needs.classify.outputs.full_ci == 'true'
         run: node scripts/mvp14b-bluetooth-printing-pg-test.cjs
 
       - name: Verify MVP-18A inventory opening, valuation, physical count and DRE on disposable PostgreSQL 17.11
+        if: needs.classify.outputs.run_pg == 'true' || needs.classify.outputs.full_ci == 'true'
         run: node scripts/mvp18a-inventory-pg-test.cjs
 
       - name: Validate MVP-18B yields, graphs, costs, consumption and isolation on PostgreSQL 17.11
+        if: needs.classify.outputs.run_pg == 'true' || needs.classify.outputs.full_ci == 'true'
         run: node scripts/mvp18b-recipes-pg-test.cjs
 
       - name: Validate MVP-18C production, valuation, correction and store isolation on PostgreSQL 17.11
+        if: needs.classify.outputs.run_pg == 'true' || needs.classify.outputs.full_ci == 'true'
         run: node scripts/mvp18c-production-pg-test.cjs
 
       - name: Validate MVP-18C migration coexistence and mixed ownership
+        if: needs.classify.outputs.run_pg == 'true' || needs.classify.outputs.full_ci == 'true'
         run: node scripts/mvp18c-compat-pg-test.cjs
 
       - name: Verify MVP-18D purchases, suppliers, replenishment and operational alerts on PostgreSQL 17.11
+        if: needs.classify.outputs.run_pg == 'true' || needs.classify.outputs.full_ci == 'true'
         run: node scripts/mvp18d-purchases-alerts-pg-test.cjs
 
       - name: Verify MVP-18E smart pricing, channel profiles, margin alerts and coherent CMV on PostgreSQL 17.11
+        if: needs.classify.outputs.run_pg == 'true' || needs.classify.outputs.full_ci == 'true'
         run: node scripts/mvp18e-pricing-cmv-pg-test.cjs
 
       - name: Verify MVP-18A backward compatibility and cross-version idempotency
+        if: needs.classify.outputs.run_pg == 'true' || needs.classify.outputs.full_ci == 'true'
         env:
           MVP18A_BASE_SHA: 85aae5246978f1ba04cbabf4271ad79caf763ec9
         run: |
@@ -202,7 +308,7 @@ jobs:
           node scripts/mvp18a-compat-test.cjs
 
       - name: Upload fractional pizza browser evidence
-        if: always()
+        if: always() && (needs.classify.outputs.run_merchant_web == 'true' || needs.classify.outputs.run_storefront == 'true' || needs.classify.outputs.run_pg == 'true' || needs.classify.outputs.full_ci == 'true')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: mvp17-2-pizza-screenshots
@@ -210,7 +316,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Upload MVP-16D.1 branding screenshots
-        if: always()
+        if: always() && (needs.classify.outputs.run_merchant_web == 'true' || needs.classify.outputs.full_ci == 'true')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: mvp16d1-branding-screenshots
@@ -220,22 +326,27 @@ jobs:
       # This suite uses next dev, which replaces merchant-web's .next output.
       # Keep it after all suites that consume the production build.
       - name: Verify 99Food financial UI permissions and store isolation
+        if: needs.classify.outputs.run_merchant_web == 'true' || needs.classify.outputs.full_ci == 'true'
         run: pnpm exec playwright test --config=playwright.mvp10-5-financial.config.cjs
 
       - name: Verify MVP-18A/18B inventory and recipes E2E with responsive/theme visual checks
+        if: needs.classify.outputs.run_merchant_web == 'true' || needs.classify.outputs.full_ci == 'true'
         run: node scripts/mvp18a-inventory-e2e.cjs --screenshot-dir /tmp/mvp18a-inventory-screenshots
 
       - name: Verify MVP-18C production E2E and responsive themes
+        if: needs.classify.outputs.run_merchant_web == 'true' || needs.classify.outputs.full_ci == 'true'
         run: node scripts/mvp18c-production-e2e.cjs --screenshot-dir /tmp/mvp18c-production-screenshots
 
       - name: Verify MVP-18D purchases, suppliers, replenishment and notification center E2E
+        if: needs.classify.outputs.run_merchant_web == 'true' || needs.classify.outputs.full_ci == 'true'
         run: node scripts/mvp18d-purchases-alerts-e2e.cjs --screenshot-dir /tmp/mvp18d-screenshots
 
       - name: Verify MVP-18E smart pricing, CMV and responsive themes E2E
+        if: needs.classify.outputs.run_merchant_web == 'true' || needs.classify.outputs.full_ci == 'true'
         run: node scripts/mvp18e-pricing-e2e.cjs --screenshot-dir /tmp/mvp18e-screenshots
 
       - name: Upload sanitized MVP-18E browser evidence
-        if: always()
+        if: always() && (needs.classify.outputs.run_merchant_web == 'true' || needs.classify.outputs.full_ci == 'true')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: mvp18e-screenshots
@@ -243,7 +354,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Upload sanitized MVP-18D browser evidence
-        if: always()
+        if: always() && (needs.classify.outputs.run_merchant_web == 'true' || needs.classify.outputs.full_ci == 'true')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: mvp18d-screenshots
@@ -251,7 +362,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Upload sanitized MVP-18C browser evidence
-        if: always()
+        if: always() && (needs.classify.outputs.run_merchant_web == 'true' || needs.classify.outputs.full_ci == 'true')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: mvp18c-production-screenshots
@@ -259,7 +370,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Upload sanitized MVP-18A inventory browser evidence
-        if: always()
+        if: always() && (needs.classify.outputs.run_merchant_web == 'true' || needs.classify.outputs.full_ci == 'true')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: mvp18a-inventory-screenshots
@@ -267,33 +378,44 @@ jobs:
           if-no-files-found: ignore
 
   print-agent-windows:
+    needs: classify
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
+      - name: Skip notice when print-agent is unaffected
+        if: needs.classify.outputs.run_print_agent != 'true' && needs.classify.outputs.full_ci != 'true'
+        run: echo "Print Agent Windows checks not required (reason=${{ needs.classify.outputs.reason }})."
+
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        if: needs.classify.outputs.run_print_agent == 'true' || needs.classify.outputs.full_ci == 'true'
         with:
           fetch-depth: 0
           persist-credentials: false
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        if: needs.classify.outputs.run_print_agent == 'true' || needs.classify.outputs.full_ci == 'true'
         with:
           node-version: 22
 
       - name: Install pnpm and dependencies
+        if: needs.classify.outputs.run_print_agent == 'true' || needs.classify.outputs.full_ci == 'true'
         run: |
           npm install -g pnpm@12.16.1
           pnpm install --frozen-lockfile --filter @saas/print-agent...
 
       - name: Build and test Print Agent
+        if: needs.classify.outputs.run_print_agent == 'true' || needs.classify.outputs.full_ci == 'true'
         run: |
           pnpm --filter @saas/print-agent run build
           pnpm --filter @saas/print-agent test
 
       - name: Validate Windows installer PowerShell scripts
+        if: needs.classify.outputs.run_print_agent == 'true' || needs.classify.outputs.full_ci == 'true'
         shell: pwsh
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File apps\print-agent\scripts\test-windows-installer.ps1
 
       - name: Build Windows installer and checksums
+        if: needs.classify.outputs.run_print_agent == 'true' || needs.classify.outputs.full_ci == 'true'
         shell: pwsh
         run: |
           $outDir = Join-Path $env:RUNNER_TEMP 'PedeHub-Print-Agent'
@@ -307,6 +429,7 @@ jobs:
           [System.IO.File]::WriteAllLines((Join-Path $outDir 'SHA256SUMS.txt'), $sums, [System.Text.UTF8Encoding]::new($false))
 
       - name: Upload Windows Print Agent installer artifact
+        if: needs.classify.outputs.run_print_agent == 'true' || needs.classify.outputs.full_ci == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: pedehub-print-agent-windows-x64
