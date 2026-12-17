@@ -8,6 +8,11 @@
 - **Branch de entrega:** `feat/mvp21c-mobile-operational-autonomy`
 - **Supabase Self-Hosted DEV:** `71/71` migrations (preservado sem alterações)
 - **Fora de escopo preservado:** PR #20 (fundação iFood), divergência `pedehub.vercel.app`, APK PR #90/PR #92, 15 worktrees preservadas.
+- **Evidência de infraestrutura (consulta somente leitura na Vercel confirmada na revisão da PR #94):**
+  - Alias: `pedehub.vercel.app` · Projeto: `sistema-saas-delivery` (`prj_pDtbOBzE7f5l9wdNrk7lUmnetA4e`)
+  - Deployment associado: `dpl_2jUj2cP5DzkN15mHQbZAfPNWgy7C` · Estado: `READY` · Target Vercel: `production` (não confundir com confirmação de backend comercial PROD)
+  - Branch: `main` · SHA associado: `e31e6fcda21ccd32ae1095e9cc1c9aca93d5d613` (MVP-18E, PR #87), enquanto a `main` oficial está em `54c2cfabc660f261132a63df75fb2d6e89ec4890`
+  - Correspondência efetiva do domínio com o Merchant Web DEV permanecerá pendente de comprovação no gate de publicação e homologação.
 
 ---
 
@@ -46,7 +51,15 @@ A inspeção das rotas do `apps/merchant-web` e `apps/merchant-mobile` identific
 
 ### 3.2. `apps/merchant-mobile`
 - **Menu Mais (`shell-screens.tsx`, `ui-refinement.ts`, `ui-refinement.test.ts`):**
-  - Nova seção `Painel Web (Recursos avançados)` com links HTTPS seguros (`buildMerchantWebUrl`, sem tokens/JWT em URL) para PDV, Caixa e Pagamentos, KDS, Equipe e Permissões, Integrações e Ajuda e Suporte, respeitando as permissões RBAC existentes.
+  - Nova seção `Painel Web (Recursos avançados)` com links HTTPS seguros (`buildMerchantWebUrl`/`tryBuildMerchantWebUrl`, origem configurável `VITE_MERCHANT_WEB_URL` validada por ambiente, allowlist estrita de caminhos e bloqueio de tokens/credenciais em URL) para PDV, Caixa e Pagamentos, KDS, Equipe e Permissões, Integrações e Ajuda e Suporte.
+  - Transferência de contexto não secreto (`expectedTenantId`, `expectedStoreId`, `expectedUserId`) validada contra a sessão autenticada, vínculos e lojas autorizadas no `merchant-admin-shell.tsx` (`web-context-guard`), com preservação segura através do redirecionamento de login (`callback-redirect.ts`, `middleware.ts`, `login/page.tsx`) e bloqueio explícito em divergência de conta, empresa, unidade ou vínculo não autorizado (sem fallback silencioso).
+  - Checagem `hasEntitledModule` fail-closed para atalhos dependentes de módulo (incluindo exigência de `catalog` para `/cash`) e mensagem compreensível quando `/entitlements` falhar ou estiver indisponível.
+
+### 3.3. Correções Consolidadas R01–R06 e Residuais B01–B04 (Revisão da PR #94)
+- **B01 (`scripts/mvp21a-mobile-e2e.cjs`):** Adicionada fixture realista de `/entitlements` (`activeModules: ["catalog", "orders", "pos", "kds", "integrations"]`) mantendo rejeição explícita para endpoints desconhecidos (`95` requisições, PASS); verificado também `scripts/mvp21b-mobile-real-api.cjs` (proxy direto para API real).
+- **B02 (Contexto Android → Web + Entitlements):** Implementada passagem não secreta e validação autoritativa no `merchant-admin-shell.tsx` (`web-context-guard`), preservação segura em `middleware.ts`/`login/page.tsx`/`callback-redirect.ts` e comportamento fail-closed em `shell-screens.tsx`.
+- **B03 (`apps/merchant-web/src/app/onboarding/page.tsx`):** Ciclo de vida corrigido com `authState` explícito (`checking`, `ready`, `error`, `redirecting`, `unauthenticated`), reset de `isLoading` e `completedRef` em troca de usuário/logout, tratamento de falha transitória em `/onboarding/user-tenants` com botão `Tentar novamente` (sem submissão com contexto indefinido e preservando minimização sem telefone/documento no `sessionStorage`).
+- **B04 (`apps/merchant-web/src/app/settings/delivery-areas/area-map.tsx` e `page.tsx`):** Snapshot integral da geometria anterior (`polygon`, `radius`, `distance_band` ou ausência) restaurado no cancelamento tanto em modo `polygon` quanto em modo `select`, com botões separados `Concluir desenho`/`Concluir edição` e `Cancelar desenho`/`Descartar alterações`.
 
 ### 3.3. Governança
 - **`AGENTS.md`:** Incorporada a seção `5. Política Permanente de Gerenciamento do Ciclo de Vida das Worktrees`.
@@ -83,31 +96,37 @@ A inspeção das rotas do `apps/merchant-web` e `apps/merchant-mobile` identific
 
 | Camada | Estado | Escopo e Detalhes |
 | --- | --- | --- |
-| **Implementação realizada** | Concluída | `apps/merchant-web` (shell, auth, onboarding com rascunho por `userId`, PDV, caixa, pagamentos, KDS, áreas de entrega), `apps/merchant-mobile` (`Painel Web (Recursos avançados)` com allowlist estrita) e `AGENTS.md` (política de worktrees). |
-| **Teste unitário aprovado** | Aprovado | `pnpm.cmd --filter @saas/merchant-mobile test` (**68/68** testes, incluindo allowlist HTTPS e bloqueio de open redirect/tokens em `buildMerchantWebUrl`) e `pnpm.cmd --filter @saas/merchant-web test`. |
+| **Implementação realizada** | Concluída | `apps/merchant-web` (shell com guarda `web-context-guard`, login/middleware com preservação de contexto seguro, onboarding resiliente com minimização e reset por época, `<dialog>` acessível no PDV, caixa, pagamentos, KDS, áreas de entrega com restauração de geometria no cancelamento), `apps/merchant-mobile` (Menu Mais fail-closed com contexto esperado não secreto e origem `VITE_MERCHANT_WEB_URL`), ícones PedeHub e `AGENTS.md` (política de worktrees). |
+| **Teste unitário aprovado** | Aprovado | `pnpm.cmd --filter @saas/merchant-mobile test` (**68/68** testes, incluindo allowlist `VITE_MERCHANT_WEB_URL`, contexto esperado não secreto e `hasEntitledModule` fail-closed) e `node --experimental-strip-types --test apps/merchant-web/src/app/auth/callback/callback-redirect.test.ts` (**1/1**). Nota: `@saas/merchant-web` não possui suíte unitária separada no script `test` de `package.json`. |
 | **Teste de layout aprovado** | Aprovado | `node scripts/mvp21c-responsive-e2e.cjs` (**15 rotas** com conteúdo/títulos reais renderizados: `coreRoutes` em `320, 360, 390, 412, 768, 1280` px em Light Mode; `settingsRoutes` em `320, 390` px em Light Mode; Dark Mode verificado especificamente em `/pos` a `360` px). |
-| **Teste funcional com mock aprovado** | Aprovado | `node scripts/mvp21c-responsive-e2e.cjs` com sessão RS256 e API simulada: onboarding (retomada pós-reload sem telefone/documento persistidos, isolamento entre usuários, limpeza ao concluir, redirecionamento de tenant ativo), PDV (`<dialog>` acessível com Escape restaurando foco, preservação ao fechar, erro 500 + reenvio idempotente com mesma chave/payload), caixa (abertura, cartões mobile e fechamento), KDS (filtro mobile e avanço de status), equipe (modal convite), suporte (modal chamado) e áreas de entrega (`touch-none` apenas em modo desenho). |
+| **Teste funcional com mock aprovado** | Aprovado | `node scripts/mvp21a-mobile-e2e.cjs` (**95** requisições, PASS após fixture `/entitlements`) e `node scripts/mvp21c-responsive-e2e.cjs` com sessão RS256 e API simulada: contexto Android→Web (coincidente, troca explícita, vínculo não autorizado e divergência de conta), onboarding (erro transitório 503 + retry, troca real de usuário no mesmo contexto Playwright, resposta tardia descartada, retomada e limpeza ao concluir), PDV (`<dialog>` acessível com `Escape` e retry idempotente após HTTP 500), caixa (abertura e fechamento), KDS, equipe, suporte e áreas de entrega (desenho e cancelamento com restauração da geometria anterior). |
 | **Teste integrado com backend real** | Não reexecutado neste incremento | Regras de negócio, API NestJS, contratos, RBAC, banco PostgreSQL (`71/71`) e motor de impressão não foram alterados; regressões de backend dos MVPs anteriores permanecem válidas no baseline. |
 | **Teste físico pendente** | Pendente | Jornada ponta a ponta em aparelho celular real, entrega real de e-mail SMTP (cadastro/convite) e impressão térmica Bluetooth física a partir de venda originada no PDV responsivo. |
 | **Homologação humana pendente** | Pendente | Aprovação do proprietário para C01–C14 em ambiente DEV após publicação. |
 
 ### Builds e Checks Adicionais Executados
+- `node scripts/mvp21a-mobile-e2e.cjs` — **Aprovado** (`{"result":"PASS","requests":95}`).
+- `pnpm.cmd --filter @saas/merchant-mobile test` — **Aprovado** (**68/68**).
+- `node --experimental-strip-types --test apps/merchant-web/src/app/auth/callback/callback-redirect.test.ts` — **Aprovado** (**1/1**).
+- `node scripts/mvp21c-responsive-e2e.cjs` — **Aprovado** (`widths=320,360,390,412,768,1280`, `routes=15`).
 - `pnpm.cmd --filter @saas/merchant-mobile android:build` — **Aprovado** (`tsc --noEmit && vite build`, `cap sync android`, `assembleDevDebug` e `lintDevDebug` com **0 erros**).
 - `pnpm.cmd --filter @saas/merchant-web build` — **Aprovado** (`next build`, **69/69** rotas).
-- `git diff --check` e `node scripts/check-env-docs.cjs` — **Aprovados**.
+- `git diff --check` e `node scripts/check-env-docs.cjs` (`files=6 dynamic_accesses=0`) — **Aprovados**.
 
 ---
 
 ## 8. Artefato Android Candidato (Não Homologado)
 
-- **Arquivo candidato atualizado (R01/R02 + novo ícone PedeHub):** `C:\Projetos\PedeHub-Artefatos\Android\MVP-21C\pedehub-gestor-dev-mvp21c-r2-candidato.apk`
-- **Candidato anterior preservado separadamente:** `C:\Projetos\PedeHub-Artefatos\Android\MVP-21C\pedehub-gestor-dev-mvp21c-candidato.apk` (SHA-256 `F530730633F0A98BBB7EE826CFF7CBA40FAF6079AA51BDE9BFDBE9019017E79F`)
+- **Arquivo candidato atualizado (R3 — correções B01–B04):** `C:\Projetos\PedeHub-Artefatos\Android\MVP-21C\pedehub-gestor-dev-mvp21c-r3-candidato.apk`
+- **Candidatos anteriores preservados separadamente:**
+  - `C:\Projetos\PedeHub-Artefatos\Android\MVP-21C\pedehub-gestor-dev-mvp21c-r2-candidato.apk` (SHA-256 `0503C9E84878FC9DF18C8C15D5802ED48530B517529D63105BEF3718EC629E8C`)
+  - `C:\Projetos\PedeHub-Artefatos\Android\MVP-21C\pedehub-gestor-dev-mvp21c-candidato.apk` (SHA-256 `F530730633F0A98BBB7EE826CFF7CBA40FAF6079AA51BDE9BFDBE9019017E79F`)
 - **Estado:** **Candidato não homologado** (APKs homologados anteriores e APK da PR #92 preservados separadamente; APK original da PR #90 permanece não localizado).
 - **Package ID / Versão:** `com.pedehub.gestor.dev` · `versionCode=1` · `versionName=0.1.0-dev`
 - **Tamanho:** `7.147.084` bytes
-- **SHA-256:** `0503C9E84878FC9DF18C8C15D5802ED48530B517529D63105BEF3718EC629E8C`
+- **SHA-256:** `FC562184841D15BE4C46DEBB0540786C66E1DB675A7D9BC0620B4F13963459A6`
 - **Certificado DEV (SHA-256):** `d2a8729c9c55b7c004f3912e2b3230b1744d3deb33a9cd48022b27e4ecc6fd8f` (compatível com atualização sem desinstalar)
-- **Assets verificados:** `build-info.json` (`{"environment":"dev","configured":true,"browserTest":false}`) e presença de `Abrir Painel Web no navegador` no bundle empacotado, além dos novos ícones `ic_launcher`/`ic_launcher_round`/`ic_launcher_foreground` no Android e `apps/merchant-web/public/icons/*.png`.
+- **Assets verificados:** `build-info.json` (`{"environment":"dev","configured":true,"browserTest":false}`), presença dos parâmetros de contexto esperado (`expectedTenantId`) no bundle empacotado (`assets/index-*.js`) e novos ícones `ic_launcher`/`ic_launcher_round`/`ic_launcher_foreground` no Android e `apps/merchant-web/public/icons/*.png`.
 
 ---
 

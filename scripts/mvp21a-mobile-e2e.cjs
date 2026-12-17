@@ -328,7 +328,11 @@ async function main() {
             },
           ],
         };
-      else throw Error(`Unexpected fixture endpoint ${p}`);
+      else if (p === "/entitlements") {
+        body = {
+          activeModules: ["catalog", "orders", "pos", "kds", "integrations"],
+        };
+      } else throw Error(`Unexpected fixture endpoint ${p}`);
       await route.fulfill({ json: body });
     });
     await page.goto(origin, { waitUntil: "domcontentloaded" });

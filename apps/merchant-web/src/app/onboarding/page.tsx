@@ -69,7 +69,7 @@ export default function OnboardingPage() {
   const [step, setStep] = React.useState<1 | 2>(1);
   const [isLoading, setIsLoading] = React.useState(false);
   const [isHydrated, setIsHydrated] = React.useState(false);
-  const [authState, setAuthState] = React.useState<'checking' | 'ready' | 'redirecting' | 'unauthenticated'>('checking');
+  const [authState, setAuthState] = React.useState<'checking' | 'ready' | 'error' | 'redirecting' | 'unauthenticated'>('checking');
   const [draftUserId, setDraftUserId] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const sessionEpochRef = React.useRef(0);
@@ -89,6 +89,8 @@ export default function OnboardingPage() {
   const [storeState, setStoreState] = React.useState('');
 
   const resetInMemoryFields = React.useCallback(() => {
+    setIsLoading(false);
+    completedRef.current = false;
     setStep(1);
     setTenantName('');
     setTenantSlug('');
@@ -159,7 +161,11 @@ export default function OnboardingPage() {
         return;
       }
     } catch {
-      // Keep user on onboarding if tenant check fails transiently
+      if (isCurrent()) {
+        setAuthState('error');
+        setError('Não foi possível verificar suas empresas no momento. Tente novamente antes de continuar.');
+      }
+      return;
     }
 
     if (isCurrent()) {
@@ -336,9 +342,25 @@ export default function OnboardingPage() {
         </div>
 
         {error && (
-          <div className="p-3.5 rounded-xl bg-destructive/10 border border-destructive/20 text-destructive text-sm flex items-start gap-2.5">
-            <AlertCircle className="h-4 w-4 mt-0.5 shrink-0" />
-            <span>{error}</span>
+          <div role="alert" className="p-3.5 rounded-xl bg-destructive/10 border border-destructive/20 text-destructive text-sm flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-start gap-2.5">
+              <AlertCircle className="h-4 w-4 mt-0.5 shrink-0" />
+              <span>{error}</span>
+            </div>
+            {authState === 'error' && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setError(null);
+                  setAuthState('checking');
+                  void resolveAndVerifyIdentity(++sessionEpochRef.current);
+                }}
+              >
+                Tentar novamente
+              </Button>
+            )}
           </div>
         )}
 

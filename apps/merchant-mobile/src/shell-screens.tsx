@@ -42,6 +42,7 @@ import {
   buildStoreStatusPayload,
   getAllowedStoreActions,
   getThemePreference,
+  hasEntitledModule,
   isDarkEffective,
   persistThemePreference,
   resolveMerchantWebOrigin,
@@ -545,7 +546,7 @@ interface MoreSection {
 /** "Mais": central de acesso agrupada sem duplicar os subitens de Configurações. */
 export function More() {
   const can = useCan();
-  const { scope, memberships, chooseContext } = useSession();
+  const { session, scope, memberships, chooseContext } = useSession();
   const entitlements = useResource<{ activeModules: string[] }>(
     "more-entitlements",
     "/entitlements",
@@ -553,7 +554,8 @@ export function More() {
     false,
   );
   const activeModules = entitlements.data?.activeModules;
-  const hasModule = (mod: string) => (activeModules ? activeModules.includes(mod) : true);
+  const hasModule = (mod: string) =>
+    hasEntitledModule(entitlements.status, activeModules, mod);
   const webOrigin = resolveMerchantWebOrigin();
   const [pendingWebShortcut, setPendingWebShortcut] = useState<{
     label: string;
@@ -563,9 +565,16 @@ export function More() {
     memberships.length > 1 || (memberships[0]?.stores.length ?? 0) > 1;
 
   const webShortcut = (path: string, label: string) => {
-    const built = tryBuildMerchantWebUrl(path);
+    const expectedContext = scope
+      ? {
+          tenantId: scope.tenantId,
+          storeId: scope.storeId,
+          ...(session?.user?.id ? { userId: session.user.id } : {}),
+        }
+      : undefined;
+    const built = tryBuildMerchantWebUrl(path, undefined, undefined, expectedContext);
     return () => {
-      if (!built.ok) return;
+      if (!built.ok || !scope) return;
       setPendingWebShortcut({ label, url: built.url });
     };
   };
@@ -660,7 +669,7 @@ export function More() {
               label: "Caixa e Pagamentos",
               hint: "Abertura, sangrias, suprimentos e fechamento",
               icon: Wallet,
-              show: can(Permissions.CASH_VIEW),
+              show: can(Permissions.CASH_VIEW) && hasModule("catalog"),
             },
             {
               key: "web-kds",
@@ -784,6 +793,14 @@ export function More() {
           <section className="more-section">
             <h2 className="more-section-title">Painel Web (Recursos avançados)</h2>
             <Message>{webOrigin.reason}</Message>
+          </section>
+        )}
+        {webOrigin.ok && entitlements.status === "error" && (
+          <section className="more-section">
+            <p className="muted" style={{ fontSize: "0.8rem" }}>
+              Alguns atalhos que dependem dos módulos do plano estão temporariamente
+              indisponíveis até a confirmação de entitlements.
+            </p>
           </section>
         )}
       </div>

@@ -251,10 +251,31 @@ export function resolveMerchantWebOrigin(
   return { ok: true, origin: parsed.origin, env };
 }
 
+export const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export interface MerchantWebExpectedContext {
+  tenantId: string;
+  storeId: string;
+  userId?: string;
+}
+
+export function hasEntitledModule(
+  status: string,
+  activeModules: readonly string[] | undefined,
+  mod: string,
+): boolean {
+  if (status !== "success" || !Array.isArray(activeModules)) {
+    return false;
+  }
+  return activeModules.includes(mod);
+}
+
 export function buildMerchantWebUrl(
   path: string,
   configuredOrigin?: string,
   rawEnv?: string,
+  expectedContext?: MerchantWebExpectedContext,
 ): string {
   const resolved = resolveMerchantWebOrigin(configuredOrigin, rawEnv);
   if (!resolved.ok) {
@@ -267,16 +288,37 @@ export function buildMerchantWebUrl(
   if (!ALLOWED_MERCHANT_WEB_PATHS.has(normalizedPath)) {
     throw new Error(`Destino não autorizado para o Painel Web: ${normalizedPath}`);
   }
-  return `${resolved.origin}${normalizedPath}`;
+  if (!expectedContext) {
+    return `${resolved.origin}${normalizedPath}`;
+  }
+  if (
+    !UUID_PATTERN.test(expectedContext.tenantId) ||
+    !UUID_PATTERN.test(expectedContext.storeId) ||
+    (expectedContext.userId !== undefined && !UUID_PATTERN.test(expectedContext.userId))
+  ) {
+    throw new Error("Contexto esperado inválido para o Painel Web.");
+  }
+  const params = new URLSearchParams({
+    expectedTenantId: expectedContext.tenantId,
+    expectedStoreId: expectedContext.storeId,
+  });
+  if (expectedContext.userId) {
+    params.set("expectedUserId", expectedContext.userId);
+  }
+  return `${resolved.origin}${normalizedPath}?${params.toString()}`;
 }
 
 export function tryBuildMerchantWebUrl(
   path: string,
   configuredOrigin?: string,
   rawEnv?: string,
+  expectedContext?: MerchantWebExpectedContext,
 ): { ok: true; url: string } | { ok: false; reason: string } {
   try {
-    return { ok: true, url: buildMerchantWebUrl(path, configuredOrigin, rawEnv) };
+    return {
+      ok: true,
+      url: buildMerchantWebUrl(path, configuredOrigin, rawEnv, expectedContext),
+    };
   } catch (err) {
     return {
       ok: false,

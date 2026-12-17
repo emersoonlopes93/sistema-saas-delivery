@@ -93,8 +93,52 @@ function getBreadcrumbLabel(pathname: string): string {
   return match?.label ?? 'Catálogo';
 }
 
+const CONTEXT_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+type ExpectedWebContext = {
+  tenantId: string | null;
+  storeId: string | null;
+  userId: string | null;
+  invalid: boolean;
+};
+
+function readExpectedContextFromLocation(): ExpectedWebContext | null {
+  if (typeof window === 'undefined') return null;
+  const params = new URLSearchParams(window.location.search);
+  const rawTenant = params.get('expectedTenantId');
+  const rawStore = params.get('expectedStoreId');
+  const rawUser = params.get('expectedUserId');
+  if (rawTenant === null && rawStore === null && rawUser === null) return null;
+  const tenantValid = rawTenant !== null && CONTEXT_UUID_PATTERN.test(rawTenant);
+  const storeValid = rawStore !== null && CONTEXT_UUID_PATTERN.test(rawStore);
+  const userValid = rawUser === null || CONTEXT_UUID_PATTERN.test(rawUser);
+  return {
+    tenantId: tenantValid ? rawTenant : null,
+    storeId: storeValid ? rawStore : null,
+    userId: rawUser && userValid ? rawUser : null,
+    invalid: !tenantValid || !storeValid || !userValid,
+  };
+}
+
+function stripExpectedContextParams(pathname: string) {
+  if (typeof window === 'undefined') return;
+  const params = new URLSearchParams(window.location.search);
+  let changed = false;
+  for (const key of ['expectedTenantId', 'expectedStoreId', 'expectedUserId']) {
+    if (params.has(key)) {
+      params.delete(key);
+      changed = true;
+    }
+  }
+  if (changed) {
+    const qs = params.toString();
+    window.history.replaceState(null, '', qs ? `${pathname}?${qs}` : pathname);
+  }
+}
+
 export function MerchantAdminShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname(); const router = useRouter();
+  const [expectedContext, setExpectedContext] = React.useState<ExpectedWebContext | null>(null);
   const [memberships, setMemberships] = React.useState<Membership[]>([]);
   const [assisted, setAssisted] = React.useState<AssistedContext | null>(null);
   const [assistedEdit, setAssistedEdit] = React.useState<AssistedEditContext | null>(null);
@@ -321,7 +365,7 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
     }, Math.max(0, Date.parse(expiresAt) - Date.now()));
     return () => window.clearTimeout(timer);
   }, [assisted?.expiresAt, assistedEdit?.expiresAt]);
-  React.useEffect(() => { setDrawer(false); setMenuOpen(false); setNavigationPending(false); }, [pathname]);
+  React.useEffect(() => { setDrawer(false); setMenuOpen(false); setNavigationPending(false); setExpectedContext(readExpectedContextFromLocation()); }, [pathname]);
   React.useEffect(() => { const dialog = dialogRef.current; if (!dialog) return; if (drawer && !dialog.open) dialog.showModal(); if (!drawer && dialog.open) dialog.close(); }, [drawer]);
   React.useEffect(() => { if (!menuOpen) return; const close = (event: KeyboardEvent) => { if (event.key === 'Escape') setMenuOpen(false); }; document.addEventListener('keydown', close); return () => document.removeEventListener('keydown', close); }, [menuOpen]);
   const can = React.useCallback((permission: PermissionCode) => {
@@ -666,6 +710,69 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
     ) : inner;
   })();
 
+  const expectedContextResolution = React.useMemo(() => {
+    if (!expectedContext || loading || error || assisted || assistedEdit) return null;
+    if (expectedContext.userId && userId && expectedContext.userId !== userId) {
+      return { kind: 'account_mismatch' as const };
+    }
+    if (expectedContext.invalid || !expectedContext.tenantId || !expectedContext.storeId) {
+      return { kind: 'unauthorized' as const };
+    }
+    const targetMembership = memberships.find(
+      (item) => item.tenantId === expectedContext.tenantId && item.tenantStatus === 'active',
+    );
+    const targetStore = targetMembership?.stores.find(
+      (s) => s.storeId === expectedContext.storeId,
+    );
+    if (!targetMembership || !targetStore) {
+      return { kind: 'unauthorized' as const };
+    }
+    if (targetMembership.tenantId !== tenantId || targetStore.storeId !== storeId) {
+      return {
+        kind: 'context_mismatch' as const,
+        targetMembership,
+        targetStore,
+      };
+    }
+    return { kind: 'matched' as const };
+  }, [expectedContext, loading, error, assisted, assistedEdit, userId, memberships, tenantId, storeId]);
+
+  React.useEffect(() => {
+    if (expectedContextResolution?.kind === 'matched') {
+      stripExpectedContextParams(pathname);
+      setExpectedContext(null);
+    }
+  }, [expectedContextResolution, pathname]);
+
+  const currentStoreName = stores.find((s) => s.id === storeId)?.name ?? 'Unidade atual';
+
+  const confirmExpectedContextSwitch = () => {
+    if (expectedContextResolution?.kind !== 'context_mismatch') return;
+    const { targetMembership, targetStore } = expectedContextResolution;
+    stripExpectedContextParams(pathname);
+    setExpectedContext(null);
+    if (targetMembership.tenantId !== tenantId) {
+      invalidateSessionContext();
+      operatingAbortRef.current?.abort();
+      operatingSeqRef.current += 1;
+      setOperatingState(null);
+      setOperatingStatusState('loading');
+      localStorage.setItem('saas_tenant_id', targetMembership.tenantId);
+      localStorage.setItem('saas_tenant_name', targetMembership.tenantName);
+      localStorage.setItem('saas_store_id', targetStore.storeId);
+      localStorage.setItem('saas_store_name', targetStore.storeName);
+      void reload();
+    } else {
+      changeStore(targetStore.storeId);
+    }
+  };
+
+  const dismissExpectedContextToDashboard = () => {
+    stripExpectedContextParams(pathname);
+    setExpectedContext(null);
+    router.replace('/dashboard');
+  };
+
   return <Context.Provider value={{ assisted, assistedEdit, tenantName, tenantSlug, tenantId, storeId, userId, stores, role, catalogEnabled, posEnabled, kdsEnabled, inventoryEnabled, financeEnabled, crmLoyaltyEnabled, integrationsEnabled, loading, error, operatingState, operatingStatusState, refreshOperatingStatus, can, changeStore, reload }}>
     <div className="min-h-screen bg-muted/30 text-foreground">
       <aside className={`fixed inset-y-0 left-0 z-40 hidden border-r border-border transition-[width] md:block ${collapsed ? 'w-20' : 'w-20 lg:w-64'}`}><div className="hidden h-full lg:block">{sidebar(collapsed)}</div><div className="h-full lg:hidden">{sidebar(true)}</div></aside>
@@ -716,10 +823,77 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
           {revalidationError && !error && !loading && <p role="status" className="mb-3 text-sm text-muted-foreground">{revalidationError}</p>}
           {navigationPending && <p role="status" className="mb-3 text-sm text-muted-foreground">Abrindo página…</p>}
           {loading ? <p role="status">Carregando contexto administrativo…</p> : error ? <p role="alert">{error}</p> :
+            expectedContextResolution && expectedContextResolution.kind !== 'matched' ? (
+              <div role="alert" data-testid="web-context-guard" className="mx-auto max-w-lg rounded-2xl border border-border bg-card p-6 shadow-sm space-y-4">
+                <div className="space-y-1">
+                  <p className="text-xs font-semibold uppercase tracking-wide text-primary">
+                    Verificação de contexto · Gestor Android
+                  </p>
+                  <h2 className="text-lg font-bold text-foreground">
+                    {expectedContextResolution.kind === 'account_mismatch'
+                      ? 'Conta diferente da esperada no Gestor Android'
+                      : expectedContextResolution.kind === 'unauthorized'
+                        ? 'Empresa ou unidade não autorizada nesta conta'
+                        : 'Confirmar troca de empresa ou unidade'}
+                  </h2>
+                  <p className="text-sm text-muted-foreground">
+                    {expectedContextResolution.kind === 'account_mismatch'
+                      ? 'O navegador está autenticado em outra conta. Entre com a mesma conta usada no Gestor Android ou volte para a visão geral.'
+                      : expectedContextResolution.kind === 'unauthorized'
+                        ? 'A empresa ou unidade informada pelo atalho não existe ou não está autorizada para a conta autenticada no navegador.'
+                        : 'A unidade aberta no navegador é diferente da unidade selecionada no Gestor Android. Confirme qual contexto deseja operar antes de continuar.'}
+                  </p>
+                </div>
+                {expectedContextResolution.kind === 'context_mismatch' && (
+                  <div className="space-y-2 rounded-xl border border-border bg-muted/40 p-3 text-sm">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-muted-foreground">Atual no navegador:</span>
+                      <strong className="text-right text-foreground">{tenantName} · {currentStoreName}</strong>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-muted-foreground">Solicitado pelo Android:</span>
+                      <strong className="text-right text-primary">
+                        {expectedContextResolution.targetMembership.tenantName} · {expectedContextResolution.targetStore.storeName}
+                      </strong>
+                    </div>
+                  </div>
+                )}
+                <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
+                  {expectedContextResolution.kind === 'context_mismatch' && (
+                    <button
+                      type="button"
+                      data-testid="web-context-confirm-switch"
+                      onClick={confirmExpectedContextSwitch}
+                      className="inline-flex min-h-11 items-center justify-center rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground hover:opacity-90"
+                    >
+                      Alternar para {expectedContextResolution.targetMembership.tenantName} · {expectedContextResolution.targetStore.storeName}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    data-testid="web-context-return-dashboard"
+                    onClick={dismissExpectedContextToDashboard}
+                    className="inline-flex min-h-11 items-center justify-center rounded-lg border border-border bg-background px-4 py-2 text-sm font-medium text-foreground hover:bg-muted"
+                  >
+                    {expectedContextResolution.kind === 'context_mismatch' ? 'Manter atual e ir para Visão geral' : 'Voltar para Visão geral'}
+                  </button>
+                  {expectedContextResolution.kind !== 'context_mismatch' && (
+                    <button
+                      type="button"
+                      data-testid="web-context-logout"
+                      onClick={() => void logout()}
+                      className="inline-flex min-h-11 items-center justify-center rounded-lg border border-destructive/40 px-4 py-2 text-sm font-medium text-destructive hover:bg-destructive/10"
+                    >
+                      Sair da conta
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : (
             <MerchantQueryProvider epoch={contextEpoch} key={JSON.stringify([userId, tenantId, role, assisted?.sessionId, assistedEdit?.sessionId, assistedEdit?.grantedActions, catalogEnabled, posEnabled, kdsEnabled, inventoryEnabled, financeEnabled, crmLoyaltyEnabled, integrationsEnabled])}
               scope={{ identity: userId, tenantId, storeId, mode: assisted ? 'read' : assistedEdit ? 'edit' : 'normal', sessionId: assisted?.sessionId ?? assistedEdit?.sessionId ?? '', permissions: JSON.stringify([role, assistedEdit?.grantedActions, catalogEnabled, posEnabled, kdsEnabled, inventoryEnabled, financeEnabled, crmLoyaltyEnabled, integrationsEnabled]) }}>
               {children}
-            </MerchantQueryProvider>}
+            </MerchantQueryProvider>)}
         </main>
       </div>
     </div>

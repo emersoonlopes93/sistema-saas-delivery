@@ -5,6 +5,7 @@ import {
   buildPauseUntilIso,
   buildMerchantWebUrl,
   buildStoreStatusPayload,
+  hasEntitledModule,
   resolveMerchantWebOrigin,
   tryBuildMerchantWebUrl,
   classifyJobTransport,
@@ -107,6 +108,34 @@ test("buildMerchantWebUrl and resolveMerchantWebOrigin enforce trusted origin pe
   assert.throws(() => buildMerchantWebUrl("/admin", "https://pedehub.vercel.app", "dev"), /Destino não autorizado/);
   assert.throws(() => buildMerchantWebUrl("/kds", "http://insecure.example.com", "dev"), /HTTPS/);
   assert.throws(() => buildMerchantWebUrl("/kds", "https://user:pass@pedehub.vercel.app", "dev"), /credenciais/);
+
+  // Expected context query params (only validated UUIDs, never tokens/credentials)
+  const tId = "11111111-1111-4111-8111-000000000001";
+  const sId = "22222222-2222-4222-8222-000000000001";
+  const uId = "33333333-3333-4333-8333-000000000001";
+  assert.equal(
+    buildMerchantWebUrl("/pos", "https://pedehub.vercel.app", "dev", {
+      tenantId: tId,
+      storeId: sId,
+      userId: uId,
+    }),
+    `https://pedehub.vercel.app/pos?expectedTenantId=${tId}&expectedStoreId=${sId}&expectedUserId=${uId}`,
+  );
+  assert.throws(
+    () =>
+      buildMerchantWebUrl("/pos", "https://pedehub.vercel.app", "dev", {
+        tenantId: "bad-id",
+        storeId: sId,
+      }),
+    /Contexto esperado inválido/,
+  );
+
+  // Entitlements fail-closed check
+  assert.equal(hasEntitledModule("pending", undefined, "pos"), false);
+  assert.equal(hasEntitledModule("error", ["pos", "orders"], "pos"), false);
+  assert.equal(hasEntitledModule("success", undefined, "pos"), false);
+  assert.equal(hasEntitledModule("success", ["catalog"], "pos"), false);
+  assert.equal(hasEntitledModule("success", ["catalog", "pos"], "pos"), true);
 });
 
 test("toggleLightDark switches deterministically between light and dark", () => {

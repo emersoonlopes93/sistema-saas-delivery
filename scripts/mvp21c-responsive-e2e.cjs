@@ -14,6 +14,7 @@ const authOrigin = `http://127.0.0.1:${authPort}`;
 
 const TENANT_ID = '11111111-1111-4111-8111-000000000001';
 const STORE_ID = '22222222-2222-4222-8222-000000000001';
+const STORE_ID_2 = '22222222-2222-4222-8222-000000000002';
 const USER_ID = '33333333-3333-4333-8333-000000000001';
 const USER_ID_2 = '33333333-3333-4333-8333-000000000002';
 
@@ -142,6 +143,10 @@ async function setupAuthAndMocks(context, page, opts = {}) {
       });
     }
     if (p === '/onboarding/user-tenants') {
+      if (typeof opts.onUserTenants === 'function') {
+        const handled = await opts.onUserTenants(route);
+        if (handled) return;
+      }
       return route.fulfill({
         json: hasActiveTenant || state.onboardingCompleted
           ? [
@@ -151,7 +156,10 @@ async function setupAuthAndMocks(context, page, opts = {}) {
                 tenantSlug: 'pizzaria-teste',
                 tenantStatus: 'active',
                 role: 'owner',
-                stores: [{ storeId: STORE_ID, storeName: 'Unidade Centro', storeSlug: 'unidade-centro' }],
+                stores: [
+                  { storeId: STORE_ID, storeName: 'Unidade Centro', storeSlug: 'unidade-centro' },
+                  { storeId: STORE_ID_2, storeName: 'Unidade Filial', storeSlug: 'unidade-filial' },
+                ],
               },
             ]
           : [],
@@ -473,11 +481,45 @@ async function main() {
     }
     await publicContext.close();
 
-    // 2. Onboarding: draft resume, user isolation, cleanup on completion, redirect when active
+    // 2. Onboarding: transient tenant check error, resume, minimization, cleanup, and SAME-CONTEXT identity switch + stale response fencing
     const onbContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
     const onbPage = await onbContext.newPage();
-    const onbState = await setupAuthAndMocks(onbContext, onbPage, { userId: USER_ID, hasActiveTenant: false });
+    let failTenantCheck = true;
+    let currentAuthUser = USER_ID;
+    let delayedSwitchTenants = false;
+    const onbState = await setupAuthAndMocks(onbContext, onbPage, {
+      userId: USER_ID,
+      hasActiveTenant: false,
+      onUserTenants: async (route) => {
+        if (failTenantCheck) {
+          await route.fulfill({ status: 503, json: { message: 'Falha transitória' } });
+          return true;
+        }
+        if (delayedSwitchTenants && currentAuthUser === USER_ID) {
+          await new Promise((r) => setTimeout(r, 300));
+          await route.fulfill({
+            json: [
+              {
+                tenantId: TENANT_ID,
+                tenantName: 'Tenant Atrasado',
+                tenantSlug: 'atrasado',
+                tenantStatus: 'active',
+                role: 'owner',
+                stores: [{ storeId: STORE_ID, storeName: 'Unidade Atrasada', storeSlug: 'atrasada' }],
+              },
+            ],
+          });
+          return true;
+        }
+        return false;
+      },
+    });
     await onbPage.goto(`${origin}/onboarding`, { waitUntil: 'domcontentloaded' });
+    // Transient error must keep submit disabled and offer retry
+    await onbPage.locator('button:has-text("Tentar novamente")').waitFor({ state: 'visible' });
+    assert.equal(await onbPage.locator('button[type="submit"]').isDisabled(), true);
+    failTenantCheck = false;
+    await onbPage.locator('button:has-text("Tentar novamente")').click();
     await onbPage.waitForSelector('form[data-draft-ready="true"]');
     await onbPage.waitForSelector('#tenantName');
     await assertNoHorizontalOverflow(onbPage, '/onboarding', 390, 'light');
@@ -515,18 +557,75 @@ async function main() {
     const draftAfter = await onbPage.evaluate((uid) => sessionStorage.getItem(`pedehub_onboarding_draft_v1:${uid}`), USER_ID);
     assert.equal(draftAfter, null);
 
-    // Another user must not inherit drafts from previous user
-    const onbContext2 = await browser.newContext({ viewport: { width: 320, height: 640 } });
-    const onbPage2 = await onbContext2.newPage();
-    await setupAuthAndMocks(onbContext2, onbPage2, { userId: USER_ID_2, hasActiveTenant: false });
-    await onbPage2.addInitScript((uid1) => {
-      sessionStorage.setItem(`pedehub_onboarding_draft_v1:${uid1}`, JSON.stringify({ tenantName: 'Vazado' }));
-    }, USER_ID);
-    await onbPage2.goto(`${origin}/onboarding`, { waitUntil: 'domcontentloaded' });
-    await onbPage2.waitForSelector('#tenantName');
-    assert.equal(await onbPage2.inputValue('#tenantName'), '');
-    await assertNoHorizontalOverflow(onbPage2, '/onboarding', 320, 'light');
-    await onbContext2.close();
+    // Real user switch inside the SAME Playwright context (USER_ID -> USER_ID_2) with stale delayed response
+    const sameCtxPage = await onbContext.newPage();
+    delayedSwitchTenants = true;
+    const jwt2 = makeRs256Jwt(USER_ID_2, 'segundo@pedehub.test');
+    const user2 = {
+      id: USER_ID_2,
+      email: 'segundo@pedehub.test',
+      aud: 'authenticated',
+      role: 'authenticated',
+      app_metadata: { provider: 'email' },
+      user_metadata: { full_name: 'Segundo Dono' },
+      created_at: new Date().toISOString(),
+    };
+    const sess2 = {
+      access_token: jwt2,
+      refresh_token: 'refresh-test-2',
+      expires_in: 7200,
+      expires_at: Math.floor(Date.now() / 1000) + 7200,
+      token_type: 'bearer',
+      user: user2,
+    };
+    const cookie2 = encodeURIComponent(JSON.stringify(sess2));
+    // Seed draft for USER_ID in SAME context sessionStorage, then switch session to USER_ID_2
+    await onbContext.addCookies([
+      { name: 'sb-127-auth-token', value: cookie2, domain: '127.0.0.1', path: '/' },
+      { name: 'sb-zuysaglsyixtxszmrlex-auth-token', value: cookie2, domain: '127.0.0.1', path: '/' },
+    ]);
+    await sameCtxPage.addInitScript(
+      ({ uid1, raw2 }) => {
+        sessionStorage.setItem(`pedehub_onboarding_draft_v1:${uid1}`, JSON.stringify({ step: 1, tenantName: 'VazadoMesmoContexto' }));
+        localStorage.setItem('sb-127-auth-token', raw2);
+        localStorage.setItem('sb-zuysaglsyixtxszmrlex-auth-token', raw2);
+      },
+      { uid1: USER_ID, raw2: JSON.stringify(sess2) },
+    );
+    await sameCtxPage.route('https://*.supabase.co/**', async (route) => {
+      const url = new URL(route.request().url());
+      if (url.pathname.endsWith('/user')) return route.fulfill({ json: user2 });
+      if (url.pathname.endsWith('/token')) return route.fulfill({ json: sess2 });
+      return route.fulfill({ json: {} });
+    });
+    await sameCtxPage.route(`${authOrigin}/**`, async (route) => {
+      const url = new URL(route.request().url());
+      if (url.pathname.endsWith('/user')) return route.fulfill({ json: user2 });
+      if (url.pathname.endsWith('/token')) return route.fulfill({ json: sess2 });
+      return route.fulfill({ json: {} });
+    });
+    await sameCtxPage.route('**/api/**', async (route) => {
+      const reqUrl = new URL(route.request().url());
+      const p = reqUrl.pathname.replace(/^\/api/, '');
+      if (p === '/assistance/session' || p === '/assistance/edit-session') {
+        return route.fulfill({ status: 204, body: '' });
+      }
+      if (p === '/onboarding/user-tenants') return route.fulfill({ json: [] });
+      return route.fulfill({ json: {} });
+    });
+    await onbPage.close();
+    currentAuthUser = USER_ID_2;
+    await sameCtxPage.goto(`${origin}/onboarding`, { waitUntil: 'domcontentloaded' });
+    try {
+      await sameCtxPage.waitForSelector('form[data-draft-ready="true"]', { timeout: 15000 });
+    } catch {
+      const info = await sameCtxPage.evaluate(() => ({ url: location.href, body: document.body.innerText.slice(0, 200) }));
+      throw new Error(`sameCtxPage falhou: ${JSON.stringify(info)}`);
+    }
+    assert.equal(await sameCtxPage.inputValue('#tenantName'), '');
+    assert.equal(await sameCtxPage.locator('button[type="submit"]').isDisabled(), false);
+    const leakedExists = await sameCtxPage.evaluate((uid1) => sessionStorage.getItem(`pedehub_onboarding_draft_v1:${uid1}`), USER_ID);
+    assert.equal(leakedExists, null);
     await onbContext.close();
 
     // 3. Authenticated responsive layout sweep across representative widths + settings routes
@@ -586,17 +685,73 @@ async function main() {
       }
     }
 
+    // B02: Expected context verification from Android -> Merchant Web at 390px
+    await page.setViewportSize({ width: 390, height: 844 });
+    // 1) Coincident context opens /pos cleanly and strips expected query params
+    await page.goto(
+      `${origin}/pos?expectedTenantId=${TENANT_ID}&expectedStoreId=${STORE_ID}&expectedUserId=${USER_ID}`,
+      { waitUntil: 'domcontentloaded' },
+    );
+    await page.locator('[data-testid="pos-product-prod-1"]').waitFor({ state: 'visible' });
+    assert.equal(new URL(page.url()).search, '');
+
+    // 2) Divergent authorized store blocks /pos until explicit confirmation
+    await page.goto(
+      `${origin}/pos?expectedTenantId=${TENANT_ID}&expectedStoreId=${STORE_ID_2}&expectedUserId=${USER_ID}`,
+      { waitUntil: 'domcontentloaded' },
+    );
+    await page.locator('[data-testid="web-context-guard"]').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('[data-testid="pos-product-prod-1"]').count(), 0);
+    await page.locator('[data-testid="web-context-confirm-switch"]').click();
+    await page.locator('[data-testid="pos-product-prod-1"]').waitFor({ state: 'visible' });
+
+    // Restore STORE_ID for remaining tests
+    await page.evaluate((s1) => localStorage.setItem('saas_store_id', s1), STORE_ID);
+
+    // 3) Unauthorized/non-existent store blocks /pos
+    await page.goto(
+      `${origin}/pos?expectedTenantId=${TENANT_ID}&expectedStoreId=99999999-9999-4999-8999-999999999999&expectedUserId=${USER_ID}`,
+      { waitUntil: 'domcontentloaded' },
+    );
+    await page.locator('[data-testid="web-context-guard"]').waitFor({ state: 'visible' });
+    await page.locator('text=Empresa ou unidade não autorizada nesta conta').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('[data-testid="pos-product-prod-1"]').count(), 0);
+
+    // 4) Account mismatch blocks /pos
+    await page.goto(
+      `${origin}/pos?expectedTenantId=${TENANT_ID}&expectedStoreId=${STORE_ID}&expectedUserId=${USER_ID_2}`,
+      { waitUntil: 'domcontentloaded' },
+    );
+    await page.locator('[data-testid="web-context-guard"]').waitFor({ state: 'visible' });
+    await page.locator('text=Conta diferente da esperada no Gestor Android').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('[data-testid="pos-product-prod-1"]').count(), 0);
+
     // Verify mobile shell shows both tenantName and storeName for R02 context verification
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`${origin}/pos`, { waitUntil: 'domcontentloaded' });
     await page.locator('header span:has-text("Pizzaria Teste")').waitFor({ state: 'visible' });
 
-    // Delivery areas: verify coordinate form accessible & touch-none not blocking normal page outside draw mode
+    // B04: Delivery areas: verify coordinate form + draw/cancel geometry restoration when WebGL is ready
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`${origin}/settings/delivery-areas`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#area-name');
-    const mapHasTouchNoneByDefault = await page.locator('[aria-label="Editor geográfico de áreas de entrega"]').evaluate((el) => el.classList.contains('touch-none'));
-    assert.equal(mapHasTouchNoneByDefault, false);
+    await page.fill('#area-lng', '-46.6333');
+    await page.fill('#area-lat', '-23.5505');
+    await page.fill('#area-radius', '1500');
+    const mapContainer = page.locator('[aria-label="Editor geográfico de áreas de entrega"]');
+    assert.equal(await mapContainer.evaluate((el) => el.classList.contains('touch-none')), false);
+    const drawBtn = page.locator('button:has-text("Desenhar área")');
+    if (await drawBtn.isEnabled()) {
+      await drawBtn.click();
+      assert.equal(await mapContainer.getAttribute('data-draw-mode'), 'polygon');
+      assert.equal(await mapContainer.evaluate((el) => el.classList.contains('touch-none')), true);
+      await page.locator('button:has-text("Cancelar desenho")').click();
+      assert.equal(await mapContainer.getAttribute('data-draw-mode'), 'static');
+      assert.equal(await mapContainer.evaluate((el) => el.classList.contains('touch-none')), false);
+      assert.equal(await page.inputValue('#area-lng'), '-46.6333');
+      assert.equal(await page.inputValue('#area-lat'), '-23.5505');
+      assert.equal(await page.inputValue('#area-radius'), '1500');
+    }
 
     // Dark mode check at 360px
     await page.setViewportSize({ width: 360, height: 800 });

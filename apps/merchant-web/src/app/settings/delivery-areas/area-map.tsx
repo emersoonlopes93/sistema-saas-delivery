@@ -20,6 +20,7 @@ type Props = {
   storeCenter?: [number, number] | null;
   onPolygon: (geometry: unknown) => void;
   onPoint: (longitude: number, latitude: number) => void;
+  onRestoreShape?: (shape: DeliveryAreaShape | null) => void;
 };
 
 const DEFAULT_FALLBACK_CENTER: [number, number] = [-46.6333, -23.5505];
@@ -193,17 +194,18 @@ export default function AreaMap({
   storeCenter,
   onPolygon,
   onPoint,
+  onRestoreShape,
 }: Props) {
   const container = React.useRef<HTMLDivElement>(null);
   const mapRef = React.useRef<maplibregl.Map | null>(null);
   const drawRef = React.useRef<TerraDraw | null>(null);
   const hasCenteredRef = React.useRef(false);
-  const callbacks = React.useRef({ onPolygon, onPoint });
-  callbacks.current = { onPolygon, onPoint };
+  const callbacks = React.useRef({ onPolygon, onPoint, onRestoreShape });
+  callbacks.current = { onPolygon, onPoint, onRestoreShape };
   const [ready, setReady] = React.useState(false);
   const [error, setError] = React.useState('');
   const [mode, setMode] = React.useState('static');
-  const geometrySnapshotRef = React.useRef<Extract<DeliveryAreaShape, { kind: 'polygon' }>['geometry'] | null>(null);
+  const geometrySnapshotRef = React.useRef<DeliveryAreaShape | null>(null);
 
   React.useEffect(() => {
     if (!container.current) return;
@@ -391,14 +393,16 @@ export default function AreaMap({
           className="min-h-10"
           disabled={!ready}
           onClick={() => {
-            geometrySnapshotRef.current = geometry?.kind === 'polygon' ? structuredClone(geometry.geometry) : null;
+            if (mode === 'static') {
+              geometrySnapshotRef.current = geometry ? structuredClone(geometry) : null;
+            }
             drawRef.current?.clear();
             setDrawMode('polygon');
           }}
         >
           Desenhar área
         </Button>
-        {mode === 'select' && (
+        {mode !== 'static' && (
           <Button
             type="button"
             variant="primary"
@@ -410,7 +414,7 @@ export default function AreaMap({
               setDrawMode('static');
             }}
           >
-            Concluir edição
+            {mode === 'select' ? 'Concluir edição' : 'Concluir desenho'}
           </Button>
         )}
         {mode !== 'static' && (
@@ -421,11 +425,13 @@ export default function AreaMap({
             className="min-h-10"
             disabled={!ready}
             onClick={() => {
-              const previousMode = mode;
+              const snapshot = geometrySnapshotRef.current;
               drawRef.current?.clear();
               setDrawMode('static');
-              if (previousMode === 'select' && geometrySnapshotRef.current) {
-                callbacks.current.onPolygon(geometrySnapshotRef.current);
+              if (callbacks.current.onRestoreShape) {
+                callbacks.current.onRestoreShape(snapshot);
+              } else if (snapshot && snapshot.kind === 'polygon') {
+                callbacks.current.onPolygon(snapshot.geometry);
               }
             }}
           >
@@ -440,7 +446,9 @@ export default function AreaMap({
           disabled={!ready || geometry?.kind !== 'polygon'}
           onClick={() => {
             if (geometry?.kind !== 'polygon' || !drawRef.current) return;
-            geometrySnapshotRef.current = structuredClone(geometry.geometry);
+            if (mode === 'static') {
+              geometrySnapshotRef.current = structuredClone(geometry);
+            }
             drawRef.current.clear();
             drawRef.current.addFeatures([{ type: 'Feature', id: 'selected-area', properties: { mode: 'polygon' }, geometry: geometry.geometry }]);
             setDrawMode('select');
@@ -459,6 +467,7 @@ export default function AreaMap({
       </p>
       <div
         ref={container}
+        data-draw-mode={mode}
         className={`h-[300px] min-w-0 rounded-xl border border-border bg-muted sm:h-[380px] ${mode !== 'static' ? 'touch-none' : ''}`}
         aria-label="Editor geográfico de áreas de entrega"
       />

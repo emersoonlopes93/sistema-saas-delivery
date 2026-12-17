@@ -8,7 +8,7 @@ import { ThemeToggle } from '@/components/theme-provider';
 import { Utensils, AlertCircle } from 'lucide-react';
 import { getSupabaseBrowserClient } from '@/lib/supabase';
 import { apiClient } from '@/lib/api-client';
-import { isSafeInviteNextPath } from '@/app/auth/callback/callback-redirect';
+import { isSafeInviteNextPath, isSafeWebContextNextPath } from '@/app/auth/callback/callback-redirect';
 
 export default function LoginPage() {
   const router = useRouter();
@@ -23,7 +23,7 @@ export default function LoginPage() {
     setIsHydrated(true);
     const params = new URLSearchParams(window.location.search);
     const requestedNext = params.get('next');
-    if (isSafeInviteNextPath(requestedNext)) {
+    if (isSafeInviteNextPath(requestedNext) || isSafeWebContextNextPath(requestedNext)) {
       setNextPath(requestedNext);
     }
     if (params.get('auth_error') === 'link') {
@@ -58,7 +58,7 @@ export default function LoginPage() {
         throw new Error(authError?.message || 'E-mail ou senha incorretos');
       }
 
-      if (nextPath && isSafeInviteNextPath(nextPath)) {
+      if (nextPath && (isSafeInviteNextPath(nextPath) || isSafeWebContextNextPath(nextPath))) {
         router.push(nextPath);
         return;
       }
