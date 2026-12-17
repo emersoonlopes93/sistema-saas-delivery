@@ -113,6 +113,31 @@ function Editor({ storeName,userId,tenantId,storeId }: { storeName: string;userI
       setDirty(false); setError(''); setNotice('Rascunho validado nesta sessão. O banco valida a geometria ao salvar.');
     } catch (e) { setNotice(''); setError(message(e)); }
   }
+  function restoreShape(previous: DeliveryAreaShape | null) {
+    if (!previous) {
+      setKind('radius');
+      setCoordinates('');
+      setLongitude('');
+      setLatitude('');
+      setRadius('1000');
+      setMin('0');
+      setMax('3000');
+      return;
+    }
+    setKind(previous.kind);
+    if ('geometry' in previous) {
+      setCoordinates(JSON.stringify(previous.geometry, null, 2));
+    } else {
+      setCoordinates('');
+      setLongitude(String(previous.center.longitude));
+      setLatitude(String(previous.center.latitude));
+      if (previous.kind === 'radius') setRadius(String(previous.radiusMeters));
+      else {
+        setMin(String(previous.minDistanceMeters));
+        setMax(String(previous.maxDistanceMeters));
+      }
+    }
+  }
   function loadDraft(area: DeliveryAreaInput,index: number|null,persisted:DeliveryAreaResponse|null=null) {
     if (dirty && !window.confirm('Descartar as alterações do formulário?')) return false;
     currentIntent.current=index===null?null:draftIntentKeys.current[index]||null;setEditing(index);setSelected(persisted); setName(area.name);setDescription(area.description??'');setEffect(area.effect);setKind(area.shape.kind);setFee((area.feeCents/100).toFixed(2));setPriority(String(area.priority));setActive(area.active);setConfirmed(false);
@@ -184,7 +209,7 @@ function Editor({ storeName,userId,tenantId,storeId }: { storeName: string;userI
     <div className="grid min-w-0 gap-5 xl:grid-cols-[240px_minmax(0,1fr)]">
       <Card><CardContent className="space-y-3 p-4"><h2 className="font-semibold">Áreas salvas na unidade</h2>{loading&&<p>Carregando áreas…</p>}{available&&!saved.length&&<p className="text-sm text-muted-foreground">Nenhuma área salva nesta unidade.</p>}{saved.map(item=><Button key={item.id} variant="outline" disabled={busy} className="h-auto w-full justify-start whitespace-normal text-left" onClick={()=>loadDraft(item.area,null,item)}>{item.area.name} · {item.area.shape.kind} · {item.area.active?'Ativa':'Inativa'} · R$ {(item.area.feeCents/100).toFixed(2).replace('.',',')} · prioridade {item.area.priority} · v{item.version}</Button>)}<div className="flex gap-2"><Button variant="outline" disabled={offset===0||loading} onClick={()=>setOffset(Math.max(0,offset-20))}>Anterior</Button><Button variant="outline" disabled={offset+20>=total||loading} onClick={()=>setOffset(offset+20)}>Próxima</Button></div><Button variant="outline" onClick={()=>setRefresh(x=>x+1)}>Atualizar lista</Button><h2 className="font-semibold">Rascunhos desta sessão</h2><Button variant="outline" disabled={busy} onClick={newDraft}>Nova área</Button>{!drafts.length && <p className="text-sm text-muted-foreground">Nenhum rascunho validado. Comece pelas propriedades da área.</p>}{drafts.map((area,i)=><Button key={i} variant="outline" disabled={busy} className="h-auto w-full justify-start whitespace-normal text-left" onClick={()=>loadDraft(area,i)}>{area.effect==='exclude'?'Bloqueio':'Entrega'} · {area.name} · {area.active?'Ativa proposta':'Inativa'} · prioridade {area.priority}</Button>)}<Button variant="outline" disabled={!drafts.length} onClick={exportDrafts}>Exportar rascunhos</Button><Label htmlFor="draft-import">Recuperar arquivo de rascunhos</Label><Input id="draft-import" disabled={busy} type="file" accept="application/json" onChange={e=>void importDrafts(e.target.files?.[0])} /><p className="text-xs text-muted-foreground">Trocar de unidade descarta rascunhos em memória. Exporte antes de trocar.</p></CardContent></Card>
       <div className="min-w-0 space-y-5">
-        <AreaMap geometry={preview} areas={drafts} saved={saved} selectedId={selected?.id} previewEffect={effect} previewActive={active} picking={pickPoint} point={testPointCoordinates} storeCenter={storeCenter} onPoint={(lng,lat)=>{if(pickPoint){setPointLng(String(lng));setPointLat(String(lat));setDecision(null);setPickPoint(false);}else{setLongitude(String(lng));setLatitude(String(lat));changed();}}} onPolygon={geometry=>{setKind('polygon');setCoordinates(JSON.stringify(geometry,null,2));changed();}} />
+        <AreaMap geometry={preview} areas={drafts} saved={saved} selectedId={selected?.id} previewEffect={effect} previewActive={active} picking={pickPoint} point={testPointCoordinates} storeCenter={storeCenter} onPoint={(lng,lat)=>{if(pickPoint){setPointLng(String(lng));setPointLat(String(lat));setDecision(null);setPickPoint(false);}else{setLongitude(String(lng));setLatitude(String(lat));changed();}}} onPolygon={geometry=>{setKind('polygon');setCoordinates(JSON.stringify(geometry,null,2));changed();}} onRestoreShape={restoreShape} />
         <Card><CardContent className="space-y-3 p-4"><h2 className="font-semibold">Teste administrativo de cobertura</h2><p className="text-sm text-muted-foreground">Este teste não altera o checkout nem o valor dos pedidos.</p><div className="grid gap-3 sm:grid-cols-2"><div><Label htmlFor="test-lng">Longitude do teste</Label><Input id="test-lng" value={pointLng} onChange={e=>{setPointLng(e.target.value);setDecision(null);}} /></div><div><Label htmlFor="test-lat">Latitude do teste</Label><Input id="test-lat" value={pointLat} onChange={e=>{setPointLat(e.target.value);setDecision(null);}} /></div></div><Button type="button" variant="outline" onClick={()=>{setPickPoint(true);setDecision(null);}}>Selecionar ponto no mapa</Button>{pickPoint&&<><p role="status">Clique no mapa para selecionar o ponto de teste.</p><Button type="button" variant="outline" onClick={()=>setPickPoint(false)}>Cancelar seleção</Button></>}<Button type="button" disabled={!available||busy||mode!=='SHADOW'} onClick={()=>void testPoint()}>Testar cobertura</Button>{mode==='LEGACY'&&<p className="text-sm text-muted-foreground">Ative SHADOW para testar cobertura.</p>}{decision&&<p role="status">{decision.decision==='allowed'?`Coberta: ${decision.areaName} · ${decision.ruleKind} · R$ ${(decision.feeCents/100).toFixed(2).replace('.',',')} · prioridade ${decision.priority} · versão ${decision.ruleVersion}`:decision.decision==='excluded'?`Região bloqueada · versão ${decision.ruleVersion}`:decision.decision==='outside'?'Fora da cobertura':decision.decision==='disabled'?'Simulação desabilitada no modo LEGACY.':'Teste indisponível.'}</p>}</CardContent></Card>
         <Card><CardContent className="p-4 sm:p-6"><form className="space-y-4" onChange={changed} onSubmit={e=>{e.preventDefault();validate();}}>
           <h2 className="font-semibold">Propriedades e alternativa sem mapa</h2>

@@ -20,6 +20,7 @@ type Props = {
   storeCenter?: [number, number] | null;
   onPolygon: (geometry: unknown) => void;
   onPoint: (longitude: number, latitude: number) => void;
+  onRestoreShape?: (shape: DeliveryAreaShape | null) => void;
 };
 
 const DEFAULT_FALLBACK_CENTER: [number, number] = [-46.6333, -23.5505];
@@ -193,16 +194,18 @@ export default function AreaMap({
   storeCenter,
   onPolygon,
   onPoint,
+  onRestoreShape,
 }: Props) {
   const container = React.useRef<HTMLDivElement>(null);
   const mapRef = React.useRef<maplibregl.Map | null>(null);
   const drawRef = React.useRef<TerraDraw | null>(null);
   const hasCenteredRef = React.useRef(false);
-  const callbacks = React.useRef({ onPolygon, onPoint });
-  callbacks.current = { onPolygon, onPoint };
+  const callbacks = React.useRef({ onPolygon, onPoint, onRestoreShape });
+  callbacks.current = { onPolygon, onPoint, onRestoreShape };
   const [ready, setReady] = React.useState(false);
   const [error, setError] = React.useState('');
   const [mode, setMode] = React.useState('static');
+  const geometrySnapshotRef = React.useRef<DeliveryAreaShape | null>(null);
 
   React.useEffect(() => {
     if (!container.current) return;
@@ -373,26 +376,79 @@ export default function AreaMap({
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap gap-2">
-        <Button type="button" variant="outline" disabled={!ready} onClick={() => setDrawMode('static')}>
+        <Button
+          type="button"
+          variant={mode === 'static' ? 'primary' : 'outline'}
+          size="sm"
+          className="min-h-10"
+          disabled={!ready}
+          onClick={() => setDrawMode('static')}
+        >
           Navegar pelo mapa
         </Button>
         <Button
           type="button"
-          variant="outline"
+          variant={mode === 'polygon' ? 'primary' : 'outline'}
+          size="sm"
+          className="min-h-10"
           disabled={!ready}
           onClick={() => {
+            if (mode === 'static') {
+              geometrySnapshotRef.current = geometry ? structuredClone(geometry) : null;
+            }
             drawRef.current?.clear();
             setDrawMode('polygon');
           }}
         >
           Desenhar área
         </Button>
+        {mode !== 'static' && (
+          <Button
+            type="button"
+            variant="primary"
+            size="sm"
+            className="min-h-10"
+            disabled={!ready}
+            onClick={() => {
+              drawRef.current?.clear();
+              setDrawMode('static');
+            }}
+          >
+            {mode === 'select' ? 'Concluir edição' : 'Concluir desenho'}
+          </Button>
+        )}
+        {mode !== 'static' && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="min-h-10"
+            disabled={!ready}
+            onClick={() => {
+              const snapshot = geometrySnapshotRef.current;
+              drawRef.current?.clear();
+              setDrawMode('static');
+              if (callbacks.current.onRestoreShape) {
+                callbacks.current.onRestoreShape(snapshot);
+              } else if (snapshot && snapshot.kind === 'polygon') {
+                callbacks.current.onPolygon(snapshot.geometry);
+              }
+            }}
+          >
+            {mode === 'select' ? 'Descartar alterações' : 'Cancelar desenho'}
+          </Button>
+        )}
         <Button
           type="button"
-          variant="outline"
+          variant={mode === 'select' ? 'primary' : 'outline'}
+          size="sm"
+          className="min-h-10"
           disabled={!ready || geometry?.kind !== 'polygon'}
           onClick={() => {
             if (geometry?.kind !== 'polygon' || !drawRef.current) return;
+            if (mode === 'static') {
+              geometrySnapshotRef.current = structuredClone(geometry);
+            }
             drawRef.current.clear();
             drawRef.current.addFeatures([{ type: 'Feature', id: 'selected-area', properties: { mode: 'polygon' }, geometry: geometry.geometry }]);
             setDrawMode('select');
@@ -404,12 +460,17 @@ export default function AreaMap({
       </div>
       <p className="text-sm text-muted-foreground">
         {mode === 'polygon'
-          ? 'Toque para adicionar vértices; finalize no primeiro ponto. Escape cancela.'
+          ? 'Toque para adicionar vértices; toque no primeiro ponto para finalizar ou use Cancelar desenho.'
           : mode === 'select'
-            ? 'Selecione a área desenhada para arrastar ou remover vértices e inserir pontos intermediários.'
-            : 'Arraste para navegar. Clique para informar o centro de um raio.'}
+            ? 'Toque na área desenhada para arrastar ou remover vértices e inserir pontos intermediários.'
+            : 'Arraste para navegar. Toque para informar o centro de um raio.'}
       </p>
-      <div ref={container} className="h-[380px] min-w-0 rounded-xl border border-border bg-muted" aria-label="Editor geográfico de áreas de entrega" />
+      <div
+        ref={container}
+        data-draw-mode={mode}
+        className={`h-[300px] min-w-0 rounded-xl border border-border bg-muted sm:h-[380px] ${mode !== 'static' ? 'touch-none' : ''}`}
+        aria-label="Editor geográfico de áreas de entrega"
+      />
       {error && (
         <p role="status" className="text-sm text-amber-700 dark:text-amber-400">
           {error}

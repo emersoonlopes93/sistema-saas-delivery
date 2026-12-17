@@ -1,5 +1,6 @@
 import { createServerClient, type SetAllCookies } from '@supabase/ssr';
 import { NextResponse, type NextRequest } from 'next/server';
+import { isSafeWebContextNextPath } from './app/auth/callback/callback-redirect';
 
 const protectedPaths = [
   '/dashboard', '/onboarding', '/catalog', '/orders', '/pos', '/kds',
@@ -49,7 +50,9 @@ export async function middleware(request: NextRequest) {
   if (!user && protectedPaths.some((path) => matches(pathname, path))) {
     const redirectUrl = request.nextUrl.clone();
     redirectUrl.pathname = '/login';
-    redirectUrl.searchParams.set('next', pathname);
+    const candidateNext = request.nextUrl.search ? `${pathname}${request.nextUrl.search}` : pathname;
+    redirectUrl.search = '';
+    redirectUrl.searchParams.set('next', isSafeWebContextNextPath(candidateNext) ? candidateNext : pathname);
     const redirect = NextResponse.redirect(redirectUrl);
     response.cookies.getAll().forEach((cookie) => redirect.cookies.set(cookie));
     return redirect;

@@ -93,8 +93,52 @@ function getBreadcrumbLabel(pathname: string): string {
   return match?.label ?? 'Catálogo';
 }
 
+const CONTEXT_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+type ExpectedWebContext = {
+  tenantId: string | null;
+  storeId: string | null;
+  userId: string | null;
+  invalid: boolean;
+};
+
+function readExpectedContextFromLocation(): ExpectedWebContext | null {
+  if (typeof window === 'undefined') return null;
+  const params = new URLSearchParams(window.location.search);
+  const rawTenant = params.get('expectedTenantId');
+  const rawStore = params.get('expectedStoreId');
+  const rawUser = params.get('expectedUserId');
+  if (rawTenant === null && rawStore === null && rawUser === null) return null;
+  const tenantValid = rawTenant !== null && CONTEXT_UUID_PATTERN.test(rawTenant);
+  const storeValid = rawStore !== null && CONTEXT_UUID_PATTERN.test(rawStore);
+  const userValid = rawUser === null || CONTEXT_UUID_PATTERN.test(rawUser);
+  return {
+    tenantId: tenantValid ? rawTenant : null,
+    storeId: storeValid ? rawStore : null,
+    userId: rawUser && userValid ? rawUser : null,
+    invalid: !tenantValid || !storeValid || !userValid,
+  };
+}
+
+function stripExpectedContextParams(pathname: string) {
+  if (typeof window === 'undefined') return;
+  const params = new URLSearchParams(window.location.search);
+  let changed = false;
+  for (const key of ['expectedTenantId', 'expectedStoreId', 'expectedUserId']) {
+    if (params.has(key)) {
+      params.delete(key);
+      changed = true;
+    }
+  }
+  if (changed) {
+    const qs = params.toString();
+    window.history.replaceState(null, '', qs ? `${pathname}?${qs}` : pathname);
+  }
+}
+
 export function MerchantAdminShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname(); const router = useRouter();
+  const [expectedContext, setExpectedContext] = React.useState<ExpectedWebContext | null>(null);
   const [memberships, setMemberships] = React.useState<Membership[]>([]);
   const [assisted, setAssisted] = React.useState<AssistedContext | null>(null);
   const [assistedEdit, setAssistedEdit] = React.useState<AssistedEditContext | null>(null);
@@ -321,7 +365,7 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
     }, Math.max(0, Date.parse(expiresAt) - Date.now()));
     return () => window.clearTimeout(timer);
   }, [assisted?.expiresAt, assistedEdit?.expiresAt]);
-  React.useEffect(() => { setDrawer(false); setMenuOpen(false); setNavigationPending(false); }, [pathname]);
+  React.useEffect(() => { setDrawer(false); setMenuOpen(false); setNavigationPending(false); setExpectedContext(readExpectedContextFromLocation()); }, [pathname]);
   React.useEffect(() => { const dialog = dialogRef.current; if (!dialog) return; if (drawer && !dialog.open) dialog.showModal(); if (!drawer && dialog.open) dialog.close(); }, [drawer]);
   React.useEffect(() => { if (!menuOpen) return; const close = (event: KeyboardEvent) => { if (event.key === 'Escape') setMenuOpen(false); }; document.addEventListener('keydown', close); return () => document.removeEventListener('keydown', close); }, [menuOpen]);
   const can = React.useCallback((permission: PermissionCode) => {
@@ -455,7 +499,7 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
     localStorage.setItem('saas_tenant_id', id); localStorage.setItem('saas_tenant_name', membership.tenantName); localStorage.removeItem('saas_store_id');
     await reload(); router.push('/dashboard');
   }
-  async function logout() { if (assisted) { document.getElementById('assisted-exit-form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); return; } if (assistedEdit) { document.getElementById('assisted-edit-exit-form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); return; } invalidateSessionContext(); setLoading(true); setUserId(''); await clearPwaOnLogout(tenantId, storeId); await getSupabaseBrowserClient()?.auth.signOut(); for (const key of ['saas_tenant_id','saas_tenant_name','saas_tenant_slug','saas_store_id','saas_store_name','saas_store_slug']) localStorage.removeItem(key); router.replace('/login'); router.refresh(); }
+  async function logout() { if (assisted) { document.getElementById('assisted-exit-form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); return; } if (assistedEdit) { document.getElementById('assisted-edit-exit-form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); return; } invalidateSessionContext(); setLoading(true); setUserId(''); await clearPwaOnLogout(tenantId, storeId); await getSupabaseBrowserClient()?.auth.signOut(); for (const key of ['saas_tenant_id','saas_tenant_name','saas_tenant_slug','saas_store_id','saas_store_name','saas_store_slug']) localStorage.removeItem(key); try { for (let i = sessionStorage.length - 1; i >= 0; i -= 1) { const k = sessionStorage.key(i); if (k?.startsWith('pedehub_onboarding_draft_v1')) sessionStorage.removeItem(k); } } catch { /* ignore */ } router.replace('/login'); router.refresh(); }
   const navGroups = [
     {
       id: 'overview',
@@ -579,7 +623,7 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
   const toggleGroup = (groupId: string) => setOpenGroups(prev => ({ ...prev, [groupId]: !prev[groupId] }));
   const breadcrumb = getBreadcrumbLabel(pathname);
   const sidebar = (compact: boolean) => <div className="flex h-full flex-col bg-card">
-    <div className={`flex h-20 items-center border-b border-border px-5 ${compact ? 'justify-center' : 'gap-3'}`}><span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-primary text-primary-foreground"><UtensilsCrossed className="h-5 w-5" /></span>{!compact && <div className="min-w-0"><p className="text-sm font-bold tracking-tight">Gestão Delivery</p><p className="text-xs text-muted-foreground">Painel do estabelecimento</p></div>}</div>
+    <div className={`flex h-20 items-center border-b border-border px-5 ${compact ? 'justify-center' : 'gap-3'}`}><span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-primary text-primary-foreground"><UtensilsCrossed className="h-5 w-5" /></span>{!compact && <div className="min-w-0"><p className="truncate text-sm font-bold tracking-tight">{tenantName || 'Gestão Delivery'}</p><p className="truncate text-xs text-muted-foreground">{stores.find(s => s.id === storeId)?.name || 'Painel do estabelecimento'}</p></div>}</div>
     <nav aria-label="Navegação principal" className="flex-1 overflow-y-auto px-3 py-5 space-y-4">
       {visibleGroups.map(group => {
         const isGroupActive = group.id === activeGroupId;
@@ -656,8 +700,7 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
         className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-1 text-xs font-medium whitespace-nowrap ${toneClass}`}
       >
         <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-        <span className="hidden md:inline">{label}</span>
-        <span className="md:hidden">{label}</span>
+        <span className="max-[379px]:sr-only">{label}</span>
       </span>
     );
     return can(Permissions.STORE_SETTINGS_MANAGE) ? (
@@ -666,6 +709,67 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
       </Link>
     ) : inner;
   })();
+
+  const expectedContextResolution = React.useMemo(() => {
+    if (!expectedContext || loading || error || assisted || assistedEdit) return null;
+    if (expectedContext.userId && userId && expectedContext.userId !== userId) {
+      return { kind: 'account_mismatch' as const };
+    }
+    if (expectedContext.invalid || !expectedContext.tenantId || !expectedContext.storeId) {
+      return { kind: 'unauthorized' as const };
+    }
+    const targetMembership = memberships.find(
+      (item) => item.tenantId === expectedContext.tenantId && item.tenantStatus === 'active',
+    );
+    const targetStore = targetMembership?.stores.find(
+      (s) => s.storeId === expectedContext.storeId,
+    );
+    if (!targetMembership || !targetStore) {
+      return { kind: 'unauthorized' as const };
+    }
+    if (targetMembership.tenantId !== tenantId || targetStore.storeId !== storeId) {
+      return {
+        kind: 'context_mismatch' as const,
+        targetMembership,
+        targetStore,
+      };
+    }
+    return { kind: 'matched' as const };
+  }, [expectedContext, loading, error, assisted, assistedEdit, userId, memberships, tenantId, storeId]);
+
+  React.useEffect(() => {
+    if (expectedContextResolution?.kind === 'matched') {
+      stripExpectedContextParams(pathname);
+      setExpectedContext(null);
+    }
+  }, [expectedContextResolution, pathname]);
+
+  const currentStoreName = stores.find((s) => s.id === storeId)?.name ?? 'Unidade atual';
+
+  const confirmExpectedContextSwitch = () => {
+    if (expectedContextResolution?.kind !== 'context_mismatch') return;
+    const { targetMembership, targetStore } = expectedContextResolution;
+    if (targetMembership.tenantId !== tenantId) {
+      invalidateSessionContext();
+      operatingAbortRef.current?.abort();
+      operatingSeqRef.current += 1;
+      setOperatingState(null);
+      setOperatingStatusState('loading');
+      localStorage.setItem('saas_tenant_id', targetMembership.tenantId);
+      localStorage.setItem('saas_tenant_name', targetMembership.tenantName);
+      localStorage.setItem('saas_store_id', targetStore.storeId);
+      localStorage.setItem('saas_store_name', targetStore.storeName);
+      void reload();
+    } else {
+      changeStore(targetStore.storeId);
+    }
+  };
+
+  const dismissExpectedContextToDashboard = () => {
+    stripExpectedContextParams(pathname);
+    setExpectedContext(null);
+    router.replace('/dashboard');
+  };
 
   return <Context.Provider value={{ assisted, assistedEdit, tenantName, tenantSlug, tenantId, storeId, userId, stores, role, catalogEnabled, posEnabled, kdsEnabled, inventoryEnabled, financeEnabled, crmLoyaltyEnabled, integrationsEnabled, loading, error, operatingState, operatingStatusState, refreshOperatingStatus, can, changeStore, reload }}>
     <div className="min-h-screen bg-muted/30 text-foreground">
@@ -697,10 +801,10 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
             </form>
           </div>
         )}
-        <header className="sticky top-0 z-30 flex min-h-16 items-center justify-between gap-1.5 border-b border-border bg-background px-2.5 sm:gap-3 sm:px-7">
-          <div className="flex min-w-0 items-center gap-2 sm:gap-3"><button type="button" className="rounded-lg p-2 hover:bg-muted md:hidden" onClick={() => setDrawer(true)} aria-label="Abrir navegação"><Menu className="h-5 w-5" /></button><div className="hidden min-w-0 text-sm text-muted-foreground sm:block"><span>Painel</span><span className="px-2">/</span><span className="font-medium text-foreground">{breadcrumb}</span></div></div>
-          <div className="flex min-w-0 items-center gap-1 sm:gap-3">{memberships.length > 1 && <label className="sr-only" htmlFor="shell-tenant">Empresa</label>}{memberships.length > 1 && <select id="shell-tenant" className="min-w-0 max-w-[72px] truncate rounded-lg border border-border bg-card px-1.5 py-1.5 text-xs sm:max-w-40 sm:px-2 sm:py-2 sm:text-sm" value={tenantId} onChange={e => void changeTenant(e.target.value)}>{memberships.filter(item => item.tenantStatus === 'active').map(item => <option key={item.tenantId} value={item.tenantId}>{item.tenantName}</option>)}</select>}
-            <div className="hidden text-right sm:block"><p className="max-w-40 truncate text-xs text-muted-foreground">{tenantName || 'Empresa'}</p><p className="text-xs font-medium">Loja ativa</p></div><label htmlFor="shell-store" className="sr-only">Loja ativa</label><select id="shell-store" value={storeId} onChange={e => changeStore(e.target.value)} className="min-w-0 max-w-[88px] truncate rounded-lg border border-border bg-card px-1.5 py-1.5 text-xs sm:max-w-44 sm:px-2 sm:py-2 sm:text-sm" disabled={!stores.length || !!assisted || !!assistedEdit}><option value="" disabled>Selecione</option>{stores.map(store => <option value={store.id} key={store.id}>{store.name}</option>)}</select>{operatingBadgeNode}{!assisted && !assistedEdit && <NotificationCenter tenantId={tenantId} storeId={storeId} userId={userId} role={role} catalogEnabled={catalogEnabled} can={can} />}<ThemeToggle />
+        <header className="sticky top-0 z-30 flex min-h-16 items-center justify-between gap-1 border-b border-border bg-background px-2 sm:gap-3 sm:px-7">
+          <div className="flex min-w-0 items-center gap-1.5 sm:gap-3"><button type="button" className="grid h-10 w-10 shrink-0 place-items-center rounded-lg hover:bg-muted md:hidden" onClick={() => setDrawer(true)} aria-label="Abrir navegação"><Menu className="h-5 w-5" /></button><div className="hidden min-w-0 text-sm text-muted-foreground sm:block"><span>Painel</span><span className="px-2">/</span><span className="truncate font-medium text-foreground">{breadcrumb}</span></div></div>
+          <div className="flex min-w-0 items-center gap-1 sm:gap-3">{memberships.length > 1 && <label className="sr-only" htmlFor="shell-tenant">Empresa</label>}{memberships.length > 1 && <select id="shell-tenant" className="h-9 min-w-0 max-w-[72px] truncate rounded-lg border border-border bg-card px-1.5 text-xs sm:h-10 sm:max-w-40 sm:px-2 sm:text-sm" value={tenantId} onChange={e => void changeTenant(e.target.value)}>{memberships.filter(item => item.tenantStatus === 'active').map(item => <option key={item.tenantId} value={item.tenantId}>{item.tenantName}</option>)}</select>}
+            <div className="hidden text-right sm:block"><p className="max-w-40 truncate text-xs text-muted-foreground">{tenantName || 'Empresa'}</p><p className="text-xs font-medium">Loja ativa</p></div><div className="flex min-w-0 flex-col sm:block"><span className="max-w-[92px] truncate text-[10px] leading-tight text-muted-foreground sm:hidden">{tenantName || 'Empresa'}</span><label htmlFor="shell-store" className="sr-only">Loja ativa</label><select id="shell-store" value={storeId} onChange={e => changeStore(e.target.value)} className="h-8 min-w-0 max-w-[92px] truncate rounded-lg border border-border bg-card px-1.5 text-xs sm:h-10 sm:max-w-44 sm:px-2 sm:text-sm" disabled={!stores.length || !!assisted || !!assistedEdit}><option value="" disabled>Selecione</option>{stores.map(store => <option value={store.id} key={store.id}>{store.name}</option>)}</select></div>{operatingBadgeNode}{!assisted && !assistedEdit && <NotificationCenter tenantId={tenantId} storeId={storeId} userId={userId} role={role} catalogEnabled={catalogEnabled} can={can} />}<ThemeToggle />
             <div className="relative shrink-0"><button type="button" aria-label="Menu do usuário" aria-expanded={menuOpen} onClick={() => setMenuOpen(v => !v)} className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-border bg-card text-primary"><Building2 className="h-4 w-4" /></button>{menuOpen && <div className="absolute right-0 top-11 w-48 rounded-xl border border-border bg-popover p-1 shadow-lg">{!assisted && !assistedEdit && <button type="button" title="Sair do sistema" onClick={() => void logout()} className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm hover:bg-muted"><LogOut className="h-4 w-4" /> Sair da conta</button>}
             {assisted && <button type="submit" form="assisted-exit-form" className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm hover:bg-muted"><LogOut className="h-4 w-4" /> Sair do acesso</button>}
             {assistedEdit && <button type="submit" form="assisted-edit-exit-form" className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm hover:bg-muted"><LogOut className="h-4 w-4" /> Sair da edição</button>}</div>}</div>
@@ -710,17 +814,84 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
           aria-busy={navigationPending}
           className={
             pathname === '/catalog' || pathname.startsWith('/catalog/')
-              ? 'mx-auto w-full max-w-[1840px] px-3 py-5 sm:px-5 lg:px-6 lg:py-7'
-              : 'mx-auto w-full px-4 py-7 sm:px-6 lg:px-6 lg:py-9'
+              ? 'mx-auto w-full max-w-[1840px] px-3 py-4 pb-[calc(1.25rem+env(safe-area-inset-bottom))] sm:px-5 lg:px-6 lg:py-7'
+              : 'mx-auto w-full px-3 py-4 pb-[calc(1.25rem+env(safe-area-inset-bottom))] sm:px-6 sm:py-7 lg:px-6 lg:py-9'
           }
         >
           {revalidationError && !error && !loading && <p role="status" className="mb-3 text-sm text-muted-foreground">{revalidationError}</p>}
-          {navigationPending && <p role="status" className="mb-3 text-sm text-muted-foreground">Abrindo p?gina?</p>}
+          {navigationPending && <p role="status" className="mb-3 text-sm text-muted-foreground">Abrindo página…</p>}
           {loading ? <p role="status">Carregando contexto administrativo…</p> : error ? <p role="alert">{error}</p> :
+            expectedContextResolution && expectedContextResolution.kind !== 'matched' ? (
+              <div role="alert" data-testid="web-context-guard" className="mx-auto max-w-lg rounded-2xl border border-border bg-card p-6 shadow-sm space-y-4">
+                <div className="space-y-1">
+                  <p className="text-xs font-semibold uppercase tracking-wide text-primary">
+                    Verificação de contexto · Gestor Android
+                  </p>
+                  <h2 className="text-lg font-bold text-foreground">
+                    {expectedContextResolution.kind === 'account_mismatch'
+                      ? 'Conta diferente da esperada no Gestor Android'
+                      : expectedContextResolution.kind === 'unauthorized'
+                        ? 'Empresa ou unidade não autorizada nesta conta'
+                        : 'Confirmar troca de empresa ou unidade'}
+                  </h2>
+                  <p className="text-sm text-muted-foreground">
+                    {expectedContextResolution.kind === 'account_mismatch'
+                      ? 'O navegador está autenticado em outra conta. Entre com a mesma conta usada no Gestor Android ou volte para a visão geral.'
+                      : expectedContextResolution.kind === 'unauthorized'
+                        ? 'A empresa ou unidade informada pelo atalho não existe ou não está autorizada para a conta autenticada no navegador.'
+                        : 'A unidade aberta no navegador é diferente da unidade selecionada no Gestor Android. Confirme qual contexto deseja operar antes de continuar.'}
+                  </p>
+                </div>
+                {expectedContextResolution.kind === 'context_mismatch' && (
+                  <div className="space-y-2 rounded-xl border border-border bg-muted/40 p-3 text-sm">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-muted-foreground">Atual no navegador:</span>
+                      <strong className="text-right text-foreground">{tenantName} · {currentStoreName}</strong>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-muted-foreground">Solicitado pelo Android:</span>
+                      <strong className="text-right text-primary">
+                        {expectedContextResolution.targetMembership.tenantName} · {expectedContextResolution.targetStore.storeName}
+                      </strong>
+                    </div>
+                  </div>
+                )}
+                <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
+                  {expectedContextResolution.kind === 'context_mismatch' && (
+                    <button
+                      type="button"
+                      data-testid="web-context-confirm-switch"
+                      onClick={confirmExpectedContextSwitch}
+                      className="inline-flex min-h-11 items-center justify-center rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground hover:opacity-90"
+                    >
+                      Alternar para {expectedContextResolution.targetMembership.tenantName} · {expectedContextResolution.targetStore.storeName}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    data-testid="web-context-return-dashboard"
+                    onClick={dismissExpectedContextToDashboard}
+                    className="inline-flex min-h-11 items-center justify-center rounded-lg border border-border bg-background px-4 py-2 text-sm font-medium text-foreground hover:bg-muted"
+                  >
+                    {expectedContextResolution.kind === 'context_mismatch' ? 'Manter atual e ir para Visão geral' : 'Voltar para Visão geral'}
+                  </button>
+                  {expectedContextResolution.kind !== 'context_mismatch' && (
+                    <button
+                      type="button"
+                      data-testid="web-context-logout"
+                      onClick={() => void logout()}
+                      className="inline-flex min-h-11 items-center justify-center rounded-lg border border-destructive/40 px-4 py-2 text-sm font-medium text-destructive hover:bg-destructive/10"
+                    >
+                      Sair da conta
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : (
             <MerchantQueryProvider epoch={contextEpoch} key={JSON.stringify([userId, tenantId, role, assisted?.sessionId, assistedEdit?.sessionId, assistedEdit?.grantedActions, catalogEnabled, posEnabled, kdsEnabled, inventoryEnabled, financeEnabled, crmLoyaltyEnabled, integrationsEnabled])}
               scope={{ identity: userId, tenantId, storeId, mode: assisted ? 'read' : assistedEdit ? 'edit' : 'normal', sessionId: assisted?.sessionId ?? assistedEdit?.sessionId ?? '', permissions: JSON.stringify([role, assistedEdit?.grantedActions, catalogEnabled, posEnabled, kdsEnabled, inventoryEnabled, financeEnabled, crmLoyaltyEnabled, integrationsEnabled]) }}>
               {children}
-            </MerchantQueryProvider>}
+            </MerchantQueryProvider>)}
         </main>
       </div>
     </div>

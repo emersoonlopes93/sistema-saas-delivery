@@ -134,6 +134,7 @@ export default function KdsPage() {
   const [busyOrderIds, setBusyOrderIds] = React.useState<Record<string, boolean>>({});
   const [nowMs, setNowMs] = React.useState(() => Date.now());
   const [lastUpdatedAt, setLastUpdatedAt] = React.useState<string | null>(null);
+  const [mobileStage, setMobileStage] = React.useState<'all' | 'accepted' | 'preparing' | 'ready'>('all');
 
   const scopeKey = `${tenantId}:${storeId}:${fulfillmentFilter}`;
   const activeScopeRef = React.useRef(scopeKey);
@@ -463,15 +464,45 @@ export default function KdsPage() {
           description="Não há pedidos na fila de preparo ou prontos para esta unidade no momento."
         />
       ) : (
-        <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
-          {KDS_COLUMNS.map((col) => {
-            const colOrders = orders.filter((o) => o.operationalStatus === col.status);
-            return (
-              <section
-                key={col.status}
-                aria-label={col.title}
-                className="flex flex-col rounded-2xl border border-border bg-card/70 p-3.5"
-              >
+        <>
+          <div className="flex gap-2 overflow-x-auto pb-1 lg:hidden" role="tablist" aria-label="Filtrar etapa da cozinha no celular">
+            <Button
+              type="button"
+              size="sm"
+              className="shrink-0"
+              variant={mobileStage === 'all' ? 'primary' : 'outline'}
+              onClick={() => setMobileStage('all')}
+            >
+              Todas ({orders.length})
+            </Button>
+            {KDS_COLUMNS.map((col) => {
+              const count = orders.filter((o) => o.operationalStatus === col.status).length;
+              return (
+                <Button
+                  key={col.status}
+                  type="button"
+                  size="sm"
+                  className="shrink-0"
+                  variant={mobileStage === col.status ? 'primary' : 'outline'}
+                  onClick={() => setMobileStage(col.status)}
+                >
+                  {col.title} ({count})
+                </Button>
+              );
+            })}
+          </div>
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
+            {KDS_COLUMNS.map((col) => {
+              const colOrders = orders.filter((o) => o.operationalStatus === col.status);
+              return (
+                <section
+                  key={col.status}
+                  aria-label={col.title}
+                  className={cn(
+                    'flex flex-col rounded-2xl border border-border bg-card/70 p-3.5',
+                    mobileStage !== 'all' && mobileStage !== col.status ? 'hidden lg:flex' : 'flex',
+                  )}
+                >
                 <div className={cn('mb-3 rounded-xl bg-card p-3 shadow-sm', col.accentClass)}>
                   <div className="flex items-center justify-between">
                     <h2 className="text-base font-bold tracking-tight text-foreground">
@@ -705,6 +736,7 @@ export default function KdsPage() {
             );
           })}
         </div>
+        </>
       )}
     </div>
   );

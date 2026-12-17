@@ -69,3 +69,20 @@ Existem **cinco gates independentes** que nunca devem ser misturados em uma mesm
   - [docs/MVP10_6_CENTRAL_FINANCEIRA.md](docs/MVP10_6_CENTRAL_FINANCEIRA.md)
   - Flag padrão do novo ledger centralizado (`FINANCE_LEDGER_POSTING_ENABLED=false`) também deve permanecer desligada em ambientes remotos até aprovação explícita de promoção.
   - **Trello (guia operacional complementar à documentação oficial):** https://trello.com/b/ZFza4VJC/novo-sistema-roadmap-do-saas-de-delivery-e-gestao-de-restaurantes — manter sincronização entre roadmap, status técnico e evidências de entrega; nunca registrar segredos, tokens ou credenciais no Trello ou na documentação.
+
+---
+
+## 5. Política Permanente de Gerenciamento do Ciclo de Vida das Worktrees
+
+1. **Priorizar o workspace principal** (`C:\Projetos\Sistema-SaaS`) em desenvolvimento sequencial.
+2. **Criar worktrees adicionais** somente quando houver necessidade técnica real de isolamento ou paralelismo.
+3. **Evitar instalações e builds duplicados** em múltiplas worktrees sem justificativa técnica.
+4. **Inventariar antes de remover:** verificar alterações locais, commits não publicados, branches, stashes, arquivos não rastreados e arquivos ignorados relevantes antes de considerar qualquer remoção.
+5. **Preservar worktrees com trabalho não integrado**, evidências únicas ou estado incerto.
+6. **Preservar artefatos homologados:** manter APKs, instaladores, backups e demais artefatos homologados em `C:\Projetos\PedeHub-Artefatos`.
+7. **Registrar metadados dos artefatos:** documentar origem Git, SHA-256, tamanho, versão e certificado dos artefatos quando aplicável.
+8. **Confirmar integridade antes de limpar:** validar integridade e disponibilidade dos artefatos copiados antes de qualquer remoção de worktree.
+9. **Remover worktrees encerradas apenas após gates completos:** comprovação de integração, homologação, preservação de evidências e **autorização humana explícita**.
+10. **Evitar remoções forçadas** e limpeza indiscriminada (`git worktree remove --force`, `rm -rf`, `git clean -fd`).
+11. **Registrar espaço recuperado** quando houver limpeza autorizada.
+12. **Manter escopo enxuto:** não transformar a manutenção de worktrees em uma regressão integral do projeto.
