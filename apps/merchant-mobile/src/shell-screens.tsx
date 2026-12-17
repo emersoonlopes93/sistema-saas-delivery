@@ -2,11 +2,11 @@ import { useEffect, useState } from "react";
 import { Link, NavLink, useNavigate } from "react-router-dom";
 import {
   ArrowLeftRight,
+  BarChart3,
   Bell,
   Building2,
   ChevronDown,
   ChevronRight,
-  ClipboardList,
   Clock,
   Moon,
   Printer,
@@ -15,7 +15,6 @@ import {
   Sun,
   UserRound,
   UtensilsCrossed,
-  BarChart3,
   Check,
   PauseCircle,
   Power,
@@ -297,7 +296,6 @@ export function StoreStatusControls() {
       >
         <span className="status-dot" aria-hidden="true" />
         <span>{desc ? desc.badgeLabel : "Status"}</span>
-        <ChevronDown size={14} aria-hidden="true" />
       </button>
 
       <Sheet
@@ -546,44 +544,12 @@ export function More() {
       title: "Operação",
       items: [
         {
-          key: "orders",
-          to: "/orders",
-          label: "Pedidos",
-          hint: "Acompanhar, aceitar e despachar pedidos",
-          icon: ClipboardList,
-          show: can(Permissions.ORDERS_VIEW),
-        },
-        {
-          key: "catalog",
-          to: "/catalog",
-          label: "Cardápio",
-          hint: "Produtos, categorias, preços e disponibilidade",
-          icon: UtensilsCrossed,
-          show: can(Permissions.CATALOG_VIEW),
-        },
-        {
-          key: "sales",
-          to: "/sales",
-          label: "Vendas e desempenho",
-          hint: "Resumo financeiro e pedidos por período",
-          icon: BarChart3,
-          show: can(Permissions.ORDERS_VIEW) && can(Permissions.STORE_SETTINGS_MANAGE),
-        },
-        {
           key: "printing",
           to: "/printing",
           label: "Central de impressão",
           hint: "Impressoras Bluetooth, dispositivo e fila",
           icon: Printer,
           show: can(Permissions.PRINTING_VIEW),
-        },
-        {
-          key: "alerts",
-          to: "/alerts",
-          label: "Central de alertas",
-          hint: "Notificações operacionais da unidade",
-          icon: Bell,
-          show: true,
         },
       ],
     },
