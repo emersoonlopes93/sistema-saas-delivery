@@ -13,8 +13,10 @@ const origin = `http://127.0.0.1:${port}`;
 const authOrigin = `http://127.0.0.1:${authPort}`;
 
 const TENANT_ID = '11111111-1111-4111-8111-000000000001';
+const TENANT_ID_2 = '11111111-1111-4111-8111-000000000002';
 const STORE_ID = '22222222-2222-4222-8222-000000000001';
 const STORE_ID_2 = '22222222-2222-4222-8222-000000000002';
+const STORE_ID_3 = '22222222-2222-4222-8222-000000000003';
 const USER_ID = '33333333-3333-4333-8333-000000000001';
 const USER_ID_2 = '33333333-3333-4333-8333-000000000002';
 
@@ -116,6 +118,8 @@ async function setupAuthAndMocks(context, page, opts = {}) {
   const state = {
     posAttempts: 0,
     posRequests: [],
+    posCatalogScopes: [],
+    includeSecondTenant: true,
     cashOpen: false,
     cashClosed: false,
     kdsStatus: 'accepted',
@@ -147,22 +151,33 @@ async function setupAuthAndMocks(context, page, opts = {}) {
         const handled = await opts.onUserTenants(route);
         if (handled) return;
       }
+      const tenants = [
+        {
+          tenantId: TENANT_ID,
+          tenantName: 'Pizzaria Teste',
+          tenantSlug: 'pizzaria-teste',
+          tenantStatus: 'active',
+          role: 'owner',
+          stores: [
+            { storeId: STORE_ID, storeName: 'Unidade Centro', storeSlug: 'unidade-centro' },
+            { storeId: STORE_ID_2, storeName: 'Unidade Filial', storeSlug: 'unidade-filial' },
+          ],
+        },
+      ];
+      if (state.includeSecondTenant) {
+        tenants.push({
+          tenantId: TENANT_ID_2,
+          tenantName: 'Pizzaria Filial',
+          tenantSlug: 'pizzaria-filial',
+          tenantStatus: 'active',
+          role: 'owner',
+          stores: [
+            { storeId: STORE_ID_3, storeName: 'Unidade Sul', storeSlug: 'unidade-sul' },
+          ],
+        });
+      }
       return route.fulfill({
-        json: hasActiveTenant || state.onboardingCompleted
-          ? [
-              {
-                tenantId: TENANT_ID,
-                tenantName: 'Pizzaria Teste',
-                tenantSlug: 'pizzaria-teste',
-                tenantStatus: 'active',
-                role: 'owner',
-                stores: [
-                  { storeId: STORE_ID, storeName: 'Unidade Centro', storeSlug: 'unidade-centro' },
-                  { storeId: STORE_ID_2, storeName: 'Unidade Filial', storeSlug: 'unidade-filial' },
-                ],
-              },
-            ]
-          : [],
+        json: hasActiveTenant || state.onboardingCompleted ? tenants : [],
       });
     }
     if (p === '/entitlements') {
@@ -210,6 +225,11 @@ async function setupAuthAndMocks(context, page, opts = {}) {
       return route.fulfill({ json: { items: [], unreadCount: 0 } });
     }
     if (p === '/pos/catalog') {
+      const headers = route.request().headers();
+      state.posCatalogScopes.push({
+        tenantId: headers['x-tenant-id'] ?? null,
+        storeId: headers['x-store-id'] ?? null,
+      });
       return route.fulfill({
         json: {
           categories: [{ id: 'cat-1', name: 'Lanches', sortOrder: 1 }],
@@ -557,10 +577,17 @@ async function main() {
     const draftAfter = await onbPage.evaluate((uid) => sessionStorage.getItem(`pedehub_onboarding_draft_v1:${uid}`), USER_ID);
     assert.equal(draftAfter, null);
 
-    // Real user switch inside the SAME Playwright context (USER_ID -> USER_ID_2) with stale delayed response
-    const sameCtxPage = await onbContext.newPage();
-    delayedSwitchTenants = true;
+    // F02: Deterministic concurrency on the SAME mounted onboarding page (in-flight User A -> login User B -> release stale User A)
     const jwt2 = makeRs256Jwt(USER_ID_2, 'segundo@pedehub.test');
+    const user1 = {
+      id: USER_ID,
+      email: 'dono@pedehub.test',
+      aud: 'authenticated',
+      role: 'authenticated',
+      app_metadata: { provider: 'email' },
+      user_metadata: { full_name: 'Proprietário Teste' },
+      created_at: new Date().toISOString(),
+    };
     const user2 = {
       id: USER_ID_2,
       email: 'segundo@pedehub.test',
@@ -578,33 +605,179 @@ async function main() {
       token_type: 'bearer',
       user: user2,
     };
-    const cookie2 = encodeURIComponent(JSON.stringify(sess2));
-    // Seed draft for USER_ID in SAME context sessionStorage, then switch session to USER_ID_2
-    await onbContext.addCookies([
-      { name: 'sb-127-auth-token', value: cookie2, domain: '127.0.0.1', path: '/' },
-      { name: 'sb-zuysaglsyixtxszmrlex-auth-token', value: cookie2, domain: '127.0.0.1', path: '/' },
+
+    // F02-A: Pending /onboarding/user-tenants for User A while switching to User B on the SAME mounted page
+    const concContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const concPage = await concContext.newPage();
+    let concUserTenantsCount = 0;
+    let concOnboardingDone = false;
+    let concActiveUser = user1;
+    let userATenantsArrivedResolve;
+    const userATenantsArrived = new Promise((r) => { userATenantsArrivedResolve = r; });
+    let releaseUserATenantsResolve;
+    const releaseUserATenants = new Promise((r) => { releaseUserATenantsResolve = r; });
+
+    const jwt1Conc = makeRs256Jwt(USER_ID, 'dono@pedehub.test');
+    const sess1Conc = {
+      access_token: jwt1Conc,
+      refresh_token: 'refresh-test',
+      expires_in: 7200,
+      expires_at: Math.floor(Date.now() / 1000) + 7200,
+      token_type: 'bearer',
+      user: user1,
+    };
+    const cookie1Conc = encodeURIComponent(JSON.stringify(sess1Conc));
+    await concContext.addCookies([
+      { name: 'sb-127-auth-token', value: cookie1Conc, domain: '127.0.0.1', path: '/' },
+      { name: 'sb-zuysaglsyixtxszmrlex-auth-token', value: cookie1Conc, domain: '127.0.0.1', path: '/' },
     ]);
-    await sameCtxPage.addInitScript(
-      ({ uid1, raw2 }) => {
-        sessionStorage.setItem(`pedehub_onboarding_draft_v1:${uid1}`, JSON.stringify({ step: 1, tenantName: 'VazadoMesmoContexto' }));
-        localStorage.setItem('sb-127-auth-token', raw2);
-        localStorage.setItem('sb-zuysaglsyixtxszmrlex-auth-token', raw2);
+    await concPage.addInitScript(
+      ({ uid1 }) => {
+        if (!sessionStorage.getItem('__f02_seeded')) {
+          sessionStorage.setItem('__f02_seeded', '1');
+          sessionStorage.setItem(`pedehub_onboarding_draft_v1:${uid1}`, JSON.stringify({ step: 1, tenantName: 'RascunhoA' }));
+        }
       },
-      { uid1: USER_ID, raw2: JSON.stringify(sess2) },
+      { uid1: USER_ID },
     );
-    await sameCtxPage.route('https://*.supabase.co/**', async (route) => {
+    await concContext.route(`${authOrigin}/**`, async (route) => {
       const url = new URL(route.request().url());
-      if (url.pathname.endsWith('/user')) return route.fulfill({ json: user2 });
-      if (url.pathname.endsWith('/token')) return route.fulfill({ json: sess2 });
+      if (url.pathname.endsWith('/token')) {
+        concActiveUser = user2;
+        return route.fulfill({ json: sess2 });
+      }
+      if (url.pathname.endsWith('/user')) return route.fulfill({ json: concActiveUser });
       return route.fulfill({ json: {} });
     });
-    await sameCtxPage.route(`${authOrigin}/**`, async (route) => {
-      const url = new URL(route.request().url());
-      if (url.pathname.endsWith('/user')) return route.fulfill({ json: user2 });
-      if (url.pathname.endsWith('/token')) return route.fulfill({ json: sess2 });
+    await concContext.route('**/api/**', async (route) => {
+      const reqUrl = new URL(route.request().url());
+      const p = reqUrl.pathname.replace(/^\/api/, '');
+      if (p === '/assistance/session' || p === '/assistance/edit-session') {
+        return route.fulfill({ status: 204, body: '' });
+      }
+      if (p === '/onboarding' && route.request().method() === 'POST') {
+        concOnboardingDone = true;
+        return route.fulfill({
+          status: 201,
+          json: {
+            tenant: { id: TENANT_ID_2, name: 'Empresa B', slug: 'empresa-b' },
+            store: { id: STORE_ID_3, name: 'Loja B', slug: 'loja-b' },
+          },
+        });
+      }
+      if (p === '/onboarding/user-tenants') {
+        if (concActiveUser.id === USER_ID) {
+          userATenantsArrivedResolve();
+          await releaseUserATenants;
+          return route.fulfill({
+            json: [
+              {
+                tenantId: TENANT_ID,
+                tenantName: 'Empresa A',
+                tenantSlug: 'empresa-a',
+                tenantStatus: 'active',
+                role: 'owner',
+                stores: [{ storeId: STORE_ID, storeName: 'Loja A', storeSlug: 'loja-a' }],
+              },
+            ],
+          });
+        }
+        return route.fulfill({
+          json: concOnboardingDone
+            ? [
+                {
+                  tenantId: TENANT_ID_2,
+                  tenantName: 'Empresa B',
+                  tenantSlug: 'empresa-b',
+                  tenantStatus: 'active',
+                  role: 'owner',
+                  stores: [{ storeId: STORE_ID_3, storeName: 'Loja B', storeSlug: 'loja-b' }],
+                },
+              ]
+            : [],
+        });
+      }
       return route.fulfill({ json: {} });
     });
-    await sameCtxPage.route('**/api/**', async (route) => {
+
+    await concPage.goto(`${origin}/onboarding`, { waitUntil: 'domcontentloaded' });
+    await userATenantsArrived;
+
+    // Switch identity to User B via the real /login form in a sibling tab while concPage stays mounted
+    const loginTab = await concContext.newPage();
+    await loginTab.goto(`${origin}/login`, { waitUntil: 'domcontentloaded' });
+    await loginTab.waitForSelector('form[data-hydrated="true"]');
+    await loginTab.fill('#email', 'segundo@pedehub.test');
+    await loginTab.fill('#password', 'SenhaForte123!');
+    await loginTab.click('button[type="submit"]');
+    await loginTab.waitForURL((u) => !u.pathname.startsWith('/login'), { timeout: 15000 });
+    await loginTab.close();
+    await concPage.bringToFront();
+    await concPage.evaluate(() => window.dispatchEvent(new Event('focus')));
+
+    // User B becomes ready on the STILL-MOUNTED concPage with clean form
+    await concPage.waitForSelector('form[data-draft-ready="true"]', { timeout: 15000 });
+    assert.equal(await concPage.inputValue('#tenantName'), '');
+
+    // Release stale User A active-tenant response AFTER User B became ready
+    releaseUserATenantsResolve();
+    await concPage.waitForTimeout(300);
+    assert.ok(concPage.url().includes('/onboarding'), 'Resposta tardia de A não deve redirecionar B');
+    assert.equal(await concPage.inputValue('#tenantName'), '');
+    assert.equal(await concPage.locator('button[type="submit"]').isDisabled(), false);
+
+    // Confirm User B can complete onboarding normally
+    await concPage.fill('#tenantName', 'Empresa B');
+    await concPage.click('button[type="submit"]');
+    await concPage.waitForSelector('#storeName');
+    await concPage.fill('#storePhone', '11999998888');
+    await concPage.fill('#storeCity', 'Campinas');
+    await concPage.fill('#storeState', 'SP');
+    await concPage.click('button[type="submit"]');
+    await concPage.waitForURL('**/dashboard', { timeout: 15000 });
+    assert.equal(concOnboardingDone, true);
+    await concContext.close();
+
+    // F02-B: Identity switch during initial getUser() BEFORE activeUserRef is populated
+    const earlyContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const earlyPage = await earlyContext.newPage();
+    let earlyGetUserCount = 0;
+    let earlyUserAArrivedResolve;
+    const earlyUserAArrived = new Promise((r) => { earlyUserAArrivedResolve = r; });
+    let releaseEarlyUserAResolve;
+    const releaseEarlyUserA = new Promise((r) => { releaseEarlyUserAResolve = r; });
+
+    await earlyContext.addCookies([
+      { name: 'sb-127-auth-token', value: cookie1Conc, domain: '127.0.0.1', path: '/' },
+      { name: 'sb-zuysaglsyixtxszmrlex-auth-token', value: cookie1Conc, domain: '127.0.0.1', path: '/' },
+    ]);
+    await earlyPage.addInitScript(
+      ({ uid1 }) => {
+        if (!sessionStorage.getItem('__f02_early_seeded')) {
+          sessionStorage.setItem('__f02_early_seeded', '1');
+          sessionStorage.setItem(`pedehub_onboarding_draft_v1:${uid1}`, JSON.stringify({ step: 1, tenantName: 'VazadoAntesActiveUser' }));
+        }
+      },
+      { uid1: USER_ID },
+    );
+    let earlyActiveUser = user1;
+    await earlyContext.route(`${authOrigin}/**`, async (route) => {
+      const url = new URL(route.request().url());
+      if (url.pathname.endsWith('/token')) {
+        earlyActiveUser = user2;
+        return route.fulfill({ json: sess2 });
+      }
+      if (url.pathname.endsWith('/user')) {
+        if (earlyActiveUser.id === USER_ID) {
+          earlyUserAArrivedResolve();
+          await releaseEarlyUserA;
+          return route.fulfill({ json: user1 });
+        }
+        return route.fulfill({ json: user2 });
+      }
+      return route.fulfill({ json: {} });
+    });
+    await earlyContext.route('**/api/**', async (route) => {
       const reqUrl = new URL(route.request().url());
       const p = reqUrl.pathname.replace(/^\/api/, '');
       if (p === '/assistance/session' || p === '/assistance/edit-session') {
@@ -613,19 +786,29 @@ async function main() {
       if (p === '/onboarding/user-tenants') return route.fulfill({ json: [] });
       return route.fulfill({ json: {} });
     });
-    await onbPage.close();
-    currentAuthUser = USER_ID_2;
-    await sameCtxPage.goto(`${origin}/onboarding`, { waitUntil: 'domcontentloaded' });
-    try {
-      await sameCtxPage.waitForSelector('form[data-draft-ready="true"]', { timeout: 15000 });
-    } catch {
-      const info = await sameCtxPage.evaluate(() => ({ url: location.href, body: document.body.innerText.slice(0, 200) }));
-      throw new Error(`sameCtxPage falhou: ${JSON.stringify(info)}`);
-    }
-    assert.equal(await sameCtxPage.inputValue('#tenantName'), '');
-    assert.equal(await sameCtxPage.locator('button[type="submit"]').isDisabled(), false);
-    const leakedExists = await sameCtxPage.evaluate((uid1) => sessionStorage.getItem(`pedehub_onboarding_draft_v1:${uid1}`), USER_ID);
-    assert.equal(leakedExists, null);
+
+    await earlyPage.goto(`${origin}/onboarding`, { waitUntil: 'domcontentloaded' });
+    await earlyUserAArrived;
+
+    // While User A's initial getUser() is STILL pending (activeUserRef === null), sign in as User B
+    const earlyLoginTab = await earlyContext.newPage();
+    await earlyLoginTab.goto(`${origin}/login`, { waitUntil: 'domcontentloaded' });
+    await earlyLoginTab.waitForSelector('form[data-hydrated="true"]');
+    await earlyLoginTab.fill('#email', 'segundo@pedehub.test');
+    await earlyLoginTab.fill('#password', 'SenhaForte123!');
+    await earlyLoginTab.click('button[type="submit"]');
+    await earlyLoginTab.waitForURL((u) => !u.pathname.startsWith('/login'), { timeout: 15000 });
+    await earlyLoginTab.close();
+    await earlyPage.bringToFront();
+    await earlyPage.evaluate(() => window.dispatchEvent(new Event('focus')));
+
+    // Release delayed User A getUser() response
+    releaseEarlyUserAResolve();
+    await earlyPage.waitForSelector('form[data-draft-ready="true"]', { timeout: 15000 });
+    assert.equal(await earlyPage.inputValue('#tenantName'), '');
+    const leakedEarly = await earlyPage.evaluate((uid1) => sessionStorage.getItem(`pedehub_onboarding_draft_v1:${uid1}`), USER_ID);
+    assert.equal(leakedEarly, null);
+    await earlyContext.close();
     await onbContext.close();
 
     // 3. Authenticated responsive layout sweep across representative widths + settings routes
@@ -685,30 +868,71 @@ async function main() {
       }
     }
 
-    // B02: Expected context verification from Android -> Merchant Web at 390px
+    // B02 + F01: Expected context verification from Android -> Merchant Web at 390px
     await page.setViewportSize({ width: 390, height: 844 });
-    // 1) Coincident context opens /pos cleanly and strips expected query params
+    // 1) Coincident context opens /pos cleanly, strips expected query params, and scopes catalog request
+    apiState.posCatalogScopes.length = 0;
     await page.goto(
       `${origin}/pos?expectedTenantId=${TENANT_ID}&expectedStoreId=${STORE_ID}&expectedUserId=${USER_ID}`,
       { waitUntil: 'domcontentloaded' },
     );
     await page.locator('[data-testid="pos-product-prod-1"]').waitFor({ state: 'visible' });
     assert.equal(new URL(page.url()).search, '');
+    assert.ok(apiState.posCatalogScopes.some((s) => s.tenantId === TENANT_ID && s.storeId === STORE_ID));
 
-    // 2) Divergent authorized store blocks /pos until explicit confirmation
+    // 2) Divergent authorized store blocks /pos until explicit confirmation, then switches storeId & request scope
     await page.goto(
       `${origin}/pos?expectedTenantId=${TENANT_ID}&expectedStoreId=${STORE_ID_2}&expectedUserId=${USER_ID}`,
       { waitUntil: 'domcontentloaded' },
     );
     await page.locator('[data-testid="web-context-guard"]').waitFor({ state: 'visible' });
     assert.equal(await page.locator('[data-testid="pos-product-prod-1"]').count(), 0);
+    assert.equal(await page.locator('button:has-text("Finalizar venda")').count(), 0);
+    apiState.posCatalogScopes.length = 0;
     await page.locator('[data-testid="web-context-confirm-switch"]').click();
     await page.locator('[data-testid="pos-product-prod-1"]').waitFor({ state: 'visible' });
+    assert.equal(await page.evaluate(() => localStorage.getItem('saas_store_id')), STORE_ID_2);
+    assert.equal(new URL(page.url()).search, '');
+    assert.ok(apiState.posCatalogScopes.some((s) => s.tenantId === TENANT_ID && s.storeId === STORE_ID_2));
 
-    // Restore STORE_ID for remaining tests
-    await page.evaluate((s1) => localStorage.setItem('saas_store_id', s1), STORE_ID);
+    // 3) Cross-tenant authorized switch (TENANT_ID -> TENANT_ID_2 / STORE_ID_3)
+    await page.goto(
+      `${origin}/pos?expectedTenantId=${TENANT_ID_2}&expectedStoreId=${STORE_ID_3}&expectedUserId=${USER_ID}`,
+      { waitUntil: 'domcontentloaded' },
+    );
+    await page.locator('[data-testid="web-context-guard"]').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('[data-testid="pos-product-prod-1"]').count(), 0);
+    apiState.posCatalogScopes.length = 0;
+    await page.locator('[data-testid="web-context-confirm-switch"]').click();
+    await page.locator('[data-testid="pos-product-prod-1"]').waitFor({ state: 'visible' });
+    assert.equal(await page.evaluate(() => localStorage.getItem('saas_tenant_id')), TENANT_ID_2);
+    assert.equal(await page.evaluate(() => localStorage.getItem('saas_store_id')), STORE_ID_3);
+    assert.equal(new URL(page.url()).search, '');
+    assert.ok(apiState.posCatalogScopes.some((s) => s.tenantId === TENANT_ID_2 && s.storeId === STORE_ID_3));
 
-    // 3) Unauthorized/non-existent store blocks /pos
+    // Restore TENANT_ID / STORE_ID for next checks
+    await page.evaluate(
+      ({ t1, s1 }) => {
+        localStorage.setItem('saas_tenant_id', t1);
+        localStorage.setItem('saas_store_id', s1);
+      },
+      { t1: TENANT_ID, s1: STORE_ID },
+    );
+
+    // 4) F01: Target tenant/store loses authorization during switch/revalidation -> guard stays blocking
+    await page.goto(
+      `${origin}/pos?expectedTenantId=${TENANT_ID_2}&expectedStoreId=${STORE_ID_3}&expectedUserId=${USER_ID}`,
+      { waitUntil: 'domcontentloaded' },
+    );
+    await page.locator('[data-testid="web-context-guard"]').waitFor({ state: 'visible' });
+    apiState.includeSecondTenant = false;
+    await page.locator('[data-testid="web-context-confirm-switch"]').click();
+    await page.locator('text=Empresa ou unidade não autorizada nesta conta').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('[data-testid="pos-product-prod-1"]').count(), 0);
+    assert.equal(await page.locator('button:has-text("Finalizar venda")').count(), 0);
+    apiState.includeSecondTenant = true;
+
+    // 5) Unauthorized/non-existent store blocks /pos
     await page.goto(
       `${origin}/pos?expectedTenantId=${TENANT_ID}&expectedStoreId=99999999-9999-4999-8999-999999999999&expectedUserId=${USER_ID}`,
       { waitUntil: 'domcontentloaded' },
@@ -717,7 +941,7 @@ async function main() {
     await page.locator('text=Empresa ou unidade não autorizada nesta conta').waitFor({ state: 'visible' });
     assert.equal(await page.locator('[data-testid="pos-product-prod-1"]').count(), 0);
 
-    // 4) Account mismatch blocks /pos
+    // 6) Account mismatch blocks /pos
     await page.goto(
       `${origin}/pos?expectedTenantId=${TENANT_ID}&expectedStoreId=${STORE_ID}&expectedUserId=${USER_ID_2}`,
       { waitUntil: 'domcontentloaded' },

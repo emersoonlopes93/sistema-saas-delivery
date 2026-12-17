@@ -74,6 +74,7 @@ export default function OnboardingPage() {
   const [error, setError] = React.useState<string | null>(null);
   const sessionEpochRef = React.useRef(0);
   const activeUserRef = React.useRef<string | null>(null);
+  const latestSignedInUserRef = React.useRef<string | null>(null);
   const completedRef = React.useRef(false);
 
   // Tenant state
@@ -117,8 +118,18 @@ export default function OnboardingPage() {
     const userId = userRes?.data?.user?.id ?? null;
     if (!isCurrent()) return;
 
+    if (userId && latestSignedInUserRef.current && latestSignedInUserRef.current !== userId) {
+      const nextEpoch = ++sessionEpochRef.current;
+      setAuthState('checking');
+      resetInMemoryFields();
+      clearForeignOnboardingDrafts(latestSignedInUserRef.current);
+      void resolveAndVerifyIdentity(nextEpoch);
+      return;
+    }
+
     if (!userId) {
       activeUserRef.current = null;
+      latestSignedInUserRef.current = null;
       setDraftUserId(null);
       setAuthState('unauthenticated');
       clearForeignOnboardingDrafts(null);
@@ -182,6 +193,7 @@ export default function OnboardingPage() {
       if (event === 'SIGNED_OUT') {
         sessionEpochRef.current += 1;
         activeUserRef.current = null;
+        latestSignedInUserRef.current = null;
         setDraftUserId(null);
         setAuthState('unauthenticated');
         clearForeignOnboardingDrafts(null);
@@ -191,21 +203,60 @@ export default function OnboardingPage() {
       }
       if (
         (event === 'SIGNED_IN' || event === 'USER_UPDATED' || event === 'TOKEN_REFRESHED') &&
-        nextUserId &&
-        activeUserRef.current !== null &&
-        nextUserId !== activeUserRef.current
+        nextUserId
       ) {
+        const knownUserId = activeUserRef.current ?? latestSignedInUserRef.current;
+        latestSignedInUserRef.current = nextUserId;
+        if (knownUserId !== null && nextUserId !== knownUserId) {
+          const nextEpoch = ++sessionEpochRef.current;
+          setAuthState('checking');
+          resetInMemoryFields();
+          clearForeignOnboardingDrafts(nextUserId);
+          void resolveAndVerifyIdentity(nextEpoch);
+        }
+      }
+    });
+
+    const recheckIdentityOnFocus = async () => {
+      if (document.hidden || !supabase || completedRef.current) return;
+      const userRes = await supabase.auth.getUser().catch(() => null);
+      const nextUserId = userRes?.data?.user?.id ?? null;
+      const knownUserId = activeUserRef.current ?? latestSignedInUserRef.current;
+      if (!nextUserId) {
+        if (knownUserId !== null) {
+          sessionEpochRef.current += 1;
+          activeUserRef.current = null;
+          latestSignedInUserRef.current = null;
+          setDraftUserId(null);
+          setAuthState('unauthenticated');
+          clearForeignOnboardingDrafts(null);
+          resetInMemoryFields();
+          router.replace('/login?next=/onboarding');
+        }
+        return;
+      }
+      if (knownUserId !== null && nextUserId !== knownUserId) {
+        latestSignedInUserRef.current = nextUserId;
         const nextEpoch = ++sessionEpochRef.current;
         setAuthState('checking');
         resetInMemoryFields();
         clearForeignOnboardingDrafts(nextUserId);
         void resolveAndVerifyIdentity(nextEpoch);
+      } else if (knownUserId === null) {
+        latestSignedInUserRef.current = nextUserId;
       }
-    });
+    };
+    const onFocusOrVisible = () => {
+      void recheckIdentityOnFocus();
+    };
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
 
     void resolveAndVerifyIdentity(initialEpoch);
     return () => {
       sessionEpochRef.current += 1;
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
       authSub?.data.subscription.unsubscribe();
     };
   }, [resetInMemoryFields, resolveAndVerifyIdentity, router]);

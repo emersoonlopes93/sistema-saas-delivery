@@ -749,8 +749,6 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
   const confirmExpectedContextSwitch = () => {
     if (expectedContextResolution?.kind !== 'context_mismatch') return;
     const { targetMembership, targetStore } = expectedContextResolution;
-    stripExpectedContextParams(pathname);
-    setExpectedContext(null);
     if (targetMembership.tenantId !== tenantId) {
       invalidateSessionContext();
       operatingAbortRef.current?.abort();
