@@ -35,6 +35,12 @@ export class DriverAppController {
     return this.app.getState(req.tenant.id, req.store.id, req.user.id, req.user.sessionId ?? null);
   }
 
+  @Get('earnings')
+  @Header('Cache-Control', 'no-store')
+  earnings(@Req() req: any) {
+    return this.app.getEarnings(req.tenant.id, req.store.id, req.user.id);
+  }
+
   @Post('session/start')
   @Header('Cache-Control', 'no-store')
   start(@Req() req: any, @Body() body: unknown) {

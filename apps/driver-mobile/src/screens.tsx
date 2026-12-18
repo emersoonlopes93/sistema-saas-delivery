@@ -1,9 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Bell,
   Bike,
   CheckCircle2,
-  Clock,
+  ChevronRight,
+  Coins,
+  HelpCircle,
+  Home,
   LogOut,
   MapPin,
   Moon,
@@ -12,8 +16,10 @@ import {
   Phone,
   Power,
   RefreshCw,
+  RotateCcw,
   Shield,
   Sun,
+  User,
   WifiOff,
   XCircle,
 } from 'lucide-react';
@@ -27,11 +33,18 @@ import {
   type DriverAppStateResponse,
   type DriverRunCommand,
 } from '@saas/contracts';
+import { DriverRouteMap } from './components/DriverRouteMap';
 import { apiFetch, getApiBaseUrl, getSupabase } from './lib/client';
-import { getDriverLocationPlugin, isNativeAndroid } from './lib/native';
+import {
+  ensureNativePushPermission,
+  getDriverLocationPlugin,
+  isNativeAndroid,
+} from './lib/native';
 import { buildExternalNavigationUrls, formatDeliveryAddressText } from './lib/navigation';
 import { getDriverInstallationId } from './lib/push';
 import { useDriverSession } from './lib/session';
+
+const NOTIF_PROMPTED_KEY = 'pedehub_driver_notif_prompted_v1';
 
 const money = (cents: number | null | undefined) =>
   typeof cents === 'number'
@@ -80,23 +93,23 @@ export function LoginScreen() {
   return (
     <div className="safe-top safe-bottom flex min-h-full flex-col justify-center px-5 py-8">
       <div className="mx-auto w-full max-w-sm space-y-6 rounded-2xl border border-[var(--border)] bg-[var(--card)] p-6 shadow-sm">
-        <div className="space-y-1 text-center">
-          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-orange-500/15 text-orange-500">
+        <div className="space-y-1.5 text-center">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-orange-500/15 text-orange-500">
             <Bike className="h-6 w-6" />
           </div>
-          <h1 className="text-xl font-bold">PedeHub Entregador</h1>
-          <p className="text-xs text-[var(--muted)]">
+          <h1 className="text-xl font-bold tracking-tight">PedeHub Entregador</h1>
+          <p className="text-xs leading-relaxed text-[var(--muted)]">
             Entre com sua conta vinculada à loja para receber e acompanhar suas corridas.
           </p>
         </div>
 
         {(err || sessionError) && (
-          <div className="rounded-lg bg-red-500/10 p-3 text-xs text-red-600 dark:text-red-400">
+          <div className="rounded-xl bg-red-500/10 p-3 text-xs text-red-600 dark:text-red-400">
             {err || sessionError}
           </div>
         )}
         {info && (
-          <div className="rounded-lg bg-emerald-500/10 p-3 text-xs text-emerald-600 dark:text-emerald-400">
+          <div className="rounded-xl bg-emerald-500/10 p-3 text-xs text-emerald-600 dark:text-emerald-400">
             {info}
           </div>
         )}
@@ -110,7 +123,7 @@ export function LoginScreen() {
               autoComplete="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              className="w-full rounded-lg border border-[var(--border)] bg-transparent px-3 py-2.5 text-sm"
+              className="w-full rounded-xl border border-[var(--border)] bg-transparent px-3.5 py-2.5 text-sm"
               placeholder="entregador@loja.com"
             />
           </label>
@@ -122,13 +135,13 @@ export function LoginScreen() {
               autoComplete="current-password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              className="w-full rounded-lg border border-[var(--border)] bg-transparent px-3 py-2.5 text-sm"
+              className="w-full rounded-xl border border-[var(--border)] bg-transparent px-3.5 py-2.5 text-sm"
             />
           </label>
           <button
             type="submit"
             disabled={busy}
-            className="w-full rounded-lg bg-[var(--accent)] px-4 py-3 text-sm font-semibold text-white disabled:opacity-60"
+            className="w-full rounded-xl bg-[var(--accent)] px-4 py-3 text-sm font-semibold text-white disabled:opacity-60"
           >
             {busy ? 'Entrando...' : 'Entrar'}
           </button>
@@ -156,31 +169,31 @@ export function ContextScreen() {
     <div className="safe-top safe-bottom mx-auto max-w-md space-y-5 px-4 py-6">
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-lg font-bold">Selecione a unidade</h1>
-          <p className="text-xs text-[var(--muted)]">Apenas lojas com vínculo ativo de entregador.</p>
+          <h1 className="text-lg font-bold">Escolha sua unidade</h1>
+          <p className="text-xs text-[var(--muted)]">Lojas com acesso ativo para entregas.</p>
         </div>
         <button
           type="button"
           onClick={() => void logout()}
-          className="rounded-lg border border-[var(--border)] px-3 py-1.5 text-xs font-medium"
+          className="rounded-xl border border-[var(--border)] px-3 py-1.5 text-xs font-medium"
         >
           Sair
         </button>
       </div>
 
       {(err || error) && (
-        <div className="rounded-lg bg-red-500/10 p-3 text-xs text-red-600">{err || error}</div>
+        <div className="rounded-xl bg-red-500/10 p-3 text-xs text-red-600">{err || error}</div>
       )}
 
       {memberships.length === 0 ? (
-        <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-5 text-sm text-[var(--muted)]">
-          Nenhuma unidade ativa encontrada para o perfil entregador. Solicite ao gestor da loja o convite ou ativação em Equipe.
+        <div className="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 text-sm text-[var(--muted)]">
+          Nenhuma unidade ativa encontrada para esta conta. Peça ao gestor da loja para enviar ou ativar seu convite de entregador.
         </div>
       ) : (
         <div className="space-y-3">
           {memberships.map((m) => (
-            <div key={m.tenantId} className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-4 space-y-2">
-              <p className="text-xs font-semibold uppercase tracking-wide text-[var(--muted)]">
+            <div key={m.tenantId} className="space-y-2 rounded-2xl border border-[var(--border)] bg-[var(--card)] p-4">
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-[var(--muted)]">
                 {m.tenantName}
               </p>
               <div className="space-y-2">
@@ -200,11 +213,11 @@ export function ContextScreen() {
                         setBusyId(null);
                       }
                     }}
-                    className="flex w-full items-center justify-between rounded-lg border border-[var(--border)] px-3.5 py-3 text-left text-sm font-medium hover:bg-black/5 dark:hover:bg-white/5"
+                    className="flex w-full items-center justify-between rounded-xl border border-[var(--border)] px-3.5 py-3 text-left text-sm font-semibold hover:bg-black/5 dark:hover:bg-white/5"
                   >
                     <span>{s.storeName}</span>
-                    <span className="text-xs text-[var(--accent)]">
-                      {busyId === s.storeId ? 'Abrindo...' : 'Selecionar'}
+                    <span className="text-xs font-semibold text-[var(--accent)]">
+                      {busyId === s.storeId ? 'Abrindo...' : 'Entrar'}
                     </span>
                   </button>
                 ))}
@@ -217,20 +230,50 @@ export function ContextScreen() {
   );
 }
 
+function getPrimaryRunAction(run: DriverAppRun): { command: DriverRunCommand; label: string } | null {
+  if (run.runState === 'offered' && run.allowedCommands.includes('accept')) {
+    return { command: 'accept', label: 'Aceitar corrida' };
+  }
+  if (run.runState === 'accepted') {
+    if (run.allowedCommands.includes('pickup')) return { command: 'pickup', label: 'Confirmar retirada' };
+    if (run.allowedCommands.includes('depart')) return { command: 'depart', label: 'Iniciar entrega' };
+  }
+  if (run.runState === 'picked_up' && run.allowedCommands.includes('depart')) {
+    return { command: 'depart', label: 'Iniciar entrega' };
+  }
+  if (run.runState === 'en_route') {
+    if (run.allowedCommands.includes('arrive_destination')) {
+      return { command: 'arrive_destination', label: 'Cheguei ao endereço' };
+    }
+    if (run.allowedCommands.includes('complete')) return { command: 'complete', label: 'Concluir entrega' };
+  }
+  if (run.runState === 'at_destination' && run.allowedCommands.includes('complete')) {
+    return { command: 'complete', label: 'Concluir entrega' };
+  }
+  if (run.runState === 'exception' && run.allowedCommands.includes('resume')) {
+    return { command: 'resume', label: 'Retomar tentativa' };
+  }
+  return null;
+}
+
 export function DriverShell({ dark, onToggleTheme }: { dark: boolean; onToggleTheme: () => void }) {
-  const { session, scope, clearScope, logout, revalidate, setActiveShiftRef } = useDriverSession();
-  const [tab, setTab] = useState<'home' | 'runs' | 'history' | 'account'>('home');
+  const { session, memberships, scope, clearScope, logout, revalidate, setActiveShiftRef } = useDriverSession();
+  const [tab, setTab] = useState<'home' | 'deliveries' | 'earnings' | 'profile'>('home');
   const [state, setState] = useState<DriverAppStateResponse | null>(null);
-  const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const [notice, setNotice] = useState('');
   const [onlineNet, setOnlineNet] = useState(typeof navigator === 'undefined' ? true : navigator.onLine);
-  const [gpsRunning, setGpsRunning] = useState(false);
-  const [gpsLastError, setGpsLastError] = useState<string | null>(null);
 
-  // Modais leves de confirmação/motivo
+  const [permState, setPermState] = useState({ fine: false, coarse: false, notifications: false });
+  const [showNotifPrompt, setShowNotifPrompt] = useState(false);
+  const [pendingLocationPrompt, setPendingLocationPrompt] = useState<{
+    run: DriverAppRun;
+    command: DriverRunCommand;
+  } | null>(null);
+  const voluntaryGpsRevokedRef = useRef(false);
+
   const [rejectOrder, setRejectOrder] = useState<DriverAppRun | null>(null);
   const [rejectReason, setRejectReason] = useState('');
   const [exceptionOrder, setExceptionOrder] = useState<DriverAppRun | null>(null);
@@ -247,16 +290,39 @@ export function DriverShell({ dark, onToggleTheme }: { dark: boolean; onToggleTh
     void revalidate();
   }, [revalidate]);
 
+  const refreshPermissions = useCallback(async () => {
+    if (!isNativeAndroid()) return;
+    const plugin = getDriverLocationPlugin();
+    if (!plugin) return;
+    try {
+      const p = await plugin.getPermissionState();
+      setPermState({ fine: Boolean(p.fine), coarse: Boolean(p.coarse), notifications: Boolean(p.notifications) });
+      const alreadyPrompted =
+        typeof localStorage !== 'undefined' && localStorage.getItem(NOTIF_PROMPTED_KEY) === '1';
+      if (!p.notifications && !alreadyPrompted) {
+        setShowNotifPrompt(true);
+      } else if (p.notifications) {
+        setShowNotifPrompt(false);
+      }
+    } catch {
+      /* noop */
+    }
+  }, []);
+
   useEffect(() => {
+    void refreshPermissions();
+    const onFocus = () => void refreshPermissions();
+    window.addEventListener('focus', onFocus);
     const up = () => setOnlineNet(true);
     const down = () => setOnlineNet(false);
     window.addEventListener('online', up);
     window.addEventListener('offline', down);
     return () => {
+      window.removeEventListener('focus', onFocus);
       window.removeEventListener('online', up);
       window.removeEventListener('offline', down);
     };
-  }, []);
+  }, [refreshPermissions]);
 
   const loadState = useCallback(
     async (silent = false) => {
@@ -288,7 +354,6 @@ export function DriverShell({ dark, onToggleTheme }: { dark: boolean; onToggleTh
     return () => clearInterval(iv);
   }, [loadState]);
 
-  // Heartbeat da jornada quando online ou em pausa
   const presence = state?.presence;
   useEffect(() => {
     if (presence?.sessionId && presence.generation && (presence.status === 'online' || presence.status === 'paused')) {
@@ -297,6 +362,7 @@ export function DriverShell({ dark, onToggleTheme }: { dark: boolean; onToggleTh
       setActiveShiftRef(null);
     }
   }, [presence?.sessionId, presence?.generation, presence?.status, setActiveShiftRef]);
+
   useEffect(() => {
     if (!presence?.sessionId || !presence.generation || (presence.status !== 'online' && presence.status !== 'paused')) {
       return;
@@ -315,7 +381,6 @@ export function DriverShell({ dark, onToggleTheme }: { dark: boolean; onToggleTh
     return () => clearInterval(iv);
   }, [presence?.sessionId, presence?.generation, presence?.status, onlineNet, token, tenantId, storeId, onUnauth]);
 
-  // Controle autoritativo do serviço nativo de GPS (apenas online + consentimento + parada en_route atual)
   const currentEnRouteRun = useMemo(
     () => state?.active.find((r) => r.isCurrentStop && r.runState === 'en_route') ?? null,
     [state],
@@ -325,10 +390,13 @@ export function DriverShell({ dark, onToggleTheme }: { dark: boolean; onToggleTh
   useEffect(() => {
     const plugin = getDriverLocationPlugin();
     if (!plugin) return;
+    const hasOsPerm = permState.fine || permState.coarse;
     const shouldTrack =
       Boolean(presence?.sessionId && presence?.generation) &&
       presence?.status === 'online' &&
       Boolean(presence?.gpsConsent) &&
+      !voluntaryGpsRevokedRef.current &&
+      hasOsPerm &&
       Boolean(currentEnRouteRun);
 
     const key = shouldTrack
@@ -339,7 +407,6 @@ export function DriverShell({ dark, onToggleTheme }: { dark: boolean; onToggleTh
       if (lastGpsKeyRef.current !== null) {
         lastGpsKeyRef.current = null;
         void plugin.stopTracking().catch(() => undefined);
-        setGpsRunning(false);
       }
       return;
     }
@@ -357,20 +424,16 @@ export function DriverShell({ dark, onToggleTheme }: { dark: boolean; onToggleTh
         assignmentVersion: currentEnRouteRun!.assignmentVersion,
         intervalSeconds: DRIVER_LOCATION_INTERVAL_SECONDS,
       })
-      .then((res) => {
-        setGpsRunning(Boolean(res.started));
-        setGpsLastError(null);
-      })
-      .catch((e: any) => {
+      .catch(() => {
         lastGpsKeyRef.current = null;
-        setGpsRunning(false);
-        setGpsLastError(e?.message || 'Permissão ou GPS indisponível.');
       });
   }, [
     presence?.sessionId,
     presence?.generation,
     presence?.status,
     presence?.gpsConsent,
+    permState.fine,
+    permState.coarse,
     currentEnRouteRun?.orderId,
     currentEnRouteRun?.assignmentVersion,
     token,
@@ -378,10 +441,11 @@ export function DriverShell({ dark, onToggleTheme }: { dark: boolean; onToggleTh
     storeId,
   ]);
 
-  const startShift = async () => {
+  const startOnline = async () => {
     setBusy(true);
     setErr('');
     try {
+      voluntaryGpsRevokedRef.current = false;
       const installationId = await getDriverInstallationId();
       await apiFetch('/driver-app/session/start', {
         method: 'POST',
@@ -391,10 +455,10 @@ export function DriverShell({ dark, onToggleTheme }: { dark: boolean; onToggleTh
         body: JSON.stringify({ installationId }),
         onUnauthorized: onUnauth,
       });
-      setNotice('Jornada iniciada. Você está disponível para receber corridas.');
+      setNotice('Você está online para receber entregas.');
       await loadState(true);
     } catch (e: any) {
-      setErr(e?.message || 'Não foi possível iniciar a jornada.');
+      setErr(e?.message || 'Não foi possível ficar online agora.');
     } finally {
       setBusy(false);
     }
@@ -406,62 +470,43 @@ export function DriverShell({ dark, onToggleTheme }: { dark: boolean; onToggleTh
     setErr('');
     try {
       if (next === 'paused' || next === 'ended') {
+        lastGpsKeyRef.current = null;
         await getDriverLocationPlugin()?.stopTracking().catch(() => undefined);
-        setGpsRunning(false);
       }
       await apiFetch('/driver-app/session/state', {
         method: 'POST',
         token,
         tenantId,
         storeId,
-        body: JSON.stringify({
-          sessionId: presence.sessionId,
-          generation: presence.generation,
-          next,
-        }),
+        body: JSON.stringify({ sessionId: presence.sessionId, generation: presence.generation, next }),
         onUnauthorized: onUnauth,
       });
       setNotice(
         next === 'returned'
           ? 'Retorno à loja registrado.'
           : next === 'ended'
-            ? 'Jornada encerrada.'
+            ? 'Você ficou offline.'
             : next === 'paused'
-              ? 'Jornada pausada.'
-              : 'Você está online novamente.',
+              ? 'Disponibilidade pausada.'
+              : 'Você está online.',
       );
       setConfirmEndShift(false);
       await loadState(true);
     } catch (e: any) {
-      setErr(e?.message || 'Não foi possível atualizar a jornada.');
+      setErr(e?.message || 'Não foi possível atualizar sua disponibilidade.');
     } finally {
       setBusy(false);
     }
   };
 
-  const toggleGpsConsent = async () => {
+  const revokeLocationSharing = async () => {
     if (!presence?.sessionId || !presence?.generation) return;
-    const nextGranted = !presence.gpsConsent;
-    if (nextGranted && !isNativeAndroid()) {
-      // Navegador não oferece rastreamento em segundo plano autorizado: não registra consentimento sem coleta real.
-      setErr('Localização em segundo plano só está disponível no aplicativo Android. A entrega continua operando manualmente.');
-      return;
-    }
     setBusy(true);
-    setErr('');
+    voluntaryGpsRevokedRef.current = true;
+    lastGpsKeyRef.current = null;
     try {
-      if (nextGranted && isNativeAndroid()) {
-        const perm = await getDriverLocationPlugin()?.requestLocationPermission();
-        if (perm && !perm.fine && !perm.coarse) {
-          setErr('Permissão de localização negada no Android. A entrega continua operável manualmente.');
-          setBusy(false);
-          return;
-        }
-      } else if (!nextGranted) {
-        await getDriverLocationPlugin()?.stopTracking().catch(() => undefined);
-        setGpsRunning(false);
-      }
-      await apiFetch('/driver-app/session/gps-consent', {
+      await getDriverLocationPlugin()?.stopTracking().catch(() => undefined);
+      await apiFetch('/driver-app/location/stop', {
         method: 'POST',
         token,
         tenantId,
@@ -469,14 +514,14 @@ export function DriverShell({ dark, onToggleTheme }: { dark: boolean; onToggleTh
         body: JSON.stringify({
           sessionId: presence.sessionId,
           generation: presence.generation,
-          granted: nextGranted,
+          revokeConsent: true,
         }),
         onUnauthorized: onUnauth,
       });
-      setNotice(nextGranted ? 'Compartilhamento de localização autorizado.' : 'Localização desligada.');
+      setNotice('Compartilhamento de localização interrompido.');
       await loadState(true);
     } catch (e: any) {
-      setErr(e?.message || 'Não foi possível alterar a localização.');
+      setErr(e?.message || 'Interrompido localmente; tente sincronizar ao reconectar.');
     } finally {
       setBusy(false);
     }
@@ -488,7 +533,7 @@ export function DriverShell({ dark, onToggleTheme }: { dark: boolean; onToggleTh
     extra?: { reason?: string; exceptionKind?: DeliveryExceptionKind },
   ) => {
     if (!presence?.sessionId || !presence?.generation) {
-      setErr('Inicie sua jornada (Online) para operar corridas no aplicativo.');
+      setErr('Fique online para atualizar suas corridas.');
       return;
     }
     setBusy(true);
@@ -516,10 +561,7 @@ export function DriverShell({ dark, onToggleTheme }: { dark: boolean; onToggleTh
       setExceptionOrder(null);
       setExceptionReason('');
       setCompleteOrder(null);
-      if (command === 'reject' || command === 'complete') {
-        setSelectedOrderId(null);
-      }
-      setNotice('Atualização confirmada.');
+      setNotice('Entrega atualizada.');
       await loadState(true);
     } catch (e: any) {
       setErr(e?.message || 'Não foi possível concluir a ação.');
@@ -527,6 +569,52 @@ export function DriverShell({ dark, onToggleTheme }: { dark: boolean; onToggleTh
     } finally {
       setBusy(false);
     }
+  };
+
+  const handlePrimaryRunAction = async (run: DriverAppRun, command: DriverRunCommand) => {
+    if (command === 'complete') {
+      setCompleteOrder(run);
+      return;
+    }
+    if (
+      isNativeAndroid() &&
+      (command === 'pickup' || command === 'depart') &&
+      !voluntaryGpsRevokedRef.current &&
+      (!presence?.gpsConsent || (!permState.fine && !permState.coarse))
+    ) {
+      setPendingLocationPrompt({ run, command });
+      return;
+    }
+    await sendRunCommand(run, command);
+  };
+
+  const handleConfirmLocationAndContinue = async (grantGps: boolean) => {
+    const pending = pendingLocationPrompt;
+    setPendingLocationPrompt(null);
+    if (!pending || !presence?.sessionId || !presence?.generation) return;
+
+    if (grantGps) {
+      try {
+        voluntaryGpsRevokedRef.current = false;
+        const perm = await getDriverLocationPlugin()?.requestLocationPermission();
+        if (perm) {
+          setPermState((prev) => ({ ...prev, fine: Boolean(perm.fine), coarse: Boolean(perm.coarse) }));
+        }
+        if (!perm || perm.fine || perm.coarse) {
+          await apiFetch('/driver-app/session/gps-consent', {
+            method: 'POST',
+            token,
+            tenantId,
+            storeId,
+            body: JSON.stringify({ sessionId: presence.sessionId, generation: presence.generation, granted: true }),
+            onUnauthorized: onUnauth,
+          });
+        }
+      } catch {
+        /* fallback manual transparente */
+      }
+    }
+    await sendRunCommand(pending.run, pending.command);
   };
 
   const notifyStoreArrival = async (run: DriverAppRun) => {
@@ -548,23 +636,42 @@ export function DriverShell({ dark, onToggleTheme }: { dark: boolean; onToggleTh
     }
   };
 
-  const selectedRun = state?.active.find((r) => r.orderId === selectedOrderId) ?? null;
+  const activeRuns = state?.active ?? [];
+  const offers = activeRuns.filter((r) => r.runState === 'offered');
+  const ongoingRuns = activeRuns.filter((r) => r.runState !== 'offered');
+  const currentRun =
+    ongoingRuns.find((r) => r.isCurrentStop) ?? ongoingRuns[0] ?? offers[0] ?? null;
+
   const isOnline = presence?.status === 'online';
   const isPaused = presence?.status === 'paused';
+  const totalStoresCount = memberships.reduce((acc, m) => acc + m.stores.length, 0);
+  const earningsSummary = state?.earningsSummary;
+
+  const statusChip = isOnline
+    ? ongoingRuns.some((r) => r.runState === 'en_route' || r.runState === 'at_destination')
+      ? { label: 'Em entrega', cls: 'bg-sky-500/15 text-sky-600 dark:text-sky-400' }
+      : { label: 'Online', cls: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400' }
+    : isPaused
+      ? { label: 'Em pausa', cls: 'bg-amber-500/15 text-amber-600 dark:text-amber-400' }
+      : { label: 'Offline', cls: 'bg-slate-500/15 text-[var(--muted)]' };
 
   return (
     <div className="flex h-full flex-col">
-      {/* Header */}
-      <header className="safe-top flex items-center justify-between border-b border-[var(--border)] bg-[var(--card)] px-4 py-3">
+      <header className="safe-top flex items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--card)] px-4 py-3">
         <div className="min-w-0">
-          <p className="truncate text-sm font-bold">{scope?.storeName}</p>
+          <div className="flex items-center gap-2">
+            <p className="truncate text-sm font-bold">{scope?.storeName}</p>
+            <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold ${statusChip.cls}`}>
+              {statusChip.label}
+            </span>
+          </div>
           <p className="truncate text-[11px] text-[var(--muted)]">{scope?.tenantName}</p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
           <button
             type="button"
             onClick={() => void loadState(false)}
-            className="rounded-lg border border-[var(--border)] p-2"
+            className="rounded-xl border border-[var(--border)] p-2"
             aria-label="Atualizar"
           >
             <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
@@ -572,7 +679,7 @@ export function DriverShell({ dark, onToggleTheme }: { dark: boolean; onToggleTh
           <button
             type="button"
             onClick={onToggleTheme}
-            className="rounded-lg border border-[var(--border)] p-2"
+            className="rounded-xl border border-[var(--border)] p-2"
             aria-label="Alternar tema"
           >
             {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
@@ -580,443 +687,617 @@ export function DriverShell({ dark, onToggleTheme }: { dark: boolean; onToggleTh
         </div>
       </header>
 
-      {/* Banners */}
-      <main className="flex-1 overflow-y-auto px-4 py-4 space-y-4">
+      <main className="flex-1 space-y-4 overflow-y-auto px-4 py-4">
         {!onlineNet && (
           <div className="flex items-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs">
             <WifiOff className="h-4 w-4 shrink-0 text-amber-500" />
-            <span>Sem conexão de rede. Comandos aguardam conexão com o servidor.</span>
+            <span>Sem conexão no momento. Suas atualizações aguardam o retorno da rede.</span>
           </div>
         )}
         {err && (
           <div className="flex items-center justify-between gap-2 rounded-xl bg-red-500/10 p-3 text-xs text-red-600 dark:text-red-400">
             <span>{err}</span>
-            <button type="button" onClick={() => setErr('')} className="font-semibold">
-              Fechar
-            </button>
+            <button type="button" onClick={() => setErr('')} className="font-semibold">Fechar</button>
           </div>
         )}
         {notice && (
           <div className="flex items-center justify-between gap-2 rounded-xl bg-emerald-500/10 p-3 text-xs text-emerald-700 dark:text-emerald-400">
             <span>{notice}</span>
-            <button type="button" onClick={() => setNotice('')} className="font-semibold">
-              OK
-            </button>
+            <button type="button" onClick={() => setNotice('')} className="font-semibold">OK</button>
           </div>
         )}
 
-        {/* Detalhe da corrida */}
-        {selectedRun ? (
+        {tab === 'home' && (
           <div className="space-y-4">
-            <button
-              type="button"
-              onClick={() => setSelectedOrderId(null)}
-              className="text-xs font-semibold text-[var(--accent)]"
-            >
-              ← Voltar para corridas
-            </button>
-
-            <div className="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-4 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-lg font-bold">Pedido #{selectedRun.orderNumber}</span>
-                <span className="rounded-full bg-orange-500/15 px-2.5 py-0.5 text-xs font-semibold text-orange-600 dark:text-orange-400">
-                  {DELIVERY_RUN_STATE_LABELS[selectedRun.runState]}
-                </span>
+            {!isNativeAndroid() && (
+              <div data-testid="web-limits-note" className="rounded-xl border border-[var(--border)] bg-[var(--card)] px-3.5 py-2.5 text-xs text-[var(--muted)]">
+                Versão web: sem notificações nativas (FCM) e sem GPS em segundo plano. Mantenha a aba aberta e atualize para ver novas corridas.
               </div>
+            )}
 
-              {selectedRun.customerName ? (
-                <div className="space-y-1 text-sm">
-                  <p className="font-semibold">{selectedRun.customerName}</p>
-                  {selectedRun.customerPhone && (
-                    <a
-                      href={`tel:${selectedRun.customerPhone.replace(/\D+/g, '')}`}
-                      className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--accent)]"
-                    >
-                      <Phone className="h-3.5 w-3.5" />
-                      {selectedRun.customerPhone}
-                    </a>
-                  )}
-                </div>
-              ) : (
-                <p className="text-xs text-[var(--muted)]">
-                  Aceite a corrida para visualizar os dados completos de entrega.
-                </p>
-              )}
-
-              <div className="rounded-xl border border-[var(--border)] p-3 text-xs space-y-1">
-                <p className="font-semibold flex items-center gap-1">
-                  <MapPin className="h-3.5 w-3.5 text-[var(--accent)]" /> Endereço
-                </p>
-                <p className="text-sm">
-                  {formatDeliveryAddressText(selectedRun.deliveryAddress) || 'Endereço conforme loja'}
-                </p>
-              </div>
-
-              {selectedRun.runState !== 'offered' && (() => {
-                const nav = buildExternalNavigationUrls(selectedRun.deliveryAddress);
-                return nav.googleMapsUrl || nav.wazeUrl ? (
-                  <div className="grid grid-cols-2 gap-2">
-                    {nav.googleMapsUrl && (
-                      <a
-                        href={nav.googleMapsUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="flex items-center justify-center gap-1.5 rounded-xl border border-[var(--border)] py-2.5 text-xs font-semibold"
-                      >
-                        <Navigation className="h-4 w-4 text-blue-500" />
-                        Google Maps
-                      </a>
-                    )}
-                    {nav.wazeUrl && (
-                      <a
-                        href={nav.wazeUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="flex items-center justify-center gap-1.5 rounded-xl border border-[var(--border)] py-2.5 text-xs font-semibold"
-                      >
-                        <Navigation className="h-4 w-4 text-cyan-500" />
-                        Waze
-                      </a>
-                    )}
-                  </div>
-                ) : null;
-              })()}
-
-              {/* Valor a receber */}
-              <div className="rounded-xl bg-black/5 p-3 text-xs dark:bg-white/5 space-y-0.5">
-                <p className="font-semibold">{selectedRun.collect.label}</p>
-                {selectedRun.collect.mode === 'collect' && (
-                  <p className="text-base font-bold text-emerald-600 dark:text-emerald-400">
-                    {money(selectedRun.collect.amountCents)}
-                  </p>
-                )}
-              </div>
-
-              {selectedRun.notes && (
-                <p className="rounded-xl border border-[var(--border)] p-3 text-xs">
-                  <strong>Obs.:</strong> {selectedRun.notes}
-                </p>
-              )}
-
-              {selectedRun.items.length > 0 && (
-                <div className="space-y-1 text-xs">
-                  <p className="font-semibold text-[var(--muted)]">Itens</p>
-                  {selectedRun.items.map((it, i) => (
-                    <p key={i}>
-                      {it.quantity}x {it.productName} {it.variantName ? `(${it.variantName})` : ''}
+            {isNativeAndroid() && showNotifPrompt && (
+              <div className="space-y-2 rounded-2xl border border-orange-500/40 bg-orange-500/10 p-4">
+                <div className="flex items-start gap-2.5">
+                  <Bell className="mt-0.5 h-5 w-5 shrink-0 text-orange-500" />
+                  <div>
+                    <p className="text-sm font-bold">Receber alertas de novas corridas</p>
+                    <p className="text-xs text-[var(--muted)]">
+                      Ative as notificações para saber na hora quando a loja enviar uma entrega para você.
                     </p>
-                  ))}
+                  </div>
                 </div>
-              )}
-
-              {selectedRun.exception && (
-                <div className="rounded-xl bg-red-500/10 p-3 text-xs text-red-600 dark:text-red-400">
-                  <strong>Ocorrência:</strong> {DELIVERY_EXCEPTION_LABELS[selectedRun.exception.kind]}
-                  {selectedRun.exception.reason ? ` — ${selectedRun.exception.reason}` : ''}
-                </div>
-              )}
-
-              {/* Ações da corrida */}
-              <div className="space-y-2 pt-2">
-                {selectedRun.allowedCommands.includes('accept') && (
+                <div className="flex gap-2">
                   <button
                     type="button"
-                    disabled={busy}
-                    onClick={() => void sendRunCommand(selectedRun, 'accept')}
-                    className="w-full rounded-xl bg-emerald-600 py-3 text-sm font-semibold text-white"
+                    onClick={async () => {
+                      localStorage.setItem(NOTIF_PROMPTED_KEY, '1');
+                      await ensureNativePushPermission();
+                      await refreshPermissions();
+                      setShowNotifPrompt(false);
+                    }}
+                    className="rounded-xl bg-[var(--accent)] px-3.5 py-2 text-xs font-semibold text-white"
                   >
-                    Aceitar corrida
+                    Ativar notificações
                   </button>
-                )}
-                {selectedRun.runState === 'accepted' && (
                   <button
                     type="button"
-                    disabled={busy}
-                    onClick={() => void notifyStoreArrival(selectedRun)}
-                    className="w-full rounded-xl border border-[var(--border)] py-2.5 text-xs font-semibold"
+                    onClick={() => {
+                      localStorage.setItem(NOTIF_PROMPTED_KEY, '1');
+                      setShowNotifPrompt(false);
+                    }}
+                    className="rounded-xl border border-[var(--border)] px-3 py-2 text-xs font-semibold"
                   >
-                    Avisar chegada na loja
+                    Agora não
                   </button>
-                )}
-                {selectedRun.allowedCommands.includes('pickup') && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void sendRunCommand(selectedRun, 'pickup')}
-                    className="w-full rounded-xl border border-[var(--border)] py-2.5 text-sm font-semibold"
-                  >
-                    Confirmar retirada
-                  </button>
-                )}
-                {selectedRun.allowedCommands.includes('depart') && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void sendRunCommand(selectedRun, 'depart')}
-                    className="w-full rounded-xl bg-[var(--accent)] py-3 text-sm font-semibold text-white"
-                  >
-                    Saiu para entrega
-                  </button>
-                )}
-                {selectedRun.allowedCommands.includes('arrive_destination') && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void sendRunCommand(selectedRun, 'arrive_destination')}
-                    className="w-full rounded-xl border border-[var(--border)] py-2.5 text-sm font-semibold"
-                  >
-                    Cheguei ao destino
-                  </button>
-                )}
-                {selectedRun.allowedCommands.includes('complete') && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => setCompleteOrder(selectedRun)}
-                    className="w-full rounded-xl bg-emerald-600 py-3 text-sm font-semibold text-white"
-                  >
-                    Concluir entrega
-                  </button>
-                )}
-                {selectedRun.allowedCommands.includes('resume') && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void sendRunCommand(selectedRun, 'resume')}
-                    className="w-full rounded-xl bg-[var(--accent)] py-3 text-sm font-semibold text-white"
-                  >
-                    Retomar tentativa
-                  </button>
-                )}
-                <div className="grid grid-cols-2 gap-2">
-                  {selectedRun.allowedCommands.includes('reject') && (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => setRejectOrder(selectedRun)}
-                      className="rounded-xl border border-red-500/40 py-2.5 text-xs font-semibold text-red-600 dark:text-red-400"
-                    >
-                      Recusar
-                    </button>
-                  )}
-                  {selectedRun.allowedCommands.includes('exception') && (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => setExceptionOrder(selectedRun)}
-                      className="rounded-xl border border-amber-500/40 py-2.5 text-xs font-semibold text-amber-600 dark:text-amber-400"
-                    >
-                      Registrar ocorrência
-                    </button>
-                  )}
                 </div>
               </div>
-            </div>
-          </div>
-        ) : tab === 'home' ? (
-          <div className="space-y-4">
-            {/* Jornada */}
-            <div className="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-4 space-y-3">
+            )}
+
+            <div className="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 space-y-4">
               <div className="flex items-center justify-between">
                 <div>
-                  <p className="text-xs text-[var(--muted)]">Jornada operacional</p>
-                  <p className="text-base font-bold">
-                    {isOnline ? 'Online (Disponível)' : isPaused ? 'Em pausa' : 'Offline'}
+                  <p className="text-xs text-[var(--muted)]">Sua disponibilidade</p>
+                  <p className="text-lg font-bold">
+                    {isOnline ? 'Pronto para entregar' : isPaused ? 'Pausa na operação' : 'Você está offline'}
                   </p>
                 </div>
-                <Power className={`h-6 w-6 ${isOnline ? 'text-emerald-500' : 'text-[var(--muted)]'}`} />
+                <div className={`flex h-11 w-11 items-center justify-center rounded-2xl ${isOnline ? 'bg-emerald-500/15 text-emerald-500' : 'bg-slate-500/15 text-[var(--muted)]'}`}>
+                  <Power className="h-5 w-5" />
+                </div>
               </div>
 
               {!isOnline && !isPaused ? (
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => void startShift()}
-                  className="w-full rounded-xl bg-emerald-600 py-3 text-sm font-semibold text-white"
+                  onClick={() => void startOnline()}
+                  className="w-full rounded-xl bg-[var(--accent)] py-3.5 text-sm font-bold text-white shadow-sm disabled:opacity-60"
                 >
-                  Ficar Online
+                  Ficar online
                 </button>
               ) : (
                 <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void setShiftState(isPaused ? 'online' : 'paused')}
-                    className="rounded-xl border border-[var(--border)] py-2.5 text-xs font-semibold"
-                  >
-                    {isPaused ? 'Retomar online' : 'Pausar'}
-                  </button>
+                  {isPaused ? (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void setShiftState('online')}
+                      className="rounded-xl bg-[var(--accent)] py-3 text-sm font-bold text-white"
+                    >
+                      Voltar online
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void setShiftState('paused')}
+                      className="rounded-xl border border-[var(--border)] py-3 text-sm font-semibold"
+                    >
+                      Pausar
+                    </button>
+                  )}
                   <button
                     type="button"
                     disabled={busy}
                     onClick={() => setConfirmEndShift(true)}
-                    className="rounded-xl border border-red-500/40 py-2.5 text-xs font-semibold text-red-600 dark:text-red-400"
+                    className="rounded-xl border border-red-500/40 py-3 text-sm font-semibold text-red-600 dark:text-red-400"
                   >
-                    Encerrar jornada
+                    Ficar offline
                   </button>
-                  {isOnline && (
+                </div>
+              )}
+
+              {(isOnline || isPaused) && activeRuns.length === 0 && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void setShiftState('returned')}
+                  className="flex w-full items-center justify-center gap-2 rounded-xl border border-[var(--border)] py-2.5 text-xs font-semibold"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Confirmar retorno à loja
+                </button>
+              )}
+            </div>
+
+            {offers.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setTab('deliveries')}
+                className="flex w-full items-center justify-between rounded-2xl border border-orange-500/40 bg-orange-500/10 p-4 text-left"
+              >
+                <div>
+                  <p className="text-sm font-bold text-orange-600 dark:text-orange-400">
+                    {offers.length} nova(s) entrega(s) aguardando aceite
+                  </p>
+                  <p className="text-xs text-[var(--muted)]">Toque para revisar e aceitar</p>
+                </div>
+                <ChevronRight className="h-5 w-5 text-orange-500" />
+              </button>
+            )}
+
+            {ongoingRuns.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => setTab('deliveries')}
+                className="w-full rounded-2xl border border-[var(--border)] bg-[var(--card)] p-4 text-left space-y-1.5"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold uppercase tracking-wide text-orange-500">
+                    Entrega em andamento
+                  </span>
+                  <ChevronRight className="h-4 w-4 text-[var(--muted)]" />
+                </div>
+                <p className="text-base font-bold">
+                  Pedido #{ongoingRuns[0]!.orderNumber} · {ongoingRuns[0]!.customerName || 'Cliente'}
+                </p>
+                <p className="text-xs text-[var(--muted)]">
+                  {DELIVERY_RUN_STATE_LABELS[ongoingRuns[0]!.runState]} · {formatDeliveryAddressText(ongoingRuns[0]!.deliveryAddress) || 'Ver endereço'}
+                </p>
+              </button>
+            ) : (
+              offers.length === 0 && (
+                <div className="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 text-center space-y-1">
+                  <Package className="mx-auto h-6 w-6 text-[var(--muted)]" />
+                  <p className="text-sm font-semibold">Nenhuma entrega atribuída no momento</p>
+                  <p className="text-xs text-[var(--muted)]">
+                    {isOnline
+                      ? 'Mantenha-se online. Assim que a loja atribuir um pedido, ele aparece aqui.'
+                      : 'Fique online quando estiver pronto para receber pedidos da loja.'}
+                  </p>
+                </div>
+              )
+            )}
+
+            <button
+              type="button"
+              onClick={() => setTab('earnings')}
+              className="flex w-full items-center justify-between rounded-2xl border border-[var(--border)] bg-[var(--card)] p-4 text-left"
+            >
+              <div className="space-y-0.5">
+                <p className="text-xs text-[var(--muted)]">Resumo de ganhos (30 dias)</p>
+                {earningsSummary?.configured ? (
+                  <p className="text-base font-bold">
+                    {money(earningsSummary.totals.totalAccruedCents)}{' '}
+                    <span className="text-xs font-normal text-[var(--muted)]">
+                      ({earningsSummary.totals.deliveredCount} entrega(s))
+                    </span>
+                  </p>
+                ) : (
+                  <p className="text-sm font-medium text-[var(--muted)]">
+                    {state?.completed.length ?? 0} entrega(s) concluída(s) recentemente
+                  </p>
+                )}
+              </div>
+              <ChevronRight className="h-5 w-5 text-[var(--muted)]" />
+            </button>
+          </div>
+        )}
+
+        {tab === 'deliveries' && (
+          <div className="space-y-4">
+            {offers.length > 0 && (
+              <div className="space-y-2">
+                <h2 className="text-xs font-semibold uppercase tracking-wide text-[var(--muted)]">
+                  Novas ofertas ({offers.length})
+                </h2>
+                {offers.map((run) => (
+                  <div key={`${run.orderId}-${run.assignmentVersion}`} className="rounded-2xl border border-orange-500/40 bg-[var(--card)] p-4 space-y-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <p className="text-base font-bold">Pedido #{run.orderNumber}</p>
+                        <p className="text-xs text-[var(--muted)]">
+                          Bairro: {formatDeliveryAddressText(run.deliveryAddress) || 'Consulte na loja'}
+                        </p>
+                      </div>
+                      {run.estimatedEarning?.status === 'estimated' && (
+                        <span className="rounded-lg bg-emerald-500/10 px-2.5 py-1 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+                          Ganho est. {money(run.estimatedEarning.amountCents)}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-[var(--muted)]">
+                      {run.collect.label}
+                      {run.collect.mode === 'collect' ? `: ${money(run.collect.amountCents)}` : ''}
+                    </p>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        disabled={busy || !isOnline}
+                        onClick={() => void handlePrimaryRunAction(run, 'accept')}
+                        className="rounded-xl bg-[var(--accent)] py-2.5 text-sm font-bold text-white disabled:opacity-50"
+                      >
+                        Aceitar
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy || !isOnline}
+                        onClick={() => setRejectOrder(run)}
+                        className="rounded-xl border border-[var(--border)] py-2.5 text-sm font-semibold disabled:opacity-50"
+                      >
+                        Recusar
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {(ongoingRuns.length > 0 || (activeRuns.length === 0 && state?.storeOrigin)) && (
+              <DriverRouteMap
+                runs={ongoingRuns}
+                currentRun={currentRun && currentRun.runState !== 'offered' ? currentRun : null}
+                storeOrigin={state?.storeOrigin ?? null}
+                route={state?.currentRoute ?? null}
+                returnRoute={state?.returnRoute ?? null}
+              />
+            )}
+
+            {ongoingRuns.length > 0 && (
+              <div className="space-y-3">
+                <h2 className="text-xs font-semibold uppercase tracking-wide text-[var(--muted)]">
+                  Paradas em andamento ({ongoingRuns.length})
+                </h2>
+                {ongoingRuns.map((run) => {
+                  const primary = getPrimaryRunAction(run);
+                  const navAddr: Record<string, unknown> = { ...(run.deliveryAddress ?? {}) };
+                  if (run.destinationCoordinates) {
+                    navAddr.latitude = run.destinationCoordinates.latitude;
+                    navAddr.longitude = run.destinationCoordinates.longitude;
+                  }
+                  const nav = buildExternalNavigationUrls(navAddr);
+
+                  return (
+                    <div
+                      key={`${run.orderId}-${run.assignmentVersion}`}
+                      className={`rounded-2xl border bg-[var(--card)] p-4 space-y-3 ${
+                        run.isCurrentStop ? 'border-orange-500/60 shadow-sm' : 'border-[var(--border)]'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="rounded-md bg-slate-500/15 px-2 py-0.5 text-[11px] font-bold">
+                              Parada {run.stopSequence}
+                            </span>
+                            <span className="text-base font-bold">Pedido #{run.orderNumber}</span>
+                          </div>
+                          <p className="text-xs font-medium text-[var(--accent)]">
+                            {DELIVERY_RUN_STATE_LABELS[run.runState]}
+                          </p>
+                        </div>
+                        {run.estimatedEarning?.status === 'estimated' && (
+                          <span className="rounded-lg bg-emerald-500/10 px-2 py-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                            Est.: {money(run.estimatedEarning.amountCents)}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="space-y-1 text-sm">
+                        <p className="font-semibold">{run.customerName || 'Cliente'}</p>
+                        <p className="text-xs text-[var(--muted)]">
+                          {formatDeliveryAddressText(run.deliveryAddress) || 'Endereço não informado'}
+                        </p>
+                        {run.notes && (
+                          <p className="rounded-lg bg-amber-500/10 px-2.5 py-1.5 text-xs">
+                            Obs.: {run.notes}
+                          </p>
+                        )}
+                        {run.customerPhone && (
+                          <a
+                            href={`tel:${run.customerPhone}`}
+                            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--accent)] pt-1"
+                          >
+                            <Phone className="h-3.5 w-3.5" />
+                            {run.customerPhone}
+                          </a>
+                        )}
+                      </div>
+
+                      {run.items.length > 0 && (
+                        <div className="rounded-xl border border-[var(--border)] px-3 py-2 text-xs space-y-0.5">
+                          {run.items.map((item, idx) => (
+                            <p key={idx}>
+                              {item.quantity}x {item.productName} {item.variantName ? `(${item.variantName})` : ''}
+                            </p>
+                          ))}
+                        </div>
+                      )}
+
+                      <div
+                        className={`rounded-xl px-3 py-2 text-xs font-semibold ${
+                          run.collect.mode === 'collect'
+                            ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                            : run.collect.mode === 'unknown'
+                              ? 'bg-red-500/10 text-red-600'
+                              : 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+                        }`}
+                      >
+                        {run.collect.label}
+                        {run.collect.mode === 'collect' ? `: ${money(run.collect.amountCents)}` : ''}
+                      </div>
+
+                      {primary && (
+                        <button
+                          type="button"
+                          disabled={busy || !isOnline}
+                          onClick={() => void handlePrimaryRunAction(run, primary.command)}
+                          className="w-full rounded-xl bg-[var(--accent)] py-3 text-sm font-bold text-white disabled:opacity-50"
+                        >
+                          {primary.label}
+                        </button>
+                      )}
+
+                      <div className="flex flex-wrap gap-2">
+                        {(run.runState === 'accepted' || run.runState === 'picked_up') && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void notifyStoreArrival(run)}
+                            className="rounded-xl border border-[var(--border)] px-3 py-2 text-xs font-semibold"
+                          >
+                            Cheguei na loja
+                          </button>
+                        )}
+                        {run.allowedCommands.includes('exception') && (
+                          <button
+                            type="button"
+                            disabled={busy || !isOnline}
+                            onClick={() => setExceptionOrder(run)}
+                            className="rounded-xl border border-amber-500/40 px-3 py-2 text-xs font-semibold text-amber-600"
+                          >
+                            Reportar problema
+                          </button>
+                        )}
+                        {run.allowedCommands.includes('reject') && (
+                          <button
+                            type="button"
+                            disabled={busy || !isOnline}
+                            onClick={() => setRejectOrder(run)}
+                            className="rounded-xl border border-[var(--border)] px-3 py-2 text-xs font-semibold"
+                          >
+                            Recusar
+                          </button>
+                        )}
+                        {nav.googleMapsUrl && (
+                          <a
+                            href={nav.googleMapsUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 rounded-xl border border-[var(--border)] px-3 py-2 text-xs font-semibold"
+                          >
+                            <Navigation className="h-3.5 w-3.5" /> Maps
+                          </a>
+                        )}
+                        {nav.wazeUrl && (
+                          <a
+                            href={nav.wazeUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 rounded-xl border border-[var(--border)] px-3 py-2 text-xs font-semibold"
+                          >
+                            <Navigation className="h-3.5 w-3.5" /> Waze
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {activeRuns.length === 0 && (
+              <div className="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 text-center space-y-1">
+                <p className="text-sm font-semibold">Sem corridas ativas agora</p>
+                <p className="text-xs text-[var(--muted)]">
+                  Novas entregas enviadas pela loja aparecerão aqui automaticamente.
+                </p>
+              </div>
+            )}
+
+            {(state?.completed.length ?? 0) > 0 && (
+              <div className="space-y-2 pt-2">
+                <h2 className="text-xs font-semibold uppercase tracking-wide text-[var(--muted)]">
+                  Concluídas recentemente
+                </h2>
+                {state!.completed.map((c) => (
+                  <div
+                    key={c.orderId}
+                    className="flex items-center justify-between rounded-xl border border-[var(--border)] bg-[var(--card)] px-3.5 py-2.5 text-sm"
+                  >
+                    <span className="font-semibold">Pedido #{c.orderNumber}</span>
+                    <span className="text-xs text-[var(--muted)]">
+                      {c.completedAt ? new Date(c.completedAt).toLocaleString('pt-BR') : 'Entregue'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {tab === 'earnings' && (
+          <div className="space-y-4">
+            {!earningsSummary || !earningsSummary.configured ? (
+              <div className="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 space-y-2">
+                <div className="flex items-center gap-2">
+                  <Coins className="h-5 w-5 text-[var(--muted)]" />
+                  <h2 className="text-base font-bold">Ganhos da operação</h2>
+                </div>
+                <p className="text-sm text-[var(--muted)]">
+                  Esta unidade ainda não configurou regra de remuneração para sua conta. Suas entregas concluídas continuam registradas normalmente.
+                </p>
+              </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-4">
+                    <p className="text-xs text-[var(--muted)]">Total apurado (30d)</p>
+                    <p className="mt-1 text-xl font-bold">{money(earningsSummary.totals.totalAccruedCents)}</p>
+                  </div>
+                  <div className="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-4">
+                    <p className="text-xs text-[var(--muted)]">Estimado em aberto</p>
+                    <p className="mt-1 text-xl font-bold text-orange-500">
+                      {money(earningsSummary.totals.estimatedActiveCents)}
+                    </p>
+                  </div>
+                </div>
+
+                {earningsSummary.openShift && (
+                  <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-3.5 text-xs">
+                    <p className="font-semibold text-emerald-700 dark:text-emerald-300">
+                      Turno remunerado aberto ({earningsSummary.openShift.competenceDate})
+                    </p>
+                    <p className="text-[var(--muted)]">
+                      Diária prevista: {money(earningsSummary.openShift.dailyRateCents)} (consolidada ao fechar o turno pela loja).
+                    </p>
+                  </div>
+                )}
+
+                {earningsSummary.totals.pendingCount > 0 && (
+                  <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-300">
+                    Você possui {earningsSummary.totals.pendingCount} entrega(s) aguardando confirmação de distância/taxa pela loja.
+                  </div>
+                )}
+
+                <p className="text-[11px] text-[var(--muted)]">{earningsSummary.disclaimer}</p>
+
+                <div className="space-y-2">
+                  <h3 className="text-xs font-semibold uppercase tracking-wide text-[var(--muted)]">
+                    Lançamentos das entregas
+                  </h3>
+                  {earningsSummary.earnings.length === 0 ? (
+                    <p className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-4 text-xs text-[var(--muted)]">
+                      Nenhum ganho apurado nos últimos 30 dias.
+                    </p>
+                  ) : (
+                    earningsSummary.earnings.map((e) => (
+                      <div
+                        key={e.id}
+                        className="flex items-center justify-between rounded-xl border border-[var(--border)] bg-[var(--card)] px-3.5 py-3 text-sm"
+                      >
+                        <div>
+                          <p className="font-semibold">Pedido #{e.orderNumber ?? '—'}</p>
+                          <p className="text-xs text-[var(--muted)]">
+                            {new Date(e.completedAt).toLocaleString('pt-BR')}
+                            {e.status === 'pending_resolution' ? ' · Aguardando conferência da loja' : ''}
+                          </p>
+                        </div>
+                        <span className="font-bold">
+                          {e.status === 'pending_resolution' ? 'Pendente' : money(e.amountCents)}
+                        </span>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        {tab === 'profile' && (
+          <div className="space-y-4">
+            <div className="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-4 space-y-2">
+              <p className="text-xs text-[var(--muted)]">Conta e unidade</p>
+              <p className="text-sm font-bold">{session?.user?.email}</p>
+              <p className="text-xs text-[var(--muted)]">
+                Unidade ativa: <strong className="text-[var(--fg)]">{scope?.storeName}</strong> ({scope?.tenantName})
+              </p>
+              {totalStoresCount > 1 && (
+                <button
+                  type="button"
+                  onClick={() => void clearScope()}
+                  className="mt-2 w-full rounded-xl border border-[var(--border)] py-2.5 text-xs font-semibold"
+                >
+                  Trocar unidade
+                </button>
+              )}
+            </div>
+
+            <div className="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-4 space-y-3">
+              <p className="text-xs font-semibold uppercase tracking-wide text-[var(--muted)]">
+                Preferências
+              </p>
+              <button
+                type="button"
+                onClick={onToggleTheme}
+                className="flex w-full items-center justify-between rounded-xl border border-[var(--border)] px-3.5 py-2.5 text-sm font-medium"
+              >
+                <span>Aparência</span>
+                <span className="text-xs text-[var(--muted)]">{dark ? 'Escuro' : 'Claro'}</span>
+              </button>
+            </div>
+
+            <div className="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-4 space-y-3">
+              <div className="flex items-center gap-2">
+                <Shield className="h-4 w-4 text-[var(--accent)]" />
+                <p className="text-xs font-semibold uppercase tracking-wide text-[var(--muted)]">
+                  Privacidade e permissões
+                </p>
+              </div>
+              {isNativeAndroid() ? (
+                <div className="space-y-2 text-xs">
+                  <div className="flex items-center justify-between rounded-xl border border-[var(--border)] px-3 py-2.5">
+                    <span>Notificações</span>
+                    <span className="font-semibold">
+                      {permState.notifications ? 'Ativadas' : 'Desativadas'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between rounded-xl border border-[var(--border)] px-3 py-2.5">
+                    <span>Localização durante entregas</span>
+                    <span className="font-semibold">
+                      {presence?.gpsConsent && (permState.fine || permState.coarse)
+                        ? 'Autorizada em rota'
+                        : 'Desligada'}
+                    </span>
+                  </div>
+                  {presence?.gpsConsent && (
                     <button
                       type="button"
                       disabled={busy}
-                      onClick={() => void setShiftState('returned')}
-                      className="col-span-2 rounded-xl border border-[var(--border)] py-2 text-xs font-medium"
+                      onClick={() => void revokeLocationSharing()}
+                      className="w-full rounded-xl border border-amber-500/40 py-2.5 text-xs font-semibold text-amber-600"
                     >
-                      Informar retorno à loja
+                      Interromper compartilhamento de localização
                     </button>
                   )}
                 </div>
-              )}
-            </div>
-
-            {/* GPS */}
-            {(isOnline || isPaused) && (
-              <div className="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-4 space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <p className="text-sm font-semibold">Localização na rota (GPS)</p>
-                    <p className="text-xs text-[var(--muted)]">
-                      {!isNativeAndroid() && !presence?.gpsConsent
-                        ? 'Indisponível no navegador. Use o aplicativo Android para compartilhar a localização na rota.'
-                        : presence?.gpsConsent
-                        ? gpsRunning
-                          ? 'Compartilhando na corrida atual (segundo plano ativo).'
-                          : 'Autorizado. Coleta inicia somente ao sair para entrega.'
-                        : 'Desligado. Só coleta quando você autorizar e estiver em rota.'}
-                    </p>
-                    {!isNativeAndroid() && (
-                      <p data-testid="web-limits-note" className="mt-1 text-xs text-[var(--muted)]">
-                        Versão web: sem notificações nativas (FCM) e sem GPS em segundo plano. Mantenha esta aba aberta e atualize a lista para ver novas corridas.
-                      </p>
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    disabled={busy || !isOnline || (!isNativeAndroid() && !presence?.gpsConsent)}
-                    onClick={() => void toggleGpsConsent()}
-                    className={`rounded-lg px-3 py-2 text-xs font-semibold ${
-                      presence?.gpsConsent
-                        ? 'bg-emerald-600 text-white'
-                        : 'border border-[var(--border)]'
-                    }`}
-                  >
-                    {presence?.gpsConsent ? 'Desligar' : 'Autorizar'}
-                  </button>
-                </div>
-                {gpsLastError && <p className="text-xs text-amber-600">{gpsLastError}</p>}
-              </div>
-            )}
-
-            {/* Resumo corridas ativas */}
-            <div className="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-4 space-y-2">
-              <div className="flex items-center justify-between">
-                <p className="text-sm font-semibold">
-                  Corridas ativas ({state?.active.length ?? 0})
-                </p>
-                <button
-                  type="button"
-                  onClick={() => setTab('runs')}
-                  className="text-xs font-semibold text-[var(--accent)]"
-                >
-                  Ver todas
-                </button>
-              </div>
-              {currentEnRouteRun ? (
-                <button
-                  type="button"
-                  onClick={() => setSelectedOrderId(currentEnRouteRun.orderId)}
-                  className="w-full rounded-xl border border-[var(--accent)]/40 bg-orange-500/5 p-3 text-left text-xs space-y-1"
-                >
-                  <p className="font-bold text-sm">
-                    Parada atual: Pedido #{currentEnRouteRun.orderNumber}
-                  </p>
-                  <p className="text-[var(--muted)]">
-                    {formatDeliveryAddressText(currentEnRouteRun.deliveryAddress) || 'Toque para abrir'}
-                  </p>
-                </button>
               ) : (
                 <p className="text-xs text-[var(--muted)]">
-                  {state?.active.length
-                    ? 'Toque em Corridas para aceitar ou iniciar sua próxima entrega.'
-                    : 'Nenhuma corrida ativa no momento.'}
+                  No navegador, o compartilhamento automático de localização em segundo plano e as notificações nativas ficam desativados. Para esses recursos, use o aplicativo Android PedeHub Entregador.
                 </p>
               )}
             </div>
-          </div>
-        ) : tab === 'runs' ? (
-          <div className="space-y-3">
-            <h2 className="text-base font-bold">Minhas corridas ({state?.active.length ?? 0})</h2>
-            {!state?.active.length ? (
-              <div className="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-6 text-center text-xs text-[var(--muted)]">
-                Nenhuma corrida atribuída neste momento.
-              </div>
-            ) : (
-              state.active.map((run) => (
-                <button
-                  key={run.orderId}
-                  type="button"
-                  onClick={() => setSelectedOrderId(run.orderId)}
-                  className="w-full rounded-2xl border border-[var(--border)] bg-[var(--card)] p-4 text-left space-y-2"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-bold">
-                      {run.stopSequence}. Pedido #{run.orderNumber}
-                    </span>
-                    <span className="rounded-full bg-orange-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-orange-600 dark:text-orange-400">
-                      {DELIVERY_RUN_STATE_LABELS[run.runState]}
-                    </span>
-                  </div>
-                  <p className="text-xs text-[var(--muted)]">
-                    {formatDeliveryAddressText(run.deliveryAddress) || 'Toque para detalhes'}
-                  </p>
-                  <div className="flex items-center justify-between text-xs">
-                    <span>{run.collect.label}</span>
-                    {run.collect.mode === 'collect' && (
-                      <strong className="text-emerald-600">{money(run.collect.amountCents)}</strong>
-                    )}
-                  </div>
-                </button>
-              ))
-            )}
-          </div>
-        ) : tab === 'history' ? (
-          <div className="space-y-3">
-            <h2 className="text-base font-bold">Histórico recente</h2>
-            {!state?.completed.length ? (
-              <div className="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-6 text-center text-xs text-[var(--muted)]">
-                Nenhuma entrega concluída recentemente nesta unidade.
-              </div>
-            ) : (
-              state.completed.map((c) => (
-                <div
-                  key={c.orderId}
-                  className="flex items-center justify-between rounded-xl border border-[var(--border)] bg-[var(--card)] p-3 text-sm"
-                >
-                  <span className="font-semibold">Pedido #{c.orderNumber}</span>
-                  <span className="text-xs text-[var(--muted)]">
-                    {c.completedAt ? new Date(c.completedAt).toLocaleString('pt-BR') : 'Concluído'}
-                  </span>
-                </div>
-              ))
-            )}
-          </div>
-        ) : (
-          <div className="space-y-3">
-            <div className="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-4 space-y-2 text-sm">
-              <p className="font-bold flex items-center gap-2">
-                <Shield className="h-4 w-4 text-[var(--accent)]" /> Conta e permissões
+
+            <div className="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-4 space-y-1.5 text-xs text-[var(--muted)]">
+              <p className="flex items-center gap-1.5 font-semibold text-[var(--fg)]">
+                <HelpCircle className="h-4 w-4" /> Ajuda rápida
               </p>
-              <p className="text-xs text-[var(--muted)]">{session?.user.email}</p>
-              <p className="text-xs">
-                Unidade: <strong>{scope?.storeName}</strong>
+              <p>
+                Caso tenha dificuldade com algum pedido ou endereço, use "Reportar problema" na corrida ou fale diretamente com a equipe da loja.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => void clearScope()}
-              className="w-full rounded-xl border border-[var(--border)] bg-[var(--card)] py-3 text-sm font-semibold"
-            >
-              Trocar de unidade
-            </button>
+
             <button
               type="button"
               onClick={() => void logout()}
@@ -1028,61 +1309,83 @@ export function DriverShell({ dark, onToggleTheme }: { dark: boolean; onToggleTh
         )}
       </main>
 
-      {/* Bottom Nav */}
-      {!selectedRun && (
-        <nav className="safe-bottom grid grid-cols-4 border-t border-[var(--border)] bg-[var(--card)] text-[11px]">
-          {[
-            { id: 'home', label: 'Início', icon: Bike },
-            { id: 'runs', label: `Corridas (${state?.active.length ?? 0})`, icon: Package },
-            { id: 'history', label: 'Histórico', icon: Clock },
-            { id: 'account', label: 'Conta', icon: Shield },
-          ].map((item) => {
-            const Icon = item.icon;
-            const active = tab === item.id;
-            return (
+      <nav className="safe-bottom grid grid-cols-4 border-t border-[var(--border)] bg-[var(--card)]">
+        {[
+          { id: 'home' as const, label: 'Início', icon: Home },
+          { id: 'deliveries' as const, label: offers.length ? `Entregas (${offers.length})` : 'Entregas', icon: MapPin },
+          { id: 'earnings' as const, label: 'Ganhos', icon: Coins },
+          { id: 'profile' as const, label: 'Perfil', icon: User },
+        ].map((item) => {
+          const Icon = item.icon;
+          const active = tab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setTab(item.id)}
+              className={`flex flex-col items-center gap-0.5 py-2.5 text-[11px] font-semibold ${
+                active ? 'text-[var(--accent)]' : 'text-[var(--muted)]'
+              }`}
+            >
+              <Icon className="h-4 w-4" />
+              <span>{item.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {pendingLocationPrompt && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-4 sm:items-center">
+          <div className="w-full max-w-sm space-y-3 rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5">
+            <div className="flex items-center gap-2 text-[var(--accent)]">
+              <MapPin className="h-5 w-5" />
+              <h3 className="font-bold">Compartilhar localização na entrega</h3>
+            </div>
+            <p className="text-xs leading-relaxed text-[var(--muted)]">
+              Autorize a localização enquanto estiver em rota para que a loja e o cliente acompanhem apenas a entrega atual. Você pode interromper em Perfil &gt; Privacidade ou na notificação.
+            </p>
+            <div className="flex flex-col gap-2">
               <button
-                key={item.id}
                 type="button"
-                onClick={() => setTab(item.id as any)}
-                className={`flex flex-col items-center gap-1 py-2.5 font-medium ${
-                  active ? 'text-[var(--accent)]' : 'text-[var(--muted)]'
-                }`}
+                disabled={busy}
+                onClick={() => void handleConfirmLocationAndContinue(true)}
+                className="w-full rounded-xl bg-[var(--accent)] py-2.5 text-sm font-bold text-white"
               >
-                <Icon className="h-4 w-4" />
-                <span>{item.label}</span>
+                Permitir e continuar
               </button>
-            );
-          })}
-        </nav>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleConfirmLocationAndContinue(false)}
+                className="w-full rounded-xl border border-[var(--border)] py-2.5 text-xs font-semibold"
+              >
+                Continuar sem localização
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
-      {/* Modais de ação */}
       {rejectOrder && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-sm rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 space-y-3">
-            <h3 className="font-bold flex items-center gap-2">
-              <XCircle className="h-5 w-5 text-red-500" /> Recusar corrida #{rejectOrder.orderNumber}
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-4 sm:items-center">
+          <div className="w-full max-w-sm space-y-3 rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5">
+            <h3 className="flex items-center gap-2 font-bold">
+              <XCircle className="h-5 w-5 text-red-500" /> Recusar pedido #{rejectOrder.orderNumber}
             </h3>
             <input
               type="text"
               placeholder="Informe o motivo da recusa"
               value={rejectReason}
               onChange={(e) => setRejectReason(e.target.value)}
-              className="w-full rounded-lg border border-[var(--border)] bg-transparent px-3 py-2 text-sm"
+              className="w-full rounded-xl border border-[var(--border)] bg-transparent px-3 py-2 text-sm"
             />
             <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setRejectOrder(null)}
-                className="rounded-lg border border-[var(--border)] px-3 py-2 text-xs font-semibold"
-              >
-                Cancelar
-              </button>
+              <button type="button" onClick={() => setRejectOrder(null)} className="rounded-xl border border-[var(--border)] px-3 py-2 text-xs font-semibold">Cancelar</button>
               <button
                 type="button"
                 disabled={busy || !rejectReason.trim()}
                 onClick={() => void sendRunCommand(rejectOrder, 'reject', { reason: rejectReason.trim() })}
-                className="rounded-lg bg-red-600 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50"
+                className="rounded-xl bg-red-600 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50"
               >
                 Confirmar recusa
               </button>
@@ -1092,47 +1395,34 @@ export function DriverShell({ dark, onToggleTheme }: { dark: boolean; onToggleTh
       )}
 
       {exceptionOrder && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-sm rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 space-y-3">
-            <h3 className="font-bold flex items-center gap-2">
-              <AlertTriangle className="h-5 w-5 text-amber-500" /> Registrar ocorrência
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-4 sm:items-center">
+          <div className="w-full max-w-sm space-y-3 rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5">
+            <h3 className="flex items-center gap-2 font-bold">
+              <AlertTriangle className="h-5 w-5 text-amber-500" /> Reportar problema
             </h3>
             <select
               value={exceptionKind}
               onChange={(e) => setExceptionKind(e.target.value as DeliveryExceptionKind)}
-              className="w-full rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-2 text-sm"
+              className="w-full rounded-xl border border-[var(--border)] bg-[var(--card)] px-3 py-2 text-sm"
             >
               {Object.entries(DELIVERY_EXCEPTION_LABELS).map(([k, label]) => (
-                <option key={k} value={k}>
-                  {label}
-                </option>
+                <option key={k} value={k}>{label}</option>
               ))}
             </select>
             <input
               type="text"
-              placeholder="Detalhes (obrigatório para problema/outro)"
+              placeholder="Descreva o ocorrido"
               value={exceptionReason}
               onChange={(e) => setExceptionReason(e.target.value)}
-              className="w-full rounded-lg border border-[var(--border)] bg-transparent px-3 py-2 text-sm"
+              className="w-full rounded-xl border border-[var(--border)] bg-transparent px-3 py-2 text-sm"
             />
             <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setExceptionOrder(null)}
-                className="rounded-lg border border-[var(--border)] px-3 py-2 text-xs font-semibold"
-              >
-                Cancelar
-              </button>
+              <button type="button" onClick={() => setExceptionOrder(null)} className="rounded-xl border border-[var(--border)] px-3 py-2 text-xs font-semibold">Cancelar</button>
               <button
                 type="button"
                 disabled={busy}
-                onClick={() =>
-                  void sendRunCommand(exceptionOrder, 'exception', {
-                    exceptionKind,
-                    reason: exceptionReason.trim() || undefined,
-                  })
-                }
-                className="rounded-lg bg-amber-600 px-3 py-2 text-xs font-semibold text-white"
+                onClick={() => void sendRunCommand(exceptionOrder, 'exception', { exceptionKind, reason: exceptionReason.trim() || undefined })}
+                className="rounded-xl bg-amber-600 px-3 py-2 text-xs font-semibold text-white"
               >
                 Enviar
               </button>
@@ -1142,27 +1432,24 @@ export function DriverShell({ dark, onToggleTheme }: { dark: boolean; onToggleTh
       )}
 
       {completeOrder && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-sm rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 space-y-3">
-            <h3 className="font-bold flex items-center gap-2">
-              <CheckCircle2 className="h-5 w-5 text-emerald-500" /> Confirmar entrega #{completeOrder.orderNumber}?
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-4 sm:items-center">
+          <div className="w-full max-w-sm space-y-3 rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5">
+            <h3 className="flex items-center gap-2 font-bold">
+              <CheckCircle2 className="h-5 w-5 text-emerald-500" /> Concluir pedido #{completeOrder.orderNumber}?
             </h3>
-            <p className="text-xs text-[var(--muted)]">{completeOrder.collect.label}</p>
+            <p className="text-xs text-[var(--muted)]">
+              {completeOrder.collect.label}
+              {completeOrder.collect.mode === 'collect' ? `: ${money(completeOrder.collect.amountCents)}` : ''}
+            </p>
             <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setCompleteOrder(null)}
-                className="rounded-lg border border-[var(--border)] px-3 py-2 text-xs font-semibold"
-              >
-                Voltar
-              </button>
+              <button type="button" onClick={() => setCompleteOrder(null)} className="rounded-xl border border-[var(--border)] px-3 py-2 text-xs font-semibold">Voltar</button>
               <button
                 type="button"
                 disabled={busy}
                 onClick={() => void sendRunCommand(completeOrder, 'complete')}
-                className="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white"
+                className="rounded-xl bg-emerald-600 px-3 py-2 text-xs font-semibold text-white"
               >
-                Confirmar entrega
+                Confirmar conclusão
               </button>
             </div>
           </div>
@@ -1170,27 +1457,21 @@ export function DriverShell({ dark, onToggleTheme }: { dark: boolean; onToggleTh
       )}
 
       {confirmEndShift && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-sm rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5 space-y-3">
-            <h3 className="font-bold">Encerrar jornada?</h3>
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-4 sm:items-center">
+          <div className="w-full max-w-sm space-y-3 rounded-2xl border border-[var(--border)] bg-[var(--card)] p-5">
+            <h3 className="font-bold">Ficar offline?</h3>
             <p className="text-xs text-[var(--muted)]">
-              O compartilhamento de localização será desligado imediatamente. Pedidos em andamento permanecem abertos para a loja acompanhar.
+              O compartilhamento de localização é encerrado na hora. Pedidos em andamento continuam abertos para acompanhamento da loja.
             </p>
             <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setConfirmEndShift(false)}
-                className="rounded-lg border border-[var(--border)] px-3 py-2 text-xs font-semibold"
-              >
-                Cancelar
-              </button>
+              <button type="button" onClick={() => setConfirmEndShift(false)} className="rounded-xl border border-[var(--border)] px-3 py-2 text-xs font-semibold">Cancelar</button>
               <button
                 type="button"
                 disabled={busy}
                 onClick={() => void setShiftState('ended')}
-                className="rounded-lg bg-red-600 px-3 py-2 text-xs font-semibold text-white"
+                className="rounded-xl bg-red-600 px-3 py-2 text-xs font-semibold text-white"
               >
-                Encerrar
+                Ficar offline
               </button>
             </div>
           </div>

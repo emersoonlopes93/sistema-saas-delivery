@@ -236,16 +236,29 @@ export class DeliveriesService {
     }
 
     const storeDriverSet = new Set((storeMembers || []).map((sm: any) => String(sm.user_id)));
-    const authorizedDrivers = (tenantMembers || []).filter(
-      (tm: any) => tm.roles?.code === 'driver' && storeDriverSet.has(String(tm.user_id)),
+    const { data: opProfiles } = await this.db
+      .from('driver_operational_profiles')
+      .select('user_id,display_name,operational_active')
+      .eq('tenant_id', tenantId);
+    const opMap = new Map<string, { displayName: string | null; active: boolean }>(
+      (opProfiles || []).map((p: any) => [
+        String(p.user_id),
+        { displayName: (p.display_name as string | null) ?? null, active: p.operational_active !== false },
+      ]),
     );
+    const authorizedDrivers = (tenantMembers || []).filter((tm: any) => {
+      const uid = String(tm.user_id);
+      const op = opMap.get(uid);
+      return tm.roles?.code === 'driver' && storeDriverSet.has(uid) && (op ? op.active : true);
+    });
 
     const deliveryOrders = orders || [];
 
     return authorizedDrivers
       .map((tm: any): DeliveryDriverSummary => {
         const userId = String(tm.user_id);
-        const fullName = String(tm.profiles?.full_name || '');
+        const op = opMap.get(userId);
+        const fullName = op?.displayName || String(tm.profiles?.full_name || '');
         const email = String(tm.profiles?.email || '');
         const assignedOrders = deliveryOrders.filter(
           (o: any) => String(o.assigned_driver_id || '') === userId,

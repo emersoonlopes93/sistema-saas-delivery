@@ -12,7 +12,8 @@ const path = require('node:path');
 
 const root = path.resolve(__dirname, '..');
 const container = `pedehub-mvp2022-pg-${process.pid}`;
-const NEW_MIGRATION = '20261217120000_mvp20_22_own_delivery_driver_app.sql';
+const MIGRATION_72 = '20261217120000_mvp20_22_own_delivery_driver_app.sql';
+const MIGRATION_73 = '20261218120000_mvp20b_22b_driver_management_remuneration.sql';
 
 const run = (args, input) =>
   execFileSync('docker', args, {
@@ -68,15 +69,17 @@ async function main() {
 
     const dir = path.join(root, 'supabase/migrations');
     const files = fs.readdirSync(dir).filter((f) => f.endsWith('.sql')).sort();
-    assert.ok(files.includes(NEW_MIGRATION));
-    assert.equal(files.length, 72, 'contagem esperada de migrations: 72');
-    const baseline = files.filter((f) => f !== NEW_MIGRATION);
+    assert.ok(files.includes(MIGRATION_72));
+    assert.ok(files.includes(MIGRATION_73));
+    assert.equal(files.length, 73, 'contagem esperada de migrations: 73');
+    const baseline = files.filter((f) => f !== MIGRATION_72 && f !== MIGRATION_73);
     assert.equal(baseline.length, 71);
     for (const f of baseline) sql(fs.readFileSync(path.join(dir, f), 'utf8'));
-    // Upgrade 71 -> 72
-    sql(fs.readFileSync(path.join(dir, NEW_MIGRATION), 'utf8'));
-    // Reaplicação é idempotente (CREATE ... IF NOT EXISTS / OR REPLACE)
-    sql(fs.readFileSync(path.join(dir, NEW_MIGRATION), 'utf8'));
+    // Upgrade 71 -> 72 -> 73 + reaplicação idempotente
+    sql(fs.readFileSync(path.join(dir, MIGRATION_72), 'utf8'));
+    sql(fs.readFileSync(path.join(dir, MIGRATION_72), 'utf8'));
+    sql(fs.readFileSync(path.join(dir, MIGRATION_73), 'utf8'));
+    sql(fs.readFileSync(path.join(dir, MIGRATION_73), 'utf8'));
 
     // ---------- seed ----------
     sql(`
@@ -277,11 +280,170 @@ async function main() {
     sql(`UPDATE public.orders SET operational_status='ready' WHERE id='${o(2)}'`);
     assert.equal(typeof j(`public.cleanup_driver_last_locations()`), 'number');
 
+    // ---------- MVP-20B/22B: remuneração, turnos, snapshots, pendências e cadastro operacional ----------
+    // 1. Rejeita tabela de distância inválida (decrescente ou sem faixa final aberta)
+    fails(
+      `INSERT INTO public.delivery_store_pay_settings (tenant_id,store_id,enabled,pay_mode,rate_table) VALUES ('${T1}','${S1}',true,'distance_table','[{"upToKm":5,"amountCents":500}]'::jsonb)`,
+      'delivery_store_pay_settings_rate_table_chk',
+    );
+    fails(
+      `INSERT INTO public.delivery_store_pay_settings (tenant_id,store_id,enabled,pay_mode,rate_table) VALUES ('${T1}','${S1}',true,'distance_table','[{"upToKm":5,"amountCents":500},{"upToKm":3,"amountCents":800},{"upToKm":null,"amountCents":1200}]'::jsonb)`,
+      'delivery_store_pay_settings_rate_table_chk',
+    );
+
+    // 2. Diária R$50 (5000c) + entregas fixas R$5 (500c); turno único != online/offline
+    const Z1 = '77777777-7777-4777-8777-777777777701';
+    sql(`
+      UPDATE public.store_memberships SET status='active' WHERE store_id='${S1}' AND user_id='${D2}';
+      INSERT INTO public.delivery_store_pay_settings (tenant_id,store_id,enabled,pay_mode,daily_rate_cents,fixed_amount_cents,percentage_bps,rate_table)
+      VALUES ('${T1}','${S1}',true,'fixed',5000,500,0,'[]'::jsonb)
+      ON CONFLICT (tenant_id,store_id) DO UPDATE SET enabled=true,pay_mode='fixed',daily_rate_cents=5000,fixed_amount_cents=500;
+    `);
+    const shift1 = j(`public.driver_pay_shift_open('${T1}','${S1}','${D1}','${OP}','Turno teste')`);
+    assert.equal(shift1.ok, true);
+    assert.equal(shift1.dailyRateCents, 5000);
+    // Segundo turno aberto no mesmo escopo falha (alternância online/offline não abre nova diária)
+    assert.equal(j(`public.driver_pay_shift_open('${T1}','${S1}','${D1}','${OP}',NULL)`).reason, 'shift_already_open');
+    const s1Rem = j(`public.driver_session_start('${T1}','${S1}','${D1}','install-rem-1111','${AS1B}')`);
+    assert.equal(sql(`SELECT count(*) FROM public.driver_pay_shifts WHERE driver_id='${D1}' AND status='open'`), '1');
+
+    // Criar pedido e concluir 10 entregas fixas de R$5 -> R$50 variável + R$50 diária = R$100
+    for (let idx = 1; idx <= 10; idx++) {
+      const oid = `60000000-0000-4000-8000-${String(idx).padStart(12, '0')}`;
+      sql(`
+        INSERT INTO public.orders (id,tenant_id,store_id,order_number,idempotency_key,request_hash,source,fulfillment_type,delivery_zone_id,delivery_zone_name,delivery_address,customer_name,customer_phone,subtotal_cents,delivery_fee_cents,total_cents,payment_method,payment_status)
+        VALUES ('${oid}','${T1}','${S1}',${200 + idx},'${oid}',repeat('b',64),'storefront','delivery','${Z1}','Centro','{"street":"R ${idx}","neighborhood":"Centro","city":"SP"}','Cliente ${idx}','11999990000',3000,700,3700,'pix','paid');
+        UPDATE public.orders SET operational_status='ready' WHERE id='${oid}';
+      `);
+      assert.equal(j(`public.assign_order_driver('${T1}','${S1}','${oid}','${D1}','${OP}',0,NULL)`).assigned, true);
+      if (idx === 1) {
+        // Alteração futura da regra padrão para R$ 12 NÃO reescreve o snapshot já capturado da corrida 1!
+        assert.equal(j(`public.driver_run_command('${T1}','${S1}','${D1}','${s1Rem.sessionId}',${s1Rem.generation},'${oid}',1,'accept',NULL,NULL,'${idem()}','${AS1B}')`).ok, true);
+        sql(`UPDATE public.delivery_store_pay_settings SET fixed_amount_cents=1200 WHERE tenant_id='${T1}' AND store_id='${S1}'`);
+      } else {
+        assert.equal(j(`public.driver_run_command('${T1}','${S1}','${D1}','${s1Rem.sessionId}',${s1Rem.generation},'${oid}',1,'accept',NULL,NULL,'${idem()}','${AS1B}')`).ok, true);
+      }
+      assert.equal(j(`public.driver_run_command('${T1}','${S1}','${D1}','${s1Rem.sessionId}',${s1Rem.generation},'${oid}',1,'depart',NULL,NULL,'${idem()}','${AS1B}')`).ok, true);
+      assert.equal(j(`public.driver_run_command('${T1}','${S1}','${D1}','${s1Rem.sessionId}',${s1Rem.generation},'${oid}',1,'complete',NULL,NULL,'${idem()}','${AS1B}')`).ok, true);
+    }
+    const earn1 = Number(sql(`SELECT amount_cents FROM public.driver_delivery_earnings WHERE order_id='60000000-0000-4000-8000-000000000001'`));
+    assert.equal(earn1, 500, 'regra alterada após aceite preserva snapshot R$5');
+    // Tentativa de alterar route_distance_meters após entrega/consolidação é bloqueada pelo trigger
+    sql(`UPDATE public.order_delivery_runs SET route_distance_meters=99999 WHERE order_id='60000000-0000-4000-8000-000000000001'`);
+    assert.equal(sql(`SELECT coalesce(route_distance_meters::text,'null') FROM public.order_delivery_runs WHERE order_id='60000000-0000-4000-8000-000000000001'`), 'null');
+    // Corrida cancelada/recusada/marketplace nunca gera ganho
+    assert.equal(sql(`SELECT count(*) FROM public.driver_delivery_earnings WHERE order_id IN ('${o(4)}','${o(6)}')`), '0');
+    // Corrida legada sem pay_snapshot NÃO gera ganho retroativo ao ser concluída
+    const oidLegacyRun = '60000000-0000-4000-8000-000000000098';
+    sql(`
+      INSERT INTO public.orders (id,tenant_id,store_id,order_number,idempotency_key,request_hash,source,fulfillment_type,delivery_zone_id,delivery_zone_name,delivery_address,customer_name,customer_phone,subtotal_cents,delivery_fee_cents,total_cents,payment_method,payment_status,assigned_driver_id,assignment_version)
+      VALUES ('${oidLegacyRun}','${T1}','${S1}',398,'${oidLegacyRun}',repeat('c',64),'storefront','delivery','${Z1}','Centro','{"street":"R L"}','Legado','119',2000,500,2500,'pix','paid','${D1}',1);
+      UPDATE public.orders SET operational_status='dispatched' WHERE id='${oidLegacyRun}';
+      INSERT INTO public.order_delivery_runs (tenant_id,order_id,store_id,driver_id,assignment_version,state,stop_sequence,pay_snapshot)
+      VALUES ('${T1}','${oidLegacyRun}','${S1}','${D1}',1,'en_route',99,NULL)
+      ON CONFLICT (tenant_id,order_id) DO NOTHING;
+      UPDATE public.order_delivery_runs SET pay_snapshot=NULL, estimated_earning_cents=NULL, estimated_earning_status=NULL WHERE order_id='${oidLegacyRun}';
+      UPDATE public.orders SET operational_status='delivered' WHERE id='${oidLegacyRun}';
+    `);
+    assert.equal(sql(`SELECT count(*) FROM public.driver_delivery_earnings WHERE order_id='${oidLegacyRun}'`), '0', 'corrida legada sem snapshot não gera remuneração retroativa');
+
+    const shiftClose = j(`public.driver_pay_shift_close('${T1}','${S1}','${shift1.shiftId}','${OP}','Fim de turno')`);
+    assert.equal(shiftClose.dailyConsolidatedCents, 5000);
+    // Fechamento idempotente
+    assert.equal(j(`public.driver_pay_shift_close('${T1}','${S1}','${shift1.shiftId}','${OP}',NULL)`).replayed, true);
+
+    // 3. Taxa normal preservada em entrega com cupom/frete grátis + alteração posterior de zona + fontes insuficientes
+    sql(`
+      UPDATE public.delivery_store_pay_settings
+      SET pay_mode='percentage_normal_fee', daily_rate_cents=0, percentage_bps=5000
+      WHERE tenant_id='${T1}' AND store_id='${S1}';
+    `);
+    const oidZoneLock = '60000000-0000-4000-8000-000000000097';
+    sql(`
+      INSERT INTO public.orders (id,tenant_id,store_id,order_number,idempotency_key,request_hash,source,fulfillment_type,delivery_zone_id,delivery_zone_name,delivery_address,customer_name,customer_phone,subtotal_cents,delivery_fee_cents,total_cents,payment_method,payment_status)
+      VALUES ('${oidZoneLock}','${T1}','${S1}',397,'${oidZoneLock}',repeat('d',64),'storefront','delivery','${Z1}','Centro','{"street":"R Z"}','Zona','119',4000,500,4500,'pix','paid');
+      UPDATE public.orders SET operational_status='ready' WHERE id='${oidZoneLock}';
+    `);
+    assert.equal(j(`public.assign_order_driver('${T1}','${S1}','${oidZoneLock}','${D1}','${OP}',0,NULL)`).assigned, true);
+    // Alteração posterior da tarifa da zona (500c -> 1800c) não modifica normalFeeCents congelado no pay_snapshot
+    sql(`UPDATE public.delivery_zones SET fee_cents=1800 WHERE id='${Z1}'`);
+    assert.equal(j(`public.driver_run_command('${T1}','${S1}','${D1}','${s1Rem.sessionId}',${s1Rem.generation},'${oidZoneLock}',1,'accept',NULL,NULL,'${idem()}','${AS1B}')`).ok, true);
+    assert.equal(j(`public.driver_run_command('${T1}','${S1}','${D1}','${s1Rem.sessionId}',${s1Rem.generation},'${oidZoneLock}',1,'depart',NULL,NULL,'${idem()}','${AS1B}')`).ok, true);
+    assert.equal(j(`public.driver_run_command('${T1}','${S1}','${D1}','${s1Rem.sessionId}',${s1Rem.generation},'${oidZoneLock}',1,'complete',NULL,NULL,'${idem()}','${AS1B}')`).ok, true);
+    assert.equal(sql(`SELECT amount_cents FROM public.driver_delivery_earnings WHERE order_id='${oidZoneLock}'`), '250', '50% da taxa normal 500c preservada após alteração posterior da zona');
+    sql(`UPDATE public.delivery_zones SET fee_cents=500 WHERE id='${Z1}'`);
+
+    // Entrega 99Food logística própria grátis sem cotação/conciliação + iFood merchant sem store_charged_delivery_price_cents -> pendência auditável
+    const oidMktFree = '60000000-0000-4000-8000-000000000101';
+    const oidMktAmb = '60000000-0000-4000-8000-000000000102';
+    sql(`
+      INSERT INTO public.orders (id,tenant_id,store_id,order_number,idempotency_key,request_hash,source,external_provider,delivery_ownership,fulfillment_type,delivery_address,customer_name,customer_phone,subtotal_cents,delivery_fee_cents,total_cents,payment_method,payment_status)
+      VALUES ('${oidMktFree}','${T1}','${S1}',401,'${oidMktFree}',repeat('e',64),'99food','99food','merchant','delivery','{"street":"R A"}','Gratis','119',4000,0,4000,'pix','paid');
+      UPDATE public.orders SET operational_status='ready' WHERE id='${oidMktFree}';
+      INSERT INTO public.orders (id,tenant_id,store_id,order_number,idempotency_key,request_hash,source,external_provider,delivery_ownership,fulfillment_type,delivery_address,customer_name,customer_phone,subtotal_cents,delivery_fee_cents,total_cents,payment_method,payment_status)
+      VALUES ('${oidMktAmb}','${T1}','${S1}',402,'${oidMktAmb}',repeat('f',64),'ifood','ifood','merchant','delivery','{"street":"R M"}','Mkt','119',4000,990,4990,'pix','paid');
+      UPDATE public.orders SET operational_status='ready' WHERE id='${oidMktAmb}';
+    `);
+    for (const ambId of [oidMktFree, oidMktAmb]) {
+      assert.equal(j(`public.assign_order_driver('${T1}','${S1}','${ambId}','${D1}','${OP}',0,NULL)`).assigned, true);
+      assert.equal(j(`public.driver_run_command('${T1}','${S1}','${D1}','${s1Rem.sessionId}',${s1Rem.generation},'${ambId}',1,'accept',NULL,NULL,'${idem()}','${AS1B}')`).ok, true);
+      assert.equal(j(`public.driver_run_command('${T1}','${S1}','${D1}','${s1Rem.sessionId}',${s1Rem.generation},'${ambId}',1,'depart',NULL,NULL,'${idem()}','${AS1B}')`).ok, true);
+      assert.equal(j(`public.driver_run_command('${T1}','${S1}','${D1}','${s1Rem.sessionId}',${s1Rem.generation},'${ambId}',1,'complete',NULL,NULL,'${idem()}','${AS1B}')`).ok, true);
+      assert.equal(sql(`SELECT status||':'||coalesce(pending_reason,'null') FROM public.driver_delivery_earnings WHERE order_id='${ambId}'`), 'pending_resolution:missing_normal_fee');
+    }
+    sql(`
+      UPDATE public.delivery_store_pay_settings
+      SET pay_mode='percentage_normal_fee', daily_rate_cents=0, percentage_bps=5000
+      WHERE tenant_id='${T1}' AND store_id='${S1}';
+    `);
+    const oidPromo = '60000000-0000-4000-8000-000000000099';
+    sql(`
+      INSERT INTO public.orders (id,tenant_id,store_id,order_number,idempotency_key,request_hash,source,fulfillment_type,delivery_zone_id,delivery_zone_name,delivery_coverage_snapshot,delivery_address,customer_name,customer_phone,subtotal_cents,delivery_fee_cents,total_cents,payment_method,payment_status)
+      VALUES ('${oidPromo}','${T1}','${S1}',399,'${oidPromo}',repeat('b',64),'storefront','delivery','${Z1}','Centro','{"feeCents":1000}'::jsonb,'{"street":"R P","neighborhood":"Centro","city":"SP"}','Promo','119',4000,0,4000,'pix','paid');
+      UPDATE public.orders SET operational_status='ready' WHERE id='${oidPromo}';
+    `);
+    assert.equal(j(`public.assign_order_driver('${T1}','${S1}','${oidPromo}','${D1}','${OP}',0,NULL)`).assigned, true);
+    assert.equal(j(`public.driver_run_command('${T1}','${S1}','${D1}','${s1Rem.sessionId}',${s1Rem.generation},'${oidPromo}',1,'accept',NULL,NULL,'${idem()}','${AS1B}')`).ok, true);
+    assert.equal(j(`public.driver_run_command('${T1}','${S1}','${D1}','${s1Rem.sessionId}',${s1Rem.generation},'${oidPromo}',1,'depart',NULL,NULL,'${idem()}','${AS1B}')`).ok, true);
+    assert.equal(j(`public.driver_run_command('${T1}','${S1}','${D1}','${s1Rem.sessionId}',${s1Rem.generation},'${oidPromo}',1,'complete',NULL,NULL,'${idem()}','${AS1B}')`).ok, true);
+    assert.equal(sql(`SELECT amount_cents FROM public.driver_delivery_earnings WHERE order_id='${oidPromo}'`), '500', '50% da taxa normal 1000c mesmo com frete grátis 0c');
+
+    // Tabela de distância sem distância viária -> pending_resolution -> resolução manual
+    sql(`
+      UPDATE public.delivery_store_pay_settings
+      SET pay_mode='distance_table', rate_table='[{"upToKm":3,"amountCents":600},{"upToKm":6,"amountCents":950},{"upToKm":null,"amountCents":1400}]'::jsonb
+      WHERE tenant_id='${T1}' AND store_id='${S1}';
+    `);
+    const oidDist = '60000000-0000-4000-8000-000000000100';
+    sql(`
+      INSERT INTO public.orders (id,tenant_id,store_id,order_number,idempotency_key,request_hash,source,fulfillment_type,delivery_zone_id,delivery_zone_name,delivery_address,customer_name,customer_phone,subtotal_cents,delivery_fee_cents,total_cents,payment_method,payment_status)
+      VALUES ('${oidDist}','${T1}','${S1}',400,'${oidDist}',repeat('b',64),'storefront','delivery','${Z1}','Centro','{"street":"R D","neighborhood":"Centro","city":"SP"}','Dist','119',4000,700,4700,'pix','paid');
+      UPDATE public.orders SET operational_status='ready' WHERE id='${oidDist}';
+    `);
+    assert.equal(j(`public.assign_order_driver('${T1}','${S1}','${oidDist}','${D1}','${OP}',0,NULL)`).assigned, true);
+    assert.equal(j(`public.driver_run_command('${T1}','${S1}','${D1}','${s1Rem.sessionId}',${s1Rem.generation},'${oidDist}',1,'accept',NULL,NULL,'${idem()}','${AS1B}')`).ok, true);
+    assert.equal(j(`public.driver_run_command('${T1}','${S1}','${D1}','${s1Rem.sessionId}',${s1Rem.generation},'${oidDist}',1,'depart',NULL,NULL,'${idem()}','${AS1B}')`).ok, true);
+    assert.equal(j(`public.driver_run_command('${T1}','${S1}','${D1}','${s1Rem.sessionId}',${s1Rem.generation},'${oidDist}',1,'complete',NULL,NULL,'${idem()}','${AS1B}')`).ok, true);
+    const pendingId = sql(`SELECT id FROM public.driver_delivery_earnings WHERE order_id='${oidDist}' AND status='pending_resolution' AND pending_reason='missing_road_distance'`);
+    assert.ok(pendingId.length > 10, 'esperava pendência de distância viária');
+    const resolvedDist = j(`public.resolve_driver_earning_pending('${T1}','${S1}','${pendingId}','${OP}',NULL,4500,NULL,'Distância viária confirmada via mapa')`);
+    assert.equal(resolvedDist.ok, true);
+    assert.equal(resolvedDist.amountCents, 950, '4.5km entra na faixa <= 6km (950c)');
+
+    // Desativação operacional bloqueia atribuição e sessão sem apagar histórico
+    sql(`
+      INSERT INTO public.driver_operational_profiles (tenant_id,user_id,vehicle_type,operational_active)
+      VALUES ('${T1}','${D2}','motorcycle',false)
+      ON CONFLICT (tenant_id,user_id) DO UPDATE SET operational_active=false;
+    `);
+    assert.equal(assign(2, D2, 2).reason, 'driver_not_authorized');
+    assert.ok(Number(sql(`SELECT count(*) FROM public.driver_delivery_earnings WHERE tenant_id='${T1}'`)) >= 12);
+
     // ---------- ACL / RLS ----------
     const fnSigs = sql(`SELECT p.oid::regprocedure::text FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
       WHERE n.nspname='public' AND (p.proname LIKE 'driver\\_%' ESCAPE '\\' OR p.proname IN
-      ('assign_order_drivers_batch','delivery_runs_resequence','delivery_run_resolve_exception','delivery_public_position','cleanup_driver_last_locations','assign_order_driver','transition_delivery_order_status','order_delivery_is_merchant_owned','sync_delivery_run_with_order_status'))`).split('\n').filter(Boolean);
-    assert.ok(fnSigs.length >= 18, `funções verificadas: ${fnSigs.length}`);
+      ('assign_order_drivers_batch','delivery_runs_resequence','delivery_run_resolve_exception','delivery_public_position','cleanup_driver_last_locations','assign_order_driver','transition_delivery_order_status','order_delivery_is_merchant_owned','sync_delivery_run_with_order_status','resolve_driver_effective_pay_rule','resolve_order_normal_delivery_fee_cents','compute_driver_variable_earning','capture_run_pay_snapshot','consolidate_driver_earning_on_delivered','sync_driver_profile_on_invite_accept','resolve_driver_earning_pending'))`).split('\n').filter(Boolean);
+    assert.ok(fnSigs.length >= 26, `funções verificadas: ${fnSigs.length}`);
     for (const sig of fnSigs) {
       for (const role of ['anon', 'authenticated', 'public']) {
         const q = role === 'public'
@@ -291,10 +453,16 @@ async function main() {
         try { res = sql(q); } catch { res = 'f'; }
         assert.equal(res, 'f', `${role} não pode executar ${sig}`);
       }
-      assert.equal(sql(`SELECT p.prosecdef FROM pg_proc p WHERE p.oid='${sig}'::regprocedure`), 't', `${sig} deve ser SECURITY DEFINER`);
+      if (!sig.startsWith('driver_pay_rate_table_valid(') && !sig.startsWith('compute_driver_variable_earning(')) {
+        assert.equal(sql(`SELECT p.prosecdef FROM pg_proc p WHERE p.oid='${sig}'::regprocedure`), 't', `${sig} deve ser SECURITY DEFINER`);
+      }
       assert.match(sql(`SELECT coalesce(array_to_string(p.proconfig, ','),'') FROM pg_proc p WHERE p.oid='${sig}'::regprocedure`), /search_path=("")?(,|$|")/, `${sig} search_path seguro`);
     }
-    for (const t of ['driver_operational_sessions', 'order_delivery_runs', 'delivery_run_events', 'driver_last_locations']) {
+    for (const t of [
+      'driver_operational_sessions', 'order_delivery_runs', 'delivery_run_events', 'driver_last_locations',
+      'driver_operational_profiles', 'driver_invitation_profiles', 'delivery_store_pay_settings',
+      'driver_store_pay_overrides', 'driver_pay_shifts', 'driver_delivery_earnings',
+    ]) {
       assert.equal(sql(`SELECT relrowsecurity FROM pg_class WHERE oid='public.${t}'::regclass`), 't', `RLS em ${t}`);
       for (const role of ['anon', 'authenticated']) {
         assert.equal(sql(`SELECT has_table_privilege('${role}','public.${t}','SELECT')`), 'f', `${role} sem SELECT em ${t}`);
@@ -303,10 +471,10 @@ async function main() {
     }
     // nenhuma coluna de PII nas tabelas novas
     assert.equal(sql(`SELECT count(*) FROM information_schema.columns WHERE table_schema='public'
-      AND table_name IN ('driver_operational_sessions','order_delivery_runs','delivery_run_events','driver_last_locations')
+      AND table_name IN ('driver_operational_sessions','order_delivery_runs','delivery_run_events','driver_last_locations','delivery_store_pay_settings','driver_store_pay_overrides','driver_pay_shifts','driver_delivery_earnings')
       AND column_name ~ '(phone|email|name|address|token)'`), '0');
 
-    console.log('MVP-20/22 PG test: OK (72 migrations, upgrade 71->72, RPCs, ACL/RLS, idempotência)');
+    console.log('MVP-20/22 + 20B/22B PG test: OK (73 migrations, upgrade 71->72->73, remuneração, turnos, RPCs, ACL/RLS)');
   } finally {
     try { run(['rm', '-f', container]); } catch { /* noop */ }
   }

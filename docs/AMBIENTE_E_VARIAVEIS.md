@@ -4,7 +4,7 @@
 
 > **09/12/2026 — estado DEV mais recente:** `NATIVE_PUSH_ENABLED=true` e `NATIVE_PUSH_WORKER_ENABLED=true` durante homologação sintética. Credencial montada via bind RW com proteção DAC aceita apenas no DEV; mount read-only ou Docker Secrets é requisito pré-PROD. As flags abaixo descrevem defaults ou estados históricos. [Evidências](MVP21A_FIREBASE_MOUNT_DAC_DEV.md).
 
-> **18/12/2026 — MVP-20 + MVP-22 (Entregador Web):** nova variável pública `NEXT_PUBLIC_DRIVER_APP_URL` (merchant-web; origem HTTPS do app do entregador, ex.: `https://pedehub-entregador.vercel.app`; opcional, sem tokens). No projeto Vercel do `apps/driver-mobile`: `VITE_APP_ENV`, `VITE_API_URL`, `VITE_SUPABASE_URL` e `VITE_SUPABASE_PUBLISHABLE_KEY` (publishable/anon). A origem web do entregador exige inclusão autorizada em `CORS_ORIGINS` (sem wildcard). Nada foi alterado remotamente. Ver [relatório](MVP20_MVP22_LOGISTICA_ENTREGADOR.md).
+> **18/12/2026 — MVP-20 + MVP-22 (Entregador Web):** nova variável pública `NEXT_PUBLIC_DRIVER_APP_URL` (merchant-web; origem HTTPS do app do entregador, ex.: `https://pedehub-entregador.vercel.app`; opcional, sem tokens). No projeto Vercel do `apps/driver-mobile`: `VITE_APP_ENV`, `VITE_API_URL`, `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY` (publishable/anon) e opcionais `VITE_DELIVERY_MAP_PROVIDER_APPROVED` / `VITE_DELIVERY_MAP_STYLE_URL`. No backend (`apps/api`): `GEOAPIFY_ROUTING_ENABLED=false` (opcional, somente com `GEOAPIFY_API_KEY` configurada). A origem web do entregador exige inclusão autorizada em `CORS_ORIGINS` (sem wildcard). Nada foi alterado remotamente. Ver [relatório](MVP20_MVP22_LOGISTICA_ENTREGADOR.md).
 
 > **08/12/2026 — MVP-21A:** cliente Android usa variáveis públicas `VITE_API_URL`, `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY`, `VITE_APP_ENV`, `VITE_STOREFRONT_URL` (URL base pública do cardápio digital para compartilhamento e QR Code no MVP-21B) e `VITE_MERCHANT_WEB_URL` (origem HTTPS confiável do Merchant Web para atalhos complementares do MVP-21C); `VITE_MOBILE_BROWSER_TEST` = false em APKs (true somente harness volátil no navegador). Backend: `NATIVE_PUSH_ENABLED` = false, `NATIVE_PUSH_WORKER_ENABLED` = false, `NATIVE_PUSH_ENCRYPTION_KEY` (segredo AES dedicado, 64 hex), `NATIVE_PUSH_FCM_CREDENTIALS_FILE` (JSON privado read-only, somente servidor). Origem nativa exata `https://localhost` requer inclusão autorizada em `CORS_ORIGINS`, sem wildcard. `JAVA_HOME` e `ANDROID_HOME` são caminhos de toolchain local/CI. CLI Capacitor 9 exige Node 24+; o workflow Android usa Node 26, preservando Node 22 na CI geral. Nenhum ambiente remoto alterado. [Build, Firebase e gates](MVP21A_MERCHANT_MOBILE_ANDROID.md).
 
@@ -44,7 +44,9 @@
 | `NODE_ENV` | Global (`apps/api`) | Sim (`development` / `production`) | Config | Controla modo de erro, CORS e endurecimentos de produção |
 | `APP_ENV` | Global (`apps/api`) | Recomendada | Config | Usada em conjunto com `NODE_ENV` para detectar produção |
 | `PORT` | HTTP NestJS | Não (padrão `3001`) | Config | Porta de escuta da API |
-| `CORS_ORIGINS` | Segurança HTTP | **Sim em produção** | Config | Lista separada por vírgula de origens permitidas |
+| `apps/api` | `GEOAPIFY_API_KEY` | Não | Chave privada do Geoapify para geocodificação/roteamento viário (nunca em `NEXT_PUBLIC_*` ou `VITE_*`) |
+| `apps/api` | `GEOAPIFY_ROUTING_ENABLED` | Não (`false` padrão) | Habilita cálculo viário de rota/distância no app do entregador somente quando `GEOAPIFY_API_KEY` estiver configurada |
+| `apps/api` | `CORS_ORIGINS` | **Sim em produção** | Config | Lista separada por vírgula de origens permitidas |
 | `API_PUBLIC_URL` (`PUBLIC_API_URL` legado) | Integrações / Callbacks | Recomendada em produção | Config | URL pública base da API |
 | `API_URL` / `MERCHANT_WEB_URL` / `STOREFRONT_URL` | Raiz / `apps/api` | Recomendada em dev | Config | URLs base da API, painel e vitrine (incluindo validação de origem de recuperação de senha do consumidor em `apps/api`) |
 | `SUPABASE_URL` | Core Supabase | **Sim** | Config | URL do projeto Supabase |
@@ -65,15 +67,18 @@
 | `SMTP_FROM` | **Sim em produção** | Config | Endereço de remetente válido (em produção não aceita `.invalid`) |
 | `SMTP_USER` / `SMTP_PASS` | Sim em provedores autenticados | **Segredo** (`PASS`) | Devem ser informados em par; autenticação só ocorre sobre TLS/STARTTLS |
 
-### 1.2 Geocodificação (`03C.5B` — `GeocodingProvider`)
+### 1.2 Geocodificação, Roteamento e Mapa-base (`03C.5B` + `MVP-20B/22B`)
 
 | Variável | Obrigatória | Tipo | Observações |
 | --- | --- | --- | --- |
-| `GEOAPIFY_API_KEY` | Somente se modo geográfico externo ativo | **Segredo** | Opcional enquanto loja opera em modo `LEGACY` |
-| `GEOAPIFY_BASE_URL` | Não (padrão `https://api.geoapify.com`) | Config | Endpoint Geoapify |
+| `GEOAPIFY_API_KEY` | Somente com geocodificação ou roteamento ativos | **Segredo** | Chave privada usada apenas em `apps/api`; nunca publicar em `NEXT_PUBLIC_*` ou `VITE_*` |
+| `GEOAPIFY_ROUTING_ENABLED` | Não (`false` padrão) | Feature flag | Ativa `/v1/routing` em `DeliveryRoutingProvider`; depende de `GEOAPIFY_API_KEY` |
+| `GEOAPIFY_BASE_URL` | Não (padrão `https://api.geoapify.com`) | Config | Endpoint Geoapify HTTPS |
 | `GEOAPIFY_TIMEOUT_MS` | Não (padrão `3500`) | Config | Timeout em ms |
 | `GEOAPIFY_CACHE_TTL_MS` | Não (padrão `300000`) | Config | TTL do cache em memória |
-| `GEOAPIFY_STORE_RATE_LIMIT_PER_MINUTE` | Não (padrão `60`) | Config | Limite por loja |
+| `GEOAPIFY_STORE_RATE_LIMIT_PER_MINUTE` | Não (padrão `60` / `30` rota) | Config | Limite por loja |
+
+> **Mapa-base no navegador/APK (`MapLibre`):** para habilitar mapa-base real com Geoapify Maps API no `merchant-web` (`NEXT_PUBLIC_DELIVERY_MAP_PROVIDER_APPROVED=true`, `NEXT_PUBLIC_DELIVERY_MAP_STYLE_URL`) e no `driver-mobile` (`VITE_DELIVERY_MAP_PROVIDER_APPROVED=true`, `VITE_DELIVERY_MAP_STYLE_URL`), utilize uma **chave cliente separada** com restrição por domínio/HTTP referrer no painel Geoapify na URL de `style.json` HTTPS e mantenha a atribuição exigida pelo provedor; nunca reutilize a chave privada irrestrita do servidor. Sem provedor aprovado, o mapa exibe fallback seguro com marcadores/GPS quando autorizados e atalhos para Google Maps/Waze.
 
 ### 1.3 Hub de Integrações e 99Food (`MVP-10` — flags desligadas por padrão)
 
@@ -130,6 +135,7 @@ O endpoint de notificação do Pix é `https://api2.kigula.dpdns.org/api/public/
 | `merchant-web` | `NEXT_PUBLIC_STOREFRONT_URL` | Recomendada | URL pública da vitrine |
 | `merchant-web` | `NEXT_PUBLIC_DELIVERY_MAP_PROVIDER_APPROVED` / `NEXT_PUBLIC_DELIVERY_MAP_STYLE_URL` | Não (`false` padrão) | Estilo de mapa público (nunca colocar API key privada) |
 | `merchant-web` | `NEXT_PUBLIC_DRIVER_APP_URL` | Não | Origem HTTPS oficial do app web do entregador; contas somente entregador são direcionadas a ela (sem tokens/parâmetros) |
+| `driver-mobile` | `VITE_DELIVERY_MAP_PROVIDER_APPROVED` / `VITE_DELIVERY_MAP_STYLE_URL` | Não (`false` padrão) | Provedor e estilo MapLibre públicos aprovados para o mapa operacional do entregador |
 | `merchant-web` | `NEXT_PUBLIC_PIX_RECONCILIATION_PANEL_ENABLED` | Não (`false` padrão no código/`.env.example`) | **Vercel `sistema-saas-delivery` Production: `true` desde o deployment `dpl_2RwptF3GZTZZBq1Ue7rDw2dhJdVc` (commit `785ac3a5`)**; habilita somente a interface de conciliação, não Pix/split/workers. Exige novo build Next.js para alterações |
 | `storefront` | `NEXT_PUBLIC_API_URL` | **Sim** | Base da API pública |
 | `storefront` | `NEXT_PUBLIC_SUPABASE_URL` | **Sim em produção** (ou `STOREFRONT_BRANDING_STORAGE_ORIGIN`) | Origem autorizada do Supabase Storage para proxy estrito de ícones PWA (`/pwa-icon`). Se ausente ou divergente sem `STOREFRONT_BRANDING_STORAGE_ORIGIN`, `/pwa-icon` bloqueia a busca externa por segurança (fail-closed) |

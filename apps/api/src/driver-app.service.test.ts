@@ -17,8 +17,11 @@ import { NativePushService } from './modules/notifications/native-push.service.j
 import { DeliveriesController } from './modules/deliveries/deliveries.controller.js';
 import { DeliveriesService } from './modules/deliveries/deliveries.service.js';
 import { DriverAppController, FleetController } from './modules/deliveries/driver-app.controller.js';
+import { DriverManagementController } from './modules/deliveries/driver-management.controller.js';
+import { DriverManagementService } from './modules/deliveries/driver-management.service.js';
 import { DriverAppService } from './modules/deliveries/driver-app.service.js';
 import { FleetService } from './modules/deliveries/fleet.service.js';
+import { DeliveryRoutingProvider } from './modules/deliveries/routing.provider.js';
 
 const T1 = '10000000-0000-4000-8000-000000000001';
 const S1 = '20000000-0000-4000-8000-000000000001';
@@ -38,6 +41,7 @@ test('MVP-20/22 RBAC HTTP: driver recebe 403 em /orders, /orders/:id, /orders/af
       DeliveriesController,
       DriverAppController,
       FleetController,
+      DriverManagementController,
     ],
     providers: [
       PermissionsGuard,
@@ -73,6 +77,22 @@ test('MVP-20/22 RBAC HTTP: driver recebe 403 em /orders, /orders/:id, /orders/af
             completed: [],
             serverTime: new Date().toISOString(),
           }),
+          getEarnings: async () => ({
+            configured: false,
+            rule: { enabled: false, source: 'unconfigured', payMode: 'none', dailyRateCents: 0, fixedAmountCents: 0, percentageBps: 0, rateTable: [] },
+            openShift: null,
+            totals: { estimatedActiveCents: 0, confirmedDeliveriesCents: 0, dailyConsolidatedCents: 0, totalAccruedCents: 0, pendingCount: 0, deliveredCount: 0 },
+            disclaimer: 'ok',
+            earnings: [],
+            shifts: [],
+          }),
+        },
+      },
+      {
+        provide: DriverManagementService,
+        useValue: {
+          listManagedDrivers: async () => ({ drivers: [], pendingInvitations: [], stores: [], storeDefaultRule: { enabled: false, source: 'unconfigured', payMode: 'none', dailyRateCents: 0, fixedAmountCents: 0, percentageBps: 0, rateTable: [] }, serverTime: new Date().toISOString() }),
+          getRemunerationOverview: async () => ({ storeDefaultRule: { enabled: false, source: 'unconfigured', payMode: 'none', dailyRateCents: 0, fixedAmountCents: 0, percentageBps: 0, rateTable: [] }, openShifts: [], recentShifts: [], earnings: [], totals: { confirmedDeliveriesCents: 0, dailyConsolidatedCents: 0, totalAccruedCents: 0, pendingCount: 0 }, disclaimer: 'ok', serverTime: new Date().toISOString() }),
         },
       },
       {
@@ -130,14 +150,17 @@ test('MVP-20/22 RBAC HTTP: driver recebe 403 em /orders, /orders/:id, /orders/af
       '/orders/reviews',
       '/orders/dashboard',
       '/deliveries/fleet/overview',
+      '/deliveries/drivers/managed',
+      '/deliveries/remuneration',
     ]) {
       const res = await req(p, 'driver');
       assert.equal(res.status, 403, `driver deve receber 403 em ${p}`);
     }
 
-    // Driver autorizado nas próprias rotas e notificações
+    // Driver autorizado nas próprias rotas, ganhos próprios e notificações
     for (const p of [
       '/driver-app/state',
+      '/driver-app/earnings',
       '/deliveries/my-orders',
       '/notifications',
       '/notifications/native/devices',
@@ -145,6 +168,10 @@ test('MVP-20/22 RBAC HTTP: driver recebe 403 em /orders, /orders/:id, /orders/af
       const res = await req(p, 'driver');
       assert.equal(res.status, 200, `driver deve acessar ${p}`);
     }
+
+    // Manager acessa gestão de entregadores e remuneração, mas não /driver-app/*
+    assert.equal((await req('/deliveries/drivers/managed', 'manager')).status, 200);
+    assert.equal((await req('/deliveries/remuneration', 'manager')).status, 200);
 
     // Manager acessa /orders e /deliveries/fleet/overview, mas não /driver-app/state
     assert.equal((await req('/orders', 'manager')).status, 200);
@@ -596,4 +623,244 @@ test('MVP-20/22 DeliveriesService rotas legadas: minimizam PII em ofertas/conclu
     }),
     (e: any) => e.getStatus?.() === 500,
   );
+});
+
+test('MVP-20B DeliveryRoutingProvider: sem chave/aprovação retorna indisponível sem inventar rota ou ETA', async () => {
+  const routing = new DeliveryRoutingProvider();
+  const prevKey = process.env.GEOAPIFY_API_KEY;
+  const prevEnabled = process.env.GEOAPIFY_ROUTING_ENABLED;
+  delete process.env.GEOAPIFY_API_KEY;
+  delete process.env.GEOAPIFY_ROUTING_ENABLED;
+  try {
+    const routeRes = await routing.getRoadRoute(
+      S1,
+      { latitude: -23.55, longitude: -46.63 },
+      { latitude: -23.56, longitude: -46.64 },
+    );
+    assert.equal(routeRes.available, false);
+    assert.equal(routeRes.quality, 'unavailable');
+    assert.equal(routeRes.reason, 'provider_unconfigured');
+  } finally {
+    if (prevKey !== undefined) process.env.GEOAPIFY_API_KEY = prevKey;
+    if (prevEnabled !== undefined) process.env.GEOAPIFY_ROUTING_ENABLED = prevEnabled;
+  }
+});
+
+test('MVP-20B/22B DriverAppService: distância remunerada usa exclusivamente loja->cliente e não cai em GPS/erro DB', async () => {
+  const storePt = { latitude: -23.55, longitude: -46.63 };
+  const destPt = { latitude: -23.57, longitude: -46.65 };
+  const driverPt = { latitude: -23.56, longitude: -46.64 };
+
+  const makeDb = (opts: { existingDist: number | null; updateError?: { code: string } | null }) => {
+    const updateCalls: Array<{ payload: any; filters: Array<[string, string, unknown]> }> = [];
+    const db = {
+      from(table: string) {
+        const filters: Record<string, unknown> = {};
+        const opLog: Array<[string, string, unknown]> = [];
+        let updatePayload: any = null;
+        const q: any = {
+          select() {
+            return q;
+          },
+          update(payload: any) {
+            updatePayload = payload;
+            return q;
+          },
+          eq(c: string, v: unknown) {
+            filters[c] = v;
+            opLog.push(['eq', c, v]);
+            return q;
+          },
+          neq(c: string, v: unknown) {
+            opLog.push(['neq', c, v]);
+            return q;
+          },
+          is(c: string, v: unknown) {
+            opLog.push(['is', c, v]);
+            return q;
+          },
+          in() {
+            return q;
+          },
+          order() {
+            return q;
+          },
+          limit() {
+            return q;
+          },
+          maybeSingle() {
+            if (table === 'order_delivery_runs' && updatePayload) {
+              updateCalls.push({ payload: updatePayload, filters: opLog });
+              if (opts.updateError) {
+                return Promise.resolve({ data: null, error: opts.updateError });
+              }
+              return Promise.resolve({
+                data: {
+                  route_distance_meters: updatePayload.route_distance_meters,
+                  route_duration_seconds: updatePayload.route_duration_seconds,
+                  estimated_earning_cents: 950,
+                  estimated_earning_status: 'estimated',
+                },
+                error: null,
+              });
+            }
+            if (table === 'stores') {
+              return Promise.resolve({
+                data: { name: 'Loja Centro', address: storePt },
+                error: null,
+              });
+            }
+            if (table === 'driver_last_locations') {
+              return Promise.resolve({
+                data: {
+                  latitude: driverPt.latitude,
+                  longitude: driverPt.longitude,
+                  expires_at: new Date(Date.now() + 60_000).toISOString(),
+                },
+                error: null,
+              });
+            }
+            return Promise.resolve({ data: null, error: null });
+          },
+          then(resolve: (v: any) => void) {
+            if (table === 'orders') {
+              return Promise.resolve({
+                data: [
+                  {
+                    id: ORDER_2,
+                    order_number: 202,
+                    source: 'storefront',
+                    external_provider: null,
+                    delivery_ownership: 'merchant',
+                    delivery_zone_name: 'Centro',
+                    fulfillment_type: 'delivery',
+                    delivery_quote_id: null,
+                    customer_name: 'Maria Rota',
+                    customer_phone: '11988887777',
+                    delivery_address: { street: 'Rua B', ...destPt },
+                    notes: null,
+                    total_cents: 4500,
+                    payment_method: 'pix',
+                    payment_status: 'paid',
+                    operational_status: 'dispatched',
+                    assignment_version: 4,
+                    assigned_driver_id: DRIVER_ID,
+                    order_items: [],
+                  },
+                ],
+                error: null,
+              }).then(resolve);
+            }
+            if (table === 'order_delivery_runs') {
+              if (filters.state === 'delivered') {
+                return Promise.resolve({ data: [], error: null }).then(resolve);
+              }
+              return Promise.resolve({
+                data: [
+                  {
+                    order_id: ORDER_2,
+                    assignment_version: 4,
+                    driver_id: DRIVER_ID,
+                    state: 'en_route',
+                    stop_sequence: 1,
+                    offered_at: '2026-12-18T10:00:00Z',
+                    route_distance_meters: opts.existingDist,
+                    route_duration_seconds: opts.existingDist ? 420 : null,
+                    estimated_earning_status: opts.existingDist ? 'estimated' : 'pending_resolution',
+                    estimated_earning_cents: opts.existingDist ? 950 : null,
+                  },
+                ],
+                error: null,
+              }).then(resolve);
+            }
+            return Promise.resolve({ data: [], error: null }).then(resolve);
+          },
+        };
+        return q;
+      },
+    };
+    return { db, updateCalls };
+  };
+
+  // 1) Se loja->cliente falhar, rota dinâmica GPS->cliente serve apenas para navegação/ETA e NÃO persiste distância remunerada.
+  const caseFailStore = makeDb({ existingDist: null });
+  const svcFailStore = new DriverAppService(
+    { getAdminClient: () => caseFailStore.db } as any,
+    undefined,
+    {
+      getRoadRoute: async (_s: string, origin: any) => {
+        if (origin && Math.abs(origin.latitude - driverPt.latitude) < 1e-6) {
+          return {
+            available: true,
+            provider: 'geoapify',
+            quality: 'road_routed',
+            distanceMeters: 1250,
+            durationSeconds: 180,
+            geometry: [[driverPt.latitude, driverPt.longitude], [destPt.latitude, destPt.longitude]],
+            reason: null,
+          };
+        }
+        return {
+          available: false,
+          provider: 'geoapify',
+          quality: 'unavailable',
+          distanceMeters: null,
+          durationSeconds: null,
+          geometry: [],
+          reason: 'timeout',
+        };
+      },
+    } as any,
+  );
+  const resFailStore = await svcFailStore.getState(T1, S1, DRIVER_ID, SESSION_ID);
+  assert.equal(resFailStore.currentRoute?.distanceMeters, 1250, 'ETA/navegação usa rota dinâmica');
+  assert.equal(resFailStore.active[0].routeDistanceMeters, null, 'não cai em distância GPS na remuneração');
+  assert.equal(caseFailStore.updateCalls.length, 0, 'nenhuma persistência com falha loja->cliente');
+
+  // 2) Se erro de persistência no banco ocorrer, não falsifica distância persistida em memória.
+  const caseDbErr = makeDb({ existingDist: null, updateError: { code: '40001' } });
+  const svcDbErr = new DriverAppService(
+    { getAdminClient: () => caseDbErr.db } as any,
+    undefined,
+    {
+      getRoadRoute: async (_s: string, origin: any) => ({
+        available: true,
+        provider: 'geoapify',
+        quality: 'road_routed',
+        distanceMeters: origin && Math.abs(origin.latitude - storePt.latitude) < 1e-6 ? 4850 : 1250,
+        durationSeconds: 510,
+        geometry: [],
+        reason: null,
+      }),
+    } as any,
+  );
+  const resDbErr = await svcDbErr.getState(T1, S1, DRIVER_ID, SESSION_ID);
+  assert.equal(caseDbErr.updateCalls.length, 1);
+  assert.equal(caseDbErr.updateCalls[0].payload.route_distance_meters, 4850);
+  const filtersUsed = caseDbErr.updateCalls[0].filters.map((f) => `${f[0]}:${f[1]}=${String(f[2])}`);
+  assert.ok(filtersUsed.includes('eq:assignment_version=4'));
+  assert.ok(filtersUsed.includes('is:route_distance_meters=null'));
+  assert.ok(filtersUsed.includes('neq:state=delivered'));
+  assert.equal(resDbErr.active[0].routeDistanceMeters, null, 'erro de persistência não mascara memória');
+
+  // 3) Distância canônica já validada (5200m) é preservada sem sobrescrita mesmo com GPS diferente.
+  const casePreserve = makeDb({ existingDist: 5200 });
+  const svcPreserve = new DriverAppService(
+    { getAdminClient: () => casePreserve.db } as any,
+    undefined,
+    {
+      getRoadRoute: async () => ({
+        available: true,
+        provider: 'geoapify',
+        quality: 'road_routed',
+        distanceMeters: 900,
+        durationSeconds: 120,
+        geometry: [],
+        reason: null,
+      }),
+    } as any,
+  );
+  const resPreserve = await svcPreserve.getState(T1, S1, DRIVER_ID, SESSION_ID);
+  assert.equal(resPreserve.active[0].routeDistanceMeters, 5200);
+  assert.equal(casePreserve.updateCalls.length, 0);
 });

@@ -426,6 +426,26 @@ ull quando desconhecido: conferir com a loja. */
   };
   exception: { kind: DeliveryExceptionKind; reason: string | null; at: string } | null;
   allowedCommands: DriverRunCommand[];
+  /** Coordenada de destino autorizada: presente somente após o aceite da corrida. */
+  destinationCoordinates?: { latitude: number; longitude: number } | null;
+  /** Ganho operacional estimado antes da conclusão (centavos). Null quando não configurado ou pendente. */
+  estimatedEarning?: {
+    status: 'not_configured' | 'estimated' | 'pending_resolution';
+    amountCents: number | null;
+    pendingReason?: 'missing_road_distance' | 'missing_normal_fee' | null;
+  };
+  routeDistanceMeters?: number | null;
+  routeDurationSeconds?: number | null;
+}
+
+export interface DeliveryRouteSnapshot {
+  available: boolean;
+  provider: string | null;
+  quality: 'road' | 'unavailable';
+  distanceMeters: number | null;
+  durationSeconds: number | null;
+  geometry: Array<{ latitude: number; longitude: number }>;
+  reason?: string;
 }
 
 export interface DriverAppStateResponse {
@@ -441,6 +461,15 @@ export interface DriverAppStateResponse {
   };
   active: DriverAppRun[];
   completed: Array<{ orderId: string; orderNumber: number; completedAt: string | null }>;
+  storeOrigin?: {
+    storeName: string;
+    latitude: number;
+    longitude: number;
+    source: 'store_address' | 'delivery_area';
+  } | null;
+  currentRoute?: DeliveryRouteSnapshot | null;
+  returnRoute?: DeliveryRouteSnapshot | null;
+  earningsSummary?: DriverEarningsOverviewResponse;
   serverTime: string;
 }
 
@@ -496,4 +525,288 @@ export interface PublicDeliveryLocation {
   capturedAt: string;
   ageSeconds: number;
   approximate: true;
+}
+
+// =============================================================================
+// MVP-20B / MVP-22B — Cadastro de entregadores, remuneração, turnos e rota
+// =============================================================================
+
+export const DRIVER_VEHICLE_TYPES = ['motorcycle', 'bicycle', 'car', 'on_foot', 'other'] as const;
+export type DriverVehicleType = (typeof DRIVER_VEHICLE_TYPES)[number];
+export const DRIVER_VEHICLE_LABELS: Record<DriverVehicleType, string> = {
+  motorcycle: 'Moto',
+  bicycle: 'Bicicleta',
+  car: 'Carro',
+  on_foot: 'A pé',
+  other: 'Outro',
+};
+
+export const DRIVER_PAY_MODES = [
+  'none',
+  'fixed',
+  'normal_fee',
+  'percentage_normal_fee',
+  'distance_table',
+] as const;
+export type DriverPayMode = (typeof DRIVER_PAY_MODES)[number];
+export const DRIVER_PAY_MODE_LABELS: Record<DriverPayMode, string> = {
+  none: 'Somente diária / sem variável',
+  fixed: 'Valor fixo por entrega',
+  normal_fee: 'Repasse integral da taxa normal',
+  percentage_normal_fee: 'Percentual da taxa normal',
+  distance_table: 'Tabela por faixas de distância',
+};
+
+export const driverPayRateTierSchema = z
+  .object({
+    upToKm: z.number().finite().positive('Distância deve ser maior que zero.').max(1000).nullable(),
+    amountCents: z.number().int().min(0, 'Valor inválido.').max(100_000_000),
+  })
+  .strict();
+export type DriverPayRateTier = z.infer<typeof driverPayRateTierSchema>;
+
+export const driverPayConfigShape = {
+  payMode: z.enum(DRIVER_PAY_MODES),
+  dailyRateCents: z.number().int().min(0).max(100_000_000),
+  fixedAmountCents: z.number().int().min(0).max(100_000_000),
+  percentageBps: z.number().int().min(0).max(10000),
+  rateTable: z.array(driverPayRateTierSchema).max(20),
+};
+
+function validateRateTableTiers(
+  payMode: DriverPayMode,
+  tiers: DriverPayRateTier[],
+  ctx: z.RefinementCtx,
+  pathPrefix: string[] = ['rateTable'],
+): void {
+  if (payMode !== 'distance_table') return;
+  if (tiers.length === 0) {
+    ctx.addIssue({ code: 'custom', path: pathPrefix, message: 'Adicione ao menos uma faixa de distância.' });
+    return;
+  }
+  if (tiers[tiers.length - 1]?.upToKm !== null) {
+    ctx.addIssue({
+      code: 'custom',
+      path: pathPrefix,
+      message: 'A última faixa deve ficar em aberto (demais distâncias).',
+    });
+  }
+  let prev: number | null = null;
+  for (let i = 0; i < tiers.length; i++) {
+    const t = tiers[i]!;
+    if (t.upToKm === null) {
+      if (i !== tiers.length - 1) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [...pathPrefix, String(i), 'upToKm'],
+          message: 'Somente a última faixa pode ficar sem limite máximo.',
+        });
+      }
+      continue;
+    }
+    if (prev !== null && t.upToKm <= prev) {
+      ctx.addIssue({
+        code: 'custom',
+        path: [...pathPrefix, String(i), 'upToKm'],
+        message: 'As faixas devem estar em ordem crescente e não podem se sobrepor.',
+      });
+    }
+    prev = t.upToKm;
+  }
+}
+
+export const upsertStorePaySettingsSchema = z
+  .object({
+    enabled: z.boolean(),
+    ...driverPayConfigShape,
+  })
+  .strict()
+  .superRefine((v, ctx) => {
+    if (v.enabled) validateRateTableTiers(v.payMode, v.rateTable, ctx);
+  });
+export type UpsertStorePaySettingsInput = z.infer<typeof upsertStorePaySettingsSchema>;
+
+export const driverPayOverrideSchema = z
+  .object({
+    overrideEnabled: z.boolean(),
+    ...driverPayConfigShape,
+  })
+  .strict()
+  .superRefine((v, ctx) => {
+    if (v.overrideEnabled) validateRateTableTiers(v.payMode, v.rateTable, ctx);
+  });
+export type DriverPayOverrideInput = z.infer<typeof driverPayOverrideSchema>;
+
+export const createDriverMemberSchema = z
+  .object({
+    fullName: z.string().trim().min(2, 'Informe o nome completo.').max(120),
+    email: z.string().trim().email('E-mail inválido.').max(160),
+    phone: z.string().trim().max(30).optional().nullable(),
+    vehicleType: z.enum(DRIVER_VEHICLE_TYPES).default('motorcycle'),
+    storeIds: z.array(z.string().uuid()).min(1, 'Selecione ao menos uma unidade.'),
+    notes: z.string().trim().max(500).optional().nullable(),
+    payOverride: driverPayOverrideSchema.optional(),
+  })
+  .strict();
+export type CreateDriverMemberInput = z.infer<typeof createDriverMemberSchema>;
+
+export const updateDriverMemberSchema = z
+  .object({
+    fullName: z.string().trim().min(2, 'Informe o nome completo.').max(120).optional(),
+    phone: z.string().trim().max(30).optional().nullable(),
+    vehicleType: z.enum(DRIVER_VEHICLE_TYPES).optional(),
+    operationalActive: z.boolean().optional(),
+    storeIds: z.array(z.string().uuid()).min(1, 'Selecione ao menos uma unidade.').optional(),
+    notes: z.string().trim().max(500).optional().nullable(),
+    payOverride: driverPayOverrideSchema.optional(),
+  })
+  .strict();
+export type UpdateDriverMemberInput = z.infer<typeof updateDriverMemberSchema>;
+
+export const deactivateDriverSchema = z
+  .object({
+    mode: z.enum(['deactivate', 'revoke']),
+    confirmActiveRuns: z.boolean().optional(),
+    reason: z.string().trim().max(500).optional(),
+  })
+  .strict();
+export type DeactivateDriverInput = z.infer<typeof deactivateDriverSchema>;
+
+export const openDriverShiftSchema = z
+  .object({
+    driverId: z.string().uuid('Selecione um entregador válido.'),
+    notes: z.string().trim().max(500).optional(),
+  })
+  .strict();
+export type OpenDriverShiftInput = z.infer<typeof openDriverShiftSchema>;
+
+export const closeDriverShiftSchema = z
+  .object({
+    notes: z.string().trim().max(500).optional(),
+  })
+  .strict();
+export type CloseDriverShiftInput = z.infer<typeof closeDriverShiftSchema>;
+
+export const resolveDriverEarningSchema = z
+  .object({
+    amountCents: z.number().int().min(0).max(100_000_000).optional(),
+    roadDistanceMeters: z.number().int().min(0).max(1_000_000).optional(),
+    normalFeeCents: z.number().int().min(0).max(100_000_000).optional(),
+    note: z.string().trim().min(3, 'Informe uma justificativa com ao menos 3 caracteres.').max(500),
+  })
+  .strict();
+export type ResolveDriverEarningInput = z.infer<typeof resolveDriverEarningSchema>;
+
+export interface DriverPayRuleDto {
+  enabled: boolean;
+  source: 'driver_override' | 'store_default' | 'unconfigured';
+  payMode: DriverPayMode;
+  dailyRateCents: number;
+  fixedAmountCents: number;
+  percentageBps: number;
+  rateTable: DriverPayRateTier[];
+}
+
+export interface DriverPayShiftDto {
+  id: string;
+  driverId: string;
+  driverName?: string;
+  status: 'open' | 'closed' | 'canceled';
+  competenceDate: string;
+  dailyRateCents: number;
+  dailyConsolidatedCents: number;
+  openedAt: string;
+  closedAt: string | null;
+  notes: string | null;
+}
+
+export interface DriverEarningItemDto {
+  id: string;
+  orderId: string;
+  orderNumber: number | null;
+  driverId: string;
+  driverName?: string;
+  assignmentVersion: number;
+  shiftId: string | null;
+  status: 'confirmed' | 'pending_resolution' | 'adjusted';
+  pendingReason: 'missing_road_distance' | 'missing_normal_fee' | 'other' | null;
+  payMode: DriverPayMode;
+  normalDeliveryFeeCents: number | null;
+  roadDistanceMeters: number | null;
+  amountCents: number;
+  completedAt: string;
+  resolutionNote: string | null;
+}
+
+export interface DriverEarningsOverviewResponse {
+  configured: boolean;
+  rule: DriverPayRuleDto;
+  openShift: DriverPayShiftDto | null;
+  totals: {
+    estimatedActiveCents: number;
+    confirmedDeliveriesCents: number;
+    dailyConsolidatedCents: number;
+    totalAccruedCents: number;
+    pendingCount: number;
+    deliveredCount: number;
+  };
+  disclaimer: string;
+  earnings: DriverEarningItemDto[];
+  shifts: DriverPayShiftDto[];
+}
+
+export interface ManagedDriverItem {
+  userId: string;
+  fullName: string;
+  email: string;
+  phone: string | null;
+  vehicleType: DriverVehicleType;
+  membershipStatus: string;
+  operationalActive: boolean;
+  storeIds: string[];
+  stores: Array<{ storeId: string; storeName: string }>;
+  presence: DriverPresenceStatus;
+  activeRuns: number;
+  openShift: DriverPayShiftDto | null;
+  effectiveRule: DriverPayRuleDto;
+  payOverride: (DriverPayOverrideInput & { configured: boolean }) | null;
+  periodSummary: {
+    deliveredCount: number;
+    confirmedCents: number;
+    dailyConsolidatedCents: number;
+    pendingCount: number;
+  };
+  notes: string | null;
+}
+
+export interface ManagedDriversListResponse {
+  drivers: ManagedDriverItem[];
+  pendingInvitations: Array<{
+    id: string;
+    email: string;
+    displayName: string | null;
+    phone: string | null;
+    vehicleType: DriverVehicleType;
+    storeIds: string[];
+    expiresAt: string;
+    createdAt: string;
+  }>;
+  stores: Array<{ id: string; name: string }>;
+  storeDefaultRule: DriverPayRuleDto;
+  serverTime: string;
+}
+
+export interface StoreRemunerationOverviewResponse {
+  storeDefaultRule: DriverPayRuleDto;
+  openShifts: DriverPayShiftDto[];
+  recentShifts: DriverPayShiftDto[];
+  earnings: DriverEarningItemDto[];
+  totals: {
+    confirmedDeliveriesCents: number;
+    dailyConsolidatedCents: number;
+    totalAccruedCents: number;
+    pendingCount: number;
+  };
+  disclaimer: string;
+  serverTime: string;
 }

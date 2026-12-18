@@ -51,6 +51,7 @@ import {
 import { OrderAssignDriverModal, type AssignDriverTarget } from '../orders/order-modals';
 import { BatchAssignModal, DriverFleetBoard } from './fleet-controls';
 import { FleetMap } from './fleet-map';
+import { LogisticsNav } from './logistics-nav';
 
 const POLL_INTERVAL_MS = 5000;
 
@@ -73,7 +74,6 @@ export default function DeliveriesPage() {
   const canViewDeliveries = can(Permissions.DELIVERIES_VIEW);
   const canDispatchDeliveries = can(Permissions.DELIVERIES_DISPATCH);
   const canCompleteDeliveries = can(Permissions.DELIVERIES_COMPLETE);
-  const canManageTeam = can(Permissions.TENANT_MEMBERS_MANAGE);
 
   const [overview, setOverview] = React.useState<DeliveriesOverviewResponse | null>(null);
   const [fleet, setFleet] = React.useState<FleetOverviewResponse | null>(null);
@@ -458,13 +458,13 @@ export default function DeliveriesPage() {
         }
         action={
           <div className="flex flex-wrap items-center gap-2">
-            {!isDriverScope && canManageTeam ? (
+            {!isDriverScope && can(Permissions.DELIVERIES_DRIVERS_MANAGE) ? (
               <Link
-                href="/team"
+                href="/deliveries/drivers"
                 className="inline-flex h-9 items-center rounded-md border border-border bg-background px-3 text-sm font-medium text-foreground hover:bg-muted"
               >
                 <Users className="mr-2 h-4 w-4" />
-                Equipe / Entregadores
+                Entregadores
               </Link>
             ) : null}
             {!isDriverScope && fleet ? (
@@ -489,6 +489,7 @@ export default function DeliveriesPage() {
           </div>
         }
       />
+      {!isDriverScope ? <LogisticsNav /> : null}
 
       {notice ? (
         <div

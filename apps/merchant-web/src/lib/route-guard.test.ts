@@ -9,6 +9,8 @@ test('MVP-20/22 Web Route Guard: driver só acessa /deliveries e é redirecionad
   for (const blocked of [
     '/',
     '/dashboard',
+    '/deliveries/drivers',
+    '/deliveries/remuneration',
     '/orders',
     '/catalog/products',
     '/pos',

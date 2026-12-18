@@ -1,17 +1,15 @@
 import type { RoleCode } from '@saas/contracts';
 
-const DRIVER_ALLOWED_PREFIXES = ['/deliveries'];
+const DRIVER_ALLOWED_EXACT_ROUTES = ['/deliveries'];
 
 /**
  * Restrição autoritativa de rotas no shell administrativo do Merchant Web.
- * Usuários com papel `driver` só podem acessar `/deliveries` (suas próprias corridas).
+ * Usuários com papel `driver` só podem acessar `/deliveries` (nunca `/deliveries/drivers` nem `/deliveries/remuneration`).
  */
 export function isRouteAllowedForRole(pathname: string, role: RoleCode | null): boolean {
   if (!role) return false;
   if (role === 'driver') {
-    return DRIVER_ALLOWED_PREFIXES.some(
-      (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
-    );
+    return DRIVER_ALLOWED_EXACT_ROUTES.includes(pathname);
   }
   return true;
 }
