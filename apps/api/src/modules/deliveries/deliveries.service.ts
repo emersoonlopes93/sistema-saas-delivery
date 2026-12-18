@@ -121,27 +121,40 @@ export class DeliveriesService {
   private async loadDriverRunStates(
     tenantId: string,
     storeId: string,
-    driverId: string,
     orderIds: string[],
-  ): Promise<Map<string, { state: string; assignmentVersion: number }>> {
-    const map = new Map<string, { state: string; assignmentVersion: number }>();
+  ): Promise<Map<string, { driverId: string; state: string; assignmentVersion: number }>> {
+    const map = new Map<string, { driverId: string; state: string; assignmentVersion: number }>();
     if (!orderIds.length) return map;
+    let res: { data: any[] | null; error?: { code?: string; message?: string } | null };
     try {
-      const { data } = await this.db
+      res = await this.db
         .from('order_delivery_runs')
-        .select('order_id,state,assignment_version')
+        .select('order_id,driver_id,state,assignment_version')
         .eq('tenant_id', tenantId)
         .eq('store_id', storeId)
-        .eq('driver_id', driverId)
         .in('order_id', orderIds);
-      for (const r of data || []) {
-        map.set(String(r.order_id), {
-          state: String(r.state),
-          assignmentVersion: Number(r.assignment_version ?? 0),
-        });
+    } catch (err: any) {
+      const code = String(err?.code ?? '');
+      if (code === '42P01' || code === 'PGRST205') {
+        return map;
       }
-    } catch {
-      // Compatibilidade caso o ambiente de teste não simule order_delivery_runs
+      this.logger.error(`Erro ao consultar order_delivery_runs (${tenantId}): ${code || 'unknown'}`);
+      throw new InternalServerErrorException('Não foi possível validar o estado das corridas.');
+    }
+    if (res.error) {
+      const code = String(res.error.code ?? '');
+      if (code === '42P01' || code === 'PGRST205') {
+        return map;
+      }
+      this.logger.error(`Erro ao consultar order_delivery_runs (${tenantId}): ${code || 'unknown'}`);
+      throw new InternalServerErrorException('Não foi possível validar o estado das corridas.');
+    }
+    for (const r of res.data || []) {
+      map.set(String(r.order_id), {
+        driverId: String(r.driver_id),
+        state: String(r.state),
+        assignmentVersion: Number(r.assignment_version ?? 0),
+      });
     }
     return map;
   }
@@ -385,18 +398,23 @@ export class DeliveriesService {
       const runMap = await this.loadDriverRunStates(
         tenantId,
         storeId,
-        actorUserId,
         rawActiveDeliveries.map((o) => o.id),
       );
       activeDeliveries = rawActiveDeliveries
         .filter((o) => {
           const r = runMap.get(o.id);
-          if (!r || r.assignmentVersion !== o.assignmentVersion) return true;
+          if (!r) return true; // Pedido legado sem order_delivery_runs
+          if (r.driverId !== actorUserId || r.assignmentVersion !== o.assignmentVersion) return false;
           return r.state !== 'rejected' && r.state !== 'invalidated';
         })
         .map((o) => {
           const r = runMap.get(o.id);
-          const state = r && r.assignmentVersion === o.assignmentVersion ? r.state : null;
+          const state =
+            !r
+              ? null
+              : r.driverId === actorUserId && r.assignmentVersion === o.assignmentVersion
+                ? r.state
+                : 'offered';
           return this.minimizeDriverOrderPii(o, state);
         });
       completedDeliveries = rawCompletedDeliveries.map((o) => this.minimizeDriverOrderPii(o, 'delivered'));
@@ -488,7 +506,6 @@ export class DeliveriesService {
     const runMap = await this.loadDriverRunStates(
       tenantId,
       storeId,
-      driverUserId,
       mapped
         .filter((o) => (ACTIVE_DELIVERY_STATUSES as readonly string[]).includes(o.operationalStatus))
         .map((o) => o.id),
@@ -500,12 +517,18 @@ export class DeliveriesService {
         .filter((o) => (ACTIVE_DELIVERY_STATUSES as readonly string[]).includes(o.operationalStatus))
         .filter((o) => {
           const r = runMap.get(o.id);
-          if (!r || r.assignmentVersion !== o.assignmentVersion) return true;
+          if (!r) return true; // Pedido legado sem order_delivery_runs
+          if (r.driverId !== driverUserId || r.assignmentVersion !== o.assignmentVersion) return false;
           return r.state !== 'rejected' && r.state !== 'invalidated';
         })
         .map((o) => {
           const r = runMap.get(o.id);
-          const state = r && r.assignmentVersion === o.assignmentVersion ? r.state : null;
+          const state =
+            !r
+              ? null
+              : r.driverId === driverUserId && r.assignmentVersion === o.assignmentVersion
+                ? r.state
+                : 'offered';
           return this.minimizeDriverOrderPii(o, state);
         }),
       completed: mapped
@@ -593,9 +616,14 @@ export class DeliveriesService {
 
     let mappedOrder = this.mapOrderRow(rawOrder, profileMap);
     if (!isDispatcher) {
-      const runMap = await this.loadDriverRunStates(tenantId, storeId, actorUserId, [mappedOrder.id]);
+      const runMap = await this.loadDriverRunStates(tenantId, storeId, [mappedOrder.id]);
       const r = runMap.get(mappedOrder.id);
-      const state = r && r.assignmentVersion === mappedOrder.assignmentVersion ? r.state : null;
+      const state =
+        !r
+          ? null
+          : r.driverId === actorUserId && r.assignmentVersion === mappedOrder.assignmentVersion
+            ? r.state
+            : 'offered';
       mappedOrder = this.minimizeDriverOrderPii(mappedOrder, state);
     }
 
@@ -786,12 +814,30 @@ export class DeliveriesService {
     );
 
     if (!canDispatch) {
-      const runMap = await this.loadDriverRunStates(tenantId, storeId, actorUserId, [orderId]);
+      const runMap = await this.loadDriverRunStates(tenantId, storeId, [orderId]);
       const run = runMap.get(orderId);
-      if (run && ['offered', 'rejected', 'invalidated'].includes(run.state)) {
-        throw new ConflictException(
-          'Aceite a corrida no aplicativo do entregador antes de atualizar a entrega.',
-        );
+      if (run) {
+        const { data: orderVerRow, error: orderVerError } = await this.db
+          .from('orders')
+          .select('assignment_version')
+          .eq('id', orderId)
+          .eq('tenant_id', tenantId)
+          .eq('store_id', storeId)
+          .maybeSingle();
+        if (orderVerError) {
+          throw new InternalServerErrorException('Não foi possível validar a versão da atribuição.');
+        }
+        const versionMismatch =
+          orderVerRow && Number(orderVerRow.assignment_version ?? 0) !== run.assignmentVersion;
+        if (
+          run.driverId !== actorUserId ||
+          versionMismatch ||
+          ['offered', 'rejected', 'invalidated'].includes(run.state)
+        ) {
+          throw new ConflictException(
+            'Aceite a corrida no aplicativo do entregador antes de atualizar a entrega.',
+          );
+        }
       }
     }
 

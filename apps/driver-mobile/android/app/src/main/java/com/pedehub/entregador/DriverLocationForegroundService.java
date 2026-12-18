@@ -54,7 +54,8 @@ public class DriverLocationForegroundService extends Service implements Location
             DriverLocationCoordinator.Context activeCtx = COORDINATOR.getActiveContext();
             stopCollectionAndSelf();
             if (activeCtx != null) {
-                executor.execute(() -> postStopLocation(activeCtx));
+                // Thread dedicada não é interrompida pelo executor.shutdownNow() em onDestroy().
+                new Thread(() -> postStopLocation(activeCtx), "pedehub-driver-loc-stop").start();
             }
             return START_NOT_STICKY;
         }

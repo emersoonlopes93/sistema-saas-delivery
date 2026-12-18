@@ -418,6 +418,13 @@ BEGIN
     RETURN jsonb_build_object('ok', false, 'reason', 'session_invalid');
   END IF;
 
+  PERFORM 1 FROM public.driver_operational_sessions
+  WHERE id = p_session_id AND status <> 'ended'
+  FOR UPDATE;
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('ok', false, 'reason', 'session_invalid');
+  END IF;
+
   SELECT count(*) INTO v_active
   FROM public.order_delivery_runs r
   WHERE r.tenant_id = p_tenant_id AND r.store_id = p_store_id AND r.driver_id = p_driver_id
@@ -437,8 +444,7 @@ BEGIN
     INSERT INTO public.delivery_run_events (tenant_id, store_id, driver_id, session_id, actor_user_id, event_type)
     VALUES (p_tenant_id, p_store_id, p_driver_id, p_session_id, p_driver_id, 'session_resumed');
   ELSE
-    -- pausa/encerramento: coordenadas somem imediatamente; pedidos NUNCA são concluídos/cancelados aqui.
-    DELETE FROM public.driver_last_locations WHERE driver_id = p_driver_id AND tenant_id = p_tenant_id;
+    -- pausa/encerramento: atualiza sessão sob lock antes de limpar coordenadas para serializar contra location_report.
     IF p_next = 'paused' THEN
       UPDATE public.driver_operational_sessions SET status = 'paused', last_heartbeat_at = now(), gps_consent_at = NULL
       WHERE id = p_session_id;
@@ -452,6 +458,7 @@ BEGIN
       INSERT INTO public.delivery_run_events (tenant_id, store_id, driver_id, session_id, actor_user_id, event_type, reason)
       VALUES (p_tenant_id, p_store_id, p_driver_id, p_session_id, p_driver_id, 'session_ended', v_end_reason);
     END IF;
+    DELETE FROM public.driver_last_locations WHERE driver_id = p_driver_id AND tenant_id = p_tenant_id;
   END IF;
 
   RETURN jsonb_build_object('ok', true, 'status', p_next, 'activeRunCount', v_active);
@@ -470,12 +477,15 @@ BEGIN
   IF NOT public.driver_session_valid(p_tenant_id, p_store_id, p_driver_id, p_session_id, p_generation, p_auth_session_id) THEN
     RETURN jsonb_build_object('ok', false, 'reason', 'session_invalid');
   END IF;
-  UPDATE public.driver_operational_sessions
-  SET gps_consent_at = CASE WHEN p_granted THEN now() ELSE NULL END
-  WHERE id = p_session_id AND status = 'online';
+  PERFORM 1 FROM public.driver_operational_sessions
+  WHERE id = p_session_id AND status = 'online'
+  FOR UPDATE;
   IF NOT FOUND THEN
     RETURN jsonb_build_object('ok', false, 'reason', 'session_not_online');
   END IF;
+  UPDATE public.driver_operational_sessions
+  SET gps_consent_at = CASE WHEN p_granted THEN now() ELSE NULL END
+  WHERE id = p_session_id;
   IF NOT p_granted THEN
     DELETE FROM public.driver_last_locations WHERE driver_id = p_driver_id AND tenant_id = p_tenant_id;
   END IF;
@@ -1279,10 +1289,12 @@ BEGIN
     DELETE FROM public.driver_last_locations WHERE driver_id = p_driver_id AND tenant_id = p_tenant_id AND session_id = p_session_id;
     RETURN jsonb_build_object('ok', false, 'reason', 'session_invalid');
   END IF;
+  -- Serializa contra driver_location_stop / driver_session_set_gps_consent / driver_session_set_state.
   SELECT ds.gps_consent_at INTO v_consent_at
   FROM public.driver_operational_sessions ds
-  WHERE ds.id = p_session_id AND ds.status = 'online' AND ds.gps_consent_at IS NOT NULL;
-  IF NOT FOUND THEN
+  WHERE ds.id = p_session_id AND ds.status = 'online'
+  FOR UPDATE;
+  IF NOT FOUND OR v_consent_at IS NULL THEN
     RETURN jsonb_build_object('ok', false, 'reason', 'consent_required');
   END IF;
   -- Impede que requisição GPS atrasada (capturada antes da revogação/reconsentimento) restabeleça posição.
@@ -1356,25 +1368,32 @@ LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = ''
 AS $$
-DECLARE v_n integer;
+DECLARE
+  v_n integer;
+  v_sid uuid;
 BEGIN
   IF p_auth_session_id IS NULL THEN
     RETURN 0;
   END IF;
-  DELETE FROM public.driver_last_locations l
-  USING public.driver_operational_sessions ds
-  WHERE l.tenant_id = p_tenant_id
-    AND l.driver_id = p_driver_id
-    AND l.session_id = p_session_id
-    AND ds.id = p_session_id
+  SELECT ds.id INTO v_sid
+  FROM public.driver_operational_sessions ds
+  WHERE ds.id = p_session_id
     AND ds.driver_id = p_driver_id
-    AND ds.auth_session_id = p_auth_session_id;
-  GET DIAGNOSTICS v_n = ROW_COUNT;
+    AND ds.auth_session_id = p_auth_session_id
+  FOR UPDATE;
+  IF NOT FOUND THEN
+    RETURN 0;
+  END IF;
   IF p_revoke_consent THEN
     UPDATE public.driver_operational_sessions
     SET gps_consent_at = NULL
-    WHERE id = p_session_id AND driver_id = p_driver_id AND auth_session_id = p_auth_session_id;
+    WHERE id = v_sid;
   END IF;
+  DELETE FROM public.driver_last_locations l
+  WHERE l.tenant_id = p_tenant_id
+    AND l.driver_id = p_driver_id
+    AND l.session_id = v_sid;
+  GET DIAGNOSTICS v_n = ROW_COUNT;
   RETURN v_n;
 END;
 $$;

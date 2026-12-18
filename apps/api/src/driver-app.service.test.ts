@@ -499,7 +499,7 @@ test('MVP-20/22 DeliveriesService rotas legadas: minimizam PII em ofertas/conclu
           }
           if (table === 'order_delivery_runs') {
             return Promise.resolve({
-              data: [{ order_id: ORDER_1, state: 'offered', assignment_version: 1 }],
+              data: [{ order_id: ORDER_1, driver_id: DRIVER_ID, state: 'offered', assignment_version: 1 }],
               error: null,
             }).then(resolve);
           }
@@ -527,5 +527,73 @@ test('MVP-20/22 DeliveriesService rotas legadas: minimizam PII em ofertas/conclu
       nextStatus: 'dispatched',
     }),
     (e: any) => e.getStatus?.() === 409,
+  );
+
+  // Divergência de assignment_version fail-closed
+  const dbDivergent = {
+    ...db,
+    from(table: string) {
+      if (table === 'order_delivery_runs') {
+        const q: any = {
+          select: () => q,
+          eq: () => q,
+          in: () => q,
+          then: (resolve: any) =>
+            Promise.resolve({
+              data: [{ order_id: ORDER_1, driver_id: DRIVER_ID, state: 'accepted', assignment_version: 99 }],
+              error: null,
+            }).then(resolve),
+        };
+        return q;
+      }
+      if (table === 'orders') {
+        const base = db.from('orders');
+        const origMaybe = base.maybeSingle;
+        base.maybeSingle = () => Promise.resolve({ data: { assignment_version: 1 }, error: null });
+        void origMaybe;
+        return base;
+      }
+      return db.from(table);
+    },
+  };
+  const svcDivergent = new DeliveriesService({ getAdminClient: () => dbDivergent } as any);
+  const myDivergent = await svcDivergent.getMyOrders(T1, S1, DRIVER_ID);
+  assert.equal(myDivergent.active.length, 0, 'divergência de assignment_version não expõe corrida ativa');
+  await assert.rejects(
+    svcDivergent.transitionDeliveryStatus(T1, S1, ORDER_1, DRIVER_ID, 'driver', {
+      expectedStatus: 'ready',
+      nextStatus: 'dispatched',
+    }),
+    (e: any) => e.getStatus?.() === 409,
+  );
+
+  // Erro de banco em order_delivery_runs falha fechado (não silencia como legado)
+  const dbError = {
+    ...db,
+    from(table: string) {
+      if (table === 'order_delivery_runs') {
+        const q: any = {
+          select: () => q,
+          eq: () => q,
+          in: () => q,
+          then: (resolve: any) =>
+            Promise.resolve({ data: null, error: { code: 'XX000', message: 'db down' } }).then(resolve),
+        };
+        return q;
+      }
+      return db.from(table);
+    },
+  };
+  const svcError = new DeliveriesService({ getAdminClient: () => dbError } as any);
+  await assert.rejects(
+    svcError.getMyOrders(T1, S1, DRIVER_ID),
+    (e: any) => e.getStatus?.() === 500,
+  );
+  await assert.rejects(
+    svcError.transitionDeliveryStatus(T1, S1, ORDER_1, DRIVER_ID, 'driver', {
+      expectedStatus: 'ready',
+      nextStatus: 'dispatched',
+    }),
+    (e: any) => e.getStatus?.() === 500,
   );
 });
