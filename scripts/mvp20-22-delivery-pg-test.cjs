@@ -222,7 +222,7 @@ async function main() {
     // Só a parada corrente compartilha posição; o pedido 3 não é a parada corrente
     assert.equal(cmd(3, 1, 'accept').runState, 'accepted');
     assert.equal(cmd(3, 1, 'depart').runState, 'en_route');
-    assert.equal(loc(3, 1, -23.5, -46.6, 10, 1).reason, 'not_current_stop');
+    assert.equal(loc(3, 1, -23.5, -46.6, 10, 0).reason, 'not_current_stop');
     const pub1 = j(`public.delivery_public_position('${o(1)}')`);
     assert.equal(pub1.available, true);
     assert.equal(pub1.latitude, -23.551);
