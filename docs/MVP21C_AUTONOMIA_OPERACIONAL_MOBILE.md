@@ -120,13 +120,13 @@ A inspeção das rotas do `apps/merchant-web` e `apps/merchant-mobile` identific
 
 ---
 
-## 8. Artefato Android Candidato (Não Homologado)
+## 8. Artefato Android Oficialmente Homologado (DEV)
 
-- **Arquivo candidato atualizado (R3 — correções B01–B04):** `C:\Projetos\PedeHub-Artefatos\Android\MVP-21C\pedehub-gestor-dev-mvp21c-r3-candidato.apk`
+- **Arquivo DEV homologado (R3 — 14/14 aprovados):** `C:\Projetos\PedeHub-Artefatos\Android\MVP-21C\pedehub-gestor-dev-mvp21c-r3-candidato.apk`
 - **Candidatos anteriores preservados separadamente:**
   - `C:\Projetos\PedeHub-Artefatos\Android\MVP-21C\pedehub-gestor-dev-mvp21c-r2-candidato.apk` (SHA-256 `0503C9E84878FC9DF18C8C15D5802ED48530B517529D63105BEF3718EC629E8C`)
   - `C:\Projetos\PedeHub-Artefatos\Android\MVP-21C\pedehub-gestor-dev-mvp21c-candidato.apk` (SHA-256 `F530730633F0A98BBB7EE826CFF7CBA40FAF6079AA51BDE9BFDBE9019017E79F`)
-- **Estado:** **Candidato não homologado** (APKs homologados anteriores e APK da PR #92 preservados separadamente; APK original da PR #90 permanece não localizado).
+- **Estado:** **Homologado oficialmente em DEV pelo proprietário (C01–C14: 14/14)** (APKs homologados anteriores e APK da PR #92 preservados separadamente; APK original da PR #90 permanece não localizado).
 - **Package ID / Versão:** `com.pedehub.gestor.dev` · `versionCode=1` · `versionName=0.1.0-dev`
 - **Tamanho:** `7.147.084` bytes
 - **SHA-256:** `FC562184841D15BE4C46DEBB0540786C66E1DB675A7D9BC0620B4F13963459A6`
@@ -135,15 +135,32 @@ A inspeção das rotas do `apps/merchant-web` e `apps/merchant-mobile` identific
 
 ---
 
-## 9. Checklist de Homologação Humana e Gates Pendentes
+## 9. Publicação DEV, Smoke Tests e Checklist de Homologação Humana
 
-- [x] Commit local consolidado na branch `feat/mvp21c-mobile-operational-autonomy`.
-- [x] Publicação da branch e abertura da Draft PR #94.
-- [ ] Merge na `main` após revisão e CI verde.
-- [ ] Deploy coordenado dos componentes afetados (`merchant-web`).
-- [ ] Homologação humana ponta a ponta pelo celular (C01–C14), incluindo confirmação de e-mail SMTP real, impressão Bluetooth física integrada ao PDV e validação completa do editor geográfico:
-  - [ ] Desenhar um novo polígono e cancelar.
-  - [ ] Editar vértices de um polígono existente e descartar.
-  - [ ] Restaurar raio/faixa de distância anterior.
-  - [ ] Concluir uma edição e salvar explicitamente.
+- [x] Commit consolidado na branch `feat/mvp21c-mobile-operational-autonomy` (`e79fd6a1e023a4182899361835abee4e480d7582`).
+- [x] PR #94 convertida para Ready for Review e integrada via squash merge na `main` (`0a51728374f8d850a559926f99f7f2756118d087`, Git Tree idêntica `510108f4f8840b12bfb17ad055bff9ca93ac62b5`).
+- [x] CI pós-merge na `main` aprovada (`50174215697` — `completed` / `success`).
+- [x] Publicação DEV concluída na Vercel:
+  - **Merchant Web (`prj_pDtbOBzE7f5l9wdNrk7lUmnetA4e`):** `https://pedehub.vercel.app` associado a `dpl_9MP2fbSrFcTHs8LoNWHidh35ropg` (deployment anterior `dpl_2jUj2cP5DzkN15mHQbZAfPNWgy7C` preservado para rollback). Smoke tests aprovados: `/login` (`200`, `supabase-dev.kigula.dpdns.org` e `api2.kigula.dpdns.org` no bundle), `/manifest.webmanifest` (`200`, `607` bytes), `/icons/icon-192.png` (`200`, `48.169` bytes), `/icons/icon-512.png` (`200`, `265.185` bytes), `/icons/apple-touch-icon.png` (`200`, `42.843` bytes), `api2.kigula.dpdns.org/api/health` (`200`) e `/api/health/ready` (`200`).
+  - **Storefront (`prj_NjjeTdPLkQju6eIJfR6h3vo7JHXg`):** `https://cardapio-pedehub.vercel.app` (`/manifest.webmanifest` → `200`, deployment `GsG2MnbVr5EcWhhsbP3rUCLne9oX` em `0a51728`).
+  - **Platform Admin (`prj_gYtPvyAPmwQKtkah7gYXSFDCzYRL`):** `https://pedehub-admin.vercel.app` (`/login` → `302` para `vercel.com/sso-api` com proteção Vercel SSO preservada, deployment `ABLb8pvSBBUpGVz99gsn6uLNwdjq` em `0a51728`).
+- [x] **Resolução da divergência do domínio `pedehub.vercel.app`:** alias atualizado para `dpl_9MP2fbSrFcTHs8LoNWHidh35ropg` (`main@0a51728374f8d850a559926f99f7f2756118d087`), com novos ícones PWA e endpoints DEV confirmados.
+- [x] **Homologação física e funcional completa aprovada pelo proprietário (14/14 cenários C01–C14):** incluindo confirmação real por e-mail SMTP, impressão Bluetooth integrada ao PDV, proteção de contexto entre empresas e unidades, RBAC, isolamento multi-tenant, jornada operacional completa pelo celular e os 4 cenários do editor geográfico:
+  - [x] Desenhar um novo polígono e cancelar.
+  - [x] Editar vértices de um polígono existente e descartar.
+  - [x] Restaurar raio/faixa de distância anterior.
+  - [x] Concluir uma edição e salvar explicitamente.
 - [ ] Remoção de worktrees encerradas permanece bloqueada até autorização humana explícita.
+
+---
+
+## 10. Backlog Pós-Lançamento Comercial — Expansão Futura do Gestor Android
+
+Itens registrados para evolução futura após o lançamento comercial (não bloqueiam o lançamento nem constituem pendência do MVP-21C):
+
+- PDV integrado diretamente ao Gestor Android.
+- KDS integrado diretamente ao Gestor Android.
+- Caixa e pagamentos presenciais integrados ao aplicativo.
+- Expansão gradual dos demais módulos atualmente acessados pelo Merchant Web.
+- Respeito integral ao RBAC, entitlements, isolamento multi-tenant e escopo por unidade.
+- Reutilização da API, contratos, regras de negócio e motor de impressão existentes, sem criar backend paralelo.
