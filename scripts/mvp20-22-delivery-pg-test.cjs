@@ -92,14 +92,20 @@ async function main() {
         SELECT '${S1}', u, r.id, 'active' FROM public.roles r, unnest(ARRAY['${D1}','${D2}']::uuid[]) u WHERE r.code='driver';
       INSERT INTO public.store_memberships (store_id,user_id,role_id,status)
         SELECT '${S2}', '${D3}', r.id, 'active' FROM public.roles r WHERE r.code='driver';
+      INSERT INTO public.store_delivery_zones (id,tenant_id,store_id,name,fee_cents,is_active)
+        VALUES ('77777777-7777-4777-8777-777777777701','${T1}','${S1}','Centro',500,true);
     `);
-    const mkOrder = (n, { source = 'storefront', fulfillment = 'delivery', ownership = 'NULL', status = 'ready' } = {}) =>
-      sql(`
+    const mkOrder = (n, { source = 'storefront', fulfillment = 'delivery', ownership = 'NULL', status = 'ready' } = {}) => {
+      const isDel = fulfillment === 'delivery';
+      return sql(`
       INSERT INTO public.orders(id,tenant_id,store_id,order_number,idempotency_key,request_hash,source,fulfillment_type,
+        delivery_zone_id,delivery_zone_name,delivery_address,
         customer_name,customer_phone,subtotal_cents,total_cents,payment_method,payment_status,delivery_ownership)
       VALUES('${o(n)}','${T1}','${S1}',${100 + n},gen_random_uuid(),repeat('a',64),'${source}','${fulfillment}',
+        ${isDel ? `'77777777-7777-4777-8777-777777777701','Centro','{"street":"Rua A","number":"10"}'::jsonb` : 'NULL,NULL,NULL'},
         'Cliente ${n}','11999990000',1000,1000,'cash','pending',${ownership === 'NULL' ? 'NULL' : `'${ownership}'`});
       UPDATE public.orders SET operational_status='${status}' WHERE id='${o(n)}';`);
+    };
     for (const n of [1, 2, 3, 4]) mkOrder(n);
     mkOrder(5, { fulfillment: 'pickup' });
     mkOrder(6, { source: 'ifood', ownership: 'marketplace' });
