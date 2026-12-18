@@ -19,6 +19,8 @@ export const OPERATIONAL_NOTIFICATION_EVENT_TYPES = [
   'printing.job_failed',
   'pricing.margin_below_target',
   'pricing.negative_contribution',
+  'delivery.assigned',
+  'delivery.unassigned',
 ] as const;
 
 export const operationalNotificationEventTypeSchema = z.enum(OPERATIONAL_NOTIFICATION_EVENT_TYPES);
@@ -98,6 +100,8 @@ export const OPERATIONAL_NOTIFICATION_EVENT_LABELS: Record<
   'printing.job_failed': 'Falha na impressão',
   'pricing.margin_below_target': 'Margem abaixo da meta',
   'pricing.negative_contribution': 'Contribuição negativa',
+  'delivery.assigned': 'Nova corrida atribuída',
+  'delivery.unassigned': 'Corrida atualizada',
 };
 
 export const userOperationalAlertPreferencesSchema = z

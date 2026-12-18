@@ -419,8 +419,8 @@ test('Orders HTTP: enforces Auth, Tenant, Store, Entitlements and RBAC boundarie
     assert.equal((await call('', {}, { token: 'attendant', tenantId: TENANT_A, storeId: STORE_A2 })).status, 403);
     assert.equal((await call('', {}, { token: 'owner', tenantId: TENANT_A, storeId: STORE_A2 })).status, 200);
 
-    // 6. RBAC: driver can view, cannot update status or cancel
-    assert.equal((await call('', {}, { token: 'driver' })).status, 200);
+    // 6. RBAC (MVP-20/22): driver NÃO pode listar pedidos gerais (/orders), nem alterar status/cancelar
+    assert.equal((await call('', {}, { token: 'driver' })).status, 403);
     const driverPatch = await call(
       `/${db.orders[0].id}/status`,
       { method: 'PATCH', body: JSON.stringify({ expectedStatus: 'pending', nextStatus: 'accepted' }) },

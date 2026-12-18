@@ -14,10 +14,12 @@ import {
   type OperationalNotificationEventType,
   type RoleCode,
 } from "@saas/contracts";
-import { hasPermission, Permissions } from "@saas/permissions";
+import { canUseOperationalNotifications } from "@saas/permissions";
 import { SupabaseService } from "../../core/supabase/supabase.service.js";
 import { EntitlementsService } from "../../core/guards/entitlements.service.js";
 import {
+  DRIVER_EVENTS,
+  DRIVER_ONLY_EVENTS,
   getAllowedEventTypesForRole,
   getRequiredModulesForNotificationEvent,
   isRowVisibleForActor,
@@ -76,7 +78,7 @@ export class NativePushService implements OnModuleInit, OnModuleDestroy {
         "Criptografia nativa indisponível.",
       );
     }
-    const { data, error } = await this.db.rpc("register_native_push_device", {
+    const { data, error } = await this.db.rpc("register_native_push_device_v2", {
       p_installation: x.installationId,
       p_secret_hash: nativeHash(x.installationSecret),
       p_expected: x.expectedGeneration,
@@ -89,6 +91,7 @@ export class NativePushService implements OnModuleInit, OnModuleDestroy {
       p_categories: x.categories,
       p_sound: x.sound,
       p_vibration: x.vibration,
+      p_app_kind: x.appKind ?? "merchant_mobile",
     });
     if (error?.message?.includes("generation_conflict"))
       throw new ConflictException("Registro mudou. Reconcilie o dispositivo.");
@@ -208,9 +211,17 @@ export class NativePushService implements OnModuleInit, OnModuleDestroy {
       if (me) throw new Error("native_auth_failed");
       const role = (m as any)?.roles?.code as RoleCode;
       const event = n.event_type as OperationalNotificationEventType;
+      const appKind = (d.app_kind as string | undefined) ?? "merchant_mobile";
+      if (
+        (appKind === "merchant_mobile" && DRIVER_ONLY_EVENTS.has(event)) ||
+        (appKind === "driver_mobile" &&
+          (role !== "driver" || !DRIVER_EVENTS.includes(event)))
+      ) {
+        return this.finish(q, "skipped", "audience");
+      }
       if (
         !role ||
-        !hasPermission(role, Permissions.ORDERS_VIEW) ||
+        !canUseOperationalNotifications(role) ||
         !d.categories.includes(event) ||
         !isRowVisibleForActor(
           n,
@@ -220,6 +231,34 @@ export class NativePushService implements OnModuleInit, OnModuleDestroy {
         )
       )
         return this.finish(q, "skipped", "policy");
+      // Para eventos de corrida do entregador, confirma estado e versão atuais no pedido antes de enviar.
+      if (
+        appKind === "driver_mobile" &&
+        n.order_id &&
+        (event === "delivery.assigned" || event === "order.ready")
+      ) {
+        const { data: ord, error: oe } = await this.db
+          .from("orders")
+          .select("assigned_driver_id,assignment_version,operational_status")
+          .eq("tenant_id", d.tenant_id)
+          .eq("store_id", d.store_id)
+          .eq("id", n.order_id)
+          .maybeSingle();
+        if (oe) throw new Error("native_order_read_failed");
+        const metaVer = n.metadata_sanitized?.assignmentVersion;
+        if (
+          !ord ||
+          String(ord.assigned_driver_id ?? "") !== String(d.user_id) ||
+          ord.operational_status === "canceled" ||
+          ord.operational_status === "delivered" ||
+          (event === "delivery.assigned" &&
+            typeof metaVer === "number" &&
+            Number(ord.assignment_version) !== metaVer) ||
+          (event === "order.ready" && ord.operational_status !== "ready")
+        ) {
+          return this.finish(q, "skipped", "stale_assignment");
+        }
+      }
       const ent = await new EntitlementsService(
         this.supabase,
       ).checkTenantModules(

@@ -13,6 +13,11 @@ export const PERMISSIONS_KEY = 'required_permissions';
 export const RequirePermissions = (...permissions: PermissionCode[]) =>
   SetMetadata(PERMISSIONS_KEY, permissions);
 
+export const ANY_PERMISSIONS_KEY = 'required_any_permissions';
+/** Exige pelo menos uma das permissões (OU). Combinável com RequirePermissions (E). */
+export const RequireAnyPermission = (...permissions: PermissionCode[]) =>
+  SetMetadata(ANY_PERMISSIONS_KEY, permissions);
+
 @Injectable()
 export class PermissionsGuard implements CanActivate {
   constructor(private readonly reflector: Reflector) {}
@@ -24,7 +29,13 @@ export class PermissionsGuard implements CanActivate {
         [context.getHandler(), context.getClass()]
       );
 
-      if (!requiredPermissions || requiredPermissions.length === 0) {
+      const anyPermissions = this.reflector.getAllAndOverride<PermissionCode[]>(
+        ANY_PERMISSIONS_KEY,
+        [context.getHandler(), context.getClass()]
+      );
+      const hasAnyRule = Boolean(anyPermissions && anyPermissions.length > 0);
+
+      if ((!requiredPermissions || requiredPermissions.length === 0) && !hasAnyRule) {
         return true;
       }
 
@@ -35,7 +46,11 @@ export class PermissionsGuard implements CanActivate {
         throw new ForbiddenException('Perfil/Papel não identificado no contexto do Tenant');
       }
 
-      const hasAll = requiredPermissions.every((perm) =>
+      if (hasAnyRule && !anyPermissions!.some((perm) => hasPermission(tenant.role, perm))) {
+        throw new ForbiddenException('Permissão insuficiente.');
+      }
+
+      const hasAll = (requiredPermissions ?? []).every((perm) =>
         hasPermission(tenant.role, perm)
       );
 

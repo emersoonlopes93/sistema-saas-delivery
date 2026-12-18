@@ -18,6 +18,8 @@ export const ALL_NOTIFICATION_EVENTS: readonly OperationalNotificationEventType[
   'printing.job_failed',
   'pricing.margin_below_target',
   'pricing.negative_contribution',
+  'delivery.assigned',
+  'delivery.unassigned',
 ];
 
 export const OPERATOR_ORDER_EVENTS: readonly OperationalNotificationEventType[] = [
@@ -58,13 +60,23 @@ export const PRICING_EVENTS: readonly OperationalNotificationEventType[] = [
   'pricing.negative_contribution',
 ];
 
-export const DRIVER_EVENTS: readonly OperationalNotificationEventType[] = ['order.ready'];
+export const DRIVER_EVENTS: readonly OperationalNotificationEventType[] = [
+  'order.ready',
+  'delivery.assigned',
+  'delivery.unassigned',
+];
+
+export const DRIVER_ONLY_EVENTS: ReadonlySet<OperationalNotificationEventType> = new Set([
+  'delivery.assigned',
+  'delivery.unassigned',
+]);
 
 export const ALLOWED_PUSH_EVENTS = new Set<OperationalNotificationEventType>(ALL_NOTIFICATION_EVENTS);
 
 /** Explicit allowlist of internal operational routes for Web Push navigation (no query strings or tokens). */
 export const ALLOWED_OPERATIONAL_TARGET_PATHS: ReadonlySet<string> = new Set([
   '/orders',
+  '/deliveries',
   '/kds',
   '/integrations',
   '/integrations/99food',
@@ -98,6 +110,9 @@ export function resolveSafeOperationalTargetPath(
   if (eventType === 'printing.job_failed') {
     return '/settings/printing';
   }
+  if (eventType?.startsWith('delivery.')) {
+    return '/deliveries';
+  }
   return '/orders';
 }
 
@@ -109,6 +124,9 @@ export function getRequiredModulesForNotificationEvent(
   }
   if (eventType.startsWith('inventory.') || eventType.startsWith('pricing.')) {
     return ['catalog', 'inventory'];
+  }
+  if (eventType.startsWith('delivery.')) {
+    return ['catalog', 'orders', 'delivery_fleet'];
   }
   return ['catalog', 'orders'];
 }

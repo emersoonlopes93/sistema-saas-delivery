@@ -16,7 +16,7 @@ import { TenantGuard } from "../../core/guards/tenant.guard.js";
 import { StoreGuard } from "../../core/guards/store.guard.js";
 import {
   PermissionsGuard,
-  RequirePermissions,
+  RequireAnyPermission,
 } from "../../core/guards/permissions.guard.js";
 import {
   EntitlementsGuard,
@@ -33,7 +33,7 @@ import { NativePushService } from "./native-push.service.js";
   PermissionsGuard,
   EntitlementsGuard,
 )
-@RequirePermissions(Permissions.ORDERS_VIEW)
+@RequireAnyPermission(Permissions.ORDERS_VIEW, Permissions.DELIVERIES_DRIVER_APP)
 @RequireModule("catalog", "orders")
 export class NativePushController {
   constructor(private readonly native: NativePushService) {}

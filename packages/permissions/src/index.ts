@@ -52,6 +52,8 @@ export const Permissions = {
   DELIVERIES_VIEW: 'deliveries:view',
   DELIVERIES_DISPATCH: 'deliveries:dispatch',
   DELIVERIES_COMPLETE: 'deliveries:complete',
+  /** App do entregador: jornada, corridas próprias, GPS e notificações da própria corrida (papel driver). */
+  DELIVERIES_DRIVER_APP: 'deliveries:driver_app',
 
   // Clientes
   CUSTOMERS_VIEW: 'customers:view',
@@ -250,10 +252,12 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     Permissions.PRINTING_VIEW,
     Permissions.PRINTING_PRINT,
   ],
+  // MVP-20/22: o entregador NÃO recebe ORDERS_VIEW (listagem administrativa, pós-venda e avaliações).
+  // Notificações e corridas próprias usam DELIVERIES_DRIVER_APP / DELIVERIES_VIEW, filtradas por atribuição.
   driver: [
-    Permissions.ORDERS_VIEW,
     Permissions.DELIVERIES_VIEW,
     Permissions.DELIVERIES_COMPLETE,
+    Permissions.DELIVERIES_DRIVER_APP,
   ],
 };
 
@@ -264,4 +268,12 @@ export function hasPermission(role: RoleCode, permission: PermissionCode): boole
   const allowed = ROLE_PERMISSIONS[role];
   if (!allowed) return false;
   return allowed.includes(permission);
+}
+
+/**
+ * Papéis que podem receber/consultar notificações operacionais (a política por evento continua em notification-policy).
+ * O entregador acessa apenas eventos da própria corrida; não herda ORDERS_VIEW.
+ */
+export function canUseOperationalNotifications(role: RoleCode): boolean {
+  return hasPermission(role, Permissions.ORDERS_VIEW) || hasPermission(role, Permissions.DELIVERIES_DRIVER_APP);
 }

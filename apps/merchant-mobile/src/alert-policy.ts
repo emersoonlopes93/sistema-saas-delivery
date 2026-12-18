@@ -23,6 +23,8 @@ const categoryPreference: Record<
   "printing.job_failed": "printingFailedSoundEnabled",
   "pricing.margin_below_target": "pricingSoundEnabled",
   "pricing.negative_contribution": "pricingSoundEnabled",
+  "delivery.assigned": "soundEnabled",
+  "delivery.unassigned": "soundEnabled",
 };
 export function alertAllowed(
   n: OperationalNotificationRecord,

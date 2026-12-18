@@ -131,6 +131,13 @@ const EVENT_SPECIFIC_TONES: Record<
     { frequency: 783.99, offsetSec: 0, durationSec: 0.14, type: 'sine', gainScale: 0.85 },
     { frequency: 1046.5, offsetSec: 0.12, durationSec: 0.24, type: 'sine', gainScale: 0.9 },
   ],
+  'delivery.assigned': [
+    { frequency: 659.25, offsetSec: 0, durationSec: 0.14, type: 'sine', gainScale: 0.85 },
+    { frequency: 880.0, offsetSec: 0.12, durationSec: 0.22, type: 'sine', gainScale: 0.9 },
+  ],
+  'delivery.unassigned': [
+    { frequency: 523.25, offsetSec: 0, durationSec: 0.14, type: 'triangle', gainScale: 0.8 },
+  ],
   'integration.degraded': [
     { frequency: 440, offsetSec: 0, durationSec: 0.16, type: 'square', gainScale: 0.4 },
     { frequency: 349.23, offsetSec: 0.18, durationSec: 0.22, type: 'square', gainScale: 0.4 },

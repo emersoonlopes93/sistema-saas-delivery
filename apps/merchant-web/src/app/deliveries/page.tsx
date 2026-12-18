@@ -1,16 +1,21 @@
 'use client';
 
 import * as React from 'react';
+import Link from 'next/link';
 import {
+  AlertTriangle,
   Bike,
   CheckCircle2,
   Clock,
   History,
+  Layers,
+  Map as MapIcon,
   MapPin,
   Package,
   RefreshCw,
   Truck,
   UserCheck,
+  Users,
 } from 'lucide-react';
 import {
   Badge,
@@ -27,9 +32,11 @@ import {
 import { Permissions } from '@saas/permissions';
 import {
   DELIVERY_AVAILABILITY_LABELS,
+  DELIVERY_BATCH_MAX_ORDERS,
   getNextDeliveryAction,
   type DeliveriesOverviewResponse,
   type DeliveryOrderItem,
+  type FleetOverviewResponse,
   type OrderOperationalStatus,
 } from '@saas/contracts';
 import { useMerchantAdmin } from '@/components/merchant-admin-shell';
@@ -42,6 +49,8 @@ import {
   type OrderAddress,
 } from '../orders/order-kanban';
 import { OrderAssignDriverModal, type AssignDriverTarget } from '../orders/order-modals';
+import { BatchAssignModal, DriverFleetBoard } from './fleet-controls';
+import { FleetMap } from './fleet-map';
 
 const POLL_INTERVAL_MS = 5000;
 
@@ -64,8 +73,18 @@ export default function DeliveriesPage() {
   const canViewDeliveries = can(Permissions.DELIVERIES_VIEW);
   const canDispatchDeliveries = can(Permissions.DELIVERIES_DISPATCH);
   const canCompleteDeliveries = can(Permissions.DELIVERIES_COMPLETE);
+  const canManageTeam = can(Permissions.TENANT_MEMBERS_MANAGE);
 
   const [overview, setOverview] = React.useState<DeliveriesOverviewResponse | null>(null);
+  const [fleet, setFleet] = React.useState<FleetOverviewResponse | null>(null);
+  const [fleetUnavailableReason, setFleetUnavailableReason] = React.useState<string | null>(null);
+  const [showMap, setShowMap] = React.useState(false);
+  const [selectedBatchIds, setSelectedBatchIds] = React.useState<string[]>([]);
+  const [batchModalOpen, setBatchModalOpen] = React.useState(false);
+  const [batchBusy, setBatchBusy] = React.useState(false);
+  const [batchError, setBatchError] = React.useState('');
+  const [batchFailures, setBatchFailures] = React.useState<Array<{ orderId: string; message: string }>>([]);
+  const [fleetBusyKey, setFleetBusyKey] = React.useState<string | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [refreshing, setRefreshing] = React.useState(false);
   const [error, setError] = React.useState('');
@@ -90,6 +109,10 @@ export default function DeliveriesPage() {
   React.useEffect(() => {
     abortControllerRef.current?.abort();
     setOverview(null);
+    setFleet(null);
+    setFleetUnavailableReason(null);
+    setSelectedBatchIds([]);
+    setBatchModalOpen(false);
     setAssignTarget(null);
     setAssignError('');
     setError('');
@@ -116,13 +139,33 @@ export default function DeliveriesPage() {
       abortControllerRef.current = controller;
 
       try {
-        const res = await apiClient<DeliveriesOverviewResponse>('/deliveries/overview', {
-          tenantId,
-          storeId,
-          signal: controller.signal,
-        });
+        const [res, fleetRes] = await Promise.all([
+          apiClient<DeliveriesOverviewResponse>('/deliveries/overview', {
+            tenantId,
+            storeId,
+            signal: controller.signal,
+          }),
+          canDispatchDeliveries
+            ? apiClient<FleetOverviewResponse>('/deliveries/fleet/overview', {
+                tenantId,
+                storeId,
+                signal: controller.signal,
+              }).catch((err) => {
+                if (!controller.signal.aborted && activeScopeRef.current === capturedScope) {
+                  setFleetUnavailableReason(
+                    err instanceof Error ? err.message : 'Módulo de frota indisponível no plano atual.',
+                  );
+                }
+                return null;
+              })
+            : Promise.resolve(null),
+        ]);
         if (controller.signal.aborted || activeScopeRef.current !== capturedScope) return;
         setOverview(res);
+        if (fleetRes) {
+          setFleet(fleetRes);
+          setFleetUnavailableReason(null);
+        }
         setError('');
       } catch (caught) {
         if (controller.signal.aborted || activeScopeRef.current !== capturedScope) return;
@@ -138,7 +181,7 @@ export default function DeliveriesPage() {
         }
       }
     },
-    [tenantId, storeId, canViewDeliveries],
+    [tenantId, storeId, canViewDeliveries, canDispatchDeliveries],
   );
 
   React.useEffect(() => {
@@ -257,6 +300,110 @@ export default function DeliveriesPage() {
     }
   };
 
+  const toggleBatchOrder = (orderId: string) => {
+    setSelectedBatchIds((prev) => {
+      if (prev.includes(orderId)) return prev.filter((id) => id !== orderId);
+      if (prev.length >= DELIVERY_BATCH_MAX_ORDERS) {
+        setError(`Selecione no máximo ${DELIVERY_BATCH_MAX_ORDERS} pedidos por lote.`);
+        return prev;
+      }
+      return [...prev, orderId];
+    });
+  };
+
+  const handleConfirmBatchAssign = async (payload: {
+    driverId: string;
+    allowOffline: boolean;
+    reason?: string;
+  }) => {
+    if (!tenantId || !storeId || !overview) return;
+    const items = selectedBatchIds
+      .map((id) => overview.awaitingAssignment.find((o) => o.id === id))
+      .filter((o): o is DeliveryOrderItem => Boolean(o))
+      .map((o) => ({ orderId: o.id, expectedAssignmentVersion: o.assignmentVersion }));
+    if (items.length === 0) return;
+
+    setBatchBusy(true);
+    setBatchError('');
+    setBatchFailures([]);
+    try {
+      const res = await apiClient<{ assigned: Array<{ orderNumber: number }> }>(
+        '/deliveries/fleet/batch-assign',
+        {
+          method: 'POST',
+          tenantId,
+          storeId,
+          body: JSON.stringify({
+            driverId: payload.driverId,
+            items,
+            allowOffline: payload.allowOffline,
+            ...(payload.reason ? { reason: payload.reason } : {}),
+          }),
+        },
+      );
+      setNotice(`${res.assigned.length} pedido(s) atribuído(s) em lote com sucesso.`);
+      setSelectedBatchIds([]);
+      setBatchModalOpen(false);
+      await loadOverview(true);
+    } catch (caught: any) {
+      setBatchError(caught instanceof Error ? caught.message : 'Falha na atribuição em lote.');
+      if (Array.isArray(caught?.failures)) {
+        setBatchFailures(caught.failures);
+      }
+      await loadOverview(true);
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const handleSaveRunOrder = async (driverId: string, orderIds: string[]) => {
+    if (!tenantId || !storeId) return;
+    setFleetBusyKey(`reseq:${driverId}`);
+    setError('');
+    try {
+      await apiClient('/deliveries/fleet/resequence', {
+        method: 'POST',
+        tenantId,
+        storeId,
+        body: JSON.stringify({ driverId, orderIds }),
+      });
+      setNotice('Sequência de paradas salva.');
+      await loadOverview(true);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Não foi possível salvar a sequência.');
+    } finally {
+      setFleetBusyKey(null);
+    }
+  };
+
+  const handleResolveException = async (
+    orderId: string,
+    expectedAssignmentVersion: number,
+    resolution: 'resume' | 'unassign',
+  ) => {
+    if (!tenantId || !storeId) return;
+    setFleetBusyKey(`exc:${orderId}`);
+    setError('');
+    try {
+      await apiClient(`/deliveries/fleet/orders/${orderId}/resolve-exception`, {
+        method: 'POST',
+        tenantId,
+        storeId,
+        body: JSON.stringify({ expectedAssignmentVersion, resolution }),
+      });
+      setNotice(
+        resolution === 'resume'
+          ? 'Entrega retomada para o entregador.'
+          : 'Entrega devolvida à fila para reatribuição.',
+      );
+      await loadOverview(true);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Não foi possível resolver a ocorrência.');
+    } finally {
+      setFleetBusyKey(null);
+    }
+  };
+
   if (contextLoading) {
     return <LoadingState message="Carregando contexto da loja..." />;
   }
@@ -288,6 +435,17 @@ export default function DeliveriesPage() {
   const completedDeliveries = overview?.completedDeliveries ?? [];
   const assignmentHistory = overview?.assignmentHistory ?? [];
   const selfDriverSummary = drivers.find((d) => d.userId === userId) ?? drivers[0];
+  const ordersById = React.useMemo(() => {
+    const m = new Map<string, DeliveryOrderItem>();
+    for (const o of awaitingAssignment) m.set(o.id, o);
+    for (const o of activeDeliveries) m.set(o.id, o);
+    for (const o of completedDeliveries) m.set(o.id, o);
+    return m;
+  }, [awaitingAssignment, activeDeliveries, completedDeliveries]);
+  const selectedBatchOrders = React.useMemo(
+    () => awaitingAssignment.filter((o) => selectedBatchIds.includes(o.id)),
+    [awaitingAssignment, selectedBatchIds],
+  );
 
   return (
     <div className="space-y-6">
@@ -299,15 +457,36 @@ export default function DeliveriesPage() {
             : 'Gerencie a disponibilidade dos entregadores da loja, atribua pedidos e acompanhe entregas em andamento.'
         }
         action={
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => void loadOverview(false)}
-            disabled={loading || refreshing}
-          >
-            <RefreshCw className={`mr-2 h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} />
-            Atualizar
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            {!isDriverScope && canManageTeam ? (
+              <Link
+                href="/team"
+                className="inline-flex h-9 items-center rounded-md border border-border bg-background px-3 text-sm font-medium text-foreground hover:bg-muted"
+              >
+                <Users className="mr-2 h-4 w-4" />
+                Equipe / Entregadores
+              </Link>
+            ) : null}
+            {!isDriverScope && fleet ? (
+              <Button
+                type="button"
+                variant={showMap ? 'primary' : 'outline'}
+                onClick={() => setShowMap((v) => !v)}
+              >
+                <MapIcon className="mr-2 h-4 w-4" />
+                {showMap ? 'Ocultar mapa' : 'Mapa da frota'}
+              </Button>
+            ) : null}
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => void loadOverview(false)}
+              disabled={loading || refreshing}
+            >
+              <RefreshCw className={`mr-2 h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} />
+              Atualizar
+            </Button>
+          </div>
         }
       />
 
@@ -494,6 +673,56 @@ export default function DeliveriesPage() {
         </div>
       ) : (
         <div className="space-y-6">
+          {fleetUnavailableReason ? (
+            <div className="rounded-lg border border-border bg-muted/40 px-4 py-3 text-xs text-muted-foreground">
+              Recursos avançados de frota (jornada, lote, mapa e app do entregador): {fleetUnavailableReason}
+            </div>
+          ) : null}
+
+          {fleet && fleet.rejections.length > 0 ? (
+            <div
+              data-testid="fleet-rejections-banner"
+              className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs"
+            >
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
+              <div className="space-y-0.5">
+                <p className="font-semibold text-foreground">
+                  Recusas recentes de corridas ({fleet.rejections.length})
+                </p>
+                {fleet.rejections.slice(0, 3).map((rej, idx) => (
+                  <p key={`${rej.orderId}-${idx}`} className="text-muted-foreground">
+                    Pedido #{rej.orderNumber ?? '—'}: {rej.reason || 'Sem motivo informado'}
+                  </p>
+                ))}
+              </div>
+            </div>
+          ) : null}
+
+          {showMap && fleet ? (
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-lg">Mapa operacional em tempo real</CardTitle>
+                <CardDescription>
+                  Posições mais recentes com consentimento e destinos com coordenadas verificadas.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <FleetMap drivers={fleet.drivers} runs={fleet.runs} ordersById={ordersById} />
+              </CardContent>
+            </Card>
+          ) : null}
+
+          {fleet ? (
+            <DriverFleetBoard
+              drivers={fleet.drivers}
+              runs={fleet.runs}
+              ordersById={ordersById}
+              busyKey={fleetBusyKey}
+              onSaveOrder={handleSaveRunOrder}
+              onResolveException={handleResolveException}
+            />
+          ) : null}
+
           {/* Section 1: Authorized Drivers */}
           <Card>
             <CardHeader>
@@ -618,10 +847,26 @@ export default function DeliveriesPage() {
           <div className="grid gap-6 lg:grid-cols-2">
             <Card>
               <CardHeader>
-                <CardTitle className="flex items-center gap-2 text-lg">
-                  <Clock className="h-5 w-5 text-amber-500" />
-                  Aguardando atribuição ({awaitingAssignment.length})
-                </CardTitle>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <CardTitle className="flex items-center gap-2 text-lg">
+                    <Clock className="h-5 w-5 text-amber-500" />
+                    Aguardando atribuição ({awaitingAssignment.length})
+                  </CardTitle>
+                  {canDispatchDeliveries && fleet && selectedBatchOrders.length > 0 ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() => {
+                        setBatchError('');
+                        setBatchFailures([]);
+                        setBatchModalOpen(true);
+                      }}
+                    >
+                      <Layers className="mr-1.5 h-4 w-4" />
+                      Atribuir em lote ({selectedBatchOrders.length})
+                    </Button>
+                  ) : null}
+                </div>
                 <CardDescription>
                   Pedidos de delivery aceitos, em preparo ou prontos que ainda não possuem entregador atribuído.
                 </CardDescription>
@@ -640,6 +885,14 @@ export default function DeliveriesPage() {
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2">
+                          {canDispatchDeliveries && fleet ? (
+                            <input
+                              type="checkbox"
+                              aria-label={`Selecionar pedido #${order.orderNumber} para lote`}
+                              checked={selectedBatchIds.includes(order.id)}
+                              onChange={() => toggleBatchOrder(order.id)}
+                            />
+                          ) : null}
                           <span className="font-bold text-foreground">
                             Pedido #{order.orderNumber}
                           </span>
@@ -868,6 +1121,23 @@ export default function DeliveriesPage() {
         }}
         onConfirm={(driverId, reason) => void handleConfirmAssign(driverId, reason)}
       />
+
+      {fleet ? (
+        <BatchAssignModal
+          open={batchModalOpen}
+          orders={selectedBatchOrders}
+          drivers={fleet.drivers}
+          busy={batchBusy}
+          error={batchError}
+          failures={batchFailures}
+          onClose={() => {
+            setBatchModalOpen(false);
+            setBatchError('');
+            setBatchFailures([]);
+          }}
+          onConfirm={(payload) => void handleConfirmBatchAssign(payload)}
+        />
+      ) : null}
     </div>
   );
 }

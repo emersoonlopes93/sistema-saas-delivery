@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { hasPermission, Permissions } from './index.js';
+import { canUseOperationalNotifications, hasPermission, Permissions } from './index.js';
 
 test('RBAC - Owner permissions', () => {
   assert.equal(hasPermission('owner', Permissions.TENANT_VIEW), true);
@@ -171,5 +171,15 @@ test('RBAC - Commercial multi-store permissions separate tenant-wide vs active-s
   for (const role of ['cashier', 'attendant', 'kitchen', 'driver'] as const) {
     assert.equal(hasPermission(role, Permissions.CATALOG_COMMERCIAL_MANAGE), false);
     assert.equal(hasPermission(role, Permissions.CATALOG_STORE_COMMERCIAL_MANAGE), false);
+  }
+});
+
+test('RBAC MVP-20/22 - driver não herda ORDERS_VIEW (pedidos gerais, pós-venda, avaliações) e mantém app/notificações próprias', () => {
+  assert.equal(hasPermission('driver', Permissions.ORDERS_VIEW), false);
+  assert.equal(hasPermission('driver', Permissions.DELIVERIES_DRIVER_APP), true);
+  assert.equal(canUseOperationalNotifications('driver'), true);
+  for (const role of ['owner', 'admin', 'manager', 'attendant', 'kitchen', 'cashier'] as const) {
+    assert.equal(hasPermission(role, Permissions.DELIVERIES_DRIVER_APP), false);
+    assert.equal(canUseOperationalNotifications(role), true);
   }
 });
