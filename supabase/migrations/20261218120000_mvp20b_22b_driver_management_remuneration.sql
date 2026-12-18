@@ -274,6 +274,165 @@ $$;
 REVOKE ALL ON FUNCTION public.driver_membership_active(uuid, uuid, uuid) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.driver_membership_active(uuid, uuid, uuid) TO service_role;
 
+-- Atualização compatível de assign_order_driver para respeitar desativação operacional
+-- e usar display_name operacional quando definido (mantém parâmetros idênticos à migration #72).
+CREATE OR REPLACE FUNCTION public.assign_order_driver(
+  p_tenant_id uuid,
+  p_store_id uuid,
+  p_order_id uuid,
+  p_driver_id uuid,
+  p_actor_id uuid,
+  p_expected_version integer,
+  p_reason text DEFAULT NULL
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_order public.orders%ROWTYPE;
+  v_driver_name text;
+  v_driver_email text;
+  v_next_version integer;
+  v_assignment_id uuid;
+  v_now timestamptz := now();
+  v_reason text := NULLIF(trim(p_reason), '');
+  v_is_reassignment boolean;
+  v_seq integer;
+BEGIN
+  SELECT * INTO v_order
+  FROM public.orders
+  WHERE id = p_order_id AND tenant_id = p_tenant_id AND store_id = p_store_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('assigned', false, 'reason', 'order_not_found');
+  END IF;
+  IF v_order.fulfillment_type <> 'delivery' THEN
+    RETURN jsonb_build_object('assigned', false, 'reason', 'pickup_not_allowed');
+  END IF;
+  IF NOT public.order_delivery_is_merchant_owned(
+    v_order.fulfillment_type, v_order.source, v_order.external_provider,
+    v_order.delivery_ownership, v_order.delivery_zone_name
+  ) THEN
+    RETURN jsonb_build_object('assigned', false, 'reason', 'not_own_delivery');
+  END IF;
+  IF v_order.operational_status NOT IN ('accepted', 'preparing', 'ready', 'dispatched') THEN
+    RETURN jsonb_build_object('assigned', false, 'reason', 'invalid_order_status', 'currentStatus', v_order.operational_status);
+  END IF;
+
+  SELECT COALESCE(NULLIF(dp.display_name, ''), p.full_name, ''), COALESCE(p.email, '')
+  INTO v_driver_name, v_driver_email
+  FROM public.tenant_memberships tm
+  JOIN public.roles r ON r.id = tm.role_id
+  JOIN public.store_memberships sm ON sm.user_id = tm.user_id AND sm.store_id = p_store_id
+  JOIN public.stores s ON s.id = sm.store_id AND s.tenant_id = p_tenant_id
+  LEFT JOIN public.profiles p ON p.id = tm.user_id
+  LEFT JOIN public.driver_operational_profiles dp ON dp.tenant_id = p_tenant_id AND dp.user_id = p_driver_id
+  WHERE tm.tenant_id = p_tenant_id
+    AND tm.user_id = p_driver_id
+    AND tm.status = 'active'
+    AND r.code = 'driver'
+    AND sm.status = 'active'
+    AND s.status = 'active'
+    AND COALESCE(dp.operational_active, true) = true
+  FOR SHARE OF tm, sm;
+
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('assigned', false, 'reason', 'driver_not_authorized');
+  END IF;
+
+  IF p_expected_version IS NULL OR v_order.assignment_version <> p_expected_version THEN
+    RETURN jsonb_build_object('assigned', false, 'reason', 'version_conflict', 'currentVersion', v_order.assignment_version);
+  END IF;
+
+  IF v_order.assigned_driver_id IS NOT NULL AND v_order.assigned_driver_id = p_driver_id THEN
+    RETURN jsonb_build_object('assigned', false, 'reason', 'same_driver', 'currentVersion', v_order.assignment_version);
+  END IF;
+
+  INSERT INTO public.profiles (id, email, full_name)
+  SELECT u.id, COALESCE(u.email, ''), COALESCE(u.raw_user_meta_data->>'full_name', '')
+  FROM auth.users u
+  WHERE u.id IN (p_actor_id, p_driver_id)
+  ON CONFLICT (id) DO NOTHING;
+
+  v_is_reassignment := (v_order.assigned_driver_id IS NOT NULL);
+  v_next_version := v_order.assignment_version + 1;
+
+  UPDATE public.orders
+  SET assigned_driver_id = p_driver_id,
+      assigned_at = v_now,
+      assigned_by_user_id = p_actor_id,
+      assignment_version = v_next_version,
+      updated_at = v_now
+  WHERE id = v_order.id;
+
+  INSERT INTO public.order_driver_assignments (
+    tenant_id, store_id, order_id, previous_driver_id, driver_id, assigned_by_user_id,
+    order_status, assignment_version, reason, created_at
+  ) VALUES (
+    p_tenant_id, p_store_id, v_order.id, v_order.assigned_driver_id, p_driver_id, p_actor_id,
+    v_order.operational_status, v_next_version, v_reason, v_now
+  )
+  RETURNING id INTO v_assignment_id;
+
+  IF v_order.assigned_driver_id IS NOT NULL THEN
+    DELETE FROM public.driver_last_locations
+    WHERE tenant_id = p_tenant_id AND order_id = v_order.id;
+    INSERT INTO public.delivery_run_events (
+      tenant_id, store_id, order_id, assignment_version, driver_id, actor_user_id, event_type, reason
+    ) VALUES (
+      p_tenant_id, p_store_id, v_order.id, v_order.assignment_version, v_order.assigned_driver_id,
+      p_actor_id, 'reassigned', v_reason
+    );
+  END IF;
+
+  v_seq := public.driver_next_stop_sequence(p_tenant_id, p_store_id, p_driver_id);
+  INSERT INTO public.order_delivery_runs (
+    tenant_id, order_id, store_id, driver_id, assignment_version, state, stop_sequence, offered_at, updated_at
+  ) VALUES (
+    p_tenant_id, v_order.id, p_store_id, p_driver_id, v_next_version, 'offered', v_seq, v_now, v_now
+  )
+  ON CONFLICT (tenant_id, order_id) DO UPDATE SET
+    store_id = EXCLUDED.store_id,
+    driver_id = EXCLUDED.driver_id,
+    assignment_version = EXCLUDED.assignment_version,
+    state = 'offered',
+    stop_sequence = EXCLUDED.stop_sequence,
+    offered_at = EXCLUDED.offered_at,
+    accepted_at = NULL, rejected_at = NULL, picked_up_at = NULL, departed_at = NULL,
+    arrived_destination_at = NULL, exception_kind = NULL, exception_reason = NULL,
+    exception_at = NULL, completed_at = NULL, closed_reason = NULL,
+    updated_at = EXCLUDED.updated_at;
+
+  INSERT INTO public.delivery_run_events (
+    tenant_id, store_id, order_id, assignment_version, driver_id, actor_user_id, event_type, reason
+  ) VALUES (
+    p_tenant_id, p_store_id, v_order.id, v_next_version, p_driver_id, p_actor_id, 'offered', v_reason
+  )
+  ON CONFLICT DO NOTHING;
+
+  RETURN jsonb_build_object(
+    'assigned', true,
+    'assignmentId', v_assignment_id,
+    'orderId', v_order.id,
+    'orderNumber', v_order.order_number,
+    'previousDriverId', v_order.assigned_driver_id,
+    'driverId', p_driver_id,
+    'driverName', v_driver_name,
+    'driverEmail', v_driver_email,
+    'assignmentVersion', v_next_version,
+    'assignedAt', v_now,
+    'isReassignment', v_is_reassignment,
+    'operationalStatus', v_order.operational_status
+  );
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.assign_order_driver(uuid, uuid, uuid, uuid, uuid, integer, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.assign_order_driver(uuid, uuid, uuid, uuid, uuid, integer, text) TO service_role;
+
 -- 9. Trigger: transfere metadados de driver_invitation_profiles na aceitação do convite
 CREATE OR REPLACE FUNCTION public.sync_driver_profile_on_invite_accept()
 RETURNS trigger

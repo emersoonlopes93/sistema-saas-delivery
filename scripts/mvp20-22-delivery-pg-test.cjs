@@ -318,13 +318,13 @@ async function main() {
       assert.equal(j(`public.assign_order_driver('${T1}','${S1}','${oid}','${D1}','${OP}',0,NULL)`).assigned, true);
       if (idx === 1) {
         // Alteração futura da regra padrão para R$ 12 NÃO reescreve o snapshot já capturado da corrida 1!
-        assert.equal(j(`public.driver_run_command('${T1}','${S1}','${D1}','${s1Rem.sessionId}',${s1Rem.generation},'${oid}',1,'accept',NULL,NULL,'k-acc-${idx}','${AS1B}')`).ok, true);
+        assert.equal(j(`public.driver_run_command('${T1}','${S1}','${D1}','${s1Rem.sessionId}',${s1Rem.generation},'${oid}',1,'accept',NULL,NULL,'${idem()}','${AS1B}')`).ok, true);
         sql(`UPDATE public.delivery_store_pay_settings SET fixed_amount_cents=1200 WHERE tenant_id='${T1}' AND store_id='${S1}'`);
       } else {
-        assert.equal(j(`public.driver_run_command('${T1}','${S1}','${D1}','${s1Rem.sessionId}',${s1Rem.generation},'${oid}',1,'accept',NULL,NULL,'k-acc-${idx}','${AS1B}')`).ok, true);
+        assert.equal(j(`public.driver_run_command('${T1}','${S1}','${D1}','${s1Rem.sessionId}',${s1Rem.generation},'${oid}',1,'accept',NULL,NULL,'${idem()}','${AS1B}')`).ok, true);
       }
-      assert.equal(j(`public.driver_run_command('${T1}','${S1}','${D1}','${s1Rem.sessionId}',${s1Rem.generation},'${oid}',1,'depart',NULL,NULL,'k-dep-${idx}','${AS1B}')`).ok, true);
-      assert.equal(j(`public.driver_run_command('${T1}','${S1}','${D1}','${s1Rem.sessionId}',${s1Rem.generation},'${oid}',1,'complete',NULL,NULL,'k-cmp-${idx}','${AS1B}')`).ok, true);
+      assert.equal(j(`public.driver_run_command('${T1}','${S1}','${D1}','${s1Rem.sessionId}',${s1Rem.generation},'${oid}',1,'depart',NULL,NULL,'${idem()}','${AS1B}')`).ok, true);
+      assert.equal(j(`public.driver_run_command('${T1}','${S1}','${D1}','${s1Rem.sessionId}',${s1Rem.generation},'${oid}',1,'complete',NULL,NULL,'${idem()}','${AS1B}')`).ok, true);
     }
     const earn1 = Number(sql(`SELECT amount_cents FROM public.driver_delivery_earnings WHERE order_id='60000000-0000-4000-8000-000000000001'`));
     assert.equal(earn1, 500, 'regra alterada após aceite preserva snapshot R$5');
@@ -348,9 +348,9 @@ async function main() {
       UPDATE public.orders SET operational_status='ready' WHERE id='${oidPromo}';
     `);
     assert.equal(j(`public.assign_order_driver('${T1}','${S1}','${oidPromo}','${D1}','${OP}',0,NULL)`).assigned, true);
-    assert.equal(j(`public.driver_run_command('${T1}','${S1}','${D1}','${s1Rem.sessionId}',${s1Rem.generation},'${oidPromo}',1,'accept',NULL,NULL,'k-acc-p','${AS1B}')`).ok, true);
-    assert.equal(j(`public.driver_run_command('${T1}','${S1}','${D1}','${s1Rem.sessionId}',${s1Rem.generation},'${oidPromo}',1,'depart',NULL,NULL,'k-dep-p','${AS1B}')`).ok, true);
-    assert.equal(j(`public.driver_run_command('${T1}','${S1}','${D1}','${s1Rem.sessionId}',${s1Rem.generation},'${oidPromo}',1,'complete',NULL,NULL,'k-cmp-p','${AS1B}')`).ok, true);
+    assert.equal(j(`public.driver_run_command('${T1}','${S1}','${D1}','${s1Rem.sessionId}',${s1Rem.generation},'${oidPromo}',1,'accept',NULL,NULL,'${idem()}','${AS1B}')`).ok, true);
+    assert.equal(j(`public.driver_run_command('${T1}','${S1}','${D1}','${s1Rem.sessionId}',${s1Rem.generation},'${oidPromo}',1,'depart',NULL,NULL,'${idem()}','${AS1B}')`).ok, true);
+    assert.equal(j(`public.driver_run_command('${T1}','${S1}','${D1}','${s1Rem.sessionId}',${s1Rem.generation},'${oidPromo}',1,'complete',NULL,NULL,'${idem()}','${AS1B}')`).ok, true);
     assert.equal(sql(`SELECT amount_cents FROM public.driver_delivery_earnings WHERE order_id='${oidPromo}'`), '500', '50% da taxa normal 1000c mesmo com frete grátis 0c');
 
     // Tabela de distância sem distância viária -> pending_resolution -> resolução manual
@@ -366,9 +366,9 @@ async function main() {
       UPDATE public.orders SET operational_status='ready' WHERE id='${oidDist}';
     `);
     assert.equal(j(`public.assign_order_driver('${T1}','${S1}','${oidDist}','${D1}','${OP}',0,NULL)`).assigned, true);
-    assert.equal(j(`public.driver_run_command('${T1}','${S1}','${D1}','${s1Rem.sessionId}',${s1Rem.generation},'${oidDist}',1,'accept',NULL,NULL,'k-acc-d','${AS1B}')`).ok, true);
-    assert.equal(j(`public.driver_run_command('${T1}','${S1}','${D1}','${s1Rem.sessionId}',${s1Rem.generation},'${oidDist}',1,'depart',NULL,NULL,'k-dep-d','${AS1B}')`).ok, true);
-    assert.equal(j(`public.driver_run_command('${T1}','${S1}','${D1}','${s1Rem.sessionId}',${s1Rem.generation},'${oidDist}',1,'complete',NULL,NULL,'k-cmp-d','${AS1B}')`).ok, true);
+    assert.equal(j(`public.driver_run_command('${T1}','${S1}','${D1}','${s1Rem.sessionId}',${s1Rem.generation},'${oidDist}',1,'accept',NULL,NULL,'${idem()}','${AS1B}')`).ok, true);
+    assert.equal(j(`public.driver_run_command('${T1}','${S1}','${D1}','${s1Rem.sessionId}',${s1Rem.generation},'${oidDist}',1,'depart',NULL,NULL,'${idem()}','${AS1B}')`).ok, true);
+    assert.equal(j(`public.driver_run_command('${T1}','${S1}','${D1}','${s1Rem.sessionId}',${s1Rem.generation},'${oidDist}',1,'complete',NULL,NULL,'${idem()}','${AS1B}')`).ok, true);
     const pendingId = sql(`SELECT id FROM public.driver_delivery_earnings WHERE order_id='${oidDist}' AND status='pending_resolution' AND pending_reason='missing_road_distance'`);
     assert.ok(pendingId.length > 10, 'esperava pendência de distância viária');
     const resolvedDist = j(`public.resolve_driver_earning_pending('${T1}','${S1}','${pendingId}','${OP}',NULL,4500,NULL,'Distância viária confirmada via mapa')`);
@@ -381,7 +381,7 @@ async function main() {
       VALUES ('${T1}','${D2}','motorcycle',false)
       ON CONFLICT (tenant_id,user_id) DO UPDATE SET operational_active=false;
     `);
-    assert.equal(assign(2, D2, 1).reason, 'driver_not_authorized');
+    assert.equal(assign(2, D2, 2).reason, 'driver_not_authorized');
     assert.ok(Number(sql(`SELECT count(*) FROM public.driver_delivery_earnings WHERE tenant_id='${T1}'`)) >= 12);
 
     // ---------- ACL / RLS ----------
