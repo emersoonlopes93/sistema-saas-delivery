@@ -246,7 +246,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON public.driver_operational_profiles,
 CREATE OR REPLACE FUNCTION public.driver_membership_active(
   p_tenant_id uuid,
   p_store_id uuid,
-  p_user_id uuid
+  p_driver_id uuid
 ) RETURNS boolean
 LANGUAGE sql
 STABLE
@@ -260,9 +260,9 @@ AS $$
     JOIN public.store_memberships sm ON sm.user_id = tm.user_id AND sm.store_id = p_store_id
     JOIN public.stores s ON s.id = sm.store_id AND s.tenant_id = p_tenant_id
     LEFT JOIN public.driver_operational_profiles dp
-      ON dp.tenant_id = p_tenant_id AND dp.user_id = p_user_id
+      ON dp.tenant_id = p_tenant_id AND dp.user_id = p_driver_id
     WHERE tm.tenant_id = p_tenant_id
-      AND tm.user_id = p_user_id
+      AND tm.user_id = p_driver_id
       AND tm.status = 'active'
       AND r.code = 'driver'
       AND sm.status = 'active'
