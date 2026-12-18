@@ -201,6 +201,7 @@ async function main() {
     assert.equal(sql(`SELECT count(*) FROM public.order_status_history WHERE order_id='${o(1)}' AND new_status='dispatched'`), '1');
     assert.equal(loc(1, 1, -23.55, -46.63, 10, 1).reason, 'consent_required');
     assert.equal(j(`public.driver_session_set_gps_consent('${T1}','${S1}','${D1}','${s1b.sessionId}',${s1b.generation},true,'${AS1B}')`).granted, true);
+    sql(`UPDATE public.driver_operational_sessions SET gps_consent_at = now() - interval '40 seconds' WHERE id='${s1b.sessionId}'`);
     assert.equal(loc(1, 1, 91, 0, 10, 1).reason, 'invalid_coordinates');
     assert.equal(loc(1, 1, -23.55, -46.63, 900, 1).reason, 'invalid_coordinates');
     assert.equal(sql(`SELECT 1`), '1');
@@ -216,6 +217,7 @@ async function main() {
     assert.equal(sql(`SELECT public.driver_location_stop('${T1}','${D1}','${s1b.sessionId}','${AS1B}',true)`), '1');
     assert.equal(j(`public.delivery_public_position('${o(1)}')`).available, false);
     assert.equal(j(`public.driver_session_set_gps_consent('${T1}','${S1}','${D1}','${s1b.sessionId}',${s1b.generation},true,'${AS1B}')`).granted, true);
+    sql(`UPDATE public.driver_operational_sessions SET gps_consent_at = now() - interval '40 seconds' WHERE id='${s1b.sessionId}'`);
     assert.equal(loc(1, 1, -23.55, -46.63, 12, 30).reason, 'timestamp_stale', 'amostra capturada antes do consentimento não restabelece GPS');
     assert.equal(loc(1, 1, -23.551234, -46.634567, 12, 0).ok, true);
     // Só a parada corrente compartilha posição; o pedido 3 não é a parada corrente
