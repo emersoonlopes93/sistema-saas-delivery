@@ -7,7 +7,7 @@ import { AlertCircle, ArrowDownCircle, ArrowUpCircle, Award, BarChart3, Boxes, B
 import { hasPermission, Permissions, type PermissionCode } from '@saas/permissions';
 import { describeStoreOperatingState, type RoleCode, type StoreOperatingState } from '@saas/contracts';
 import { apiClient } from '@/lib/api-client';
-import { getDefaultHomeForRole, isRouteAllowedForRole } from '@/lib/route-guard';
+import { getDefaultHomeForRole, isDriverOnlyAccount, isRouteAllowedForRole, resolveDriverAppUrl } from '@/lib/route-guard';
 import { getSupabaseBrowserClient } from '@/lib/supabase';
 import { ThemeToggle } from './theme-provider';
 import { NotificationCenter } from './notifications/notification-center';
@@ -775,10 +775,17 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
   };
 
   const isRoleRouteAllowed = isRouteAllowedForRole(pathname, role);
+  // Conta exclusivamente de entregador: nunca renderiza o painel administrativo; orienta/redireciona ao app oficial.
+  const driverOnly = !assisted && !assistedEdit && !loading && !error && isDriverOnlyAccount(memberships);
+  const driverAppUrl = resolveDriverAppUrl(process.env.NEXT_PUBLIC_DRIVER_APP_URL);
   React.useEffect(() => {
-    if (loading || !role || isRoleRouteAllowed) return;
+    if (!driverOnly || !driverAppUrl) return;
+    window.location.replace(driverAppUrl);
+  }, [driverOnly, driverAppUrl]);
+  React.useEffect(() => {
+    if (loading || !role || isRoleRouteAllowed || driverOnly) return;
     router.replace(getDefaultHomeForRole(role));
-  }, [loading, role, isRoleRouteAllowed, router]);
+  }, [loading, role, isRoleRouteAllowed, driverOnly, router]);
 
   return <Context.Provider value={{ assisted, assistedEdit, tenantName, tenantSlug, tenantId, storeId, userId, stores, role, catalogEnabled, posEnabled, kdsEnabled, inventoryEnabled, financeEnabled, crmLoyaltyEnabled, integrationsEnabled, loading, error, operatingState, operatingStatusState, refreshOperatingStatus, can, changeStore, reload }}>
     <div className="min-h-screen bg-muted/30 text-foreground">
@@ -830,6 +837,20 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
           {revalidationError && !error && !loading && <p role="status" className="mb-3 text-sm text-muted-foreground">{revalidationError}</p>}
           {navigationPending && <p role="status" className="mb-3 text-sm text-muted-foreground">Abrindo página…</p>}
           {loading ? <p role="status">Carregando contexto administrativo…</p> : error ? <p role="alert">{error}</p> :
+            driverOnly ? (
+              <div role="status" data-testid="driver-only-guidance" className="mx-auto max-w-lg space-y-3 rounded-2xl border border-border bg-card p-6 shadow-sm">
+                <h2 className="text-lg font-bold">Acesso do entregador</h2>
+                <p className="text-sm text-muted-foreground">
+                  Sua conta é de entregador. As corridas são operadas no aplicativo PedeHub Entregador (Android ou navegador), não neste painel administrativo.
+                </p>
+                {driverAppUrl ? (
+                  <a href={driverAppUrl} rel="noopener noreferrer" className="inline-flex rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground">Abrir PedeHub Entregador</a>
+                ) : (
+                  <p className="text-sm text-muted-foreground">Peça à loja o endereço do aplicativo do entregador ou instale o app Android PedeHub Entregador.</p>
+                )}
+                <p className="text-xs text-muted-foreground">Use o menu da conta para sair. Faça login no aplicativo do entregador com o mesmo e-mail e senha.</p>
+              </div>
+            ) :
             !isRoleRouteAllowed ? (
               <p role="status" data-testid="driver-route-redirect">Redirecionando para entregas…</p>
             ) :

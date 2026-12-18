@@ -92,3 +92,34 @@
 5. **Publicação coordenada (API, Merchant Web e Storefront):**
    - Publicar `apps/api` no Dokploy (`api2.kigula.dpdns.org`), `apps/merchant-web` (`pedehub.vercel.app`) e `apps/storefront` (`cardapio-pedehub.vercel.app`) após merge aprovado na `main`.
    - Indisponibilidade de ETA real documentada: nenhum provedor de roteamento viário está contratado/aprovado; o sistema exibe explicitamente `ETA indisponível`.
+
+
+---
+
+## 6. Aplicativo Web do Entregador (mesma base `apps/driver-mobile`)
+
+**Estratégia:** `apps/driver-mobile` é a base única para Android (Capacitor) e navegador, no mesmo padrão do frontend independente do sistema legado. Não existe `apps/driver-web`, backend novo, autenticação própria ou duplicação de telas.
+
+| Aspecto | Android (APK) | Navegador (Vercel) |
+|---|---|---|
+| Login / seleção de unidade / corridas / ações | Sim | Sim (mesmas telas e API) |
+| Sessão | Supabase, Keystore nativo | Supabase, armazenamento padrão do navegador (mesmo modelo do Merchant Web) |
+| FCM nativo | Sim (quando Firebase configurado) | **Não** — usar atualização manual/polling |
+| GPS em segundo plano | Sim (Foreground Service) | **Não** — o consentimento de GPS é recusado no navegador (a UI não registra consentimento sem coleta real) |
+| Navegação Google Maps/Waze | Sim | Sim (links seguros) |
+
+**Navegador:** a tela inicial informa "Versão web: sem notificações nativas (FCM) e sem GPS em segundo plano". O botão de GPS fica desabilitado e `toggleGpsConsent` recusa autorizar fora do Android. A API continua sendo a única fonte de verdade: RBAC, RLS, `auth_session_id`, fencing e entitlement `delivery_fleet` valem igualmente para o cliente web.
+
+**Merchant Web — conta exclusivamente `driver`:** se todos os vínculos ativos da conta forem `driver` (`isDriverOnlyAccount`), o shell não renderiza o painel administrativo: redireciona para `NEXT_PUBLIC_DRIVER_APP_URL` (origem HTTPS limpa validada por `resolveDriverAppUrl`; sem tokens/parâmetros) ou, se ausente/inválida, exibe orientação clara. Contas com qualquer vínculo administrativo (inclusive em outra empresa) preservam o Merchant Web; para elas, a restrição por papel/rota (`/deliveries`) permanece como defesa adicional.
+
+### Configuração de publicação (preparada, **não executada**)
+
+- Projeto Vercel proposto: `pedehub-entregador` (domínio desejado `pedehub-entregador.vercel.app`, sujeito a disponibilidade), **Root Directory `apps/driver-mobile`**, com "Include source files outside of the Root Directory" habilitado. [`apps/driver-mobile/vercel.json`](../apps/driver-mobile/vercel.json) define install/build do monorepo (`pnpm --filter @saas/driver-mobile run build`), `dist` e cabeçalhos de segurança (`X-Frame-Options`, `nosniff`, `Referrer-Policy`, `Permissions-Policy`, HSTS, `no-store` no `index.html`). Não há roteador por URL (navegação por estado), portanto não há rewrites SPA.
+- Variáveis públicas do projeto Vercel: `VITE_APP_ENV=dev`, `VITE_API_URL=https://api2.kigula.dpdns.org/api`, `VITE_SUPABASE_URL=https://supabase-dev.kigula.dpdns.org`, `VITE_SUPABASE_PUBLISHABLE_KEY=<publishable/anon>` (nunca service_role; o build recusa chave não publicável). `VITE_MOBILE_BROWSER_TEST` deve permanecer ausente/false.
+- **CORS (gate de configuração remota):** incluir exatamente `https://pedehub-entregador.vercel.app` em `CORS_ORIGINS` da API (lista explícita já suportada por `createCorsOptions`; sem wildcard e sem alteração de código). Os cabeçalhos `Authorization`, `x-tenant-id`, `x-store-id`, `x-pedehub-client` e `Idempotency-Key` já estão na allowlist. Manter as origens existentes (inclusive `https://localhost` do Capacitor).
+- **Merchant Web:** definir `NEXT_PUBLIC_DRIVER_APP_URL=https://pedehub-entregador.vercel.app` (variável pública, somente origem).
+- **Supabase Auth:** login por e-mail/senha não exige redirecionamento adicional; convites/recuperação seguem as URLs já autorizadas.
+
+### Pendências de homologação do navegador
+
+A validação ponta a ponta no navegador (login → unidade → corridas → ações) requer API com migration #72 e deploy, além de uma conta `driver` real em DEV. Até lá estão comprovados somente build, testes unitários e verificação estática. Nenhuma publicação, CORS ou variável remota foi alterada.

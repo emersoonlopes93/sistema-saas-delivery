@@ -442,6 +442,11 @@ export function DriverShell({ dark, onToggleTheme }: { dark: boolean; onToggleTh
   const toggleGpsConsent = async () => {
     if (!presence?.sessionId || !presence?.generation) return;
     const nextGranted = !presence.gpsConsent;
+    if (nextGranted && !isNativeAndroid()) {
+      // Navegador não oferece rastreamento em segundo plano autorizado: não registra consentimento sem coleta real.
+      setErr('Localização em segundo plano só está disponível no aplicativo Android. A entrega continua operando manualmente.');
+      return;
+    }
     setBusy(true);
     setErr('');
     try {
@@ -870,16 +875,23 @@ export function DriverShell({ dark, onToggleTheme }: { dark: boolean; onToggleTh
                   <div>
                     <p className="text-sm font-semibold">Localização na rota (GPS)</p>
                     <p className="text-xs text-[var(--muted)]">
-                      {presence?.gpsConsent
+                      {!isNativeAndroid() && !presence?.gpsConsent
+                        ? 'Indisponível no navegador. Use o aplicativo Android para compartilhar a localização na rota.'
+                        : presence?.gpsConsent
                         ? gpsRunning
                           ? 'Compartilhando na corrida atual (segundo plano ativo).'
                           : 'Autorizado. Coleta inicia somente ao sair para entrega.'
                         : 'Desligado. Só coleta quando você autorizar e estiver em rota.'}
                     </p>
+                    {!isNativeAndroid() && (
+                      <p data-testid="web-limits-note" className="mt-1 text-xs text-[var(--muted)]">
+                        Versão web: sem notificações nativas (FCM) e sem GPS em segundo plano. Mantenha esta aba aberta e atualize a lista para ver novas corridas.
+                      </p>
+                    )}
                   </div>
                   <button
                     type="button"
-                    disabled={busy || !isOnline}
+                    disabled={busy || !isOnline || (!isNativeAndroid() && !presence?.gpsConsent)}
                     onClick={() => void toggleGpsConsent()}
                     className={`rounded-lg px-3 py-2 text-xs font-semibold ${
                       presence?.gpsConsent
