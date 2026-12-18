@@ -176,6 +176,12 @@ export class PlatformAdminController {
     return this.plansService.createPlan(this.actor(req), body, req.correlationId);
   }
 
+  @Post('plans/simulate')
+  @RequirePlatformPermissions(PlatformPermissions.PLANS_MANAGE)
+  simulatePlan(@Body() body: unknown) {
+    return this.plansService.simulate(body);
+  }
+
   @Post('plans/:planId/versions')
   @RequirePlatformPermissions(PlatformPermissions.PLANS_MANAGE)
   createPlanVersion(

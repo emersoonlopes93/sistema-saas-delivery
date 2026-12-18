@@ -219,6 +219,10 @@ As seções seguintes foram escritas durante PRs anteriores, em seus respectivos
 ---
 
 
+## MVP-15 + MVP-13D — Comercialização SaaS (18/12/2026)
+
+Incremento em validação local na branch `feat/mvp15-mvp13d-commercial-billing`. Editor, separação de canais, ciclo contratual, faturamento interno e consulta Merchant em revisão. Validação operacional e gates de publicação e ativação pendentes. [Relatório comercial](docs/MVP15_MVP13D_COMERCIALIZACAO_SAAS.md)
+
 ## MVP-15 — Super Admin SaaS, Planos Híbridos, Billing, RBAC e Suporte (Implementado localmente em `feat/mvp15-saas-control-plane` — 22/11/2026)
 
 Implementado na branch `feat/mvp15-saas-control-plane` (PR #33, base sincronizada com `main@7c8e734`, ainda sem merge na `main` e **sem promoção para o Supabase DEV**). Em convivência com o **MVP-10.5 (`20261122120000_mvp10_5_99food_financial_api.sql`, PR #32)**, não há colisão de timestamps: `20261122180000_mvp15_saas_control_plane.sql` corresponde à **migration #39** na ordem cronológica combinada (totalizando 39 migrations após integração de ambos os PRs), preservando o nome de arquivo já publicado. Todas as flags de cobrança externa automática e split Pix permanecem desativadas por padrão (`false`).

@@ -483,7 +483,6 @@ export class SupportService {
         )
       `)
       .eq('tenant_id', tenantId)
-      .neq('status', 'canceled')
       .order('created_at', { ascending: false })
       .limit(1)
       .maybeSingle();
@@ -492,7 +491,7 @@ export class SupportService {
       throw new InternalServerErrorException('Não foi possível consultar a assinatura.');
     }
 
-    const [{ data: addons }, { data: invoices }, { count: storeCount }, { count: userCount }] =
+    const [addonResult, invoiceResult, stores, users] =
       await Promise.all([
         sub
           ? this.db
@@ -500,15 +499,16 @@ export class SupportService {
             .select('id, addon_code, addon_name, module_key, monthly_fee_cents, status, activated_at')
             .eq('subscription_id', (sub as any).id)
             .eq('status', 'active')
-          : Promise.resolve({ data: [] as any[] }),
+          : Promise.resolve({ data: [] as any[], error: null }),
         this.db
           .from('saas_invoices')
           .select(
-            'id, invoice_number, competence, revision, currency, subtotal_cents, discount_cents, adjustment_cents, total_cents, status, due_date, issued_at, paid_at, calculation_memo',
+            'id, invoice_number, competence, revision, total_cents, status, due_date, paid_at, payment_instructions, saas_invoice_lines(id,code,line_category,amount_cents)',
           )
           .eq('tenant_id', tenantId)
-          .eq('is_current', true)
+          .neq('status', 'draft')
           .order('competence', { ascending: false })
+          .order('revision', { ascending: false })
           .limit(12),
         this.db
           .from('stores')
@@ -522,6 +522,10 @@ export class SupportService {
           .eq('status', 'active'),
       ]);
 
+    if (invoiceResult.error) throw new InternalServerErrorException('Não foi possível consultar faturas.');
+    const addons = addonResult.data;
+    const storeCount = stores.error ? null : stores.count;
+    const userCount = users.error ? null : users.count;
     const row = sub as Record<string, any> | null;
     const pv = row?.plan_versions;
     const rule = eligibleRevenueRuleV2Schema.parse(
@@ -530,17 +534,16 @@ export class SupportService {
     const competence = toCompetence(new Date(), rule.timezone);
     const bounds = getCompetenceBoundsUtc(competence, rule.timezone);
 
-    const { rows: revenueRows } = await loadCompetenceOrdersAndRefunds(
-      this.db,
-      tenantId,
-      bounds,
-      rule,
+    const revenuePreview = await loadCompetenceOrdersAndRefunds(this.db, tenantId, bounds, rule)
+      .then(({ rows }) => computeDetailedEligibleRevenue(rows, rule))
+      .catch(() => null);
+    const reconciliationRequired = !revenuePreview || Boolean(
+      revenuePreview.exclusionsSummary.unknown_origin ||
+      revenuePreview.exclusionsSummary.missing_payment_confirmation_timestamp,
     );
 
-    const revenuePreview = computeDetailedEligibleRevenue(revenueRows, rule);
-
     let invoicePreview: ReturnType<typeof calculateMonthlyInvoice> | null = null;
-    if (pv) {
+    if (pv && revenuePreview && !reconciliationRequired && !addonResult.error) {
       const parsedPlan = planVersionSchema.safeParse({
         planCode: pv.plan_code,
         version: pv.version,
@@ -556,8 +559,11 @@ export class SupportService {
         eligibleRevenueRule: rule,
         effectiveFrom: new Date(pv.effective_from).toISOString(),
       });
-      if (parsedPlan.success) {
-        invoicePreview = calculateMonthlyInvoice({
+      if (parsedPlan.success && parsedPlan.data.billingCycle === 'monthly'
+          && !parsedPlan.data.usageRules.some(({ metric }) =>
+            metric === 'pix_charges' || (metric === 'stores' && storeCount == null) || (metric === 'users' && userCount == null))) {
+        try {
+          invoicePreview = calculateMonthlyInvoice({
           tenantId,
           competence,
           plan: parsedPlan.data,
@@ -568,7 +574,10 @@ export class SupportService {
             stores: storeCount ?? 0,
             users: userCount ?? 0,
           },
-        });
+          });
+        } catch {
+          invoicePreview = null;
+        }
       }
     }
 
@@ -594,27 +603,38 @@ export class SupportService {
           graceEndsAt: row.grace_ends_at,
           suspendedAt: row.suspended_at,
           plan: row.plans,
-          planVersion: pv ?? null,
-          activeAddOns: addons ?? [],
+          planVersion: pv ? { version: pv.version, moduleKeys: pv.module_keys ?? [] } : null,
+          scheduledChangeEffectiveAt: row.scheduled_change_effective_at,
+          activeAddOns: (addons ?? []).map((addon: any) => ({
+            code: addon.addon_code, name: addon.addon_name, monthlyFeeCents: Number(addon.monthly_fee_cents),
+          })),
           limits: { ...(pv?.limits ?? {}), ...(row.custom_limits ?? {}) },
           usage: {
-            stores: storeCount ?? 0,
-            users: userCount ?? 0,
-            ordersCurrentMonth: revenuePreview.includedOrderCount,
+            stores: storeCount ?? null,
+            users: userCount ?? null,
+            ordersCurrentMonth: revenuePreview?.includedOrderCount ?? null,
           },
         }
         : null,
       currentCompetence: {
         competence,
         timezone: rule.timezone,
-        eligibleRevenueCents: revenuePreview.eligibleCents,
-        excludedRevenueCents: revenuePreview.excludedCents,
-        includedOrderCount: revenuePreview.includedOrderCount,
+        totalSalesCents: revenuePreview?.totalSalesCents ?? null,
+        eligibleRevenueCents: revenuePreview?.eligibleCents ?? null,
+        includedOrderCount: revenuePreview?.includedOrderCount ?? null,
+        salesByOrigin: revenuePreview?.salesByOrigin ?? {},
+        eligibleByOrigin: revenuePreview?.byOrigin ?? {},
+        exclusions: revenuePreview?.exclusionsSummary ?? {},
+        reconciliationRequired,
         selectedTier: invoicePreview?.memo.selectedTier ?? null,
-        estimatedTotalCents: invoicePreview?.subtotalCents ?? 0,
+        estimatedTotalCents: invoicePreview?.subtotalCents ?? null,
         estimatedLines: invoicePreview?.lines ?? [],
       },
-      invoices: invoices ?? [],
+      invoices: (invoiceResult.data ?? []).map((invoice) => ({
+        ...invoice,
+        payment_instructions: invoice.total_cents > 0 && ['issued', 'pending_payment', 'overdue'].includes(invoice.status)
+          ? invoice.payment_instructions : null,
+      })),
     };
   }
 }

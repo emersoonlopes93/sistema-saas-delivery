@@ -15,7 +15,7 @@ import {
   LoadingState,
   ModalForm,
 } from '@saas/ui';
-import { formatCurrencyCentsBRL } from '@saas/utils';
+import { formatCurrencyCentsBRL, parseBrlReaisToCents } from '@saas/utils';
 import { PageHeader } from '@/components/page-header';
 import { usePlatformAdmin } from '@/components/platform-shell';
 import { platformApiClient } from '@/lib/api-client';
@@ -59,6 +59,7 @@ export default function PlatformBillingPage() {
   const [manualPayInvoice, setManualPayInvoice] = React.useState<any>(null);
   const [manualEvidenceRef, setManualEvidenceRef] = React.useState('');
   const [manualPayReason, setManualPayReason] = React.useState('');
+  const [manualPayAmount, setManualPayAmount] = React.useState('');
   const [manualPayBusy, setManualPayBusy] = React.useState(false);
 
   const load = React.useCallback(async () => {
@@ -161,7 +162,7 @@ export default function PlatformBillingPage() {
     }
   }
 
-  async function reviewInvoice(invoiceId: string, action: string, extra?: { reason?: string; manualEvidenceRef?: string }) {
+  async function reviewInvoice(invoiceId: string, action: string, extra?: { reason?: string; manualEvidenceRef?: string; manualReceivedCents?: number; paymentInstructions?: string }) {
     setError('');
     try {
       await platformApiClient(`/platform/billing/invoices/${invoiceId}/review`, {
@@ -170,13 +171,17 @@ export default function PlatformBillingPage() {
           action,
           reason: extra?.reason?.trim() || `Revisão administrativa (${action}) no Control Plane`,
           ...(extra?.manualEvidenceRef ? { manualEvidenceRef: extra.manualEvidenceRef.trim() } : {}),
+          ...(extra?.manualReceivedCents !== undefined ? { manualReceivedCents: extra.manualReceivedCents } : {}),
+          ...(extra?.paymentInstructions ? { paymentInstructions: extra.paymentInstructions } : {}),
         }),
       });
       setDetail(null);
       setNotice('Status da fatura atualizado.');
       await load();
+      return true;
     } catch (err: any) {
       setError(err?.message || 'Erro ao atualizar fatura.');
+      return false;
     }
   }
 
@@ -185,11 +190,19 @@ export default function PlatformBillingPage() {
     if (!manualPayInvoice) return;
     setManualPayBusy(true);
     try {
-      await reviewInvoice(manualPayInvoice.id, 'mark_paid', {
+      const amount = parseBrlReaisToCents(manualPayAmount, Number.MAX_SAFE_INTEGER);
+      if (!amount.ok || amount.cents === null || amount.cents <= 0) {
+        setError('Informe um valor recebido positivo, em reais.');
+        return;
+      }
+      const paid = await reviewInvoice(manualPayInvoice.id, 'mark_paid', {
         reason: manualPayReason,
         manualEvidenceRef,
+        manualReceivedCents: amount.cents,
       });
+      if (!paid) return;
       setManualPayInvoice(null);
+      setManualPayAmount('');
       setManualEvidenceRef('');
       setManualPayReason('');
     } finally {
@@ -335,26 +348,41 @@ export default function PlatformBillingPage() {
                 </div>
               ))}
             </div>
-            {canManage && detail.status !== 'voided' && detail.status !== 'superseded' && (
+            {canManage && detail.is_current && ['issued', 'pending_payment', 'overdue'].includes(detail.status) && (
               <div className="flex flex-wrap gap-2">
-                {detail.status !== 'paid' && (
+                {detail.total_cents > 0 && <Button type="button" size="sm" variant="outline" onClick={() => {
+                  const paymentInstructions = window.prompt('Informe somente o procedimento de pagamento aprovado para o lojista.', detail.payment_instructions ?? '');
+                  if (!paymentInstructions) return;
+                  const reason = window.prompt('Registre o motivo da inclusão ou alteração das instruções.');
+                  if (reason) void reviewInvoice(detail.id, 'set_payment_instructions', { reason, paymentInstructions });
+                }}>Instruções de pagamento</Button>}
+                {detail.total_cents === 0 && <Button size="sm" onClick={() => {
+                  const reason = window.prompt('Informe o motivo para encerrar a fatura sem valor a pagar.');
+                  if (reason) void reviewInvoice(detail.id, 'close_zero_balance', { reason });
+                }}>Encerrar sem valor a pagar</Button>}
+                {detail.total_cents > 0 && (
                   <Button
                     size="sm"
                     onClick={() => {
                       setManualPayInvoice(detail);
                       setManualEvidenceRef('');
                       setManualPayReason('');
+                      setManualPayAmount('');
                     }}
                   >
                     Marcar como Paga (Manual)
                   </Button>
                 )}
-                {detail.status === 'issued' && (
+                {detail.due_date && ['issued', 'pending_payment'].includes(detail.status) &&
+                  detail.due_date < new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Sao_Paulo' }).format(new Date()) && (
                   <Button size="sm" variant="outline" onClick={() => void reviewInvoice(detail.id, 'mark_overdue')}>
                     Marcar Em Atraso
                   </Button>
                 )}
-                <Button size="sm" variant="destructive" onClick={() => void reviewInvoice(detail.id, 'void')}>
+                <Button size="sm" variant="destructive" onClick={() => {
+                  const reason = window.prompt('Informe o motivo da anulação.');
+                  if (reason) void reviewInvoice(detail.id, 'void', { reason });
+                }}>
                   Anular Fatura
                 </Button>
               </div>
@@ -504,6 +532,11 @@ export default function PlatformBillingPage() {
           <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-900 dark:text-amber-200">
             Registro auditado como <strong>manual_platform_review</strong> com{' '}
             <code>bankSettlementVerified = false</code>. Não equivale a confirmação bancária/Pix automática.
+          </div>
+          <div>
+            <Label htmlFor="manual-pay-amount" required>Valor recebido em reais</Label>
+            <Input id="manual-pay-amount" required inputMode="decimal" value={manualPayAmount}
+              onChange={(event) => setManualPayAmount(event.target.value)} />
           </div>
           <div>
             <Label htmlFor="manual-evidence-ref" required>
