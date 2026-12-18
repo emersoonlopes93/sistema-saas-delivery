@@ -29,6 +29,7 @@ CREATE OR REPLACE FUNCTION public.order_delivery_is_merchant_owned(
 RETURNS boolean
 LANGUAGE sql
 IMMUTABLE
+SECURITY DEFINER
 SET search_path = ''
 AS $$
   SELECT CASE
