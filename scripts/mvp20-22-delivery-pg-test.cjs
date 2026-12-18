@@ -208,7 +208,7 @@ async function main() {
     assert.equal(loc(1, 1, -23.55, -46.63, 10, 600).reason, 'timestamp_stale');
     assert.equal(loc(1, 1, -23.55, -46.63, 10, 1, s1, AS1A).reason, 'session_invalid');
     assert.equal(loc(1, 1, -23.55, -46.63, 10, 1, s1b, AS1A).reason, 'session_invalid', 'outro auth_session_id não envia GPS');
-    assert.equal(loc(1, 9, -23.55, -46.63, 10, 1).reason, 'assignment_stale');
+    assert.equal(loc(1, 9, -23.55, -46.63, 10, 0).reason, 'assignment_stale');
     assert.equal(loc(1, 1, -23.551234, -46.634567, 12, 10).ok, true);
     assert.equal(loc(1, 1, -23.55, -46.63, 12, 20).reason, 'out_of_order');
     assert.equal(loc(1, 1, -23.55, -46.63, 12, 1).reason, 'rate_limited');
