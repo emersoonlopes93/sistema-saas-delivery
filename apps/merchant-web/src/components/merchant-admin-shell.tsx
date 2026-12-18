@@ -7,6 +7,7 @@ import { AlertCircle, ArrowDownCircle, ArrowUpCircle, Award, BarChart3, Boxes, B
 import { hasPermission, Permissions, type PermissionCode } from '@saas/permissions';
 import { describeStoreOperatingState, type RoleCode, type StoreOperatingState } from '@saas/contracts';
 import { apiClient } from '@/lib/api-client';
+import { getDefaultHomeForRole, isRouteAllowedForRole } from '@/lib/route-guard';
 import { getSupabaseBrowserClient } from '@/lib/supabase';
 import { ThemeToggle } from './theme-provider';
 import { NotificationCenter } from './notifications/notification-center';
@@ -497,14 +498,16 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
     setOperatingState(null);
     setOperatingStatusState('loading');
     localStorage.setItem('saas_tenant_id', id); localStorage.setItem('saas_tenant_name', membership.tenantName); localStorage.removeItem('saas_store_id');
-    await reload(); router.push('/dashboard');
+    await reload();
+    const targetMembership = memberships.find(item => item.tenantId === id);
+    router.push(getDefaultHomeForRole(targetMembership?.role ?? null));
   }
   async function logout() { if (assisted) { document.getElementById('assisted-exit-form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); return; } if (assistedEdit) { document.getElementById('assisted-edit-exit-form')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); return; } invalidateSessionContext(); setLoading(true); setUserId(''); await clearPwaOnLogout(tenantId, storeId); await getSupabaseBrowserClient()?.auth.signOut(); for (const key of ['saas_tenant_id','saas_tenant_name','saas_tenant_slug','saas_store_id','saas_store_name','saas_store_slug']) localStorage.removeItem(key); try { for (let i = sessionStorage.length - 1; i >= 0; i -= 1) { const k = sessionStorage.key(i); if (k?.startsWith('pedehub_onboarding_draft_v1')) sessionStorage.removeItem(k); } } catch { /* ignore */ } router.replace('/login'); router.refresh(); }
   const navGroups = [
     {
       id: 'overview',
       title: 'Visão geral',
-      items: [{ href: '/dashboard', label: 'Visão geral', icon: LayoutDashboard, show: true }],
+      items: [{ href: '/dashboard', label: 'Visão geral', icon: LayoutDashboard, show: role !== 'driver' }],
     },
     {
       id: 'catalog',
@@ -768,8 +771,14 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
   const dismissExpectedContextToDashboard = () => {
     stripExpectedContextParams(pathname);
     setExpectedContext(null);
-    router.replace('/dashboard');
+    router.replace(getDefaultHomeForRole(role));
   };
+
+  const isRoleRouteAllowed = isRouteAllowedForRole(pathname, role);
+  React.useEffect(() => {
+    if (loading || !role || isRoleRouteAllowed) return;
+    router.replace(getDefaultHomeForRole(role));
+  }, [loading, role, isRoleRouteAllowed, router]);
 
   return <Context.Provider value={{ assisted, assistedEdit, tenantName, tenantSlug, tenantId, storeId, userId, stores, role, catalogEnabled, posEnabled, kdsEnabled, inventoryEnabled, financeEnabled, crmLoyaltyEnabled, integrationsEnabled, loading, error, operatingState, operatingStatusState, refreshOperatingStatus, can, changeStore, reload }}>
     <div className="min-h-screen bg-muted/30 text-foreground">
@@ -821,6 +830,9 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
           {revalidationError && !error && !loading && <p role="status" className="mb-3 text-sm text-muted-foreground">{revalidationError}</p>}
           {navigationPending && <p role="status" className="mb-3 text-sm text-muted-foreground">Abrindo página…</p>}
           {loading ? <p role="status">Carregando contexto administrativo…</p> : error ? <p role="alert">{error}</p> :
+            !isRoleRouteAllowed ? (
+              <p role="status" data-testid="driver-route-redirect">Redirecionando para entregas…</p>
+            ) :
             expectedContextResolution && expectedContextResolution.kind !== 'matched' ? (
               <div role="alert" data-testid="web-context-guard" className="mx-auto max-w-lg rounded-2xl border border-border bg-card p-6 shadow-sm space-y-4">
                 <div className="space-y-1">

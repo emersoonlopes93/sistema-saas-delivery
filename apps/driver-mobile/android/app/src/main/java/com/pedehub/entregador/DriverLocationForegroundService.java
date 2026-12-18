@@ -51,7 +51,11 @@ public class DriverLocationForegroundService extends Service implements Location
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent == null || ACTION_STOP.equals(intent.getAction())) {
+            DriverLocationCoordinator.Context activeCtx = COORDINATOR.getActiveContext();
             stopCollectionAndSelf();
+            if (activeCtx != null) {
+                executor.execute(() -> postStopLocation(activeCtx));
+            }
             return START_NOT_STICKY;
         }
         if (!ACTION_START.equals(intent.getAction())) {
@@ -203,6 +207,37 @@ public class DriverLocationForegroundService extends Service implements Location
         } catch (Exception e) {
             // Sem rede: não enfileira pontos antigos; aguarda próximo ciclo.
             lastError = "Sem conexão para enviar posição.";
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private void postStopLocation(DriverLocationCoordinator.Context ctx) {
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(ctx.apiUrl + "/driver-app/location/stop");
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(3000);
+            conn.setReadTimeout(3000);
+            conn.setInstanceFollowRedirects(false);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/json");
+            conn.setRequestProperty("Authorization", "Bearer " + ctx.accessToken);
+            conn.setRequestProperty("x-pedehub-client", "driver-mobile");
+            conn.setRequestProperty("x-tenant-id", ctx.tenantId);
+            conn.setRequestProperty("x-store-id", ctx.storeId);
+            JSONObject body = new JSONObject();
+            body.put("sessionId", ctx.sessionId);
+            body.put("generation", ctx.generation);
+            body.put("revokeConsent", true);
+            byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(bytes);
+            }
+            conn.getResponseCode();
+        } catch (Exception ignored) {
+            // Desconectado: interrupção local já foi imediata e TTL servidor (120s) protege.
         } finally {
             if (conn != null) conn.disconnect();
         }

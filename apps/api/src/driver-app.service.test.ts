@@ -275,12 +275,17 @@ test('MVP-22 DriverAppService: filtra logística própria, oculta PII em oferta,
     { emitTransitionEffects: async (p: any) => emitted.push(p) } as any,
   );
 
-  const state = await svc.getState(T1, S1, DRIVER_ID);
+  const state = await svc.getState(T1, S1, DRIVER_ID, SESSION_ID);
   assert.equal(state.active.length, 2, 'marketplace excluído');
   assert.equal(state.active[0].orderId, ORDER_2, 'parada 1 vem primeiro');
   assert.equal(state.active[0].isCurrentStop, true);
   assert.equal(state.active[0].customerName, 'João Ativo');
   assert.equal(state.active[0].collect.mode, 'none', 'marketplace pago online não cobra');
+
+  // Dispositivo com outro auth_session_id NÃO recebe sessionId/generation do outro aparelho
+  const otherDeviceState = await svc.getState(T1, S1, DRIVER_ID, null);
+  assert.equal(otherDeviceState.presence.sessionId, null);
+  assert.equal(otherDeviceState.presence.generation, null);
 
   const offer = state.active[1];
   assert.equal(offer.runState, 'offered');
@@ -291,7 +296,7 @@ test('MVP-22 DriverAppService: filtra logística própria, oculta PII em oferta,
   assert.equal(offer.collect.amountCents, 5000);
 
   // Conclusão dispara efeitos canônicos
-  const cmdRes = await svc.runCommand(T1, S1, DRIVER_ID, ORDER_2, {
+  const cmdRes = await svc.runCommand(T1, S1, DRIVER_ID, SESSION_ID, ORDER_2, {
     sessionId: SESSION_ID,
     generation: 2,
     expectedAssignmentVersion: 3,
@@ -303,7 +308,7 @@ test('MVP-22 DriverAppService: filtra logística própria, oculta PII em oferta,
   assert.equal(emitted[0].nextStatus, 'delivered');
 
   // GPS válido
-  const locOk = await svc.reportLocation(T1, S1, DRIVER_ID, {
+  const locOk = await svc.reportLocation(T1, S1, DRIVER_ID, SESSION_ID, {
     sessionId: SESSION_ID,
     generation: 2,
     orderId: ORDER_2,
@@ -318,7 +323,7 @@ test('MVP-22 DriverAppService: filtra logística própria, oculta PII em oferta,
   // GPS rate_limited -> 429; assignment_stale -> 409 stopCollection=true
   locOutcome = { ok: false, reason: 'rate_limited' };
   await assert.rejects(
-    svc.reportLocation(T1, S1, DRIVER_ID, {
+    svc.reportLocation(T1, S1, DRIVER_ID, SESSION_ID, {
       sessionId: SESSION_ID,
       generation: 2,
       orderId: ORDER_2,
@@ -332,7 +337,7 @@ test('MVP-22 DriverAppService: filtra logística própria, oculta PII em oferta,
   );
   locOutcome = { ok: false, reason: 'assignment_stale' };
   await assert.rejects(
-    svc.reportLocation(T1, S1, DRIVER_ID, {
+    svc.reportLocation(T1, S1, DRIVER_ID, SESSION_ID, {
       sessionId: SESSION_ID,
       generation: 2,
       orderId: ORDER_2,
@@ -435,4 +440,92 @@ test('MVP-22 AuthGuard: omitir ou adulterar x-pedehub-client em /driver-app/* n�
 
   await assert.rejects(run({}), /revogada/);
   await assert.rejects(run({ 'x-pedehub-client': 'web-spoof' }), /revogada/);
+});
+
+test('MVP-20/22 DeliveriesService rotas legadas: minimizam PII em ofertas/concluídas e bloqueiam bypass sem aceite', async () => {
+  const db: any = {
+    from(table: string) {
+      const q: any = {
+        select() { return q; },
+        eq() { return q; },
+        in() { return q; },
+        order() { return q; },
+        maybeSingle: async () => ({ data: { id: DRIVER_ID, full_name: 'Motoboy', email: 'm@t.local' }, error: null }),
+        then(resolve: any) {
+          if (table === 'orders') {
+            return Promise.resolve({
+              data: [
+                {
+                  id: ORDER_1,
+                  order_number: 201,
+                  source: 'storefront',
+                  delivery_ownership: 'merchant',
+                  fulfillment_type: 'delivery',
+                  customer_name: 'Cliente Oferta',
+                  customer_phone: '11999991111',
+                  delivery_address: { street: 'Rua A', number: '10', neighborhood: 'Centro', city: 'SP' },
+                  notes: 'Segredo',
+                  total_cents: 3000,
+                  payment_method: 'cash',
+                  payment_status: 'pending',
+                  operational_status: 'ready',
+                  assigned_driver_id: DRIVER_ID,
+                  assignment_version: 1,
+                  created_at: '2026-12-18T00:00:00Z',
+                  order_items: [{ quantity: 1, product_name: 'X-Burguer', variant_name: 'Simples' }],
+                },
+                {
+                  id: ORDER_2,
+                  order_number: 202,
+                  source: 'storefront',
+                  delivery_ownership: 'merchant',
+                  fulfillment_type: 'delivery',
+                  customer_name: 'Cliente Concluido',
+                  customer_phone: '11999992222',
+                  delivery_address: { street: 'Rua B', number: '20', neighborhood: 'Sul', city: 'SP' },
+                  notes: 'Portão',
+                  total_cents: 4000,
+                  payment_method: 'pix',
+                  payment_status: 'paid',
+                  operational_status: 'delivered',
+                  assigned_driver_id: DRIVER_ID,
+                  assignment_version: 1,
+                  created_at: '2026-12-18T00:00:00Z',
+                  order_items: [{ quantity: 1, product_name: 'Pizza', variant_name: 'Média' }],
+                },
+              ],
+              error: null,
+            }).then(resolve);
+          }
+          if (table === 'order_delivery_runs') {
+            return Promise.resolve({
+              data: [{ order_id: ORDER_1, state: 'offered', assignment_version: 1 }],
+              error: null,
+            }).then(resolve);
+          }
+          return Promise.resolve({ data: [], error: null }).then(resolve);
+        },
+      };
+      return q;
+    },
+    rpc: async () => ({ data: null, error: null }),
+  };
+
+  const svc = new DeliveriesService({ getAdminClient: () => db } as any);
+  const my = await svc.getMyOrders(T1, S1, DRIVER_ID);
+  assert.equal(my.active.length, 1);
+  assert.equal(my.active[0]!.customerName, '', 'oferta em /my-orders oculta nome');
+  assert.equal(my.active[0]!.customerPhone, '', 'oferta em /my-orders oculta telefone');
+  assert.deepEqual(my.active[0]!.deliveryAddress, { neighborhood: 'Centro', city: 'SP' });
+  assert.equal(my.completed.length, 1);
+  assert.equal(my.completed[0]!.customerPhone, '', 'histórico concluído minimiza telefone');
+  assert.deepEqual(my.completed[0]!.deliveryAddress, { neighborhood: 'Sul', city: 'SP' });
+
+  await assert.rejects(
+    svc.transitionDeliveryStatus(T1, S1, ORDER_1, DRIVER_ID, 'driver', {
+      expectedStatus: 'ready',
+      nextStatus: 'dispatched',
+    }),
+    (e: any) => e.getStatus?.() === 409,
+  );
 });

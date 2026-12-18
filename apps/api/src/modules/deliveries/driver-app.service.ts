@@ -146,13 +146,21 @@ export class DriverAppService implements OnModuleInit, OnModuleDestroy {
   // ---------------------------------------------------------------------------
   // Jornada
   // ---------------------------------------------------------------------------
-  async startSession(tenantId: string, storeId: string, driverId: string, raw: unknown) {
+  async startSession(
+    tenantId: string,
+    storeId: string,
+    driverId: string,
+    authSessionId: string | null,
+    raw: unknown,
+  ) {
+    if (!authSessionId) throw new ForbiddenException('Sessão autenticada obrigatória.');
     const input = this.parse(driverSessionStartSchema, raw, 'Dados da jornada inválidos.');
     const r = await this.rpc('driver_session_start', {
       p_tenant_id: tenantId,
       p_store_id: storeId,
       p_driver_id: driverId,
       p_installation_id: input.installationId,
+      p_auth_session_id: authSessionId,
     });
     if (!r.started) {
       throw toHttp(
@@ -167,7 +175,14 @@ export class DriverAppService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  async heartbeat(tenantId: string, storeId: string, driverId: string, raw: unknown) {
+  async heartbeat(
+    tenantId: string,
+    storeId: string,
+    driverId: string,
+    authSessionId: string | null,
+    raw: unknown,
+  ) {
+    if (!authSessionId) throw new ForbiddenException('Sessão autenticada obrigatória.');
     const input = this.parse(driverSessionRefSchema, raw, 'Sessão inválida.');
     const r = await this.rpc('driver_session_heartbeat', {
       p_tenant_id: tenantId,
@@ -175,12 +190,20 @@ export class DriverAppService implements OnModuleInit, OnModuleDestroy {
       p_driver_id: driverId,
       p_session_id: input.sessionId,
       p_generation: input.generation,
+      p_auth_session_id: authSessionId,
     });
     if (!r.ok) throw toHttp(r.reason, 'Sessão inválida.');
     return { ok: true, status: r.status as string, presenceTtlSeconds: Number(r.presenceTtlSeconds) };
   }
 
-  async setSessionState(tenantId: string, storeId: string, driverId: string, raw: unknown) {
+  async setSessionState(
+    tenantId: string,
+    storeId: string,
+    driverId: string,
+    authSessionId: string | null,
+    raw: unknown,
+  ) {
+    if (!authSessionId) throw new ForbiddenException('Sessão autenticada obrigatória.');
     const input = this.parse(driverSessionStateSchema, raw, 'Estado da jornada inválido.');
     const r = await this.rpc('driver_session_set_state', {
       p_tenant_id: tenantId,
@@ -190,12 +213,20 @@ export class DriverAppService implements OnModuleInit, OnModuleDestroy {
       p_generation: input.generation,
       p_next: input.next,
       p_reason: input.reason ?? null,
+      p_auth_session_id: authSessionId,
     });
     if (!r.ok) throw toHttp(r.reason, 'Não foi possível alterar a jornada.');
     return { ok: true, status: String(r.status), activeRunCount: Number(r.activeRunCount ?? 0) };
   }
 
-  async setGpsConsent(tenantId: string, storeId: string, driverId: string, raw: unknown) {
+  async setGpsConsent(
+    tenantId: string,
+    storeId: string,
+    driverId: string,
+    authSessionId: string | null,
+    raw: unknown,
+  ) {
+    if (!authSessionId) throw new ForbiddenException('Sessão autenticada obrigatória.');
     const input = this.parse(driverGpsConsentSchema, raw, 'Consentimento inválido.');
     const r = await this.rpc('driver_session_set_gps_consent', {
       p_tenant_id: tenantId,
@@ -204,6 +235,7 @@ export class DriverAppService implements OnModuleInit, OnModuleDestroy {
       p_session_id: input.sessionId,
       p_generation: input.generation,
       p_granted: input.granted,
+      p_auth_session_id: authSessionId,
     });
     if (!r.ok) {
       throw r.reason === 'session_not_online'
@@ -269,16 +301,23 @@ export class DriverAppService implements OnModuleInit, OnModuleDestroy {
     return { mode: 'unknown', amountCents: null, paymentMethod: payment, label: 'Conferir pagamento com a loja' };
   }
 
-  async getState(tenantId: string, storeId: string, driverId: string): Promise<DriverAppStateResponse> {
+  async getState(
+    tenantId: string,
+    storeId: string,
+    driverId: string,
+    authSessionId: string | null = null,
+  ): Promise<DriverAppStateResponse> {
+    const sessionQuery = this.db
+      .from('driver_operational_sessions')
+      .select('id,generation,status,gps_consent_at,last_heartbeat_at,auth_session_id')
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .eq('driver_id', driverId)
+      .neq('status', 'ended');
     const [{ data: session }, { data: orders, error: ordErr }] = await Promise.all([
-      this.db
-        .from('driver_operational_sessions')
-        .select('id,generation,status,gps_consent_at')
-        .eq('tenant_id', tenantId)
-        .eq('store_id', storeId)
-        .eq('driver_id', driverId)
-        .neq('status', 'ended')
-        .maybeSingle(),
+      authSessionId
+        ? sessionQuery.eq('auth_session_id', authSessionId).maybeSingle()
+        : Promise.resolve({ data: null }),
       this.db
         .from('orders')
         .select(
@@ -392,12 +431,18 @@ export class DriverAppService implements OnModuleInit, OnModuleDestroy {
     const current = active.find((r) => r.runState === 'en_route' || r.runState === 'at_destination');
     if (current) current.isCurrentStop = true;
 
+    const heartbeatExpired = Boolean(
+      session?.last_heartbeat_at &&
+      Date.now() - new Date(String(session.last_heartbeat_at)).getTime() > DRIVER_PRESENCE_TTL_SECONDS * 1000,
+    );
+
     return {
       driverId,
       presence: {
         sessionId: session ? String(session.id) : null,
         generation: session ? Number(session.generation) : null,
         status: session ? (session.status as 'online' | 'paused') : 'none',
+        ...(heartbeatExpired ? { heartbeatExpired: true } : {}),
         gpsConsent: Boolean(session?.gps_consent_at),
         storeId,
         presenceTtlSeconds: DRIVER_PRESENCE_TTL_SECONDS,
@@ -424,9 +469,11 @@ export class DriverAppService implements OnModuleInit, OnModuleDestroy {
     tenantId: string,
     storeId: string,
     driverId: string,
+    authSessionId: string | null,
     orderId: string,
     raw: unknown,
   ) {
+    if (!authSessionId) throw new ForbiddenException('Sessão autenticada obrigatória.');
     const input = this.parse(driverRunCommandSchema, raw, 'Comando de corrida inválido.');
     const r = await this.rpc('driver_run_command', {
       p_tenant_id: tenantId,
@@ -440,6 +487,7 @@ export class DriverAppService implements OnModuleInit, OnModuleDestroy {
       p_reason: input.reason ?? null,
       p_exception_kind: input.exceptionKind ?? null,
       p_idempotency_key: input.idempotencyKey,
+      p_auth_session_id: authSessionId,
     });
     if (!r.ok) throw toHttp(r.reason, 'Não foi possível executar a ação.');
 
@@ -498,7 +546,14 @@ export class DriverAppService implements OnModuleInit, OnModuleDestroy {
   // ---------------------------------------------------------------------------
   // GPS operacional (nunca loga coordenadas)
   // ---------------------------------------------------------------------------
-  async reportLocation(tenantId: string, storeId: string, driverId: string, raw: unknown) {
+  async reportLocation(
+    tenantId: string,
+    storeId: string,
+    driverId: string,
+    authSessionId: string | null,
+    raw: unknown,
+  ) {
+    if (!authSessionId) throw new ForbiddenException('Sessão autenticada obrigatória.');
     const input = this.parse(driverLocationReportSchema, raw, 'Localização inválida.');
     const r = await this.rpc('driver_location_report', {
       p_tenant_id: tenantId,
@@ -512,6 +567,7 @@ export class DriverAppService implements OnModuleInit, OnModuleDestroy {
       p_longitude: input.longitude,
       p_accuracy_m: input.accuracyM,
       p_captured_at: input.capturedAt,
+      p_auth_session_id: authSessionId,
     });
     if (!r.ok) {
       const reason = String(r.reason);
@@ -546,12 +602,20 @@ export class DriverAppService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  async stopLocation(tenantId: string, driverId: string, raw: unknown): Promise<{ removed: number }> {
+  async stopLocation(
+    tenantId: string,
+    driverId: string,
+    authSessionId: string | null,
+    raw: unknown,
+  ): Promise<{ removed: number }> {
+    if (!authSessionId) throw new ForbiddenException('Sessão autenticada obrigatória.');
     const input = this.parse(driverSessionRefSchema, raw, 'Sessão inválida.');
     const { data, error } = await this.db.rpc('driver_location_stop', {
       p_tenant_id: tenantId,
       p_driver_id: driverId,
       p_session_id: input.sessionId,
+      p_auth_session_id: authSessionId,
+      p_revoke_consent: Boolean(input.revokeConsent),
     });
     if (error) throw new NotFoundException('Sessão não encontrada.');
     return { removed: typeof data === 'number' ? data : 0 };

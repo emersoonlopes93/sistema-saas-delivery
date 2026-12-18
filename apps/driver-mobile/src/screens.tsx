@@ -218,7 +218,7 @@ export function ContextScreen() {
 }
 
 export function DriverShell({ dark, onToggleTheme }: { dark: boolean; onToggleTheme: () => void }) {
-  const { session, scope, clearScope, logout, revalidate } = useDriverSession();
+  const { session, scope, clearScope, logout, revalidate, setActiveShiftRef } = useDriverSession();
   const [tab, setTab] = useState<'home' | 'runs' | 'history' | 'account'>('home');
   const [state, setState] = useState<DriverAppStateResponse | null>(null);
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
@@ -290,6 +290,13 @@ export function DriverShell({ dark, onToggleTheme }: { dark: boolean; onToggleTh
 
   // Heartbeat da jornada quando online ou em pausa
   const presence = state?.presence;
+  useEffect(() => {
+    if (presence?.sessionId && presence.generation && (presence.status === 'online' || presence.status === 'paused')) {
+      setActiveShiftRef({ sessionId: presence.sessionId, generation: presence.generation });
+    } else {
+      setActiveShiftRef(null);
+    }
+  }, [presence?.sessionId, presence?.generation, presence?.status, setActiveShiftRef]);
   useEffect(() => {
     if (!presence?.sessionId || !presence.generation || (presence.status !== 'online' && presence.status !== 'paused')) {
       return;

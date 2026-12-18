@@ -36,6 +36,9 @@ const D1 = '55555555-5555-4555-8555-555555555501';
 const D2 = '55555555-5555-4555-8555-555555555502';
 const D3 = '55555555-5555-4555-8555-555555555503';
 const OP = '55555555-5555-4555-8555-555555555599';
+const AS1A = '66666666-6666-4666-8666-666666666611';
+const AS1B = '66666666-6666-4666-8666-666666666612';
+const AS2 = '66666666-6666-4666-8666-666666666621';
 const o = (n) => `88888888-8888-4888-8888-88888888880${n}`;
 let key = 0;
 const idem = () => `idem-${String(++key).padStart(6, '0')}-x`;
@@ -78,6 +81,8 @@ async function main() {
     sql(`
       INSERT INTO auth.users (id, email) VALUES
         ('${D1}','d1@t.test'),('${D2}','d2@t.test'),('${D3}','d3@t.test'),('${OP}','op@t.test');
+      INSERT INTO auth.sessions (id, user_id) VALUES
+        ('${AS1A}','${D1}'),('${AS1B}','${D1}'),('${AS2}','${D2}');
       INSERT INTO public.profiles (id, full_name, email) VALUES
         ('${D1}','Driver Um','d1@t.test'),('${D2}','Driver Dois','d2@t.test'),
         ('${D3}','Driver Tres','d3@t.test'),('${OP}','Operador','op@t.test') ON CONFLICT DO NOTHING;
@@ -121,16 +126,18 @@ async function main() {
     assert.equal(assign(1, D3, 0).reason, 'driver_not_authorized', 'driver de outra loja');
     assert.equal(j(`public.assign_order_driver('${T2}','${S3}','${o(1)}','${D1}','${OP}',0,NULL)`).reason, 'order_not_found', 'tenant cruzado');
 
-    // ---------- jornada ----------
-    assert.equal(j(`public.driver_session_start('${T1}','${S2}','${D1}','install-d1-aaaa')`).reason, 'driver_not_authorized');
-    const s1 = j(`public.driver_session_start('${T1}','${S1}','${D1}','install-d1-aaaa')`);
+    // ---------- jornada e isolamento por auth_session_id ----------
+    assert.equal(j(`public.driver_session_start('${T1}','${S2}','${D1}','install-d1-aaaa','${AS1A}')`).reason, 'driver_not_authorized');
+    const s1 = j(`public.driver_session_start('${T1}','${S1}','${D1}','install-d1-aaaa','${AS1A}')`);
     assert.equal(s1.started, true);
-    const s1b = j(`public.driver_session_start('${T1}','${S1}','${D1}','install-d1-bbbb')`);
+    const s1b = j(`public.driver_session_start('${T1}','${S1}','${D1}','install-d1-bbbb','${AS1B}')`);
     assert.ok(Number(s1b.generation) > Number(s1.generation));
-    assert.equal(j(`public.driver_session_heartbeat('${T1}','${S1}','${D1}','${s1.sessionId}',${s1.generation})`).reason, 'session_invalid', 'sessão anterior não aceita updates');
-    assert.equal(j(`public.driver_session_heartbeat('${T1}','${S1}','${D1}','${s1b.sessionId}',${s1b.generation})`).ok, true);
-    assert.throws(() => sql(`INSERT INTO public.driver_operational_sessions(tenant_id,store_id,driver_id,installation_id,generation,status) VALUES('${T1}','${S1}','${D1}','install-dup-1234',999999,'online')`));
-    const s2 = j(`public.driver_session_start('${T1}','${S1}','${D2}','install-d2-aaaa')`);
+    assert.equal(j(`public.driver_session_heartbeat('${T1}','${S1}','${D1}','${s1.sessionId}',${s1.generation},'${AS1A}')`).reason, 'session_invalid', 'sessão anterior não aceita updates');
+    // Dispositivo 1 (AS1A) NÃO consegue reutilizar sessionId/generation do Dispositivo 2 (AS1B)
+    assert.equal(j(`public.driver_session_heartbeat('${T1}','${S1}','${D1}','${s1b.sessionId}',${s1b.generation},'${AS1A}')`).reason, 'session_invalid', 'auth_session_id antigo bloqueado mesmo com sessionId/generation novos');
+    assert.equal(j(`public.driver_session_heartbeat('${T1}','${S1}','${D1}','${s1b.sessionId}',${s1b.generation},'${AS1B}')`).ok, true);
+    assert.throws(() => sql(`INSERT INTO public.driver_operational_sessions(tenant_id,store_id,driver_id,auth_session_id,installation_id,generation,status) VALUES('${T1}','${S1}','${D1}','${AS1B}','install-dup-1234',999999,'online')`));
+    const s2 = j(`public.driver_session_start('${T1}','${S1}','${D2}','install-d2-aaaa','${AS2}')`);
 
     // ---------- atribuição, lote e sequência ----------
     const a1 = assign(1, D1, 0);
@@ -161,16 +168,16 @@ async function main() {
     assert.equal(assign(4, D1, 0).assignmentVersion, 1);
     assert.equal(assign(4, D2, 1).assignmentVersion, 2);
     assert.equal(assign(4, D1, 2).assignmentVersion, 3);
-    const stale = j(`public.driver_run_command('${T1}','${S1}','${D1}','${s1b.sessionId}',${s1b.generation},'${o(4)}',1,'accept',NULL,NULL,'${idem()}')`);
+    const stale = j(`public.driver_run_command('${T1}','${S1}','${D1}','${s1b.sessionId}',${s1b.generation},'${o(4)}',1,'accept',NULL,NULL,'${idem()}','${AS1B}')`);
     assert.equal(stale.reason, 'version_conflict');
     assert.equal(sql(`SELECT state FROM public.order_delivery_runs WHERE order_id='${o(4)}'`), 'offered');
     assert.equal(sql(`SELECT count(*) FROM public.delivery_run_events WHERE order_id='${o(4)}' AND event_type='reassigned'`), '2');
     // D2 (motorista anterior) já não consegue agir
-    assert.equal(j(`public.driver_run_command('${T1}','${S1}','${D2}','${s2.sessionId}',${s2.generation},'${o(4)}',2,'accept',NULL,NULL,'${idem()}')`).reason, 'version_conflict');
+    assert.equal(j(`public.driver_run_command('${T1}','${S1}','${D2}','${s2.sessionId}',${s2.generation},'${o(4)}',2,'accept',NULL,NULL,'${idem()}','${AS2}')`).reason, 'version_conflict');
 
     // ---------- comandos ----------
-    const cmd = (n, ver, c, extra = {}, k = idem(), sess = s1b) =>
-      j(`public.driver_run_command('${T1}','${S1}','${D1}','${sess.sessionId}',${sess.generation},'${o(n)}',${ver},'${c}',${extra.reason ? `'${extra.reason}'` : 'NULL'},${extra.kind ? `'${extra.kind}'` : 'NULL'},'${k}')`);
+    const cmd = (n, ver, c, extra = {}, k = idem(), sess = s1b, asid = AS1B) =>
+      j(`public.driver_run_command('${T1}','${S1}','${D1}','${sess.sessionId}',${sess.generation},'${o(n)}',${ver},'${c}',${extra.reason ? `'${extra.reason}'` : 'NULL'},${extra.kind ? `'${extra.kind}'` : 'NULL'},'${k}','${asid}')`);
     const k1 = idem();
     assert.equal(cmd(1, 1, 'accept', {}, k1).runState, 'accepted');
     const replay = cmd(1, 1, 'accept', {}, k1);
@@ -183,26 +190,33 @@ async function main() {
     assert.equal(cmd(1, 1, 'arrive_destination').reason, 'invalid_state');
     assert.equal(cmd(1, 1, 'pickup').runState, 'picked_up');
     // sessão antiga não comanda
-    assert.equal(cmd(1, 1, 'depart', {}, idem(), s1).reason, 'session_invalid');
+    assert.equal(cmd(1, 1, 'depart', {}, idem(), s1, AS1A).reason, 'session_invalid');
     // GPS: sem despacho nem consentimento não há posição
-    const loc = (n, ver, lat, lng, acc, ago, sess = s1b) =>
-      j(`public.driver_location_report('${T1}','${S1}','${D1}','${sess.sessionId}',${sess.generation},'${o(n)}',${ver},${lat},${lng},${acc},now() - interval '${ago} seconds')`);
+    const loc = (n, ver, lat, lng, acc, ago, sess = s1b, asid = AS1B) =>
+      j(`public.driver_location_report('${T1}','${S1}','${D1}','${sess.sessionId}',${sess.generation},'${o(n)}',${ver},${lat},${lng},${acc},now() - interval '${ago} seconds','${asid}')`);
     assert.equal(loc(1, 1, -23.55, -46.63, 10, 1).reason, 'consent_required');
     assert.equal(cmd(1, 1, 'depart').runState, 'en_route');
     assert.equal(sql(`SELECT operational_status FROM public.orders WHERE id='${o(1)}'`), 'dispatched');
     assert.equal(sql(`SELECT count(*) FROM public.order_status_history WHERE order_id='${o(1)}' AND new_status='dispatched'`), '1');
     assert.equal(loc(1, 1, -23.55, -46.63, 10, 1).reason, 'consent_required');
-    assert.equal(j(`public.driver_session_set_gps_consent('${T1}','${S1}','${D1}','${s1b.sessionId}',${s1b.generation},true)`).granted, true);
+    assert.equal(j(`public.driver_session_set_gps_consent('${T1}','${S1}','${D1}','${s1b.sessionId}',${s1b.generation},true,'${AS1B}')`).granted, true);
     assert.equal(loc(1, 1, 91, 0, 10, 1).reason, 'invalid_coordinates');
     assert.equal(loc(1, 1, -23.55, -46.63, 900, 1).reason, 'invalid_coordinates');
     assert.equal(sql(`SELECT 1`), '1');
-    assert.equal(j(`public.driver_location_report('${T1}','${S1}','${D1}','${s1b.sessionId}',${s1b.generation},'${o(1)}',1,-23.55,-46.63,10,now() + interval '5 minutes')`).reason, 'timestamp_future');
+    assert.equal(j(`public.driver_location_report('${T1}','${S1}','${D1}','${s1b.sessionId}',${s1b.generation},'${o(1)}',1,-23.55,-46.63,10,now() + interval '5 minutes','${AS1B}')`).reason, 'timestamp_future');
     assert.equal(loc(1, 1, -23.55, -46.63, 10, 600).reason, 'timestamp_stale');
-    assert.equal(loc(1, 1, -23.55, -46.63, 10, 1, s1).reason, 'session_invalid');
+    assert.equal(loc(1, 1, -23.55, -46.63, 10, 1, s1, AS1A).reason, 'session_invalid');
+    assert.equal(loc(1, 1, -23.55, -46.63, 10, 1, s1b, AS1A).reason, 'session_invalid', 'outro auth_session_id não envia GPS');
     assert.equal(loc(1, 9, -23.55, -46.63, 10, 1).reason, 'assignment_stale');
     assert.equal(loc(1, 1, -23.551234, -46.634567, 12, 10).ok, true);
     assert.equal(loc(1, 1, -23.55, -46.63, 12, 20).reason, 'out_of_order');
     assert.equal(loc(1, 1, -23.55, -46.63, 12, 1).reason, 'rate_limited');
+    // Revogação de GPS via driver_location_stop limpa imediatamente; amostra anterior ao novo consentimento é rejeitada
+    assert.equal(sql(`SELECT public.driver_location_stop('${T1}','${D1}','${s1b.sessionId}','${AS1B}',true)`), '1');
+    assert.equal(j(`public.delivery_public_position('${o(1)}')`).available, false);
+    assert.equal(j(`public.driver_session_set_gps_consent('${T1}','${S1}','${D1}','${s1b.sessionId}',${s1b.generation},true,'${AS1B}')`).granted, true);
+    assert.equal(loc(1, 1, -23.55, -46.63, 12, 30).reason, 'timestamp_stale', 'amostra capturada antes do consentimento não restabelece GPS');
+    assert.equal(loc(1, 1, -23.551234, -46.634567, 12, 0).ok, true);
     // Só a parada corrente compartilha posição; o pedido 3 não é a parada corrente
     assert.equal(cmd(3, 1, 'accept').runState, 'accepted');
     assert.equal(cmd(3, 1, 'depart').runState, 'en_route');
@@ -242,17 +256,17 @@ async function main() {
     assert.equal(cmd(4, 3, 'pickup').reason, 'order_closed');
 
     // ---------- offline no meio da corrida não conclui o pedido e zera coordenadas ----------
-    const s1c = j(`public.driver_session_start('${T1}','${S1}','${D1}','install-d1-cccc')`);
-    assert.equal(j(`public.driver_session_set_state('${T1}','${S1}','${D1}','${s1c.sessionId}',${s1c.generation},'ended','shift_end')`).ok, true);
-    assert.equal(j(`public.driver_session_heartbeat('${T1}','${S1}','${D1}','${s1c.sessionId}',${s1c.generation})`).reason, 'session_invalid');
+    const s1c = j(`public.driver_session_start('${T1}','${S1}','${D1}','install-d1-cccc','${AS1B}')`);
+    assert.equal(j(`public.driver_session_set_state('${T1}','${S1}','${D1}','${s1c.sessionId}',${s1c.generation},'ended','shift_end','${AS1B}')`).ok, true);
+    assert.equal(j(`public.driver_session_heartbeat('${T1}','${S1}','${D1}','${s1c.sessionId}',${s1c.generation},'${AS1B}')`).reason, 'session_invalid');
     assert.equal(sql(`SELECT count(*) FROM public.driver_last_locations`), '0');
 
     // ---------- revogação de vínculo ----------
-    const s2b = j(`public.driver_session_start('${T1}','${S1}','${D2}','install-d2-bbbb')`);
+    const s2b = j(`public.driver_session_start('${T1}','${S1}','${D2}','install-d2-bbbb','${AS2}')`);
     sql(`UPDATE public.store_memberships SET status='revoked' WHERE store_id='${S1}' AND user_id='${D2}'`);
-    assert.equal(j(`public.driver_session_heartbeat('${T1}','${S1}','${D2}','${s2b.sessionId}',${s2b.generation})`).reason, 'membership_revoked');
+    assert.equal(j(`public.driver_session_heartbeat('${T1}','${S1}','${D2}','${s2b.sessionId}',${s2b.generation},'${AS2}')`).reason, 'membership_revoked');
     assert.equal(sql(`SELECT status FROM public.driver_operational_sessions WHERE id='${s2b.sessionId}'`), 'ended');
-    assert.equal(j(`public.driver_run_command('${T1}','${S1}','${D2}','${s2b.sessionId}',${s2b.generation},'${o(1)}',3,'accept',NULL,NULL,'${idem()}')`).reason, 'session_invalid');
+    assert.equal(j(`public.driver_run_command('${T1}','${S1}','${D2}','${s2b.sessionId}',${s2b.generation},'${o(1)}',3,'accept',NULL,NULL,'${idem()}','${AS2}')`).reason, 'session_invalid');
 
     // transição legada endurecida: marketplace nunca avança por RPC de logística própria
     assert.equal(j(`public.transition_delivery_order_status('${T1}','${S1}','${o(6)}','ready','dispatched','${OP}',false,NULL)`).reason, 'not_own_delivery');

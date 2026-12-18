@@ -31,6 +31,7 @@ interface SessionCtxValue {
   clearScope: () => Promise<void>;
   logout: () => Promise<void>;
   revalidate: () => Promise<void>;
+  setActiveShiftRef: (ref: { sessionId: string; generation: number } | null) => void;
 }
 
 const SessionContext = createContext<SessionCtxValue | null>(null);
@@ -45,10 +46,36 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
   scopeRef.current = scope;
   const sessionRef = useRef<Session | null>(null);
   sessionRef.current = session;
+  const shiftRef = useRef<{ sessionId: string; generation: number } | null>(null);
+
+  const setActiveShiftRef = useCallback((ref: { sessionId: string; generation: number } | null) => {
+    shiftRef.current = ref;
+  }, []);
 
   const stopNativeGps = useCallback(async () => {
     await getDriverLocationPlugin()?.stopTracking().catch(() => undefined);
   }, []);
+
+  const endBackendShiftBestEffort = useCallback(
+    async (reason: 'logout' | 'context_switch', token?: string, activeScope?: DriverScope | null) => {
+      const shift = shiftRef.current;
+      if (!shift || !token || !activeScope) return;
+      shiftRef.current = null;
+      await apiFetch('/driver-app/session/state', {
+        method: 'POST',
+        token,
+        tenantId: activeScope.tenantId,
+        storeId: activeScope.storeId,
+        body: JSON.stringify({
+          sessionId: shift.sessionId,
+          generation: shift.generation,
+          next: 'ended',
+          reason,
+        }),
+      }).catch(() => undefined);
+    },
+    [],
+  );
 
   const loadDriverMemberships = useCallback(async (accessToken: string): Promise<DriverMembership[]> => {
     const rows = await apiFetch<DriverMembership[]>('/onboarding/user-tenants', {
@@ -61,7 +88,9 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
 
   const logout = useCallback(async () => {
     const token = sessionRef.current?.access_token;
+    const activeScope = scopeRef.current;
     await stopNativeGps();
+    await endBackendShiftBestEffort('logout', token, activeScope);
     await revokeDriverPush(token);
     setScope(null);
     setMemberships([]);
@@ -69,7 +98,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     if (isConfigured) {
       await getSupabase().auth.signOut({ scope: 'local' }).catch(() => undefined);
     }
-  }, [stopNativeGps]);
+  }, [stopNativeGps, endBackendShiftBestEffort]);
 
   const revalidate = useCallback(async () => {
     if (!isConfigured) {
@@ -164,6 +193,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     setError('');
     if (scopeRef.current && (scopeRef.current.tenantId !== m.tenantId || scopeRef.current.storeId !== storeId)) {
       await stopNativeGps();
+      await endBackendShiftBestEffort('context_switch', token, scopeRef.current);
       await revokeDriverPush(token);
     }
 
@@ -186,6 +216,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
 
   const clearScope = async () => {
     await stopNativeGps();
+    await endBackendShiftBestEffort('context_switch', sessionRef.current?.access_token, scopeRef.current);
     await revokeDriverPush(sessionRef.current?.access_token);
     setScope(null);
   };
@@ -203,6 +234,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
         clearScope,
         logout,
         revalidate,
+        setActiveShiftRef,
       }}
     >
       {children}

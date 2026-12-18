@@ -87,6 +87,65 @@ export class DeliveriesService {
     }
   }
 
+  private neighborhoodOnly(address: Record<string, unknown> | null): Record<string, unknown> | null {
+    if (!address || typeof address !== 'object') return null;
+    const out: Record<string, unknown> = {};
+    for (const k of ['neighborhood', 'city']) {
+      if (typeof address[k] === 'string') out[k] = address[k];
+    }
+    return Object.keys(out).length ? out : null;
+  }
+
+  private minimizeDriverOrderPii(item: DeliveryOrderItem, runState: string | null): DeliveryOrderItem {
+    if (runState === 'offered') {
+      return {
+        ...item,
+        customerName: '',
+        customerPhone: '',
+        notes: null,
+        itemsSummary: [],
+        deliveryAddress: this.neighborhoodOnly(item.deliveryAddress),
+      };
+    }
+    if (item.operationalStatus === 'delivered') {
+      return {
+        ...item,
+        customerPhone: '',
+        notes: null,
+        deliveryAddress: this.neighborhoodOnly(item.deliveryAddress),
+      };
+    }
+    return item;
+  }
+
+  private async loadDriverRunStates(
+    tenantId: string,
+    storeId: string,
+    driverId: string,
+    orderIds: string[],
+  ): Promise<Map<string, { state: string; assignmentVersion: number }>> {
+    const map = new Map<string, { state: string; assignmentVersion: number }>();
+    if (!orderIds.length) return map;
+    try {
+      const { data } = await this.db
+        .from('order_delivery_runs')
+        .select('order_id,state,assignment_version')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .eq('driver_id', driverId)
+        .in('order_id', orderIds);
+      for (const r of data || []) {
+        map.set(String(r.order_id), {
+          state: String(r.state),
+          assignmentVersion: Number(r.assignment_version ?? 0),
+        });
+      }
+    } catch {
+      // Compatibilidade caso o ambiente de teste não simule order_delivery_runs
+    }
+    return map;
+  }
+
   private mapOrderRow(
     row: Record<string, any>,
     driverMap: Map<string, DeliveryDriverRef>,
@@ -304,21 +363,44 @@ export class DeliveriesService {
         )
       : [];
 
-    const activeDeliveries = mappedOrders.filter(
+    const rawActiveDeliveries = mappedOrders.filter(
       (o) =>
         o.assignedDriverId !== null &&
-        (isDispatcher || o.assignedDriverId === actorUserId) &&
+        (isDispatcher || (o.assignedDriverId === actorUserId && o.deliveryOwnership === 'merchant')) &&
         (ACTIVE_DELIVERY_STATUSES as readonly string[]).includes(o.operationalStatus),
     );
 
-    const completedDeliveries = mappedOrders
+    const rawCompletedDeliveries = mappedOrders
       .filter(
         (o) =>
           o.assignedDriverId !== null &&
-          (isDispatcher || o.assignedDriverId === actorUserId) &&
+          (isDispatcher || (o.assignedDriverId === actorUserId && o.deliveryOwnership === 'merchant')) &&
           o.operationalStatus === 'delivered',
       )
       .slice(0, 20);
+
+    let activeDeliveries = rawActiveDeliveries;
+    let completedDeliveries = rawCompletedDeliveries;
+    if (!isDispatcher) {
+      const runMap = await this.loadDriverRunStates(
+        tenantId,
+        storeId,
+        actorUserId,
+        rawActiveDeliveries.map((o) => o.id),
+      );
+      activeDeliveries = rawActiveDeliveries
+        .filter((o) => {
+          const r = runMap.get(o.id);
+          if (!r || r.assignmentVersion !== o.assignmentVersion) return true;
+          return r.state !== 'rejected' && r.state !== 'invalidated';
+        })
+        .map((o) => {
+          const r = runMap.get(o.id);
+          const state = r && r.assignmentVersion === o.assignmentVersion ? r.state : null;
+          return this.minimizeDriverOrderPii(o, state);
+        });
+      completedDeliveries = rawCompletedDeliveries.map((o) => this.minimizeDriverOrderPii(o, 'delivered'));
+    }
 
     const visibleHistory = (
       isDispatcher
@@ -403,12 +485,33 @@ export class DeliveriesService {
       .map((row: any) => this.mapOrderRow(row, driverMap))
       .filter((o) => o.deliveryOwnership === 'merchant');
 
+    const runMap = await this.loadDriverRunStates(
+      tenantId,
+      storeId,
+      driverUserId,
+      mapped
+        .filter((o) => (ACTIVE_DELIVERY_STATUSES as readonly string[]).includes(o.operationalStatus))
+        .map((o) => o.id),
+    );
+
     return {
       driverId: driverUserId,
-      active: mapped.filter((o) =>
-        (ACTIVE_DELIVERY_STATUSES as readonly string[]).includes(o.operationalStatus),
-      ),
-      completed: mapped.filter((o) => o.operationalStatus === 'delivered').slice(0, 20),
+      active: mapped
+        .filter((o) => (ACTIVE_DELIVERY_STATUSES as readonly string[]).includes(o.operationalStatus))
+        .filter((o) => {
+          const r = runMap.get(o.id);
+          if (!r || r.assignmentVersion !== o.assignmentVersion) return true;
+          return r.state !== 'rejected' && r.state !== 'invalidated';
+        })
+        .map((o) => {
+          const r = runMap.get(o.id);
+          const state = r && r.assignmentVersion === o.assignmentVersion ? r.state : null;
+          return this.minimizeDriverOrderPii(o, state);
+        }),
+      completed: mapped
+        .filter((o) => o.operationalStatus === 'delivered')
+        .slice(0, 20)
+        .map((o) => this.minimizeDriverOrderPii(o, 'delivered')),
     };
   }
 
@@ -488,8 +591,16 @@ export class DeliveriesService {
       }
     }
 
+    let mappedOrder = this.mapOrderRow(rawOrder, profileMap);
+    if (!isDispatcher) {
+      const runMap = await this.loadDriverRunStates(tenantId, storeId, actorUserId, [mappedOrder.id]);
+      const r = runMap.get(mappedOrder.id);
+      const state = r && r.assignmentVersion === mappedOrder.assignmentVersion ? r.state : null;
+      mappedOrder = this.minimizeDriverOrderPii(mappedOrder, state);
+    }
+
     return {
-      order: this.mapOrderRow(rawOrder, profileMap),
+      order: mappedOrder,
       assignments: historyRows.map((h: any): DeliveryAssignmentHistoryItem => {
         const driverRef = profileMap.get(String(h.driver_id));
         const prevRef = h.previous_driver_id
@@ -673,6 +784,16 @@ export class DeliveriesService {
       rawInput,
       'Transição de entrega inválida.',
     );
+
+    if (!canDispatch) {
+      const runMap = await this.loadDriverRunStates(tenantId, storeId, actorUserId, [orderId]);
+      const run = runMap.get(orderId);
+      if (run && ['offered', 'rejected', 'invalidated'].includes(run.state)) {
+        throw new ConflictException(
+          'Aceite a corrida no aplicativo do entregador antes de atualizar a entrega.',
+        );
+      }
+    }
 
     const { data, error } = await this.db.rpc('transition_delivery_order_status', {
       p_tenant_id: tenantId,

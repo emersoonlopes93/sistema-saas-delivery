@@ -302,7 +302,12 @@ export const driverSessionStateSchema = z
   .strict();
 export type DriverSessionStateInput = z.infer<typeof driverSessionStateSchema>;
 
-export const driverSessionRefSchema = z.object(sessionRefShape).strict();
+export const driverSessionRefSchema = z
+  .object({
+    ...sessionRefShape,
+    revokeConsent: z.boolean().optional(),
+  })
+  .strict();
 export type DriverSessionRefInput = z.infer<typeof driverSessionRefSchema>;
 
 export const driverGpsConsentSchema = z
@@ -429,6 +434,7 @@ export interface DriverAppStateResponse {
     sessionId: string | null;
     generation: number | null;
     status: 'online' | 'paused' | 'ended' | 'none';
+    heartbeatExpired?: boolean;
     gpsConsent: boolean;
     storeId: string;
     presenceTtlSeconds: number;

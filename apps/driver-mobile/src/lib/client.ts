@@ -1,9 +1,14 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import { nativeSecureGet, nativeSecureRemove, nativeSecureSet, isNativeAndroid } from './native';
+import { nativeSecureGet, nativeSecureRemove, nativeSecureSet, isNativeAndroid } from './native.ts';
 
-const API_URL = (import.meta.env.VITE_API_URL as string | undefined)?.trim() || 'https://api2.kigula.dpdns.org/api';
-const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim() || '';
-const SUPABASE_KEY = (import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined)?.trim() || '';
+const viteEnv = ((import.meta as any).env ?? {}) as Record<string, string | undefined>;
+const RAW_API_URL =
+  viteEnv.VITE_API_URL?.trim() ||
+  viteEnv.VITE_API_BASE_URL?.trim() ||
+  'https://api2.kigula.dpdns.org/api';
+const API_URL = RAW_API_URL.replace(/\/+$/, '');
+const SUPABASE_URL = viteEnv.VITE_SUPABASE_URL?.trim() || '';
+const SUPABASE_KEY = viteEnv.VITE_SUPABASE_PUBLISHABLE_KEY?.trim() || '';
 
 export const isConfigured = Boolean(SUPABASE_URL && SUPABASE_KEY);
 
@@ -33,12 +38,12 @@ export function getSupabase(): SupabaseClient {
 }
 
 export class ApiError extends Error {
-  constructor(
-    message: string,
-    public readonly status: number,
-    public readonly reason?: string,
-  ) {
+  readonly status: number;
+  readonly reason?: string;
+  constructor(message: string, status: number, reason?: string) {
     super(message);
+    this.status = status;
+    this.reason = reason;
   }
 }
 
@@ -79,11 +84,14 @@ export async function apiFetch<T>(
   }
 
   if (!res.ok) {
-    throw new ApiError(
-      json?.message || `Erro HTTP ${res.status}`,
-      res.status,
-      json?.reason,
-    );
+    const rawMsg = typeof json?.message === 'string' ? json.message : '';
+    const isRouteMissing = res.status === 404 && (!rawMsg || /^Cannot (GET|POST|PATCH|PUT|DELETE) \//i.test(rawMsg));
+    const friendly = isRouteMissing
+      ? 'Serviço do entregador indisponível nesta versão do servidor. Aguarde a atualização da API ou contate a loja.'
+      : res.status >= 502
+        ? 'Servidor temporariamente indisponível. Tente novamente em instantes.'
+        : rawMsg || `Não foi possível concluir a solicitação (${res.status}).`;
+    throw new ApiError(friendly, res.status, json?.reason);
   }
 
   return json as T;

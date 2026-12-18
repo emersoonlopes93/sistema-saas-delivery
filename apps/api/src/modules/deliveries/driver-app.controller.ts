@@ -32,49 +32,49 @@ export class DriverAppController {
   @Get('state')
   @Header('Cache-Control', 'no-store')
   state(@Req() req: any) {
-    return this.app.getState(req.tenant.id, req.store.id, req.user.id);
+    return this.app.getState(req.tenant.id, req.store.id, req.user.id, req.user.sessionId ?? null);
   }
 
   @Post('session/start')
   @Header('Cache-Control', 'no-store')
   start(@Req() req: any, @Body() body: unknown) {
-    return this.app.startSession(req.tenant.id, req.store.id, req.user.id, body);
+    return this.app.startSession(req.tenant.id, req.store.id, req.user.id, req.user.sessionId ?? null, body);
   }
 
   @Post('session/heartbeat')
   @Header('Cache-Control', 'no-store')
   heartbeat(@Req() req: any, @Body() body: unknown) {
-    return this.app.heartbeat(req.tenant.id, req.store.id, req.user.id, body);
+    return this.app.heartbeat(req.tenant.id, req.store.id, req.user.id, req.user.sessionId ?? null, body);
   }
 
   @Post('session/state')
   @Header('Cache-Control', 'no-store')
   setState(@Req() req: any, @Body() body: unknown) {
-    return this.app.setSessionState(req.tenant.id, req.store.id, req.user.id, body);
+    return this.app.setSessionState(req.tenant.id, req.store.id, req.user.id, req.user.sessionId ?? null, body);
   }
 
   @Post('session/gps-consent')
   @Header('Cache-Control', 'no-store')
   gpsConsent(@Req() req: any, @Body() body: unknown) {
-    return this.app.setGpsConsent(req.tenant.id, req.store.id, req.user.id, body);
+    return this.app.setGpsConsent(req.tenant.id, req.store.id, req.user.id, req.user.sessionId ?? null, body);
   }
 
   @Post('runs/:orderId/command')
   @Header('Cache-Control', 'no-store')
   command(@Req() req: any, @Param('orderId', ParseUUIDPipe) orderId: string, @Body() body: unknown) {
-    return this.app.runCommand(req.tenant.id, req.store.id, req.user.id, orderId, body);
+    return this.app.runCommand(req.tenant.id, req.store.id, req.user.id, req.user.sessionId ?? null, orderId, body);
   }
 
   @Post('location')
   @Header('Cache-Control', 'no-store')
   location(@Req() req: any, @Body() body: unknown) {
-    return this.app.reportLocation(req.tenant.id, req.store.id, req.user.id, body);
+    return this.app.reportLocation(req.tenant.id, req.store.id, req.user.id, req.user.sessionId ?? null, body);
   }
 
   @Post('location/stop')
   @Header('Cache-Control', 'no-store')
   stopLocation(@Req() req: any, @Body() body: unknown) {
-    return this.app.stopLocation(req.tenant.id, req.user.id, body);
+    return this.app.stopLocation(req.tenant.id, req.user.id, req.user.sessionId ?? null, body);
   }
 }
 

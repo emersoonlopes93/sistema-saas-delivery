@@ -64,6 +64,7 @@ CREATE TABLE IF NOT EXISTS public.driver_operational_sessions (
   tenant_id uuid NOT NULL,
   store_id uuid NOT NULL,
   driver_id uuid NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
+  auth_session_id uuid,
   installation_id text NOT NULL CHECK (length(installation_id) BETWEEN 8 AND 128),
   generation bigint NOT NULL,
   status text NOT NULL CHECK (status IN ('online', 'paused', 'ended')),
@@ -282,27 +283,30 @@ $$;
 REVOKE ALL ON FUNCTION public.driver_next_stop_sequence(uuid, uuid, uuid) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.driver_next_stop_sequence(uuid, uuid, uuid) TO service_role;
 
--- Valida sessão (fencing por generation). Retorna a linha ou nenhuma.
+-- Valida sessão (fencing por generation + vínculo estrito com auth_session_id ativo).
 CREATE OR REPLACE FUNCTION public.driver_session_valid(
-  p_tenant_id uuid, p_store_id uuid, p_driver_id uuid, p_session_id uuid, p_generation bigint
+  p_tenant_id uuid, p_store_id uuid, p_driver_id uuid, p_session_id uuid, p_generation bigint, p_auth_session_id uuid
 ) RETURNS boolean
 LANGUAGE sql
 STABLE
 SECURITY DEFINER
 SET search_path = ''
 AS $$
-  SELECT EXISTS (
+  SELECT p_auth_session_id IS NOT NULL
+  AND public.is_web_push_session_active(p_driver_id, p_auth_session_id)
+  AND EXISTS (
     SELECT 1 FROM public.driver_operational_sessions ds
     WHERE ds.id = p_session_id
       AND ds.tenant_id = p_tenant_id
       AND ds.store_id = p_store_id
       AND ds.driver_id = p_driver_id
+      AND ds.auth_session_id = p_auth_session_id
       AND ds.generation = p_generation
       AND ds.status <> 'ended'
   ) AND public.driver_membership_active(p_tenant_id, p_store_id, p_driver_id)
 $$;
-REVOKE ALL ON FUNCTION public.driver_session_valid(uuid, uuid, uuid, uuid, bigint) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.driver_session_valid(uuid, uuid, uuid, uuid, bigint) TO service_role;
+REVOKE ALL ON FUNCTION public.driver_session_valid(uuid, uuid, uuid, uuid, bigint, uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.driver_session_valid(uuid, uuid, uuid, uuid, bigint, uuid) TO service_role;
 
 -- ------------------------------------------------------------------------------
 -- 6. Jornada: iniciar / heartbeat / alterar estado
@@ -311,7 +315,8 @@ CREATE OR REPLACE FUNCTION public.driver_session_start(
   p_tenant_id uuid,
   p_store_id uuid,
   p_driver_id uuid,
-  p_installation_id text
+  p_installation_id text,
+  p_auth_session_id uuid
 ) RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -322,6 +327,9 @@ DECLARE
   v_gen bigint;
   v_prev record;
 BEGIN
+  IF p_auth_session_id IS NULL OR NOT public.is_web_push_session_active(p_driver_id, p_auth_session_id) THEN
+    RETURN jsonb_build_object('started', false, 'reason', 'session_invalid');
+  END IF;
   IF p_installation_id IS NULL OR length(p_installation_id) < 8 OR length(p_installation_id) > 128 THEN
     RETURN jsonb_build_object('started', false, 'reason', 'invalid_installation');
   END IF;
@@ -346,8 +354,8 @@ BEGIN
   DELETE FROM public.driver_last_locations WHERE driver_id = p_driver_id;
 
   v_gen := nextval('public.driver_session_generation_seq');
-  INSERT INTO public.driver_operational_sessions (tenant_id, store_id, driver_id, installation_id, generation, status)
-  VALUES (p_tenant_id, p_store_id, p_driver_id, p_installation_id, v_gen, 'online')
+  INSERT INTO public.driver_operational_sessions (tenant_id, store_id, driver_id, auth_session_id, installation_id, generation, status)
+  VALUES (p_tenant_id, p_store_id, p_driver_id, p_auth_session_id, p_installation_id, v_gen, 'online')
   RETURNING id INTO v_id;
   INSERT INTO public.delivery_run_events (tenant_id, store_id, driver_id, session_id, actor_user_id, event_type)
   VALUES (p_tenant_id, p_store_id, p_driver_id, v_id, p_driver_id, 'session_started');
@@ -360,7 +368,7 @@ END;
 $$;
 
 CREATE OR REPLACE FUNCTION public.driver_session_heartbeat(
-  p_tenant_id uuid, p_store_id uuid, p_driver_id uuid, p_session_id uuid, p_generation bigint
+  p_tenant_id uuid, p_store_id uuid, p_driver_id uuid, p_session_id uuid, p_generation bigint, p_auth_session_id uuid
 ) RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -369,7 +377,7 @@ AS $$
 DECLARE
   v_status text;
 BEGIN
-  IF NOT public.driver_session_valid(p_tenant_id, p_store_id, p_driver_id, p_session_id, p_generation) THEN
+  IF NOT public.driver_session_valid(p_tenant_id, p_store_id, p_driver_id, p_session_id, p_generation, p_auth_session_id) THEN
     -- Vínculo revogado: encerra a sessão e remove coordenadas imediatamente.
     IF NOT public.driver_membership_active(p_tenant_id, p_store_id, p_driver_id) THEN
       UPDATE public.driver_operational_sessions
@@ -393,7 +401,7 @@ $$;
 -- p_next: 'online' | 'paused' | 'ended'; p_event_only 'returned' registra retorno à loja.
 CREATE OR REPLACE FUNCTION public.driver_session_set_state(
   p_tenant_id uuid, p_store_id uuid, p_driver_id uuid, p_session_id uuid, p_generation bigint,
-  p_next text, p_reason text DEFAULT NULL
+  p_next text, p_reason text DEFAULT NULL, p_auth_session_id uuid DEFAULT NULL
 ) RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -406,7 +414,7 @@ BEGIN
   IF p_next NOT IN ('online', 'paused', 'ended', 'returned') THEN
     RETURN jsonb_build_object('ok', false, 'reason', 'invalid_state');
   END IF;
-  IF NOT public.driver_session_valid(p_tenant_id, p_store_id, p_driver_id, p_session_id, p_generation) THEN
+  IF NOT public.driver_session_valid(p_tenant_id, p_store_id, p_driver_id, p_session_id, p_generation, p_auth_session_id) THEN
     RETURN jsonb_build_object('ok', false, 'reason', 'session_invalid');
   END IF;
 
@@ -452,14 +460,14 @@ $$;
 
 -- Consentimento informado de GPS (ação explícita do entregador); revogável.
 CREATE OR REPLACE FUNCTION public.driver_session_set_gps_consent(
-  p_tenant_id uuid, p_store_id uuid, p_driver_id uuid, p_session_id uuid, p_generation bigint, p_granted boolean
+  p_tenant_id uuid, p_store_id uuid, p_driver_id uuid, p_session_id uuid, p_generation bigint, p_granted boolean, p_auth_session_id uuid
 ) RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = ''
 AS $$
 BEGIN
-  IF NOT public.driver_session_valid(p_tenant_id, p_store_id, p_driver_id, p_session_id, p_generation) THEN
+  IF NOT public.driver_session_valid(p_tenant_id, p_store_id, p_driver_id, p_session_id, p_generation, p_auth_session_id) THEN
     RETURN jsonb_build_object('ok', false, 'reason', 'session_invalid');
   END IF;
   UPDATE public.driver_operational_sessions
@@ -933,7 +941,8 @@ CREATE OR REPLACE FUNCTION public.driver_run_command(
   p_command text,
   p_reason text DEFAULT NULL,
   p_exception_kind text DEFAULT NULL,
-  p_idempotency_key text DEFAULT NULL
+  p_idempotency_key text DEFAULT NULL,
+  p_auth_session_id uuid DEFAULT NULL
 )
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -973,7 +982,7 @@ BEGIN
     RETURN jsonb_build_object('ok', false, 'reason', 'order_not_found');
   END IF;
 
-  IF NOT public.driver_session_valid(p_tenant_id, p_store_id, p_driver_id, p_session_id, p_generation) THEN
+  IF NOT public.driver_session_valid(p_tenant_id, p_store_id, p_driver_id, p_session_id, p_generation, p_auth_session_id) THEN
     RETURN jsonb_build_object('ok', false, 'reason', 'session_invalid');
   END IF;
   IF NOT public.order_delivery_is_merchant_owned(
@@ -1237,7 +1246,8 @@ CREATE OR REPLACE FUNCTION public.driver_location_report(
   p_latitude double precision,
   p_longitude double precision,
   p_accuracy_m real,
-  p_captured_at timestamptz
+  p_captured_at timestamptz,
+  p_auth_session_id uuid DEFAULT NULL
 )
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -1249,6 +1259,7 @@ DECLARE
   v_run public.order_delivery_runs%ROWTYPE;
   v_current uuid;
   v_prev public.driver_last_locations%ROWTYPE;
+  v_consent_at timestamptz;
   v_now timestamptz := now();
   v_ttl integer := public.driver_location_ttl_seconds();
 BEGIN
@@ -1264,15 +1275,19 @@ BEGIN
     RETURN jsonb_build_object('ok', false, 'reason', 'timestamp_stale');
   END IF;
 
-  IF NOT public.driver_session_valid(p_tenant_id, p_store_id, p_driver_id, p_session_id, p_generation) THEN
+  IF NOT public.driver_session_valid(p_tenant_id, p_store_id, p_driver_id, p_session_id, p_generation, p_auth_session_id) THEN
     DELETE FROM public.driver_last_locations WHERE driver_id = p_driver_id AND tenant_id = p_tenant_id AND session_id = p_session_id;
     RETURN jsonb_build_object('ok', false, 'reason', 'session_invalid');
   END IF;
-  IF NOT EXISTS (
-    SELECT 1 FROM public.driver_operational_sessions ds
-    WHERE ds.id = p_session_id AND ds.status = 'online' AND ds.gps_consent_at IS NOT NULL
-  ) THEN
+  SELECT ds.gps_consent_at INTO v_consent_at
+  FROM public.driver_operational_sessions ds
+  WHERE ds.id = p_session_id AND ds.status = 'online' AND ds.gps_consent_at IS NOT NULL;
+  IF NOT FOUND THEN
     RETURN jsonb_build_object('ok', false, 'reason', 'consent_required');
+  END IF;
+  -- Impede que requisição GPS atrasada (capturada antes da revogação/reconsentimento) restabeleça posição.
+  IF p_captured_at < v_consent_at THEN
+    RETURN jsonb_build_object('ok', false, 'reason', 'timestamp_stale');
   END IF;
 
   SELECT * INTO v_order FROM public.orders
@@ -1335,7 +1350,7 @@ END;
 $$;
 
 CREATE OR REPLACE FUNCTION public.driver_location_stop(
-  p_tenant_id uuid, p_driver_id uuid, p_session_id uuid
+  p_tenant_id uuid, p_driver_id uuid, p_session_id uuid, p_auth_session_id uuid DEFAULT NULL, p_revoke_consent boolean DEFAULT false
 ) RETURNS integer
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -1343,9 +1358,23 @@ SET search_path = ''
 AS $$
 DECLARE v_n integer;
 BEGIN
-  DELETE FROM public.driver_last_locations
-  WHERE tenant_id = p_tenant_id AND driver_id = p_driver_id AND session_id = p_session_id;
+  IF p_auth_session_id IS NULL THEN
+    RETURN 0;
+  END IF;
+  DELETE FROM public.driver_last_locations l
+  USING public.driver_operational_sessions ds
+  WHERE l.tenant_id = p_tenant_id
+    AND l.driver_id = p_driver_id
+    AND l.session_id = p_session_id
+    AND ds.id = p_session_id
+    AND ds.driver_id = p_driver_id
+    AND ds.auth_session_id = p_auth_session_id;
   GET DIAGNOSTICS v_n = ROW_COUNT;
+  IF p_revoke_consent THEN
+    UPDATE public.driver_operational_sessions
+    SET gps_consent_at = NULL
+    WHERE id = p_session_id AND driver_id = p_driver_id AND auth_session_id = p_auth_session_id;
+  END IF;
   RETURN v_n;
 END;
 $$;
@@ -1393,6 +1422,8 @@ BEGIN
   IF NOT EXISTS (
     SELECT 1 FROM public.driver_operational_sessions ds
     WHERE ds.id = v_loc.session_id AND ds.generation = v_loc.session_generation
+      AND ds.auth_session_id IS NOT NULL
+      AND public.is_web_push_session_active(v_order.assigned_driver_id, ds.auth_session_id)
       AND ds.status = 'online' AND ds.gps_consent_at IS NOT NULL
       AND ds.last_heartbeat_at > now() - make_interval(secs => public.driver_presence_ttl_seconds())
   ) OR NOT public.driver_membership_active(v_order.tenant_id, v_order.store_id, v_order.assigned_driver_id) THEN
@@ -1444,16 +1475,16 @@ DECLARE
   v_sig text;
 BEGIN
   FOREACH v_sig IN ARRAY ARRAY[
-    'public.driver_session_start(uuid, uuid, uuid, text)',
-    'public.driver_session_heartbeat(uuid, uuid, uuid, uuid, bigint)',
-    'public.driver_session_set_state(uuid, uuid, uuid, uuid, bigint, text, text)',
-    'public.driver_session_set_gps_consent(uuid, uuid, uuid, uuid, bigint, boolean)',
+    'public.driver_session_start(uuid, uuid, uuid, text, uuid)',
+    'public.driver_session_heartbeat(uuid, uuid, uuid, uuid, bigint, uuid)',
+    'public.driver_session_set_state(uuid, uuid, uuid, uuid, bigint, text, text, uuid)',
+    'public.driver_session_set_gps_consent(uuid, uuid, uuid, uuid, bigint, boolean, uuid)',
     'public.assign_order_drivers_batch(uuid, uuid, uuid, uuid, jsonb, boolean, text)',
     'public.delivery_runs_resequence(uuid, uuid, uuid, uuid, uuid[])',
-    'public.driver_run_command(uuid, uuid, uuid, uuid, bigint, uuid, integer, text, text, text, text)',
+    'public.driver_run_command(uuid, uuid, uuid, uuid, bigint, uuid, integer, text, text, text, text, uuid)',
     'public.delivery_run_resolve_exception(uuid, uuid, uuid, uuid, integer, text, text)',
-    'public.driver_location_report(uuid, uuid, uuid, uuid, bigint, uuid, integer, double precision, double precision, real, timestamptz)',
-    'public.driver_location_stop(uuid, uuid, uuid)',
+    'public.driver_location_report(uuid, uuid, uuid, uuid, bigint, uuid, integer, double precision, double precision, real, timestamptz, uuid)',
+    'public.driver_location_stop(uuid, uuid, uuid, uuid, boolean)',
     'public.delivery_public_position(uuid)',
     'public.cleanup_driver_last_locations()'
   ] LOOP
