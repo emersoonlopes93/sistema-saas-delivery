@@ -24,14 +24,26 @@ import {
   driverSessionStateSchema,
   resolveOrderDeliveryOwnership,
   type DeliveryExceptionKind,
+  type DeliveryRouteSnapshot,
   type DeliveryRunState,
   type DriverAppRun,
   type DriverAppStateResponse,
+  type DriverEarningItemDto,
+  type DriverEarningsOverviewResponse,
+  type DriverPayMode,
+  type DriverPayRuleDto,
+  type DriverPayShiftDto,
   type DriverRunCommand,
   type OrderOperationalStatus,
 } from '@saas/contracts';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { DeliveriesService } from './deliveries.service.js';
+import {
+  DeliveryRoutingProvider,
+  extractLatLngFromObject,
+  parseEwktPoint,
+  type GeoPoint,
+} from './routing.provider.js';
 
 const CLEANUP_INTERVAL_MS = 5 * 60 * 1000;
 
@@ -93,6 +105,7 @@ export class DriverAppService implements OnModuleInit, OnModuleDestroy {
   constructor(
     private readonly supabaseService: SupabaseService,
     @Optional() private readonly deliveries?: DeliveriesService,
+    @Optional() private readonly routing?: DeliveryRoutingProvider,
   ) {}
 
   private get db() {
@@ -301,6 +314,141 @@ export class DriverAppService implements OnModuleInit, OnModuleDestroy {
     return { mode: 'unknown', amountCents: null, paymentMethod: payment, label: 'Conferir pagamento com a loja' };
   }
 
+  async getEarnings(tenantId: string, storeId: string, driverId: string): Promise<DriverEarningsOverviewResponse> {
+    const sinceIso = new Date(Date.now() - 30 * 24 * 3600 * 1000).toISOString();
+    const [ovRes, stRes, shiftsRes, earningsRes, activeRunsRes] = await Promise.all([
+      this.db
+        .from('driver_store_pay_overrides')
+        .select('*')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .eq('driver_id', driverId)
+        .maybeSingle(),
+      this.db
+        .from('delivery_store_pay_settings')
+        .select('*')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .maybeSingle(),
+      this.db
+        .from('driver_pay_shifts')
+        .select('*')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .eq('driver_id', driverId)
+        .order('opened_at', { ascending: false })
+        .limit(30),
+      this.db
+        .from('driver_delivery_earnings')
+        .select('*')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .eq('driver_id', driverId)
+        .order('completed_at', { ascending: false })
+        .limit(60),
+      this.db
+        .from('order_delivery_runs')
+        .select('estimated_earning_cents,estimated_earning_status')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .eq('driver_id', driverId)
+        .in('state', [...DELIVERY_RUN_ACTIVE_STATES]),
+    ]);
+
+    const rawOv = !ovRes.error && ovRes.data?.override_enabled ? ovRes.data : null;
+    const rawSt = !stRes.error && stRes.data?.enabled ? stRes.data : null;
+    const effective = rawOv ?? rawSt;
+    const rule: DriverPayRuleDto = effective
+      ? {
+          enabled: true,
+          source: rawOv ? 'driver_override' : 'store_default',
+          payMode: (effective.pay_mode as DriverPayMode) || 'none',
+          dailyRateCents: Number(effective.daily_rate_cents ?? 0),
+          fixedAmountCents: Number(effective.fixed_amount_cents ?? 0),
+          percentageBps: Number(effective.percentage_bps ?? 0),
+          rateTable: Array.isArray(effective.rate_table) ? effective.rate_table : [],
+        }
+      : {
+          enabled: false,
+          source: 'unconfigured',
+          payMode: 'none',
+          dailyRateCents: 0,
+          fixedAmountCents: 0,
+          percentageBps: 0,
+          rateTable: [],
+        };
+
+    const earningRows = ((!earningsRes.error ? earningsRes.data || [] : []) as any[]).filter(
+      (e) => !e.completed_at || String(e.completed_at) >= sinceIso,
+    );
+    const orderIds = Array.from(new Set(earningRows.map((e) => String(e.order_id))));
+    const numbers = new Map<string, number>();
+    if (orderIds.length) {
+      const { data: ordNums } = await this.db
+        .from('orders')
+        .select('id,order_number')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .in('id', orderIds);
+      for (const n of ordNums || []) numbers.set(String(n.id), Number(n.order_number));
+    }
+
+    const shifts: DriverPayShiftDto[] = ((!shiftsRes.error ? shiftsRes.data || [] : []) as any[]).map((s) => ({
+      id: String(s.id),
+      driverId: String(s.driver_id),
+      status: s.status,
+      competenceDate: String(s.competence_date),
+      dailyRateCents: Number(s.daily_rate_cents ?? 0),
+      dailyConsolidatedCents: Number(s.daily_consolidated_cents ?? 0),
+      openedAt: String(s.opened_at),
+      closedAt: (s.closed_at as string | null) ?? null,
+      notes: (s.notes as string | null) ?? null,
+    }));
+
+    const earnings: DriverEarningItemDto[] = earningRows.map((e) => ({
+      id: String(e.id),
+      orderId: String(e.order_id),
+      orderNumber: numbers.get(String(e.order_id)) ?? null,
+      driverId: String(e.driver_id),
+      assignmentVersion: Number(e.assignment_version),
+      shiftId: (e.shift_id as string | null) ?? null,
+      status: e.status,
+      pendingReason: (e.pending_reason as DriverEarningItemDto['pendingReason']) ?? null,
+      payMode: e.pay_mode,
+      normalDeliveryFeeCents: e.normal_delivery_fee_cents !== null ? Number(e.normal_delivery_fee_cents) : null,
+      roadDistanceMeters: e.road_distance_meters !== null ? Number(e.road_distance_meters) : null,
+      amountCents: Number(e.amount_cents ?? 0),
+      completedAt: String(e.completed_at),
+      resolutionNote: (e.resolution_note as string | null) ?? null,
+    }));
+
+    const estimatedActiveCents = ((!activeRunsRes.error ? activeRunsRes.data || [] : []) as any[]).reduce(
+      (acc, r) => acc + (r.estimated_earning_status === 'estimated' ? Number(r.estimated_earning_cents ?? 0) : 0),
+      0,
+    );
+    const confirmedDeliveriesCents = earnings.reduce((acc, e) => acc + e.amountCents, 0);
+    const dailyConsolidatedCents = shifts
+      .filter((s) => s.status === 'closed')
+      .reduce((acc, s) => acc + s.dailyConsolidatedCents, 0);
+
+    return {
+      configured: rule.enabled,
+      rule,
+      openShift: shifts.find((s) => s.status === 'open') ?? null,
+      totals: {
+        estimatedActiveCents,
+        confirmedDeliveriesCents,
+        dailyConsolidatedCents,
+        totalAccruedCents: confirmedDeliveriesCents + dailyConsolidatedCents,
+        pendingCount: earnings.filter((e) => e.status === 'pending_resolution').length,
+        deliveredCount: earnings.length,
+      },
+      disclaimer: 'Valores apurados/estimados operacionalmente — não representam pagamento efetuado.',
+      earnings,
+      shifts,
+    };
+  }
+
   async getState(
     tenantId: string,
     storeId: string,
@@ -314,22 +462,44 @@ export class DriverAppService implements OnModuleInit, OnModuleDestroy {
       .eq('store_id', storeId)
       .eq('driver_id', driverId)
       .neq('status', 'ended');
-    const [{ data: session }, { data: orders, error: ordErr }] = await Promise.all([
+    const [{ data: session }, { data: orders, error: ordErr }, { data: storeRow }, { data: areaRows }] = await Promise.all([
       authSessionId
         ? sessionQuery.eq('auth_session_id', authSessionId).maybeSingle()
         : Promise.resolve({ data: null }),
       this.db
         .from('orders')
         .select(
-          'id,order_number,source,external_provider,delivery_ownership,delivery_zone_name,fulfillment_type,customer_name,customer_phone,delivery_address,notes,total_cents,payment_method,payment_status,amount_to_collect_cents,collection_responsibility,external_payment_status,operational_status,assignment_version,assigned_driver_id,order_items(quantity,product_name,variant_name)',
+          'id,order_number,source,external_provider,delivery_ownership,delivery_zone_name,fulfillment_type,delivery_quote_id,customer_name,customer_phone,delivery_address,notes,total_cents,payment_method,payment_status,amount_to_collect_cents,collection_responsibility,external_payment_status,operational_status,assignment_version,assigned_driver_id,order_items(quantity,product_name,variant_name)',
         )
         .eq('tenant_id', tenantId)
         .eq('store_id', storeId)
         .eq('assigned_driver_id', driverId)
         .eq('fulfillment_type', 'delivery')
         .in('operational_status', ['accepted', 'preparing', 'ready', 'dispatched']),
+      this.db.from('stores').select('name,address').eq('id', storeId).eq('tenant_id', tenantId).maybeSingle(),
+      this.db
+        .from('delivery_areas')
+        .select('center::text')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .eq('active', true)
+        .limit(10),
     ]);
     if (ordErr) throw new InternalServerErrorException('Não foi possível consultar suas corridas.');
+
+    const storeAddrPt = extractLatLngFromObject(storeRow?.address);
+    const areaCenterPt = (areaRows || [])
+      .map((a: any) => parseEwktPoint(a?.center))
+      .find((pt): pt is GeoPoint => pt !== null) ?? null;
+    const storeOriginPoint: GeoPoint | null = storeAddrPt ?? areaCenterPt;
+    const storeOrigin = storeOriginPoint
+      ? {
+          storeName: String(storeRow?.name || 'Loja'),
+          latitude: storeOriginPoint.latitude,
+          longitude: storeOriginPoint.longitude,
+          source: (storeAddrPt ? 'store_address' : 'delivery_area') as 'store_address' | 'delivery_area',
+        }
+      : null;
 
     const orderRows = (orders || []).filter(
       (o: any) =>
@@ -342,13 +512,14 @@ export class DriverAppService implements OnModuleInit, OnModuleDestroy {
         }) === 'merchant',
     );
     const ids = orderRows.map((o: any) => String(o.id));
+    const quoteIds = Array.from(new Set(orderRows.map((o: any) => o.delivery_quote_id).filter(Boolean).map(String)));
 
-    const [{ data: runs }, { data: done }] = await Promise.all([
+    const [{ data: runs }, { data: done }, { data: quoteRows }, { data: lastLocRow }] = await Promise.all([
       ids.length
         ? this.db
             .from('order_delivery_runs')
             .select(
-              'order_id,assignment_version,driver_id,state,stop_sequence,offered_at,exception_kind,exception_reason,exception_at',
+              'order_id,assignment_version,driver_id,state,stop_sequence,offered_at,exception_kind,exception_reason,exception_at,estimated_earning_cents,estimated_earning_status,route_distance_meters,route_duration_seconds,route_provider',
             )
             .eq('tenant_id', tenantId)
             .eq('store_id', storeId)
@@ -364,8 +535,27 @@ export class DriverAppService implements OnModuleInit, OnModuleDestroy {
         .eq('state', 'delivered')
         .order('completed_at', { ascending: false })
         .limit(10),
+      quoteIds.length
+        ? this.db
+            .from('delivery_quotes')
+            .select('id,geocoded_latitude,geocoded_longitude')
+            .eq('tenant_id', tenantId)
+            .eq('store_id', storeId)
+            .in('id', quoteIds)
+        : Promise.resolve({ data: [] as any[] }),
+      this.db
+        .from('driver_last_locations')
+        .select('latitude,longitude,expires_at')
+        .eq('tenant_id', tenantId)
+        .eq('driver_id', driverId)
+        .maybeSingle(),
     ]);
     const runByOrder = new Map<string, any>((runs || []).map((r: any) => [String(r.order_id), r]));
+    const quoteCoordsById = new Map<string, GeoPoint>();
+    for (const q of quoteRows || []) {
+      const pt = extractLatLngFromObject({ latitude: q.geocoded_latitude, longitude: q.geocoded_longitude });
+      if (pt) quoteCoordsById.set(String(q.id), pt);
+    }
 
     const doneIds = (done || []).map((d: any) => String(d.order_id));
     const numbers = new Map<string, number>();
@@ -389,6 +579,11 @@ export class DriverAppService implements OnModuleInit, OnModuleDestroy {
           (o.operational_status === 'dispatched' ? 'en_route' : 'accepted');
         if (!DELIVERY_RUN_ACTIVE_STATES.includes(runState)) return null;
         const status = o.operational_status as OrderOperationalStatus;
+        const destPt =
+          runState === 'offered'
+            ? null
+            : extractLatLngFromObject(o.delivery_address) ??
+              (o.delivery_quote_id ? quoteCoordsById.get(String(o.delivery_quote_id)) ?? null : null);
         return {
           orderId: String(o.id),
           orderNumber: Number(o.order_number),
@@ -398,7 +593,7 @@ export class DriverAppService implements OnModuleInit, OnModuleDestroy {
           stopSequence: Number(run?.stop_sequence ?? 1),
           isCurrentStop: false,
           offeredAt: String(run?.offered_at ?? new Date(0).toISOString()),
-          // PII estritamente necessária à corrida ativa; oferta ainda não aceita mostra apenas bairro/valor.
+          // PII estritamente necessária à corrida ativa; oferta ainda não aceita mostra apenas bairro/valor e oculta coordenadas exatas.
           customerName: runState === 'offered' ? null : ((o.customer_name as string | null) ?? null),
           customerPhone: runState === 'offered' ? null : ((o.customer_phone as string | null) ?? null),
           deliveryAddress:
@@ -423,18 +618,89 @@ export class DriverAppService implements OnModuleInit, OnModuleDestroy {
               }
             : null,
           allowedCommands: this.allowedCommands(runState, status),
+          destinationCoordinates: destPt,
+          ...(run?.estimated_earning_status
+            ? {
+                estimatedEarning: {
+                  status: run.estimated_earning_status,
+                  amountCents:
+                    run.estimated_earning_cents !== null && run.estimated_earning_cents !== undefined
+                      ? Number(run.estimated_earning_cents)
+                      : null,
+                },
+              }
+            : {}),
+          routeDistanceMeters:
+            run?.route_distance_meters !== null && run?.route_distance_meters !== undefined
+              ? Number(run.route_distance_meters)
+              : null,
+          routeDurationSeconds:
+            run?.route_duration_seconds !== null && run?.route_duration_seconds !== undefined
+              ? Number(run.route_duration_seconds)
+              : null,
         };
       })
       .filter((r): r is DriverAppRun => r !== null)
       .sort((a, b) => a.stopSequence - b.stopSequence || a.offeredAt.localeCompare(b.offeredAt));
 
-    const current = active.find((r) => r.runState === 'en_route' || r.runState === 'at_destination');
-    if (current) current.isCurrentStop = true;
+    const current = active.find((r) => r.runState === 'en_route' || r.runState === 'at_destination') ?? active[0];
+    if (current && (current.runState === 'en_route' || current.runState === 'at_destination')) {
+      current.isCurrentStop = true;
+    }
+
+    const validLastLoc =
+      lastLocRow && (!lastLocRow.expires_at || new Date(String(lastLocRow.expires_at)).getTime() > Date.now())
+        ? lastLocRow
+        : null;
+
+    let currentRoute: DeliveryRouteSnapshot | null = null;
+    if (current && current.runState !== 'offered' && this.routing) {
+      const driverPt =
+        current.runState === 'en_route' ? extractLatLngFromObject(validLastLoc) : null;
+      const routeOrigin = driverPt ?? storeOriginPoint;
+      currentRoute = await this.routing.getRoadRoute(storeId, routeOrigin, current.destinationCoordinates ?? null);
+      if (
+        currentRoute.available &&
+        currentRoute.distanceMeters !== null &&
+        storeOriginPoint &&
+        current.destinationCoordinates
+      ) {
+        // Distância remunerada da entrega é sempre loja -> cliente (nunca desvios/GPS).
+        const storeToDest =
+          driverPt && storeOriginPoint
+            ? await this.routing.getRoadRoute(storeId, storeOriginPoint, current.destinationCoordinates)
+            : currentRoute;
+        const persistDist = storeToDest.available ? storeToDest.distanceMeters : currentRoute.distanceMeters;
+        const persistDur = storeToDest.available ? storeToDest.durationSeconds : currentRoute.durationSeconds;
+        if (persistDist !== null && current.routeDistanceMeters !== persistDist) {
+          await this.db
+            .from('order_delivery_runs')
+            .update({
+              route_distance_meters: persistDist,
+              route_duration_seconds: persistDur,
+              route_provider: currentRoute.provider,
+            })
+            .eq('tenant_id', tenantId)
+            .eq('order_id', current.orderId)
+            .eq('assignment_version', current.assignmentVersion);
+          current.routeDistanceMeters = persistDist;
+          current.routeDurationSeconds = persistDur;
+        }
+      }
+    }
+
+    let returnRoute: DeliveryRouteSnapshot | null = null;
+    if (active.length === 0 && session && storeOriginPoint && this.routing) {
+      const driverPt = extractLatLngFromObject(validLastLoc);
+      returnRoute = await this.routing.getRoadRoute(storeId, driverPt, storeOriginPoint);
+    }
 
     const heartbeatExpired = Boolean(
       session?.last_heartbeat_at &&
       Date.now() - new Date(String(session.last_heartbeat_at)).getTime() > DRIVER_PRESENCE_TTL_SECONDS * 1000,
     );
+
+    const earningsSummary = await this.getEarnings(tenantId, storeId, driverId).catch(() => undefined);
 
     return {
       driverId,
@@ -453,6 +719,10 @@ export class DriverAppService implements OnModuleInit, OnModuleDestroy {
         orderNumber: numbers.get(String(d.order_id)) ?? 0,
         completedAt: (d.completed_at as string | null) ?? null,
       })),
+      storeOrigin,
+      currentRoute,
+      returnRoute,
+      ...(earningsSummary ? { earningsSummary } : {}),
       serverTime: new Date().toISOString(),
     };
   }

@@ -17,8 +17,11 @@ import { NativePushService } from './modules/notifications/native-push.service.j
 import { DeliveriesController } from './modules/deliveries/deliveries.controller.js';
 import { DeliveriesService } from './modules/deliveries/deliveries.service.js';
 import { DriverAppController, FleetController } from './modules/deliveries/driver-app.controller.js';
+import { DriverManagementController } from './modules/deliveries/driver-management.controller.js';
+import { DriverManagementService } from './modules/deliveries/driver-management.service.js';
 import { DriverAppService } from './modules/deliveries/driver-app.service.js';
 import { FleetService } from './modules/deliveries/fleet.service.js';
+import { DeliveryRoutingProvider } from './modules/deliveries/routing.provider.js';
 
 const T1 = '10000000-0000-4000-8000-000000000001';
 const S1 = '20000000-0000-4000-8000-000000000001';
@@ -38,6 +41,7 @@ test('MVP-20/22 RBAC HTTP: driver recebe 403 em /orders, /orders/:id, /orders/af
       DeliveriesController,
       DriverAppController,
       FleetController,
+      DriverManagementController,
     ],
     providers: [
       PermissionsGuard,
@@ -73,6 +77,22 @@ test('MVP-20/22 RBAC HTTP: driver recebe 403 em /orders, /orders/:id, /orders/af
             completed: [],
             serverTime: new Date().toISOString(),
           }),
+          getEarnings: async () => ({
+            configured: false,
+            rule: { enabled: false, source: 'unconfigured', payMode: 'none', dailyRateCents: 0, fixedAmountCents: 0, percentageBps: 0, rateTable: [] },
+            openShift: null,
+            totals: { estimatedActiveCents: 0, confirmedDeliveriesCents: 0, dailyConsolidatedCents: 0, totalAccruedCents: 0, pendingCount: 0, deliveredCount: 0 },
+            disclaimer: 'ok',
+            earnings: [],
+            shifts: [],
+          }),
+        },
+      },
+      {
+        provide: DriverManagementService,
+        useValue: {
+          listManagedDrivers: async () => ({ drivers: [], pendingInvitations: [], stores: [], storeDefaultRule: { enabled: false, source: 'unconfigured', payMode: 'none', dailyRateCents: 0, fixedAmountCents: 0, percentageBps: 0, rateTable: [] }, serverTime: new Date().toISOString() }),
+          getRemunerationOverview: async () => ({ storeDefaultRule: { enabled: false, source: 'unconfigured', payMode: 'none', dailyRateCents: 0, fixedAmountCents: 0, percentageBps: 0, rateTable: [] }, openShifts: [], recentShifts: [], earnings: [], totals: { confirmedDeliveriesCents: 0, dailyConsolidatedCents: 0, totalAccruedCents: 0, pendingCount: 0 }, disclaimer: 'ok', serverTime: new Date().toISOString() }),
         },
       },
       {
@@ -130,14 +150,17 @@ test('MVP-20/22 RBAC HTTP: driver recebe 403 em /orders, /orders/:id, /orders/af
       '/orders/reviews',
       '/orders/dashboard',
       '/deliveries/fleet/overview',
+      '/deliveries/drivers/managed',
+      '/deliveries/remuneration',
     ]) {
       const res = await req(p, 'driver');
       assert.equal(res.status, 403, `driver deve receber 403 em ${p}`);
     }
 
-    // Driver autorizado nas próprias rotas e notificações
+    // Driver autorizado nas próprias rotas, ganhos próprios e notificações
     for (const p of [
       '/driver-app/state',
+      '/driver-app/earnings',
       '/deliveries/my-orders',
       '/notifications',
       '/notifications/native/devices',
@@ -145,6 +168,10 @@ test('MVP-20/22 RBAC HTTP: driver recebe 403 em /orders, /orders/:id, /orders/af
       const res = await req(p, 'driver');
       assert.equal(res.status, 200, `driver deve acessar ${p}`);
     }
+
+    // Manager acessa gestão de entregadores e remuneração, mas não /driver-app/*
+    assert.equal((await req('/deliveries/drivers/managed', 'manager')).status, 200);
+    assert.equal((await req('/deliveries/remuneration', 'manager')).status, 200);
 
     // Manager acessa /orders e /deliveries/fleet/overview, mas não /driver-app/state
     assert.equal((await req('/orders', 'manager')).status, 200);
@@ -596,4 +623,25 @@ test('MVP-20/22 DeliveriesService rotas legadas: minimizam PII em ofertas/conclu
     }),
     (e: any) => e.getStatus?.() === 500,
   );
+});
+
+test('MVP-20B DeliveryRoutingProvider: sem chave/aprovação retorna indisponível sem inventar rota ou ETA', async () => {
+  const routing = new DeliveryRoutingProvider();
+  const prevKey = process.env.GEOAPIFY_API_KEY;
+  const prevEnabled = process.env.GEOAPIFY_ROUTING_ENABLED;
+  delete process.env.GEOAPIFY_API_KEY;
+  delete process.env.GEOAPIFY_ROUTING_ENABLED;
+  try {
+    const routeRes = await routing.getRoadRoute(
+      S1,
+      { latitude: -23.55, longitude: -46.63 },
+      { latitude: -23.56, longitude: -46.64 },
+    );
+    assert.equal(routeRes.available, false);
+    assert.equal(routeRes.quality, 'unavailable');
+    assert.equal(routeRes.reason, 'provider_unconfigured');
+  } finally {
+    if (prevKey !== undefined) process.env.GEOAPIFY_API_KEY = prevKey;
+    if (prevEnabled !== undefined) process.env.GEOAPIFY_ROUTING_ENABLED = prevEnabled;
+  }
 });
