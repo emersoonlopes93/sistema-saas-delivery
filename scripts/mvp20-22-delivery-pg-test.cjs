@@ -62,7 +62,8 @@ async function main() {
     sql(
       'CREATE SCHEMA IF NOT EXISTS storage; ' +
         'CREATE TABLE IF NOT EXISTS storage.buckets(id text PRIMARY KEY,name text,public boolean,file_size_limit bigint,allowed_mime_types text[]); ' +
-        'CREATE TABLE IF NOT EXISTS storage.objects(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),bucket_id text,name text,owner uuid,metadata jsonb);',
+        'CREATE TABLE IF NOT EXISTS storage.objects(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),bucket_id text,name text,owner uuid,metadata jsonb); ' +
+        'CREATE TABLE IF NOT EXISTS auth.sessions(id uuid PRIMARY KEY,user_id uuid NOT NULL REFERENCES auth.users,not_after timestamptz,created_at timestamptz DEFAULT now());',
     );
 
     const dir = path.join(root, 'supabase/migrations');
@@ -81,8 +82,8 @@ async function main() {
     sql(`
       INSERT INTO auth.users (id, email) VALUES
         ('${D1}','d1@t.test'),('${D2}','d2@t.test'),('${D3}','d3@t.test'),('${OP}','op@t.test');
-      INSERT INTO auth.sessions (id, user_id) VALUES
-        ('${AS1A}','${D1}'),('${AS1B}','${D1}'),('${AS2}','${D2}');
+      INSERT INTO auth.sessions (id, user_id, not_after) VALUES
+        ('${AS1A}','${D1}',now()+interval '1 hour'),('${AS1B}','${D1}',now()+interval '1 hour'),('${AS2}','${D2}',now()+interval '1 hour');
       INSERT INTO public.profiles (id, full_name, email) VALUES
         ('${D1}','Driver Um','d1@t.test'),('${D2}','Driver Dois','d2@t.test'),
         ('${D3}','Driver Tres','d3@t.test'),('${OP}','Operador','op@t.test') ON CONFLICT DO NOTHING;
