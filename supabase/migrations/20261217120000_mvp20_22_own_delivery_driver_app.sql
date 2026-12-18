@@ -48,9 +48,9 @@ GRANT EXECUTE ON FUNCTION public.order_delivery_is_merchant_owned(text, text, te
 
 -- TTLs operacionais (segundos). Valores calibráveis por nova migration.
 CREATE OR REPLACE FUNCTION public.driver_presence_ttl_seconds() RETURNS integer
-LANGUAGE sql IMMUTABLE SET search_path = '' AS $$ SELECT 90 $$;
+LANGUAGE sql IMMUTABLE SECURITY DEFINER SET search_path = '' AS $$ SELECT 90 $$;
 CREATE OR REPLACE FUNCTION public.driver_location_ttl_seconds() RETURNS integer
-LANGUAGE sql IMMUTABLE SET search_path = '' AS $$ SELECT 120 $$;
+LANGUAGE sql IMMUTABLE SECURITY DEFINER SET search_path = '' AS $$ SELECT 120 $$;
 REVOKE ALL ON FUNCTION public.driver_presence_ttl_seconds() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.driver_location_ttl_seconds() FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.driver_presence_ttl_seconds() TO service_role;
