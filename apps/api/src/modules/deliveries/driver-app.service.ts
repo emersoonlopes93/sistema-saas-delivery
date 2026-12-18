@@ -658,33 +658,63 @@ export class DriverAppService implements OnModuleInit, OnModuleDestroy {
       const driverPt =
         current.runState === 'en_route' ? extractLatLngFromObject(validLastLoc) : null;
       const routeOrigin = driverPt ?? storeOriginPoint;
+      // currentRoute alimenta apenas navegação e ETA dinâmico do entregador (nunca remuneração).
       currentRoute = await this.routing.getRoadRoute(storeId, routeOrigin, current.destinationCoordinates ?? null);
-      if (
-        currentRoute.available &&
-        currentRoute.distanceMeters !== null &&
-        storeOriginPoint &&
-        current.destinationCoordinates
-      ) {
-        // Distância remunerada da entrega é sempre loja -> cliente (nunca desvios/GPS).
-        const storeToDest =
-          driverPt && storeOriginPoint
-            ? await this.routing.getRoadRoute(storeId, storeOriginPoint, current.destinationCoordinates)
-            : currentRoute;
-        const persistDist = storeToDest.available ? storeToDest.distanceMeters : currentRoute.distanceMeters;
-        const persistDur = storeToDest.available ? storeToDest.durationSeconds : currentRoute.durationSeconds;
-        if (persistDist !== null && current.routeDistanceMeters !== persistDist) {
-          await this.db
+
+      const canPersistCanonicalStoreRoute =
+        current.routeDistanceMeters === null &&
+        current.runState !== 'delivered' &&
+        Boolean(storeOriginPoint) &&
+        Boolean(current.destinationCoordinates);
+
+      if (canPersistCanonicalStoreRoute && storeOriginPoint && current.destinationCoordinates) {
+        // Distância remunerada da entrega é EXCLUSIVAMENTE loja -> cliente (sem fallback para posição/GPS do entregador).
+        const storeToDest = driverPt
+          ? await this.routing.getRoadRoute(storeId, storeOriginPoint, current.destinationCoordinates)
+          : currentRoute;
+
+        if (storeToDest.available && storeToDest.distanceMeters !== null) {
+          const { data: updatedRun, error: routePersistError } = await this.db
             .from('order_delivery_runs')
             .update({
-              route_distance_meters: persistDist,
-              route_duration_seconds: persistDur,
-              route_provider: currentRoute.provider,
+              route_distance_meters: storeToDest.distanceMeters,
+              route_duration_seconds: storeToDest.durationSeconds,
+              route_provider: storeToDest.provider,
             })
             .eq('tenant_id', tenantId)
             .eq('order_id', current.orderId)
-            .eq('assignment_version', current.assignmentVersion);
-          current.routeDistanceMeters = persistDist;
-          current.routeDurationSeconds = persistDur;
+            .eq('driver_id', driverId)
+            .eq('assignment_version', current.assignmentVersion)
+            .is('route_distance_meters', null)
+            .neq('state', 'delivered')
+            .select(
+              'route_distance_meters,route_duration_seconds,estimated_earning_cents,estimated_earning_status',
+            )
+            .maybeSingle();
+
+          if (routePersistError) {
+            this.logger.warn(
+              `Falha ao persistir distância viária loja->cliente (${current.orderId}): ${routePersistError.code ?? 'erro'}`,
+            );
+          } else if (updatedRun) {
+            current.routeDistanceMeters =
+              updatedRun.route_distance_meters !== null && updatedRun.route_distance_meters !== undefined
+                ? Number(updatedRun.route_distance_meters)
+                : null;
+            current.routeDurationSeconds =
+              updatedRun.route_duration_seconds !== null && updatedRun.route_duration_seconds !== undefined
+                ? Number(updatedRun.route_duration_seconds)
+                : null;
+            if (updatedRun.estimated_earning_status) {
+              current.estimatedEarning = {
+                status: updatedRun.estimated_earning_status,
+                amountCents:
+                  updatedRun.estimated_earning_cents !== null && updatedRun.estimated_earning_cents !== undefined
+                    ? Number(updatedRun.estimated_earning_cents)
+                    : null,
+              };
+            }
+          }
         }
       }
     }

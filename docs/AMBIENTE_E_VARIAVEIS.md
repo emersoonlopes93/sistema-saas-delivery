@@ -67,15 +67,18 @@
 | `SMTP_FROM` | **Sim em produção** | Config | Endereço de remetente válido (em produção não aceita `.invalid`) |
 | `SMTP_USER` / `SMTP_PASS` | Sim em provedores autenticados | **Segredo** (`PASS`) | Devem ser informados em par; autenticação só ocorre sobre TLS/STARTTLS |
 
-### 1.2 Geocodificação (`03C.5B` — `GeocodingProvider`)
+### 1.2 Geocodificação, Roteamento e Mapa-base (`03C.5B` + `MVP-20B/22B`)
 
 | Variável | Obrigatória | Tipo | Observações |
 | --- | --- | --- | --- |
-| `GEOAPIFY_API_KEY` | Somente se modo geográfico externo ativo | **Segredo** | Opcional enquanto loja opera em modo `LEGACY` |
-| `GEOAPIFY_BASE_URL` | Não (padrão `https://api.geoapify.com`) | Config | Endpoint Geoapify |
+| `GEOAPIFY_API_KEY` | Somente com geocodificação ou roteamento ativos | **Segredo** | Chave privada usada apenas em `apps/api`; nunca publicar em `NEXT_PUBLIC_*` ou `VITE_*` |
+| `GEOAPIFY_ROUTING_ENABLED` | Não (`false` padrão) | Feature flag | Ativa `/v1/routing` em `DeliveryRoutingProvider`; depende de `GEOAPIFY_API_KEY` |
+| `GEOAPIFY_BASE_URL` | Não (padrão `https://api.geoapify.com`) | Config | Endpoint Geoapify HTTPS |
 | `GEOAPIFY_TIMEOUT_MS` | Não (padrão `3500`) | Config | Timeout em ms |
 | `GEOAPIFY_CACHE_TTL_MS` | Não (padrão `300000`) | Config | TTL do cache em memória |
-| `GEOAPIFY_STORE_RATE_LIMIT_PER_MINUTE` | Não (padrão `60`) | Config | Limite por loja |
+| `GEOAPIFY_STORE_RATE_LIMIT_PER_MINUTE` | Não (padrão `60` / `30` rota) | Config | Limite por loja |
+
+> **Mapa-base no navegador/APK (`MapLibre`):** para habilitar mapa-base real com Geoapify Maps API no `merchant-web` (`NEXT_PUBLIC_DELIVERY_MAP_PROVIDER_APPROVED=true`, `NEXT_PUBLIC_DELIVERY_MAP_STYLE_URL`) e no `driver-mobile` (`VITE_DELIVERY_MAP_PROVIDER_APPROVED=true`, `VITE_DELIVERY_MAP_STYLE_URL`), utilize uma **chave cliente separada** com restrição por domínio/HTTP referrer no painel Geoapify na URL de `style.json` HTTPS e mantenha a atribuição exigida pelo provedor; nunca reutilize a chave privada irrestrita do servidor. Sem provedor aprovado, o mapa exibe fallback seguro com marcadores/GPS quando autorizados e atalhos para Google Maps/Waze.
 
 ### 1.3 Hub de Integrações e 99Food (`MVP-10` — flags desligadas por padrão)
 

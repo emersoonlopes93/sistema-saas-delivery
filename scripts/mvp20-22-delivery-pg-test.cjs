@@ -328,14 +328,69 @@ async function main() {
     }
     const earn1 = Number(sql(`SELECT amount_cents FROM public.driver_delivery_earnings WHERE order_id='60000000-0000-4000-8000-000000000001'`));
     assert.equal(earn1, 500, 'regra alterada após aceite preserva snapshot R$5');
+    // Tentativa de alterar route_distance_meters após entrega/consolidação é bloqueada pelo trigger
+    sql(`UPDATE public.order_delivery_runs SET route_distance_meters=99999 WHERE order_id='60000000-0000-4000-8000-000000000001'`);
+    assert.equal(sql(`SELECT coalesce(route_distance_meters::text,'null') FROM public.order_delivery_runs WHERE order_id='60000000-0000-4000-8000-000000000001'`), 'null');
     // Corrida cancelada/recusada/marketplace nunca gera ganho
     assert.equal(sql(`SELECT count(*) FROM public.driver_delivery_earnings WHERE order_id IN ('${o(4)}','${o(6)}')`), '0');
+    // Corrida legada sem pay_snapshot NÃO gera ganho retroativo ao ser concluída
+    const oidLegacyRun = '60000000-0000-4000-8000-000000000098';
+    sql(`
+      INSERT INTO public.orders (id,tenant_id,store_id,order_number,idempotency_key,request_hash,source,fulfillment_type,delivery_zone_id,delivery_zone_name,delivery_address,customer_name,customer_phone,subtotal_cents,delivery_fee_cents,total_cents,payment_method,payment_status,assigned_driver_id,assignment_version)
+      VALUES ('${oidLegacyRun}','${T1}','${S1}',398,'${oidLegacyRun}',repeat('c',64),'storefront','delivery','${Z1}','Centro','{"street":"R L"}','Legado','119',2000,500,2500,'pix','paid','${D1}',1);
+      UPDATE public.orders SET operational_status='dispatched' WHERE id='${oidLegacyRun}';
+      INSERT INTO public.order_delivery_runs (tenant_id,order_id,store_id,driver_id,assignment_version,state,stop_sequence,pay_snapshot)
+      VALUES ('${T1}','${oidLegacyRun}','${S1}','${D1}',1,'en_route',99,NULL)
+      ON CONFLICT (tenant_id,order_id) DO NOTHING;
+      UPDATE public.order_delivery_runs SET pay_snapshot=NULL, estimated_earning_cents=NULL, estimated_earning_status=NULL WHERE order_id='${oidLegacyRun}';
+      UPDATE public.orders SET operational_status='delivered' WHERE id='${oidLegacyRun}';
+    `);
+    assert.equal(sql(`SELECT count(*) FROM public.driver_delivery_earnings WHERE order_id='${oidLegacyRun}'`), '0', 'corrida legada sem snapshot não gera remuneração retroativa');
+
     const shiftClose = j(`public.driver_pay_shift_close('${T1}','${S1}','${shift1.shiftId}','${OP}','Fim de turno')`);
     assert.equal(shiftClose.dailyConsolidatedCents, 5000);
     // Fechamento idempotente
     assert.equal(j(`public.driver_pay_shift_close('${T1}','${S1}','${shift1.shiftId}','${OP}',NULL)`).replayed, true);
 
-    // 3. Taxa normal preservada em entrega com cupom/frete grátis + tabela por distância + pendência
+    // 3. Taxa normal preservada em entrega com cupom/frete grátis + alteração posterior de zona + fontes insuficientes
+    sql(`
+      UPDATE public.delivery_store_pay_settings
+      SET pay_mode='percentage_normal_fee', daily_rate_cents=0, percentage_bps=5000
+      WHERE tenant_id='${T1}' AND store_id='${S1}';
+    `);
+    const oidZoneLock = '60000000-0000-4000-8000-000000000097';
+    sql(`
+      INSERT INTO public.orders (id,tenant_id,store_id,order_number,idempotency_key,request_hash,source,fulfillment_type,delivery_zone_id,delivery_zone_name,delivery_address,customer_name,customer_phone,subtotal_cents,delivery_fee_cents,total_cents,payment_method,payment_status)
+      VALUES ('${oidZoneLock}','${T1}','${S1}',397,'${oidZoneLock}',repeat('d',64),'storefront','delivery','${Z1}','Centro','{"street":"R Z"}','Zona','119',4000,500,4500,'pix','paid');
+      UPDATE public.orders SET operational_status='ready' WHERE id='${oidZoneLock}';
+    `);
+    assert.equal(j(`public.assign_order_driver('${T1}','${S1}','${oidZoneLock}','${D1}','${OP}',0,NULL)`).assigned, true);
+    // Alteração posterior da tarifa da zona (500c -> 1800c) não modifica normalFeeCents congelado no pay_snapshot
+    sql(`UPDATE public.delivery_zones SET fee_cents=1800 WHERE id='${Z1}'`);
+    assert.equal(j(`public.driver_run_command('${T1}','${S1}','${D1}','${s1Rem.sessionId}',${s1Rem.generation},'${oidZoneLock}',1,'accept',NULL,NULL,'${idem()}','${AS1B}')`).ok, true);
+    assert.equal(j(`public.driver_run_command('${T1}','${S1}','${D1}','${s1Rem.sessionId}',${s1Rem.generation},'${oidZoneLock}',1,'depart',NULL,NULL,'${idem()}','${AS1B}')`).ok, true);
+    assert.equal(j(`public.driver_run_command('${T1}','${S1}','${D1}','${s1Rem.sessionId}',${s1Rem.generation},'${oidZoneLock}',1,'complete',NULL,NULL,'${idem()}','${AS1B}')`).ok, true);
+    assert.equal(sql(`SELECT amount_cents FROM public.driver_delivery_earnings WHERE order_id='${oidZoneLock}'`), '250', '50% da taxa normal 500c preservada após alteração posterior da zona');
+    sql(`UPDATE public.delivery_zones SET fee_cents=500 WHERE id='${Z1}'`);
+
+    // Entrega própria grátis sem cotação/área/zona + entrega iFood merchant sem store_charged_delivery_price_cents -> pendência auditável
+    const oidAmbFree = '60000000-0000-4000-8000-000000000101';
+    const oidMktAmb = '60000000-0000-4000-8000-000000000102';
+    sql(`
+      INSERT INTO public.orders (id,tenant_id,store_id,order_number,idempotency_key,request_hash,source,fulfillment_type,delivery_address,customer_name,customer_phone,subtotal_cents,delivery_fee_cents,total_cents,payment_method,payment_status)
+      VALUES ('${oidAmbFree}','${T1}','${S1}',401,'${oidAmbFree}',repeat('e',64),'storefront','delivery','{"street":"R A"}','Gratis','119',4000,0,4000,'pix','paid');
+      UPDATE public.orders SET operational_status='ready' WHERE id='${oidAmbFree}';
+      INSERT INTO public.orders (id,tenant_id,store_id,order_number,idempotency_key,request_hash,source,external_provider,delivery_ownership,fulfillment_type,delivery_address,customer_name,customer_phone,subtotal_cents,delivery_fee_cents,total_cents,payment_method,payment_status)
+      VALUES ('${oidMktAmb}','${T1}','${S1}',402,'${oidMktAmb}',repeat('f',64),'ifood','ifood','merchant','delivery','{"street":"R M"}','Mkt','119',4000,990,4990,'pix','paid');
+      UPDATE public.orders SET operational_status='ready' WHERE id='${oidMktAmb}';
+    `);
+    for (const ambId of [oidAmbFree, oidMktAmb]) {
+      assert.equal(j(`public.assign_order_driver('${T1}','${S1}','${ambId}','${D1}','${OP}',0,NULL)`).assigned, true);
+      assert.equal(j(`public.driver_run_command('${T1}','${S1}','${D1}','${s1Rem.sessionId}',${s1Rem.generation},'${ambId}',1,'accept',NULL,NULL,'${idem()}','${AS1B}')`).ok, true);
+      assert.equal(j(`public.driver_run_command('${T1}','${S1}','${D1}','${s1Rem.sessionId}',${s1Rem.generation},'${ambId}',1,'depart',NULL,NULL,'${idem()}','${AS1B}')`).ok, true);
+      assert.equal(j(`public.driver_run_command('${T1}','${S1}','${D1}','${s1Rem.sessionId}',${s1Rem.generation},'${ambId}',1,'complete',NULL,NULL,'${idem()}','${AS1B}')`).ok, true);
+      assert.equal(sql(`SELECT status||':'||coalesce(pending_reason,'null') FROM public.driver_delivery_earnings WHERE order_id='${ambId}'`), 'pending_resolution:missing_normal_fee');
+    }
     sql(`
       UPDATE public.delivery_store_pay_settings
       SET pay_mode='percentage_normal_fee', daily_rate_cents=0, percentage_bps=5000

@@ -610,14 +610,16 @@ BEGIN
     END IF;
   END IF;
 
-  -- 3. Preço de entrega cobrado pela loja explicitado em conciliação (quando positivo)
-  IF p_order.store_charged_delivery_price_cents IS NOT NULL
-     AND p_order.store_charged_delivery_price_cents >= 0 THEN
+  -- 3. Preço de entrega cobrado pela loja explicitado em conciliação
+  IF p_order.store_charged_delivery_price_cents IS NOT NULL AND (
+    (p_order.external_provider IS NULL AND p_order.store_charged_delivery_price_cents >= 0)
+    OR (p_order.external_provider IS NOT NULL AND p_order.store_charged_delivery_price_cents > 0)
+  ) THEN
     RETURN p_order.store_charged_delivery_price_cents;
   END IF;
 
-  -- 4. Área geográfica ou zona associada ao pedido
-  IF p_order.delivery_area_id IS NOT NULL THEN
+  -- 4. Área geográfica ou zona associada ao pedido próprio (capturada no snapshot histórico)
+  IF p_order.delivery_area_id IS NOT NULL AND p_order.external_provider IS NULL THEN
     SELECT a.fee_cents INTO v_area_fee
     FROM public.delivery_areas a
     WHERE a.id = p_order.delivery_area_id AND a.tenant_id = p_order.tenant_id;
@@ -626,29 +628,33 @@ BEGIN
     END IF;
   END IF;
 
-  IF p_order.delivery_zone_id IS NOT NULL THEN
+  IF p_order.delivery_zone_id IS NOT NULL AND p_order.external_provider IS NULL THEN
     SELECT z.fee_cents INTO v_zone_fee
     FROM public.delivery_zones z
     WHERE z.id = p_order.delivery_zone_id AND z.tenant_id = p_order.tenant_id;
-    IF FOUND AND v_zone_fee IS NOT NULL AND p_order.external_provider IS NULL THEN
+    IF FOUND AND v_zone_fee IS NOT NULL THEN
       RETURN v_zone_fee;
     END IF;
   END IF;
 
-  -- 5. Pedido próprio sem área/zona com subsídio registrado
+  -- 5. Pedido próprio sem cotação/área/zona: soma taxa + subsídios somente quando > 0;
+  -- caso contrário (ex.: cupom/frete grátis sem taxa normal canônica registrada), retorna NULL -> pendência auditável.
   IF p_order.external_provider IS NULL THEN
-    RETURN GREATEST(
+    IF GREATEST(
       0,
       COALESCE(p_order.delivery_fee_cents, 0)
       + COALESCE(p_order.merchant_delivery_subsidy_cents, 0)
       + COALESCE(p_order.platform_delivery_subsidy_cents, 0)
-    );
+    ) > 0 THEN
+      RETURN COALESCE(p_order.delivery_fee_cents, 0)
+        + COALESCE(p_order.merchant_delivery_subsidy_cents, 0)
+        + COALESCE(p_order.platform_delivery_subsidy_cents, 0);
+    END IF;
+    RETURN NULL;
   END IF;
 
-  -- Marketplace sem fonte confiável da taxa normal da loja: retorna NULL (gera pendência auditável).
-  IF COALESCE(p_order.delivery_fee_cents, 0) > 0 THEN
-    RETURN p_order.delivery_fee_cents;
-  END IF;
+  -- Marketplace sem snapshot de cobertura, cotação ou store_charged_delivery_price_cents positivo:
+  -- diferenças de parceiro não permitem inferir taxa normal; retorna NULL (gera pendência auditável).
   RETURN NULL;
 END;
 $$;
@@ -781,31 +787,78 @@ DECLARE
   v_rule jsonb;
   v_normal_fee integer;
   v_calc jsonb;
+  v_same_assignment boolean;
 BEGIN
   IF NEW.driver_id IS NULL THEN
     RETURN NEW;
   END IF;
-  IF TG_OP = 'UPDATE'
-     AND NEW.assignment_version = OLD.assignment_version
-     AND NEW.driver_id = OLD.driver_id
-     AND NEW.route_distance_meters IS NOT DISTINCT FROM OLD.route_distance_meters
-     AND NEW.pay_snapshot IS NOT NULL THEN
+
+  v_same_assignment := (
+    TG_OP = 'UPDATE'
+    AND NEW.assignment_version = OLD.assignment_version
+    AND NEW.driver_id = OLD.driver_id
+  );
+
+  -- Bloqueia mutação de distância, snapshot e estimativa após encerramento ou ganho já consolidado.
+  IF v_same_assignment AND (
+    OLD.state IN ('delivered', 'canceled', 'invalidated')
+    OR EXISTS (SELECT 1 FROM public.driver_delivery_earnings e WHERE e.order_id = NEW.order_id)
+  ) THEN
+    NEW.route_distance_meters := OLD.route_distance_meters;
+    NEW.route_duration_seconds := OLD.route_duration_seconds;
+    NEW.route_provider := OLD.route_provider;
+    NEW.pay_snapshot := OLD.pay_snapshot;
+    NEW.estimated_earning_cents := OLD.estimated_earning_cents;
+    NEW.estimated_earning_status := OLD.estimated_earning_status;
     RETURN NEW;
   END IF;
 
-  -- Preserva o snapshot já travado na versão/entregador atual quando só mudou a rota (ex.: cálculo assíncrono):
-  IF TG_OP = 'UPDATE'
-     AND NEW.assignment_version = OLD.assignment_version
-     AND NEW.driver_id = OLD.driver_id
+  -- Preserva distância canônica loja->cliente já validada para a atribuição vigente.
+  IF v_same_assignment
+     AND OLD.route_distance_meters IS NOT NULL
+     AND NEW.route_distance_meters IS DISTINCT FROM OLD.route_distance_meters THEN
+    NEW.route_distance_meters := OLD.route_distance_meters;
+    NEW.route_duration_seconds := OLD.route_duration_seconds;
+    NEW.route_provider := OLD.route_provider;
+  END IF;
+
+  -- Corrida legada (pré-migration #73) sem snapshot não ganha snapshot retroativo no meio do ciclo.
+  IF v_same_assignment AND OLD.pay_snapshot IS NULL THEN
+    RETURN NEW;
+  END IF;
+
+  IF v_same_assignment
+     AND NEW.route_distance_meters IS NOT DISTINCT FROM OLD.route_distance_meters
      AND OLD.pay_snapshot IS NOT NULL THEN
-    v_rule := OLD.pay_snapshot;
-  ELSE
-    v_rule := public.resolve_driver_effective_pay_rule(NEW.tenant_id, NEW.store_id, NEW.driver_id);
+    RETURN NEW;
   END IF;
 
   SELECT * INTO v_order FROM public.orders WHERE id = NEW.order_id AND tenant_id = NEW.tenant_id;
   IF NOT FOUND THEN
     RETURN NEW;
+  END IF;
+
+  -- Preserva regra e taxa normal já congeladas na versão/entregador atual quando só a rota viária é persistida.
+  IF v_same_assignment AND OLD.pay_snapshot IS NOT NULL THEN
+    v_rule := OLD.pay_snapshot;
+    v_normal_fee := CASE
+      WHEN (v_rule ? 'normalFeeCents') AND (v_rule ->> 'normalFeeCents') ~ '^[0-9]+$'
+        THEN (v_rule ->> 'normalFeeCents')::integer
+      ELSE NULL
+    END;
+  ELSE
+    v_rule := public.resolve_driver_effective_pay_rule(NEW.tenant_id, NEW.store_id, NEW.driver_id);
+    IF NOT public.order_delivery_is_merchant_owned(
+      v_order.fulfillment_type, v_order.source, v_order.external_provider,
+      v_order.delivery_ownership, v_order.delivery_zone_name
+    ) THEN
+      NEW.pay_snapshot := v_rule;
+      NEW.estimated_earning_cents := NULL;
+      NEW.estimated_earning_status := 'not_configured';
+      RETURN NEW;
+    END IF;
+    v_normal_fee := public.resolve_order_normal_delivery_fee_cents(v_order);
+    v_rule := v_rule || jsonb_build_object('normalFeeCents', v_normal_fee);
   END IF;
 
   IF NOT public.order_delivery_is_merchant_owned(
@@ -818,7 +871,6 @@ BEGIN
     RETURN NEW;
   END IF;
 
-  v_normal_fee := public.resolve_order_normal_delivery_fee_cents(v_order);
   v_calc := public.compute_driver_variable_earning(v_rule, v_normal_fee, NEW.route_distance_meters);
 
   NEW.pay_snapshot := v_rule;
@@ -865,6 +917,11 @@ BEGIN
     RETURN NEW;
   END IF;
 
+  -- Corrida legada sem pay_snapshot (pré-migration #73) nunca gera remuneração retroativa indevida.
+  IF NEW.pay_snapshot IS NULL THEN
+    RETURN NEW;
+  END IF;
+
   SELECT * INTO v_order FROM public.orders WHERE id = NEW.order_id AND tenant_id = NEW.tenant_id;
   IF NOT FOUND THEN
     RETURN NEW;
@@ -878,16 +935,17 @@ BEGIN
     RETURN NEW;
   END IF;
 
-  v_rule := COALESCE(
-    NEW.pay_snapshot,
-    public.resolve_driver_effective_pay_rule(NEW.tenant_id, NEW.store_id, NEW.driver_id)
-  );
+  v_rule := NEW.pay_snapshot;
   IF NOT COALESCE((v_rule ->> 'configured')::boolean, false)
      OR COALESCE(v_rule ->> 'payMode', 'none') = 'none' THEN
     RETURN NEW; -- controle variável desativado/não configurado; não cria ganho artificial
   END IF;
 
-  v_normal_fee := public.resolve_order_normal_delivery_fee_cents(v_order);
+  v_normal_fee := CASE
+    WHEN (v_rule ? 'normalFeeCents') AND (v_rule ->> 'normalFeeCents') ~ '^[0-9]+$'
+      THEN (v_rule ->> 'normalFeeCents')::integer
+    ELSE NULL
+  END;
   v_calc := public.compute_driver_variable_earning(v_rule, v_normal_fee, NEW.route_distance_meters);
   v_status := v_calc ->> 'status';
   IF v_status = 'not_configured' THEN
