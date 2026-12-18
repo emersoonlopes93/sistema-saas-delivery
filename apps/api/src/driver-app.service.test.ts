@@ -404,3 +404,35 @@ test('MVP-20 FleetService: rejeita lote offline sem justificativa, detalha erros
   assert.equal(notified[1].kind, 'unassigned');
   assert.equal(notified[1].driverId, MANAGER_ID);
 });
+
+test('MVP-22 AuthGuard: omitir ou adulterar x-pedehub-client em /driver-app/* não contorna exigência de sessão ativa', async () => {
+  const db: any = {
+    rpc: async (name: string, args: any) => ({
+      data: name === 'is_operational_user_eligible' || Boolean(args.p_auth_session_id),
+    }),
+    from: () => ({
+      select: () => ({
+        eq: () => ({
+          eq: () => ({ maybeSingle: async () => ({ data: null }) }),
+        }),
+      }),
+    }),
+  };
+  const guard = new AuthGuard({
+    validateUserToken: async () => ({ id: DRIVER_ID }),
+    getAdminClient: () => db,
+  } as any);
+  const noSessionJwt = Buffer.from('{}').toString('base64url');
+  const run = (headers: Record<string, string>) =>
+    guard.canActivate({
+      switchToHttp: () => ({
+        getRequest: () => ({
+          path: '/api/driver-app/state',
+          headers: { authorization: `Bearer a.${noSessionJwt}.b`, ...headers },
+        }),
+      }),
+    } as any);
+
+  await assert.rejects(run({}), /revogada/);
+  await assert.rejects(run({ 'x-pedehub-client': 'web-spoof' }), /revogada/);
+});

@@ -72,3 +72,23 @@
 5. Testar 2 entregas em grupo: confirmar que o segundo consumidor **não** vê posição enquanto o entregador atende a primeira parada.
 6. Testar recusa, ocorrência, reatribuição, encerramento offline no meio da corrida (GPS para imediatamente; pedido permanece aberto para o gestor) e revogação de vínculo.
 7. Confirmar Gestor Android R3 intacto.
+
+---
+
+## 5. Requisitos Mínimos para Preparação de Homologação DEV (Sem Alterações Remotas Nesta Etapa)
+
+1. **Entitlement `delivery_fleet` no tenant de homologação:**
+   - Conforme `supabase/migrations/00003_seed_initial_data.sql`, o módulo `delivery_fleet` compõe o plano `Pro` (`plan_entitlements`). O tenant de homologação deve estar vinculado a um plano com `delivery_fleet` ativo para liberar `/driver-app/*` e `/deliveries/fleet/*`.
+2. **Firebase DEV para `com.pedehub.entregador.dev` (preservando Gestor R3):**
+   - Registrar o app Android `com.pedehub.entregador.dev` no projeto Firebase DEV autorizado (sem remover ou sobrescrever o registro/config de `com.pedehub.gestor.dev`).
+   - Baixar o `google-services.json` específico do `com.pedehub.entregador.dev` e colocá-lo em `apps/driver-mobile/android/app/google-services.json` (arquivo não versionado/segredo local).
+   - O `build.gradle` de `apps/driver-mobile/android/app/` aplica `com.google.gms.google-services` automaticamente quando `google-services.json` está presente; sem ele, o app compila e opera normalmente com fallback sem FCM.
+3. **Chave pública Supabase e endpoints DEV no APK:**
+   - Preencher `apps/driver-mobile/.env` (não versionado) com `VITE_APP_ENV=dev`, `VITE_API_URL=https://api2.kigula.dpdns.org/api`, `VITE_SUPABASE_URL=https://supabase-dev.kigula.dpdns.org` e `VITE_SUPABASE_PUBLISHABLE_KEY=<chave_publishable_dev>`.
+   - Gerar o APK com FCM habilitado via `pnpm.cmd --filter @saas/driver-mobile run android:build` (após posicionar `google-services.json` e `.env`).
+4. **Aplicação da Migration `#72` no Self-Hosted DEV:**
+   - Executar backup lógico cifrado e validar restauração em ambiente isolado.
+   - Rodar pré-check `node scripts/migration-gate.cjs --target=self-hosted-dev` e aplicar `20261217120000_mvp20_22_own_delivery_driver_app.sql` com identidade executora autorizada (`supabase_admin`).
+5. **Publicação coordenada (API, Merchant Web e Storefront):**
+   - Publicar `apps/api` no Dokploy (`api2.kigula.dpdns.org`), `apps/merchant-web` (`pedehub.vercel.app`) e `apps/storefront` (`cardapio-pedehub.vercel.app`) após merge aprovado na `main`.
+   - Indisponibilidade de ETA real documentada: nenhum provedor de roteamento viário está contratado/aprovado; o sistema exibe explicitamente `ETA indisponível`.

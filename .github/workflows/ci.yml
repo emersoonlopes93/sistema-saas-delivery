@@ -299,6 +299,10 @@ jobs:
         if: needs.classify.outputs.run_pg == 'true' || needs.classify.outputs.full_ci == 'true'
         run: node scripts/mvp18e-pricing-cmv-pg-test.cjs
 
+      - name: Verify MVP-20 + MVP-22 own delivery, sessions, runs, GPS TTL and ACL on PostgreSQL 17.11
+        if: needs.classify.outputs.run_pg == 'true' || needs.classify.outputs.full_ci == 'true'
+        run: node scripts/mvp20-22-delivery-pg-test.cjs
+
       - name: Verify MVP-18A backward compatibility and cross-version idempotency
         if: needs.classify.outputs.run_pg == 'true' || needs.classify.outputs.full_ci == 'true'
         env:
