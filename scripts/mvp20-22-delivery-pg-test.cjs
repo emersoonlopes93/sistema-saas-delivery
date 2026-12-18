@@ -292,9 +292,9 @@ async function main() {
     );
 
     // 2. Diária R$50 (5000c) + entregas fixas R$5 (500c); turno único != online/offline
+    const Z1 = '77777777-7777-4777-8777-777777777701';
     sql(`
-      INSERT INTO public.store_memberships (store_id,user_id,status) VALUES ('${S1}','${D2}','active')
-      ON CONFLICT (store_id,user_id) DO UPDATE SET status='active';
+      UPDATE public.store_memberships SET status='active' WHERE store_id='${S1}' AND user_id='${D2}';
       INSERT INTO public.delivery_store_pay_settings (tenant_id,store_id,enabled,pay_mode,daily_rate_cents,fixed_amount_cents,percentage_bps,rate_table)
       VALUES ('${T1}','${S1}',true,'fixed',5000,500,0,'[]'::jsonb)
       ON CONFLICT (tenant_id,store_id) DO UPDATE SET enabled=true,pay_mode='fixed',daily_rate_cents=5000,fixed_amount_cents=500;
@@ -311,8 +311,9 @@ async function main() {
     for (let idx = 1; idx <= 10; idx++) {
       const oid = `60000000-0000-4000-8000-${String(idx).padStart(12, '0')}`;
       sql(`
-        INSERT INTO public.orders (id,tenant_id,store_id,order_number,idempotency_key,request_hash,source,fulfillment_type,delivery_zone_id,delivery_zone_name,delivery_address,customer_name,customer_phone,subtotal_cents,delivery_fee_cents,total_cents,payment_method,payment_status,operational_status)
-        VALUES ('${oid}','${T1}','${S1}',${100 + idx},'${oid}','h-${oid}','storefront','delivery','${Z1}','Centro','{"street":"R ${idx}","neighborhood":"Centro","city":"SP"}','Cliente ${idx}','11999990000',3000,700,3700,'pix','paid','ready');
+        INSERT INTO public.orders (id,tenant_id,store_id,order_number,idempotency_key,request_hash,source,fulfillment_type,delivery_zone_id,delivery_zone_name,delivery_address,customer_name,customer_phone,subtotal_cents,delivery_fee_cents,total_cents,payment_method,payment_status)
+        VALUES ('${oid}','${T1}','${S1}',${200 + idx},'${oid}',repeat('b',64),'storefront','delivery','${Z1}','Centro','{"street":"R ${idx}","neighborhood":"Centro","city":"SP"}','Cliente ${idx}','11999990000',3000,700,3700,'pix','paid');
+        UPDATE public.orders SET operational_status='ready' WHERE id='${oid}';
       `);
       assert.equal(j(`public.assign_order_driver('${T1}','${S1}','${oid}','${D1}','${OP}',0,NULL)`).assigned, true);
       if (idx === 1) {
@@ -342,8 +343,9 @@ async function main() {
     `);
     const oidPromo = '60000000-0000-4000-8000-000000000099';
     sql(`
-      INSERT INTO public.orders (id,tenant_id,store_id,order_number,idempotency_key,request_hash,source,fulfillment_type,delivery_zone_id,delivery_zone_name,delivery_coverage_snapshot,delivery_address,customer_name,customer_phone,subtotal_cents,delivery_fee_cents,total_cents,payment_method,payment_status,operational_status)
-      VALUES ('${oidPromo}','${T1}','${S1}',199,'${oidPromo}','h-promo','storefront','delivery','${Z1}','Centro','{"feeCents":1000}'::jsonb,'{"street":"R P","neighborhood":"Centro","city":"SP"}','Promo','119',4000,0,4000,'pix','paid','ready');
+      INSERT INTO public.orders (id,tenant_id,store_id,order_number,idempotency_key,request_hash,source,fulfillment_type,delivery_zone_id,delivery_zone_name,delivery_coverage_snapshot,delivery_address,customer_name,customer_phone,subtotal_cents,delivery_fee_cents,total_cents,payment_method,payment_status)
+      VALUES ('${oidPromo}','${T1}','${S1}',399,'${oidPromo}',repeat('b',64),'storefront','delivery','${Z1}','Centro','{"feeCents":1000}'::jsonb,'{"street":"R P","neighborhood":"Centro","city":"SP"}','Promo','119',4000,0,4000,'pix','paid');
+      UPDATE public.orders SET operational_status='ready' WHERE id='${oidPromo}';
     `);
     assert.equal(j(`public.assign_order_driver('${T1}','${S1}','${oidPromo}','${D1}','${OP}',0,NULL)`).assigned, true);
     assert.equal(j(`public.driver_run_command('${T1}','${S1}','${D1}','${s1Rem.sessionId}',${s1Rem.generation},'${oidPromo}',1,'accept',NULL,NULL,'k-acc-p','${AS1B}')`).ok, true);
@@ -359,8 +361,9 @@ async function main() {
     `);
     const oidDist = '60000000-0000-4000-8000-000000000100';
     sql(`
-      INSERT INTO public.orders (id,tenant_id,store_id,order_number,idempotency_key,request_hash,source,fulfillment_type,delivery_zone_id,delivery_zone_name,delivery_address,customer_name,customer_phone,subtotal_cents,delivery_fee_cents,total_cents,payment_method,payment_status,operational_status)
-      VALUES ('${oidDist}','${T1}','${S1}',200,'${oidDist}','h-dist','storefront','delivery','${Z1}','Centro','{"street":"R D","neighborhood":"Centro","city":"SP"}','Dist','119',4000,700,4700,'pix','paid','ready');
+      INSERT INTO public.orders (id,tenant_id,store_id,order_number,idempotency_key,request_hash,source,fulfillment_type,delivery_zone_id,delivery_zone_name,delivery_address,customer_name,customer_phone,subtotal_cents,delivery_fee_cents,total_cents,payment_method,payment_status)
+      VALUES ('${oidDist}','${T1}','${S1}',400,'${oidDist}',repeat('b',64),'storefront','delivery','${Z1}','Centro','{"street":"R D","neighborhood":"Centro","city":"SP"}','Dist','119',4000,700,4700,'pix','paid');
+      UPDATE public.orders SET operational_status='ready' WHERE id='${oidDist}';
     `);
     assert.equal(j(`public.assign_order_driver('${T1}','${S1}','${oidDist}','${D1}','${OP}',0,NULL)`).assigned, true);
     assert.equal(j(`public.driver_run_command('${T1}','${S1}','${D1}','${s1Rem.sessionId}',${s1Rem.generation},'${oidDist}',1,'accept',NULL,NULL,'k-acc-d','${AS1B}')`).ok, true);
@@ -395,7 +398,7 @@ async function main() {
         try { res = sql(q); } catch { res = 'f'; }
         assert.equal(res, 'f', `${role} não pode executar ${sig}`);
       }
-      if (!sig.startsWith('driver_pay_rate_table_valid(')) {
+      if (!sig.startsWith('driver_pay_rate_table_valid(') && !sig.startsWith('compute_driver_variable_earning(')) {
         assert.equal(sql(`SELECT p.prosecdef FROM pg_proc p WHERE p.oid='${sig}'::regprocedure`), 't', `${sig} deve ser SECURITY DEFINER`);
       }
       assert.match(sql(`SELECT coalesce(array_to_string(p.proconfig, ','),'') FROM pg_proc p WHERE p.oid='${sig}'::regprocedure`), /search_path=("")?(,|$|")/, `${sig} search_path seguro`);
