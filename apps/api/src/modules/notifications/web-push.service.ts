@@ -21,7 +21,7 @@ import {
   type WebPushPublicConfig,
   type WebPushSubscriptionSummary,
 } from '@saas/contracts';
-import { hasPermission, Permissions } from '@saas/permissions';
+import { canUseOperationalNotifications } from '@saas/permissions';
 import { EntitlementsService } from '../../core/guards/entitlements.service.js';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import {
@@ -81,6 +81,8 @@ const GENERIC_LOCK_SCREEN_MESSAGES: Record<OperationalNotificationEventType, { t
   'pricing.margin_below_target': { title: 'PedeHub', body: 'Há um alerta de margem na precificação da loja.' },
   'pricing.negative_contribution': { title: 'PedeHub', body: 'Há um produto com margem negativa para revisar.' },
   'printing.job_failed': { title: 'PedeHub', body: 'Há uma falha de impressão para verificar.' },
+  'delivery.assigned': { title: 'PedeHub Entregador', body: 'Você recebeu uma nova corrida.' },
+  'delivery.unassigned': { title: 'PedeHub Entregador', body: 'Sua lista de corridas foi atualizada.' },
 };
 
 const MAX_ATTEMPTS = 5;
@@ -845,7 +847,7 @@ export class WebPushService implements OnModuleInit, OnModuleDestroy {
     if (!membership || (membership as any).tenants?.status !== 'active') return 'revoked';
 
     const role = ((membership as any).roles?.code ?? 'attendant') as RoleCode;
-    if (!hasPermission(role, Permissions.ORDERS_VIEW)) return 'revoked';
+    if (!canUseOperationalNotifications(role)) return 'revoked';
 
     // 4. Verify active store belonging to tenant
     const { data: storeRow, error: sErr } = await db

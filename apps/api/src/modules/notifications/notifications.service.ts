@@ -649,11 +649,68 @@ export class NotificationsService {
             previousStatus: params.previousStatus ?? null,
           },
         });
+        if (params.assignedDriverId) {
+          await this.emitDriverDeliveryNotificationSafe({
+            tenantId: params.tenantId,
+            storeId: params.storeId,
+            orderId: params.orderId,
+            orderNumber: params.orderNumber,
+            driverId: params.assignedDriverId,
+            assignmentVersion: 0,
+            kind: 'unassigned',
+          });
+        }
       }
     } catch (err) {
       this.logger.warn(
         `Falha não-bloqueante em syncOrderStatusTransitionSafe (${params.orderId}): ${err instanceof Error ? err.message : 'erro_desconhecido'
         }`,
+      );
+    }
+  }
+
+  /**
+   * Emite notificação genérica (sem PII) para o app do entregador em atribuição,
+   * reatribuição ou cancelamento. Deduplicada por pedido + versão + destinatário.
+   */
+  async emitDriverDeliveryNotificationSafe(params: {
+    tenantId: string;
+    storeId: string;
+    orderId: string;
+    orderNumber: number;
+    driverId: string;
+    assignmentVersion: number;
+    kind: 'assigned' | 'unassigned';
+  }): Promise<void> {
+    try {
+      const eventType = params.kind === 'assigned' ? 'delivery.assigned' : 'delivery.unassigned';
+      await this.emitNotification({
+        tenantId: params.tenantId,
+        storeId: params.storeId,
+        eventType,
+        origin: 'system',
+        priority: params.kind === 'assigned' ? 'high' : 'medium',
+        orderId: params.orderId,
+        orderNumber: params.orderNumber,
+        provider: null,
+        title: params.kind === 'assigned' ? 'Nova corrida atribuída' : 'Corrida atualizada',
+        message:
+          params.kind === 'assigned'
+            ? 'Você recebeu uma entrega. Abra o app para ver os detalhes.'
+            : 'Uma corrida foi removida da sua lista. Abra o app para atualizar.',
+        targetPath: '/deliveries',
+        idempotencyKey: `${eventType}:${params.orderId}:v${params.assignmentVersion}:${params.driverId}`,
+        dedupeScopeKey: `order:${params.orderId}:v${params.assignmentVersion}:${params.driverId}:${eventType}`,
+        operationalState: 'active',
+        requiresAcknowledgment: false,
+        metadataSanitized: {
+          assignedDriverId: params.driverId,
+          assignmentVersion: params.assignmentVersion,
+        },
+      });
+    } catch (err) {
+      this.logger.warn(
+        `Falha não-bloqueante em emitDriverDeliveryNotificationSafe (${params.orderId}): ${err instanceof Error ? err.message : 'erro_desconhecido'}`,
       );
     }
   }

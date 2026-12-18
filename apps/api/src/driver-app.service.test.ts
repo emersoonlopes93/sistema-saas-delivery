@@ -1,0 +1,406 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import 'reflect-metadata';
+import { Test } from '@nestjs/testing';
+import { AuthGuard } from './core/guards/auth.guard.js';
+import { TenantGuard } from './core/guards/tenant.guard.js';
+import { StoreGuard } from './core/guards/store.guard.js';
+import { PermissionsGuard } from './core/guards/permissions.guard.js';
+import { EntitlementsGuard } from './core/guards/entitlements.guard.js';
+import { SupabaseService } from './core/supabase/supabase.service.js';
+import { OrdersController } from './modules/orders/orders.controller.js';
+import { OrdersService } from './modules/orders/orders.service.js';
+import { NotificationsController } from './modules/notifications/notifications.controller.js';
+import { NotificationsService } from './modules/notifications/notifications.service.js';
+import { NativePushController } from './modules/notifications/native-push.controller.js';
+import { NativePushService } from './modules/notifications/native-push.service.js';
+import { DeliveriesController } from './modules/deliveries/deliveries.controller.js';
+import { DeliveriesService } from './modules/deliveries/deliveries.service.js';
+import { DriverAppController, FleetController } from './modules/deliveries/driver-app.controller.js';
+import { DriverAppService } from './modules/deliveries/driver-app.service.js';
+import { FleetService } from './modules/deliveries/fleet.service.js';
+
+const T1 = '10000000-0000-4000-8000-000000000001';
+const S1 = '20000000-0000-4000-8000-000000000001';
+const DRIVER_ID = '30000000-0000-4000-8000-000000000001';
+const MANAGER_ID = '30000000-0000-4000-8000-000000000002';
+const ORDER_1 = '40000000-0000-4000-8000-000000000001';
+const ORDER_2 = '40000000-0000-4000-8000-000000000002';
+const ORDER_MKT = '40000000-0000-4000-8000-000000000003';
+const SESSION_ID = '50000000-0000-4000-8000-000000000001';
+
+test('MVP-20/22 RBAC HTTP: driver recebe 403 em /orders, /orders/:id, /orders/after-sales, /orders/reviews e /orders/dashboard, mas acessa /driver-app/state, /deliveries/my-orders e /notifications', async () => {
+  const moduleRef = await Test.createTestingModule({
+    controllers: [
+      OrdersController,
+      NotificationsController,
+      NativePushController,
+      DeliveriesController,
+      DriverAppController,
+      FleetController,
+    ],
+    providers: [
+      PermissionsGuard,
+      {
+        provide: OrdersService,
+        useValue: {
+          listAdmin: async () => ({ items: [] }),
+          adminDetail: async () => ({ id: ORDER_1 }),
+          listStoreAfterSales: async () => [],
+          listStoreReviews: async () => [],
+          dashboardMetrics: async () => ({}),
+        },
+      },
+      {
+        provide: NotificationsService,
+        useValue: { listForUser: async () => ({ items: [] }) },
+      },
+      {
+        provide: NativePushService,
+        useValue: { list: async () => [] },
+      },
+      {
+        provide: DeliveriesService,
+        useValue: { getMyOrders: async () => ({ driverId: DRIVER_ID, active: [], completed: [] }) },
+      },
+      {
+        provide: DriverAppService,
+        useValue: {
+          getState: async () => ({
+            driverId: DRIVER_ID,
+            presence: { sessionId: null, generation: null, status: 'none', gpsConsent: false, storeId: S1, presenceTtlSeconds: 90 },
+            active: [],
+            completed: [],
+            serverTime: new Date().toISOString(),
+          }),
+        },
+      },
+      {
+        provide: FleetService,
+        useValue: { overview: async () => ({ drivers: [], runs: [], rejections: [], etaAvailable: false, serverTime: new Date().toISOString() }) },
+      },
+      { provide: SupabaseService, useValue: { getAdminClient: () => ({}) } },
+    ],
+  })
+    .overrideGuard(AuthGuard)
+    .useValue({
+      canActivate: (ctx: any) => {
+        const req = ctx.switchToHttp().getRequest();
+        const role = req.headers['x-test-role'] || 'driver';
+        req.user = { id: role === 'driver' ? DRIVER_ID : MANAGER_ID, email: 'u@t.local' };
+        return true;
+      },
+    })
+    .overrideGuard(TenantGuard)
+    .useValue({
+      canActivate: (ctx: any) => {
+        const req = ctx.switchToHttp().getRequest();
+        const role = req.headers['x-test-role'] || 'driver';
+        req.tenant = { id: T1, role };
+        return true;
+      },
+    })
+    .overrideGuard(StoreGuard)
+    .useValue({
+      canActivate: (ctx: any) => {
+        ctx.switchToHttp().getRequest().store = { id: S1 };
+        return true;
+      },
+    })
+    .overrideGuard(EntitlementsGuard)
+    .useValue({ canActivate: () => true })
+    .compile();
+
+  const app = moduleRef.createNestApplication();
+  await app.init();
+  const server = app.getHttpServer();
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address() as { port: number };
+  const base = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    const req = (path: string, role = 'driver') =>
+      fetch(`${base}${path}`, { headers: { 'x-test-role': role } });
+
+    // Driver bloqueado em todas as rotas administrativas de pedidos
+    for (const p of [
+      '/orders',
+      `/orders/${ORDER_1}`,
+      '/orders/after-sales',
+      '/orders/reviews',
+      '/orders/dashboard',
+      '/deliveries/fleet/overview',
+    ]) {
+      const res = await req(p, 'driver');
+      assert.equal(res.status, 403, `driver deve receber 403 em ${p}`);
+    }
+
+    // Driver autorizado nas próprias rotas e notificações
+    for (const p of [
+      '/driver-app/state',
+      '/deliveries/my-orders',
+      '/notifications',
+      '/notifications/native/devices',
+    ]) {
+      const res = await req(p, 'driver');
+      assert.equal(res.status, 200, `driver deve acessar ${p}`);
+    }
+
+    // Manager acessa /orders e /deliveries/fleet/overview, mas não /driver-app/state
+    assert.equal((await req('/orders', 'manager')).status, 200);
+    assert.equal((await req('/deliveries/fleet/overview', 'manager')).status, 200);
+    assert.equal((await req('/driver-app/state', 'manager')).status, 403);
+  } finally {
+    await app.close();
+  }
+});
+
+test('MVP-22 DriverAppService: filtra logística própria, oculta PII em oferta, calcula valor a receber e valida GPS/fencing', async () => {
+  const rpcCalls: Array<{ name: string; args: any }> = [];
+  const emitted: any[] = [];
+  let locOutcome: any = { ok: true, leaseExpiresAt: '2026-12-18T01:00:00.000Z', nextIntervalSeconds: 20 };
+
+  const db = {
+    from(table: string) {
+      const state: any = { table, filters: {} };
+      const q: any = {
+        select() { return q; },
+        eq(k: string, v: any) { state.filters[k] = v; return q; },
+        neq() { return q; },
+        in() { return q; },
+        order() { return q; },
+        limit() { return q; },
+        maybeSingle: async () => {
+          if (table === 'driver_operational_sessions') {
+            return { data: { id: SESSION_ID, generation: 2, status: 'online', gps_consent_at: '2026-12-18T00:00:00Z' }, error: null };
+          }
+          if (table === 'orders') {
+            return { data: { id: ORDER_2, order_number: 102, updated_at: '2026-12-18T00:05:00Z' }, error: null };
+          }
+          return { data: null, error: null };
+        },
+        then(resolve: any) {
+          if (table === 'orders') {
+            return Promise.resolve({
+              data: [
+                {
+                  id: ORDER_1,
+                  order_number: 101,
+                  source: 'storefront',
+                  delivery_ownership: 'merchant',
+                  fulfillment_type: 'delivery',
+                  customer_name: 'Maria Sigilosa',
+                  customer_phone: '11999998888',
+                  delivery_address: { street: 'Rua X', number: '10', neighborhood: 'Centro', city: 'SP' },
+                  notes: 'Portão 2',
+                  total_cents: 5000,
+                  payment_method: 'cash',
+                  payment_status: 'pending',
+                  operational_status: 'ready',
+                  assignment_version: 1,
+                  order_items: [{ quantity: 1, product_name: 'Pizza', variant_name: 'Grande' }],
+                },
+                {
+                  id: ORDER_2,
+                  order_number: 102,
+                  source: '99food',
+                  delivery_ownership: 'merchant',
+                  fulfillment_type: 'delivery',
+                  customer_name: 'João Ativo',
+                  customer_phone: '11988887777',
+                  delivery_address: { street: 'Av Y', number: '200', neighborhood: 'Sul', city: 'SP' },
+                  notes: 'Sem troco',
+                  total_cents: 3200,
+                  amount_to_collect_cents: 0,
+                  collection_responsibility: 'marketplace',
+                  external_payment_status: 'paid_online',
+                  payment_method: 'pix',
+                  payment_status: 'paid',
+                  operational_status: 'dispatched',
+                  assignment_version: 3,
+                  order_items: [{ quantity: 2, product_name: 'Refri', variant_name: 'Lata' }],
+                },
+                {
+                  // Marketplace logístico NUNCA entra na lista do entregador mesmo se assigned_driver_id estivesse preenchido
+                  id: ORDER_MKT,
+                  order_number: 103,
+                  source: 'ifood',
+                  delivery_ownership: 'marketplace',
+                  fulfillment_type: 'delivery',
+                  customer_name: 'Proibido',
+                  customer_phone: '11900000000',
+                  delivery_address: { street: 'Z' },
+                  total_cents: 9900,
+                  payment_method: 'pix',
+                  payment_status: 'paid',
+                  operational_status: 'dispatched',
+                  assignment_version: 1,
+                  order_items: [],
+                },
+              ],
+              error: null,
+            }).then(resolve);
+          }
+          if (table === 'order_delivery_runs') {
+            if (state.filters.state === 'delivered') {
+              return Promise.resolve({ data: [], error: null }).then(resolve);
+            }
+            return Promise.resolve({
+              data: [
+                { order_id: ORDER_1, assignment_version: 1, driver_id: DRIVER_ID, state: 'offered', stop_sequence: 2, offered_at: '2026-12-18T00:01:00Z' },
+                { order_id: ORDER_2, assignment_version: 3, driver_id: DRIVER_ID, state: 'en_route', stop_sequence: 1, offered_at: '2026-12-18T00:00:00Z' },
+              ],
+              error: null,
+            }).then(resolve);
+          }
+          return Promise.resolve({ data: [], error: null }).then(resolve);
+        },
+      };
+      return q;
+    },
+    async rpc(name: string, args: any) {
+      rpcCalls.push({ name, args });
+      if (name === 'driver_run_command') {
+        return { data: { ok: true, replayed: false, runState: 'delivered', orderStatus: 'delivered', transitioned: true }, error: null };
+      }
+      if (name === 'driver_location_report') {
+        return { data: locOutcome, error: null };
+      }
+      return { data: { ok: true }, error: null };
+    },
+  };
+
+  const svc = new DriverAppService(
+    { getAdminClient: () => db } as any,
+    { emitTransitionEffects: async (p: any) => emitted.push(p) } as any,
+  );
+
+  const state = await svc.getState(T1, S1, DRIVER_ID);
+  assert.equal(state.active.length, 2, 'marketplace excluído');
+  assert.equal(state.active[0].orderId, ORDER_2, 'parada 1 vem primeiro');
+  assert.equal(state.active[0].isCurrentStop, true);
+  assert.equal(state.active[0].customerName, 'João Ativo');
+  assert.equal(state.active[0].collect.mode, 'none', 'marketplace pago online não cobra');
+
+  const offer = state.active[1];
+  assert.equal(offer.runState, 'offered');
+  assert.equal(offer.customerName, null, 'oferta ainda não aceita oculta nome');
+  assert.equal(offer.customerPhone, null, 'oferta ainda não aceita oculta telefone');
+  assert.deepEqual(offer.deliveryAddress, { neighborhood: 'Centro', city: 'SP' });
+  assert.equal(offer.collect.mode, 'collect');
+  assert.equal(offer.collect.amountCents, 5000);
+
+  // Conclusão dispara efeitos canônicos
+  const cmdRes = await svc.runCommand(T1, S1, DRIVER_ID, ORDER_2, {
+    sessionId: SESSION_ID,
+    generation: 2,
+    expectedAssignmentVersion: 3,
+    command: 'complete',
+    idempotencyKey: 'idem-complete-0001',
+  });
+  assert.equal(cmdRes.runState, 'delivered');
+  assert.equal(emitted.length, 1);
+  assert.equal(emitted[0].nextStatus, 'delivered');
+
+  // GPS válido
+  const locOk = await svc.reportLocation(T1, S1, DRIVER_ID, {
+    sessionId: SESSION_ID,
+    generation: 2,
+    orderId: ORDER_2,
+    assignmentVersion: 3,
+    latitude: -23.55,
+    longitude: -46.63,
+    accuracyM: 12,
+    capturedAt: '2026-12-18T00:05:00Z',
+  });
+  assert.equal(locOk.ok, true);
+
+  // GPS rate_limited -> 429; assignment_stale -> 409 stopCollection=true
+  locOutcome = { ok: false, reason: 'rate_limited' };
+  await assert.rejects(
+    svc.reportLocation(T1, S1, DRIVER_ID, {
+      sessionId: SESSION_ID,
+      generation: 2,
+      orderId: ORDER_2,
+      assignmentVersion: 3,
+      latitude: -23.55,
+      longitude: -46.63,
+      accuracyM: 12,
+      capturedAt: '2026-12-18T00:05:02Z',
+    }),
+    (e: any) => e.getStatus?.() === 429,
+  );
+  locOutcome = { ok: false, reason: 'assignment_stale' };
+  await assert.rejects(
+    svc.reportLocation(T1, S1, DRIVER_ID, {
+      sessionId: SESSION_ID,
+      generation: 2,
+      orderId: ORDER_2,
+      assignmentVersion: 3,
+      latitude: -23.55,
+      longitude: -46.63,
+      accuracyM: 12,
+      capturedAt: '2026-12-18T00:05:05Z',
+    }),
+    (e: any) => e.getStatus?.() === 409 && e.getResponse?.().stopCollection === true,
+  );
+});
+
+test('MVP-20 FleetService: rejeita lote offline sem justificativa, detalha erros e emite notificações de atribuição/remoção', async () => {
+  const notified: any[] = [];
+  let rpcRes: any = { assigned: false, reason: 'driver_offline' };
+  const db: any = {
+    from: () => ({ insert: async () => ({ error: null }) }),
+    rpc: async () => ({ data: rpcRes, error: null }),
+  };
+  const fleet = new FleetService(
+    { getAdminClient: () => db } as any,
+    { listAuthorizedDrivers: async () => [] } as any,
+    { emitDriverDeliveryNotificationSafe: async (p: any) => notified.push(p) } as any,
+  );
+
+  await assert.rejects(
+    fleet.batchAssign(T1, S1, MANAGER_ID, {
+      driverId: DRIVER_ID,
+      items: [{ orderId: ORDER_1, expectedAssignmentVersion: 0 }],
+    }),
+    (e: any) => e.getStatus?.() === 409 && e.getResponse?.().reason === 'driver_offline',
+  );
+
+  rpcRes = {
+    assigned: false,
+    reason: 'batch_rejected',
+    failures: [{ orderId: ORDER_MKT, reason: 'not_own_delivery' }],
+  };
+  await assert.rejects(
+    fleet.batchAssign(T1, S1, MANAGER_ID, {
+      driverId: DRIVER_ID,
+      items: [{ orderId: ORDER_MKT, expectedAssignmentVersion: 0 }],
+    }),
+    (e: any) => e.getStatus?.() === 409 && e.getResponse?.().failures?.[0]?.reason === 'not_own_delivery',
+  );
+
+  rpcRes = {
+    assigned: true,
+    driverOnline: true,
+    results: [
+      {
+        orderId: ORDER_1,
+        orderNumber: 101,
+        driverId: DRIVER_ID,
+        previousDriverId: MANAGER_ID,
+        assignmentVersion: 2,
+        isReassignment: true,
+      },
+    ],
+  };
+  const res = await fleet.batchAssign(T1, S1, MANAGER_ID, {
+    driverId: DRIVER_ID,
+    items: [{ orderId: ORDER_1, expectedAssignmentVersion: 1 }],
+  });
+  assert.equal(res.assigned.length, 1);
+  assert.equal(notified.length, 2);
+  assert.equal(notified[0].kind, 'assigned');
+  assert.equal(notified[1].kind, 'unassigned');
+  assert.equal(notified[1].driverId, MANAGER_ID);
+});

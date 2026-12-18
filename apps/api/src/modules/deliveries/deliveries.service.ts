@@ -276,6 +276,7 @@ export class DeliveriesService {
     }
 
     const mappedOrders = ordersList.map((row: any) => this.mapOrderRow(row, profileMap));
+    // Escopo do entregador: apenas as próprias corridas de logística própria (sem fila de terceiros).
 
     const awaitingAssignment = isDispatcher
       ? mappedOrders
@@ -337,11 +338,11 @@ export class DeliveriesService {
           orderNumber: orderNumberById.get(String(h.order_id)) ?? null,
           driverId: String(h.driver_id),
           driverName: driverRef?.fullName || driverRef?.email || '',
-          driverEmail: driverRef?.email || '',
+          driverEmail: isDispatcher ? driverRef?.email || '' : '',
           previousDriverId: (h.previous_driver_id as string | null) ?? null,
-          previousDriverName: prevRef ? prevRef.fullName || prevRef.email : null,
+          previousDriverName: isDispatcher && prevRef ? prevRef.fullName || prevRef.email : null,
           assignedByUserId: String(h.assigned_by_user_id),
-          assignedByName: actorRef?.fullName || actorRef?.email || '',
+          assignedByName: isDispatcher ? actorRef?.fullName || actorRef?.email || '' : '',
           orderStatus: String(h.order_status),
           assignmentVersion: Number(h.assignment_version ?? 1),
           reason: (h.reason as string | null) ?? null,
@@ -370,7 +371,7 @@ export class DeliveriesService {
     const { data: rawOrders, error } = await this.db
       .from('orders')
       .select(
-        'id,order_number,customer_name,customer_phone,fulfillment_type,delivery_zone_name,delivery_address,delivery_fee_cents,total_cents,payment_method,payment_status,operational_status,notes,assigned_driver_id,assigned_at,assignment_version,created_at,updated_at,order_items(quantity,product_name,variant_name)',
+        'id,order_number,source,external_provider,delivery_ownership,delivery_ownership_source,amount_to_collect_cents,collection_responsibility,external_payment_status,customer_name,customer_phone,fulfillment_type,delivery_zone_name,delivery_address,delivery_fee_cents,total_cents,payment_method,payment_status,operational_status,notes,assigned_driver_id,assigned_at,assignment_version,created_at,updated_at,order_items(quantity,product_name,variant_name)',
       )
       .eq('tenant_id', tenantId)
       .eq('store_id', storeId)
@@ -397,7 +398,10 @@ export class DeliveriesService {
       });
     }
 
-    const mapped = (rawOrders || []).map((row: any) => this.mapOrderRow(row, driverMap));
+    // Somente logística própria confirmada entra na lista do entregador (marketplace/unknown nunca).
+    const mapped = (rawOrders || [])
+      .map((row: any) => this.mapOrderRow(row, driverMap))
+      .filter((o) => o.deliveryOwnership === 'merchant');
 
     return {
       driverId: driverUserId,
@@ -419,7 +423,7 @@ export class DeliveriesService {
     const { data: rawOrder, error } = await this.db
       .from('orders')
       .select(
-        'id,order_number,customer_name,customer_phone,fulfillment_type,delivery_zone_name,delivery_address,delivery_fee_cents,total_cents,payment_method,payment_status,operational_status,notes,assigned_driver_id,assigned_at,assignment_version,created_at,updated_at,order_items(quantity,product_name,variant_name)',
+        'id,order_number,source,external_provider,delivery_ownership,delivery_ownership_source,amount_to_collect_cents,collection_responsibility,external_payment_status,customer_name,customer_phone,fulfillment_type,delivery_zone_name,delivery_address,delivery_fee_cents,total_cents,payment_method,payment_status,operational_status,notes,assigned_driver_id,assigned_at,assignment_version,created_at,updated_at,order_items(quantity,product_name,variant_name)',
       )
       .eq('tenant_id', tenantId)
       .eq('store_id', storeId)
@@ -435,6 +439,18 @@ export class DeliveriesService {
     if (!isDispatcher && String(rawOrder.assigned_driver_id || '') !== actorUserId) {
       throw new ForbiddenException('Você só pode acessar pedidos atribuídos ao seu perfil.');
     }
+    if (
+      !isDispatcher &&
+      resolveOrderDeliveryOwnership({
+        fulfillment_type: rawOrder.fulfillment_type,
+        source: rawOrder.source,
+        external_provider: rawOrder.external_provider,
+        delivery_ownership: rawOrder.delivery_ownership,
+        delivery_zone_name: rawOrder.delivery_zone_name,
+      }) !== 'merchant'
+    ) {
+      throw new ForbiddenException('Você só pode acessar pedidos atribuídos ao seu perfil.');
+    }
 
     const { data: rawHistory } = await this.db
       .from('order_driver_assignments')
@@ -446,9 +462,12 @@ export class DeliveriesService {
       .eq('order_id', orderId)
       .order('assignment_version', { ascending: false });
 
+    const historyRows = (rawHistory || []).filter(
+      (h: any) => isDispatcher || String(h.driver_id) === actorUserId,
+    );
     const profileIds = new Set<string>();
     if (rawOrder.assigned_driver_id) profileIds.add(String(rawOrder.assigned_driver_id));
-    for (const h of rawHistory || []) {
+    for (const h of historyRows) {
       if (h.driver_id) profileIds.add(String(h.driver_id));
       if (h.previous_driver_id) profileIds.add(String(h.previous_driver_id));
       if (h.assigned_by_user_id) profileIds.add(String(h.assigned_by_user_id));
@@ -471,7 +490,7 @@ export class DeliveriesService {
 
     return {
       order: this.mapOrderRow(rawOrder, profileMap),
-      assignments: (rawHistory || []).map((h: any): DeliveryAssignmentHistoryItem => {
+      assignments: historyRows.map((h: any): DeliveryAssignmentHistoryItem => {
         const driverRef = profileMap.get(String(h.driver_id));
         const prevRef = h.previous_driver_id
           ? profileMap.get(String(h.previous_driver_id))
@@ -483,11 +502,11 @@ export class DeliveriesService {
           orderNumber: Number(rawOrder.order_number),
           driverId: String(h.driver_id),
           driverName: driverRef?.fullName || driverRef?.email || '',
-          driverEmail: driverRef?.email || '',
+          driverEmail: isDispatcher ? driverRef?.email || '' : '',
           previousDriverId: (h.previous_driver_id as string | null) ?? null,
-          previousDriverName: prevRef ? prevRef.fullName || prevRef.email : null,
+          previousDriverName: isDispatcher && prevRef ? prevRef.fullName || prevRef.email : null,
           assignedByUserId: String(h.assigned_by_user_id),
-          assignedByName: actorRef?.fullName || actorRef?.email || '',
+          assignedByName: isDispatcher ? actorRef?.fullName || actorRef?.email || '' : '',
           orderStatus: String(h.order_status),
           assignmentVersion: Number(h.assignment_version ?? 1),
           reason: (h.reason as string | null) ?? null,
@@ -572,6 +591,10 @@ export class DeliveriesService {
           throw new ConflictException(
             'A atribuição deste pedido foi alterada por outro operador. Atualize a tela e tente novamente.',
           );
+        case 'not_own_delivery':
+          throw new BadRequestException(
+            'Somente pedidos com entrega própria da loja (responsabilidade confirmada) permitem atribuir entregador.',
+          );
         case 'same_driver':
           throw new ConflictException('Este pedido já está atribuído a este entregador.');
         default:
@@ -592,6 +615,29 @@ export class DeliveriesService {
         ...(input.reason ? { reason: input.reason } : {}),
       },
     );
+
+    if (this.notifications) {
+      await this.notifications.emitDriverDeliveryNotificationSafe({
+        tenantId,
+        storeId,
+        orderId: String(result.orderId),
+        orderNumber: Number(result.orderNumber),
+        driverId: String(result.driverId),
+        assignmentVersion: Number(result.assignmentVersion),
+        kind: 'assigned',
+      });
+      if (result.isReassignment && result.previousDriverId) {
+        await this.notifications.emitDriverDeliveryNotificationSafe({
+          tenantId,
+          storeId,
+          orderId: String(result.orderId),
+          orderNumber: Number(result.orderNumber),
+          driverId: String(result.previousDriverId),
+          assignmentVersion: Number(result.assignmentVersion),
+          kind: 'unassigned',
+        });
+      }
+    }
 
     return {
       assignmentId: result.assignmentId,
@@ -669,12 +715,47 @@ export class DeliveriesService {
           throw new ConflictException(
             'O status da entrega foi atualizado por outro operador. Atualize a tela.',
           );
+        case 'not_own_delivery':
+          throw new BadRequestException('Esta entrega não é de logística própria da loja.');
         case 'invalid_delivery_transition':
         default:
           throw new BadRequestException('Transição de entrega não permitida.');
       }
     }
 
+    await this.emitTransitionEffects({
+      tenantId,
+      storeId,
+      orderId,
+      actorUserId,
+      nextStatus: input.nextStatus,
+      reason: input.reason,
+      result,
+    });
+
+    return {
+      id: result.id,
+      orderNumber: result.orderNumber,
+      previousStatus: result.previousStatus,
+      operationalStatus: result.operationalStatus,
+      assignedDriverId: result.assignedDriverId,
+      updatedAt: result.updatedAt,
+    };
+  }
+
+  /** Efeitos colaterais canônicos de dispatched/delivered (auditoria, sync externa, notificações). Reutilizado pelo app do entregador. */
+  async emitTransitionEffects(params: {
+    tenantId: string;
+    storeId: string;
+    orderId: string;
+    actorUserId: string;
+    nextStatus: 'dispatched' | 'delivered';
+    reason?: string | undefined;
+    result: Record<string, any>;
+  }): Promise<void> {
+    const { tenantId, storeId, orderId, actorUserId } = params;
+    const input = { nextStatus: params.nextStatus, reason: params.reason };
+    const result = params.result;
     await this.recordAudit(
       tenantId,
       actorUserId,
@@ -733,15 +814,6 @@ export class DeliveriesService {
         // Notificação não bloqueia a operação de entrega
       }
     }
-
-    return {
-      id: result.id,
-      orderNumber: result.orderNumber,
-      previousStatus: result.previousStatus,
-      operationalStatus: result.operationalStatus,
-      assignedDriverId: result.assignedDriverId,
-      updatedAt: result.updatedAt,
-    };
   }
 
   async reportOwnCourierArrival(

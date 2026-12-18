@@ -1,0 +1,74 @@
+# MVP-20 + MVP-22 — Logística Própria, Gestão de Entregas e Aplicativo do Entregador (Android)
+
+**Status:** Implementado localmente / em preparação para revisão e gates (DEV remoto, publicação e homologação física pendentes de autorização).  
+**Branch:** `feat/mvp20-22-own-delivery-driver-app`  
+**Base Git:** `c330a4c7b56c39e2474ac81f93f0f57f13ed6665` (PR #20 `feat/mvp11-ifood-foundation` preservada intacta; Gestor Android R3 `com.pedehub.gestor` preservado intacto).
+
+---
+
+## 1. Escopo e Decisões Arquiteturais
+
+### Dentro do incremento
+- **Segurança & RBAC (bloqueadores corrigidos):**
+  - Remoção de `ORDERS_VIEW` do papel `driver` em `packages/permissions/src/index.ts`; criação de `DELIVERIES_DRIVER_APP` (`deliveries:driver_app`) e `canUseOperationalNotifications(role)`.
+  - `PermissionsGuard` estendido com `@RequireAnyPermission(...)` para manter acesso de `driver` apenas a `/notifications` e `/notifications/native/*` (filtrados por atribuição/audiência) enquanto bloqueia (`403`) listagem administrativa de pedidos, detalhes gerais, dashboard, pós-venda e avaliações.
+  - `AuthGuard` exige sessão ativa (`session_id`) e rejeita usuários assistidos/plataforma para `x-pedehub-client: driver-mobile`.
+  - Módulo comercial `delivery_fleet` exigido em `/driver-app/*` e `/deliveries/fleet/*`; fluxo básico contratado anterior permanece preservado.
+- **Persistência aditiva (Migration 72 — `20261217120000_mvp20_22_own_delivery_driver_app.sql`):**
+  - `driver_operational_sessions`: jornada operacional (1 sessão ativa por entregador via índice único parcial + `generation` para fencing).
+  - `order_delivery_runs`: corrida associada à versão atual da atribuição (`offered -> accepted -> picked_up -> en_route -> at_destination -> delivered | rejected | invalidated | exception`), com `stop_sequence` editável. **Não** cria segunda máquina de estados do pedido: `orders.operational_status` permanece canônico.
+  - `delivery_run_events`: auditoria operacional sem PII e sem coordenadas, com `idempotency_key` e unicidade por evento de ciclo de vida por versão.
+  - `driver_last_locations`: apenas a última posição operacional por entregador/tenant, com TTL curto (`120s`) e limpeza automática (`cleanup_driver_last_locations()`).
+  - Trigger `trigger_orders_sync_delivery_run`: cancelamentos ou conclusões vindos do fluxo normal, PDV ou integrações sincronizam/invalidam automaticamente a corrida correspondente.
+  - Extensão aditiva FCM: `native_push_devices.app_kind` (`merchant_mobile` default vs `driver_mobile`), eventos `delivery.assigned` e `delivery.unassigned`, mantendo assinatura original `register_native_push_device` (12 args) intacta e adicionando `register_native_push_device_v2`.
+- **Backend (`apps/api`):**
+  - `DriverAppController` (`/driver-app/*`) e `DriverAppService`: jornada, heartbeat, consentimento GPS, comandos idempotentes fenced por sessão + `expectedAssignmentVersion`, cálculo de valor a receber sem inventar cobrança em pedidos pagos/marketplace.
+  - `FleetController` (`/deliveries/fleet/*`) e `FleetService`: visão consolidada de presença/GPS, atribuição em lote atômica (tudo-ou-nada, máx. 10 pedidos, override offline com justificativa obrigatória), reordenação de paradas, resolução de ocorrências (`resume` / `unassign`).
+  - `OrdersService.publicTracking` (`GET /public/orders/:token`, `Cache-Control: no-store`): retorna `deliveryLocation` aproximado (~100 m) somente quando `fulfillment_type='delivery'`, `operational_status='dispatched'`, `delivery_ownership='merchant'`, parada corrente ativa, sessão/consentimento válidos e dentro do TTL; `etaAvailable: false`.
+- **Painel do Lojista (`apps/merchant-web/src/app/deliveries/`):**
+  - Evolução da página existente `/deliveries`: lista de entregadores com presença real (`offline`, `available`, `on_route`, `paused`, `no_signal`), alerta de saída offline com corridas ativas, seleção em lote, grupo de paradas com ordenação manual e sugestão aproximada por proximidade (linha reta, claramente identificada), resolução de ocorrências, atalho para `/team` e mapa MapLibre com fallback seguro sem WebGL ou provedor aprovado.
+- **Rastreio Público (`apps/storefront/src/app/order/[token]/`):**
+  - Exibe posição aproximada apenas durante `dispatched` no trecho do próprio pedido, com fallback transparente quando GPS/ETA estão indisponíveis.
+- **Aplicativo Android do Entregador (`apps/driver-mobile`):**
+  - `com.pedehub.entregador` (DEV: `com.pedehub.entregador.dev`), nome `PedeHub Entregador`, Keystore próprio (`pedehub.entregador.v1`), `allowBackup="false"`, zero PII persistida offline.
+  - Telas: Login/Recuperação, Seleção de unidade (`driver` apenas), Início (jornada + consentimento GPS), Corridas (ofertas/ativas/concluídas), Detalhe (aceite, recusa com motivo, chegada à loja, retirada, saída, chegada ao destino, ocorrência, conclusão, navegação externa Google Maps/Waze com fallback textual), Histórico próprio mínimo e Conta.
+  - Serviço nativo Android `DriverLocationForegroundService` (`foregroundServiceType="location"`) com notificação persistente e botão "Desligar localização", coordenador JVM testável (`DriverLocationCoordinator`), encerramento imediato em 401/403/409/offline/logout/conclusão, sem enfileiramento offline e sem restart silencioso no boot.
+
+### Fora do incremento (backlog pós-lançamento)
+- Otimização VRP/roteamento viário contratado, geofencing, histórico de trajetos/heatmaps, remuneração/comissões por entrega, ponto trabalhista, chat, foto/assinatura/PIN, iOS, publicação em loja, contratação SaaS.
+
+---
+
+## 2. Privacidade, Retenção e TTLs
+
+| Dado | Onde | Retenção / TTL | Regra de exposição |
+| --- | --- | --- | --- |
+| Presença online | `driver_operational_sessions.last_heartbeat_at` | TTL **90s** (`driver_presence_ttl_seconds()`) | Sem heartbeat -> `no_signal`; >1h -> encerrada por cleanup |
+| Última posição GPS | `driver_last_locations` | TTL **120s** (`driver_location_ttl_seconds()`) | Removida imediatamente ao pausar/encerrar jornada, revogar consentimento, chegar ao destino, concluir, cancelar ou reatribuir; cleanup periódico a cada 5 min |
+| Posição pública ao consumidor | `delivery_public_position(order_id)` | TTL **120s** + arredondamento ~100 m (`round(..., 3)`) | Somente `dispatched` + entrega própria + parada corrente + sessão/consentimento ativos |
+| Push na tela bloqueada | `DriverNotificationDisplay` / FCM data-only | — | Texto genérico sem nome, endereço, telefone, valor ou coordenadas |
+
+---
+
+## 3. Estado da Entrega por Camada
+
+- **Implementado localmente:** Migration 72, contratos (`@saas/contracts`, `@saas/permissions`), API (`@saas/api`), Merchant Web (`/deliveries`), Storefront (`/order/[token]`), Driver Mobile (`apps/driver-mobile`), CI (`driver-android.yml`, `ci-classify-changes.cjs`).
+- **Validado localmente:** Testes automatizados de permissões, API (521 testes), CI classifier, builds de `contracts`, `permissions`, `api`, `driver-mobile`, `merchant-web`, `storefront`, e testes JVM + lint + APK DEV do `driver-mobile`.
+- **Pendente de gate (não executado remotamente):**
+  1. Merge na `main` (após CI verde e revisão).
+  2. Aplicação da migration 72 no Supabase Self-Hosted DEV (`scripts/migration-gate.cjs --target=self-hosted-dev`) após backup lógico restaurado e autorização explícita.
+  3. Deploy de API (`api2.kigula.dpdns.org`) e frontends (`pedehub.vercel.app`, `cardapio-pedehub.vercel.app`).
+  4. Configuração de Firebase DEV (`google-services.json` para `com.pedehub.entregador.dev`) caso push real seja ativado em DEV (sem sobrescrever `merchant-mobile`).
+  5. **Homologação física** em dispositivo Android real ao lado do Gestor R3.
+
+---
+
+## 4. Roteiro de Homologação Física (Pós-Deploy DEV)
+
+1. Instalar `com.pedehub.entregador.dev` no dispositivo físico mantendo `com.pedehub.gestor.dev` (R3) instalado; confirmar ausência de colisão de ícones/canais.
+2. Login com conta `driver` e seleção de unidade; confirmar bloqueio de conta não-driver.
+3. Ficar Online -> atribuir individual e em lote no Merchant Web -> verificar chegada na lista e via FCM (foreground/background/tela bloqueada, toque abre `/runs`).
+4. Aceitar -> avisar chegada à loja -> confirmar retirada -> autorizar GPS -> sair para entrega -> validar notificação persistente Android de localização, posição no mapa do gestor e no rastreio público (`/order/[token]`) com tela bloqueada e navegação externa Google Maps/Waze.
+5. Testar 2 entregas em grupo: confirmar que o segundo consumidor **não** vê posição enquanto o entregador atende a primeira parada.
+6. Testar recusa, ocorrência, reatribuição, encerramento offline no meio da corrida (GPS para imediatamente; pedido permanece aberto para o gestor) e revogação de vínculo.
+7. Confirmar Gestor Android R3 intacto.

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   buildTrackingTimeline,
   classifyTrackingHttpError,
+  getPublicDeliveryLocationDisplay,
   getPublicStatusLabel,
   getPublicStatusPresentation,
   isTerminalTrackingStatus,
@@ -390,6 +391,34 @@ export default function Tracking({ token }: { token: string }) {
                     ) : null}
                   </div>
                   <p>{presentation.deliveryNote}</p>
+                  {data.operationalStatus === 'dispatched' ? (() => {
+                    const pubLoc = getPublicDeliveryLocationDisplay(data);
+                    return pubLoc ? (
+                      <div
+                        data-testid="tracking-delivery-location"
+                        style={{
+                          marginTop: 8,
+                          padding: '8px 10px',
+                          borderRadius: 8,
+                          background: 'rgba(16, 185, 129, 0.08)',
+                          fontSize: '0.85rem',
+                          display: 'grid',
+                          gap: 4,
+                        }}
+                      >
+                        <strong>
+                          Posição aproximada da entrega (há {pubLoc.ageSeconds}s)
+                        </strong>
+                        <span>
+                          Coordenadas aproximadas: {pubLoc.latitude.toFixed(3)}, {pubLoc.longitude.toFixed(3)} · ETA indisponível
+                        </span>
+                      </div>
+                    ) : (
+                      <p data-testid="tracking-delivery-location-unavailable" style={{ marginTop: 6, fontSize: '0.85rem', opacity: 0.85 }}>
+                        Localização em tempo real indisponível no momento · ETA indisponível.
+                      </p>
+                    );
+                  })() : null}
                 </div>
               ) : null}
 

@@ -220,3 +220,274 @@ export interface DriverMyOrdersResponse {
   completed: DeliveryOrderItem[];
 }
 
+// =============================================================================
+// MVP-20 / MVP-22 — logística própria: jornada, corridas, lote, GPS operacional
+// =============================================================================
+
+/** TTLs espelham public.driver_presence_ttl_seconds() / driver_location_ttl_seconds() (migration 72). */
+export const DRIVER_PRESENCE_TTL_SECONDS = 90;
+export const DRIVER_LOCATION_TTL_SECONDS = 120;
+export const DRIVER_HEARTBEAT_INTERVAL_SECONDS = 30;
+export const DRIVER_LOCATION_INTERVAL_SECONDS = 20;
+export const DELIVERY_BATCH_MAX_ORDERS = 10;
+
+export const DRIVER_PRESENCE_STATUSES = ['offline', 'available', 'on_route', 'paused', 'no_signal'] as const;
+export type DriverPresenceStatus = (typeof DRIVER_PRESENCE_STATUSES)[number];
+export const DRIVER_PRESENCE_LABELS: Record<DriverPresenceStatus, string> = {
+  offline: 'Offline',
+  available: 'Disponível',
+  on_route: 'Em rota',
+  paused: 'Em pausa',
+  no_signal: 'Sem sinal',
+};
+
+export const DELIVERY_RUN_STATES = [
+  'offered',
+  'accepted',
+  'picked_up',
+  'en_route',
+  'at_destination',
+  'exception',
+  'delivered',
+  'rejected',
+  'invalidated',
+] as const;
+export type DeliveryRunState = (typeof DELIVERY_RUN_STATES)[number];
+export const DELIVERY_RUN_STATE_LABELS: Record<DeliveryRunState, string> = {
+  offered: 'Aguardando aceite',
+  accepted: 'Aceita',
+  picked_up: 'Retirada confirmada',
+  en_route: 'A caminho do cliente',
+  at_destination: 'No destino',
+  exception: 'Ocorrência',
+  delivered: 'Entregue',
+  rejected: 'Recusada',
+  invalidated: 'Cancelada/invalidada',
+};
+export const DELIVERY_RUN_ACTIVE_STATES: readonly DeliveryRunState[] = [
+  'offered',
+  'accepted',
+  'picked_up',
+  'en_route',
+  'at_destination',
+  'exception',
+];
+
+export const DELIVERY_EXCEPTION_KINDS = ['customer_absent', 'wrong_address', 'delivery_problem', 'other'] as const;
+export type DeliveryExceptionKind = (typeof DELIVERY_EXCEPTION_KINDS)[number];
+export const DELIVERY_EXCEPTION_LABELS: Record<DeliveryExceptionKind, string> = {
+  customer_absent: 'Cliente ausente',
+  wrong_address: 'Endereço incorreto',
+  delivery_problem: 'Problema na entrega',
+  other: 'Outro motivo',
+};
+
+const idempotencyKeySchema = z.string().trim().min(8, 'Chave de idempotência inválida.').max(128);
+const sessionRefShape = {
+  sessionId: z.string().uuid('Sessão operacional inválida.'),
+  generation: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+};
+
+export const driverSessionStartSchema = z
+  .object({ installationId: z.string().trim().min(8).max(128) })
+  .strict();
+export type DriverSessionStartInput = z.infer<typeof driverSessionStartSchema>;
+
+export const driverSessionStateSchema = z
+  .object({
+    ...sessionRefShape,
+    next: z.enum(['online', 'paused', 'ended', 'returned']),
+    reason: z.string().trim().max(500).optional(),
+  })
+  .strict();
+export type DriverSessionStateInput = z.infer<typeof driverSessionStateSchema>;
+
+export const driverSessionRefSchema = z.object(sessionRefShape).strict();
+export type DriverSessionRefInput = z.infer<typeof driverSessionRefSchema>;
+
+export const driverGpsConsentSchema = z
+  .object({ ...sessionRefShape, granted: z.boolean() })
+  .strict();
+export type DriverGpsConsentInput = z.infer<typeof driverGpsConsentSchema>;
+
+export const DRIVER_RUN_COMMANDS = [
+  'accept',
+  'reject',
+  'pickup',
+  'depart',
+  'arrive_destination',
+  'exception',
+  'resume',
+  'complete',
+] as const;
+export type DriverRunCommand = (typeof DRIVER_RUN_COMMANDS)[number];
+
+export const driverRunCommandSchema = z
+  .object({
+    ...sessionRefShape,
+    expectedAssignmentVersion: z.number().int().min(1).max(1_000_000),
+    command: z.enum(DRIVER_RUN_COMMANDS),
+    reason: z.string().trim().max(500, 'O motivo deve ter no máximo 500 caracteres.').optional(),
+    exceptionKind: z.enum(DELIVERY_EXCEPTION_KINDS).optional(),
+    idempotencyKey: idempotencyKeySchema,
+  })
+  .strict()
+  .superRefine((v, ctx) => {
+    if (v.command === 'reject' && !v.reason) {
+      ctx.addIssue({ code: 'custom', path: ['reason'], message: 'Informe o motivo da recusa.' });
+    }
+    if (v.command === 'exception') {
+      if (!v.exceptionKind) {
+        ctx.addIssue({ code: 'custom', path: ['exceptionKind'], message: 'Informe o tipo da ocorrência.' });
+      } else if ((v.exceptionKind === 'other' || v.exceptionKind === 'delivery_problem') && !v.reason) {
+        ctx.addIssue({ code: 'custom', path: ['reason'], message: 'Descreva a ocorrência.' });
+      }
+    }
+  });
+export type DriverRunCommandInput = z.infer<typeof driverRunCommandSchema>;
+
+export const driverLocationReportSchema = z
+  .object({
+    ...sessionRefShape,
+    orderId: z.string().uuid(),
+    assignmentVersion: z.number().int().min(1).max(1_000_000),
+    latitude: z.number().finite().min(-90).max(90),
+    longitude: z.number().finite().min(-180).max(180),
+    accuracyM: z.number().finite().min(0).max(500),
+    capturedAt: z.string().datetime({ offset: true }),
+  })
+  .strict();
+export type DriverLocationReportInput = z.infer<typeof driverLocationReportSchema>;
+
+export const batchAssignOrdersSchema = z
+  .object({
+    driverId: z.string().uuid('Selecione um entregador válido.'),
+    items: z
+      .array(
+        z
+          .object({
+            orderId: z.string().uuid(),
+            expectedAssignmentVersion: z.number().int().min(0).max(1_000_000),
+          })
+          .strict(),
+      )
+      .min(1, 'Selecione ao menos um pedido.')
+      .max(DELIVERY_BATCH_MAX_ORDERS, `Selecione no máximo ${DELIVERY_BATCH_MAX_ORDERS} pedidos por lote.`),
+    allowOffline: z.boolean().optional(),
+    reason: z.string().trim().max(500).optional(),
+  })
+  .strict();
+export type BatchAssignOrdersInput = z.infer<typeof batchAssignOrdersSchema>;
+
+export const resequenceStopsSchema = z
+  .object({
+    driverId: z.string().uuid(),
+    orderIds: z.array(z.string().uuid()).min(1).max(DELIVERY_BATCH_MAX_ORDERS * 3),
+  })
+  .strict();
+export type ResequenceStopsInput = z.infer<typeof resequenceStopsSchema>;
+
+export const resolveDeliveryExceptionSchema = z
+  .object({
+    expectedAssignmentVersion: z.number().int().min(1).max(1_000_000),
+    resolution: z.enum(['resume', 'unassign']),
+    reason: z.string().trim().max(500).optional(),
+  })
+  .strict();
+export type ResolveDeliveryExceptionInput = z.infer<typeof resolveDeliveryExceptionSchema>;
+
+/** Corrida exibida ao ENTREGADOR (PII mínima, somente a atribuída a ele). */
+export interface DriverAppRun {
+  orderId: string;
+  orderNumber: number;
+  assignmentVersion: number;
+  runState: DeliveryRunState;
+  orderStatus: OrderOperationalStatus;
+  stopSequence: number;
+  isCurrentStop: boolean;
+  offeredAt: string;
+  customerName: string | null;
+  customerPhone: string | null;
+  deliveryAddress: Record<string, unknown> | null;
+  notes: string | null;
+  items: Array<{ quantity: number; productName: string; variantName: string }>;
+  /** Valor a conferir/receber.
+ull quando desconhecido: conferir com a loja. */
+  collect: {
+    mode: 'none' | 'collect' | 'unknown';
+    amountCents: number | null;
+    paymentMethod: string;
+    label: string;
+  };
+  exception: { kind: DeliveryExceptionKind; reason: string | null; at: string } | null;
+  allowedCommands: DriverRunCommand[];
+}
+
+export interface DriverAppStateResponse {
+  driverId: string;
+  presence: {
+    sessionId: string | null;
+    generation: number | null;
+    status: 'online' | 'paused' | 'ended' | 'none';
+    gpsConsent: boolean;
+    storeId: string;
+    presenceTtlSeconds: number;
+  };
+  active: DriverAppRun[];
+  completed: Array<{ orderId: string; orderNumber: number; completedAt: string | null }>;
+  serverTime: string;
+}
+
+export interface FleetDriverItem {
+  userId: string;
+  fullName: string;
+  presence: DriverPresenceStatus;
+  lastContactAt: string | null;
+  returnedToStoreAt: string | null;
+  gpsConsent: boolean;
+  location: null | {
+    latitude: number;
+    longitude: number;
+    accuracyM: number;
+    capturedAt: string;
+    expiresAt: string;
+    stale: boolean;
+    orderId: string;
+  };
+  activeRuns: number;
+  pendingOffers: number;
+  inRouteRuns: number;
+  exceptionRuns: number;
+  /** true quando saiu da jornada com corridas ainda em andamento (exige intervenção do gestor). */
+  offlineWithActiveRuns: boolean;
+}
+
+export interface FleetRunItem {
+  orderId: string;
+  orderNumber: number;
+  driverId: string;
+  assignmentVersion: number;
+  runState: DeliveryRunState;
+  stopSequence: number;
+  isCurrentStop: boolean;
+  offeredAt: string;
+  rejectionReason: string | null;
+  exception: { kind: DeliveryExceptionKind; reason: string | null; at: string } | null;
+}
+
+export interface FleetOverviewResponse {
+  drivers: FleetDriverItem[];
+  runs: FleetRunItem[];
+  rejections: Array<{ orderId: string; orderNumber: number | null; driverId: string; reason: string | null; at: string }>;
+  etaAvailable: false;
+  serverTime: string;
+}
+
+/** Projeção pública (consumidor) — apenas o próprio trecho, sem identificadores. */
+export interface PublicDeliveryLocation {
+  latitude: number;
+  longitude: number;
+  capturedAt: string;
+  ageSeconds: number;
+  approximate: true;
+}

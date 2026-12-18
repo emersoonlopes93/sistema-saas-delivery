@@ -19,6 +19,7 @@ export const registerNativeDeviceSchema = nativeInstallationSchema
     sound: z.boolean(),
     vibration: z.boolean(),
     categories: z.array(operationalNotificationEventTypeSchema).min(1).max(18),
+    appKind: z.enum(["merchant_mobile", "driver_mobile"]).optional(),
   })
   .strict();
 export type RegisterNativeDevice = z.infer<typeof registerNativeDeviceSchema>;

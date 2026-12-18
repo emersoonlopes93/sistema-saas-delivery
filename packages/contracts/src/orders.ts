@@ -497,6 +497,16 @@ export interface PublicOrderTrackingResponse {
   items: PublicOrderTrackingItem[];
   delivery: PublicOrderDeliveryInfo | null;
   statusHistory: PublicOrderStatusHistoryItem[];
+  /** MVP-22: posição aproximada do entregador, somente entrega própria despachada e trecho do próprio pedido. */
+  deliveryLocation?: {
+    latitude: number;
+    longitude: number;
+    capturedAt: string;
+    ageSeconds: number;
+    approximate: true;
+  } | null;
+  /** ETA só com estimativa defensável de provedor de rotas autorizado; hoje sempre indisponível. */
+  etaAvailable?: false;
 }
 
 export const DASHBOARD_PERIODS = ['today', '7d', '30d'] as const;

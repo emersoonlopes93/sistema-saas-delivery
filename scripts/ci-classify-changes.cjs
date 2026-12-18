@@ -76,6 +76,7 @@ function classifyChangedFiles(rawFiles, options = {}) {
       run_api: true,
       run_merchant_web: true,
       run_merchant_mobile: true,
+      run_driver_mobile: true,
       run_storefront: true,
       run_platform_admin: true,
       run_print_agent: true,
@@ -98,6 +99,7 @@ function classifyChangedFiles(rawFiles, options = {}) {
       run_api: false,
       run_merchant_web: false,
       run_merchant_mobile: false,
+      run_driver_mobile: false,
       run_storefront: false,
       run_platform_admin: false,
       run_print_agent: false,
@@ -115,6 +117,7 @@ function classifyChangedFiles(rawFiles, options = {}) {
   let runApi = false;
   let runMerchantWeb = false;
   let runMerchantMobile = false;
+  let runDriverMobile = false;
   let runStorefront = false;
   let runPlatformAdmin = false;
   let runPrintAgent = false;
@@ -167,6 +170,10 @@ function classifyChangedFiles(rawFiles, options = {}) {
       runMerchantMobile = true;
       continue;
     }
+    if (f.startsWith('apps/driver-mobile/')) {
+      runDriverMobile = true;
+      continue;
+    }
     if (f.startsWith('apps/storefront/')) {
       runStorefront = true;
       continue;
@@ -208,6 +215,7 @@ function classifyChangedFiles(rawFiles, options = {}) {
     runApi = true;
     runMerchantWeb = true;
     runMerchantMobile = true;
+    runDriverMobile = true;
     runStorefront = true;
     runPlatformAdmin = true;
     runPrintAgent = true;
@@ -226,6 +234,7 @@ function classifyChangedFiles(rawFiles, options = {}) {
       run_api: true,
       run_merchant_web: true,
       run_merchant_mobile: true,
+      run_driver_mobile: true,
       run_storefront: true,
       run_platform_admin: true,
       run_print_agent: true,
@@ -249,6 +258,7 @@ function classifyChangedFiles(rawFiles, options = {}) {
     run_api: runApi,
     run_merchant_web: runMerchantWeb,
     run_merchant_mobile: runMerchantMobile,
+    run_driver_mobile: runDriverMobile,
     run_storefront: runStorefront,
     run_platform_admin: runPlatformAdmin,
     run_print_agent: runPrintAgent,

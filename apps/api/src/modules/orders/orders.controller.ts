@@ -1,5 +1,5 @@
 import { isOrderCursor, isOrderSourceFilter } from './order-source-filter.js';
-import { BadRequestException, Body, Controller, Get, Logger, Optional, Param, ParseUUIDPipe, Patch, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Header, Logger, Optional, Param, ParseUUIDPipe, Patch, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { checkoutInputSchema, dashboardQuerySchema, deliveryAddressAutocompleteQuerySchema, deliveryQuoteInputSchema, formatCheckoutZodError, merchantAfterSalesUpdateSchema, orderStatusTransitionSchema, updateOrderDeliveryOwnershipSchema, validateCouponInputSchema } from '@saas/contracts';
 import { hasPermission, Permissions } from '@saas/permissions';
@@ -40,7 +40,9 @@ export class PublicOrderTrackingController {
     private readonly orders: OrdersService,
     @Optional() private readonly pixPayments?: PixPaymentsService,
   ) {}
-  @Get(':token') track(@Param('token', ParseUUIDPipe) token: string) { return this.orders.publicTracking(token); }
+  @Get(':token')
+  @Header('Cache-Control', 'no-store')
+  track(@Param('token', ParseUUIDPipe) token: string) { return this.orders.publicTracking(token); }
   @Get(':token/pix-charge') getPixCharge(@Param('token', ParseUUIDPipe) token: string) {
     if (!this.pixPayments) throw new BadRequestException('Pix online indisponível.');
     return this.pixPayments.getPublicOnlinePixCharge(token);

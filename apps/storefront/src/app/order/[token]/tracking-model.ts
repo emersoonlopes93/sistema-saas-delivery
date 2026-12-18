@@ -59,6 +59,35 @@ export interface PublicOrderTrackingData {
   items: PublicOrderTrackingItem[];
   delivery?: PublicOrderDeliveryInfo | null;
   statusHistory?: PublicOrderStatusHistoryItem[];
+  deliveryLocation?: {
+    latitude: number;
+    longitude: number;
+    capturedAt: string;
+    ageSeconds: number;
+    approximate: true;
+  } | null;
+  etaAvailable?: false;
+}
+
+export function getPublicDeliveryLocationDisplay(data: PublicOrderTrackingData): {
+  latitude: number;
+  longitude: number;
+  ageSeconds: number;
+  capturedAt: string;
+} | null {
+  if (data.fulfillmentType !== 'delivery' || data.operationalStatus !== 'dispatched') {
+    return null;
+  }
+  const loc = data.deliveryLocation;
+  if (!loc || !Number.isFinite(loc.latitude) || !Number.isFinite(loc.longitude)) {
+    return null;
+  }
+  return {
+    latitude: loc.latitude,
+    longitude: loc.longitude,
+    ageSeconds: Math.max(0, Math.round(loc.ageSeconds || 0)),
+    capturedAt: loc.capturedAt,
+  };
 }
 
 export type TrackingErrorKind = 'not_found' | 'transient';

@@ -775,7 +775,7 @@ export class OrdersService {
     const { data, error } = await this.db
       .from('orders')
       .select(
-        'public_token,order_number,fulfillment_type,delivery_zone_name,subtotal_cents,delivery_fee_cents,total_cents,payment_method,payment_status,operational_status,assigned_driver_id,assigned_at,created_at,updated_at,stores!inner(name),order_items(product_name,variant_name,quantity,total_cents,item_kind,combo_version,composition_snapshot,order_item_modifiers(option_name,quantity)),order_status_history(previous_status,new_status,created_at,reason)',
+        'id,public_token,order_number,fulfillment_type,delivery_zone_name,subtotal_cents,delivery_fee_cents,total_cents,payment_method,payment_status,operational_status,assigned_driver_id,assigned_at,created_at,updated_at,stores!inner(name),order_items(product_name,variant_name,quantity,total_cents,item_kind,combo_version,composition_snapshot,order_item_modifiers(option_name,quantity)),order_status_history(previous_status,new_status,created_at,reason)',
       )
       .eq('public_token', token)
       .maybeSingle();
@@ -850,6 +850,31 @@ export class OrdersService {
       };
     });
 
+    let deliveryLocation: PublicOrderTrackingResponse['deliveryLocation'] = null;
+    if (
+      data.id &&
+      data.fulfillment_type === 'delivery' &&
+      data.operational_status === 'dispatched' &&
+      data.assigned_driver_id
+    ) {
+      try {
+        const { data: pos } = await this.db.rpc('delivery_public_position', {
+          p_order_id: data.id,
+        });
+        if (pos && (pos as any).available === true) {
+          deliveryLocation = {
+            latitude: Number((pos as any).latitude),
+            longitude: Number((pos as any).longitude),
+            capturedAt: String((pos as any).capturedAt),
+            ageSeconds: Number((pos as any).ageSeconds ?? 0),
+            approximate: true,
+          };
+        }
+      } catch {
+        deliveryLocation = null;
+      }
+    }
+
     return {
       publicToken: String(data.public_token),
       orderNumber: Number(data.order_number),
@@ -876,6 +901,8 @@ export class OrdersService {
             }
           : null,
       statusHistory,
+      deliveryLocation,
+      etaAvailable: false,
     };
   }
 
