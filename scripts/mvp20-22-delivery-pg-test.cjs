@@ -373,18 +373,18 @@ async function main() {
     assert.equal(sql(`SELECT amount_cents FROM public.driver_delivery_earnings WHERE order_id='${oidZoneLock}'`), '250', '50% da taxa normal 500c preservada após alteração posterior da zona');
     sql(`UPDATE public.delivery_zones SET fee_cents=500 WHERE id='${Z1}'`);
 
-    // Entrega própria grátis sem cotação/área/zona + entrega iFood merchant sem store_charged_delivery_price_cents -> pendência auditável
-    const oidAmbFree = '60000000-0000-4000-8000-000000000101';
+    // Entrega 99Food logística própria grátis sem cotação/conciliação + iFood merchant sem store_charged_delivery_price_cents -> pendência auditável
+    const oidMktFree = '60000000-0000-4000-8000-000000000101';
     const oidMktAmb = '60000000-0000-4000-8000-000000000102';
     sql(`
-      INSERT INTO public.orders (id,tenant_id,store_id,order_number,idempotency_key,request_hash,source,fulfillment_type,delivery_address,customer_name,customer_phone,subtotal_cents,delivery_fee_cents,total_cents,payment_method,payment_status)
-      VALUES ('${oidAmbFree}','${T1}','${S1}',401,'${oidAmbFree}',repeat('e',64),'storefront','delivery','{"street":"R A"}','Gratis','119',4000,0,4000,'pix','paid');
-      UPDATE public.orders SET operational_status='ready' WHERE id='${oidAmbFree}';
+      INSERT INTO public.orders (id,tenant_id,store_id,order_number,idempotency_key,request_hash,source,external_provider,delivery_ownership,fulfillment_type,delivery_address,customer_name,customer_phone,subtotal_cents,delivery_fee_cents,total_cents,payment_method,payment_status)
+      VALUES ('${oidMktFree}','${T1}','${S1}',401,'${oidMktFree}',repeat('e',64),'99food','99food','merchant','delivery','{"street":"R A"}','Gratis','119',4000,0,4000,'pix','paid');
+      UPDATE public.orders SET operational_status='ready' WHERE id='${oidMktFree}';
       INSERT INTO public.orders (id,tenant_id,store_id,order_number,idempotency_key,request_hash,source,external_provider,delivery_ownership,fulfillment_type,delivery_address,customer_name,customer_phone,subtotal_cents,delivery_fee_cents,total_cents,payment_method,payment_status)
       VALUES ('${oidMktAmb}','${T1}','${S1}',402,'${oidMktAmb}',repeat('f',64),'ifood','ifood','merchant','delivery','{"street":"R M"}','Mkt','119',4000,990,4990,'pix','paid');
       UPDATE public.orders SET operational_status='ready' WHERE id='${oidMktAmb}';
     `);
-    for (const ambId of [oidAmbFree, oidMktAmb]) {
+    for (const ambId of [oidMktFree, oidMktAmb]) {
       assert.equal(j(`public.assign_order_driver('${T1}','${S1}','${ambId}','${D1}','${OP}',0,NULL)`).assigned, true);
       assert.equal(j(`public.driver_run_command('${T1}','${S1}','${D1}','${s1Rem.sessionId}',${s1Rem.generation},'${ambId}',1,'accept',NULL,NULL,'${idem()}','${AS1B}')`).ok, true);
       assert.equal(j(`public.driver_run_command('${T1}','${S1}','${D1}','${s1Rem.sessionId}',${s1Rem.generation},'${ambId}',1,'depart',NULL,NULL,'${idem()}','${AS1B}')`).ok, true);
