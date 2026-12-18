@@ -92,7 +92,7 @@ async function main() {
         SELECT '${S1}', u, r.id, 'active' FROM public.roles r, unnest(ARRAY['${D1}','${D2}']::uuid[]) u WHERE r.code='driver';
       INSERT INTO public.store_memberships (store_id,user_id,role_id,status)
         SELECT '${S2}', '${D3}', r.id, 'active' FROM public.roles r WHERE r.code='driver';
-      INSERT INTO public.store_delivery_zones (id,tenant_id,store_id,name,fee_cents,is_active)
+      INSERT INTO public.delivery_zones (id,tenant_id,store_id,name,fee_cents,active)
         VALUES ('77777777-7777-4777-8777-777777777701','${T1}','${S1}','Centro',500,true);
     `);
     const mkOrder = (n, { source = 'storefront', fulfillment = 'delivery', ownership = 'NULL', status = 'ready' } = {}) => {
