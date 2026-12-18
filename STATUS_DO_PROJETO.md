@@ -221,7 +221,7 @@ As seções seguintes foram escritas durante PRs anteriores, em seus respectivos
 
 ## MVP-15 + MVP-13D — Comercialização SaaS (18/12/2026)
 
-Incremento em validação local na branch `feat/mvp15-mvp13d-commercial-billing`. Editor, separação de canais, ciclo contratual, faturamento interno e consulta Merchant em revisão. Validação operacional e gates de publicação e ativação pendentes. [Relatório comercial](docs/MVP15_MVP13D_COMERCIALIZACAO_SAAS.md)
+Candidato local na branch `feat/mvp15-mvp13d-commercial-billing`. O fluxo assistido inclui editor de cinco faixas, simulação, contratação, fatura interna, consulta Merchant e baixa auditada. O Admin tem fila de conciliação por competência e aprova crédito único por evento de estorno posterior ao fechamento. Revisão técnica, CI, homologação operacional em DEV e autorizações remotas seguem pendentes. [Relatório comercial](docs/MVP15_MVP13D_COMERCIALIZACAO_SAAS.md)
 
 ## MVP-15 — Super Admin SaaS, Planos Híbridos, Billing, RBAC e Suporte (Implementado localmente em `feat/mvp15-saas-control-plane` — 22/11/2026)
 

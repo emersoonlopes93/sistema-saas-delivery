@@ -328,12 +328,23 @@ async function main() {
   assert.equal(sql(`SELECT plan_version_id FROM public.saas_invoices WHERE id = '${invoice}';`), plan.version.id);
   passed('Mudança agendada, bloqueio antecipado, preservação da versão histórica e isolamento multi-tenant');
 
-  const website = launch([path.join(root, 'apps/merchant-web/node_modules/next/dist/bin/next'), 'dev', '-H', '127.0.0.1',
-    '-p', String(ports.merchant)], path.join(root, 'apps/merchant-web'), {
-      NEXT_PUBLIC_SUPABASE_URL: url(ports.proxy), NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: anon,
-      NEXT_PUBLIC_SUPABASE_ANON_KEY: anon, NEXT_PUBLIC_API_URL: url(ports.api) + '/api',
-      ASSISTANCE_API_URL: url(ports.api) + '/api', NEXT_TELEMETRY_DISABLED: '1',
+  const merchantDir = path.join(root, 'apps/merchant-web');
+  const nextCli = path.join(merchantDir, 'node_modules/next/dist/bin/next');
+  const merchantEnv = {
+    NEXT_PUBLIC_SUPABASE_URL: url(ports.proxy), NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: anon,
+    NEXT_PUBLIC_SUPABASE_ANON_KEY: anon, NEXT_PUBLIC_API_URL: url(ports.api) + '/api',
+    ASSISTANCE_API_URL: url(ports.api) + '/api', NEXT_TELEMETRY_DISABLED: '1',
+  };
+  const build = launch([nextCli, 'build'], merchantDir, merchantEnv);
+  await new Promise((resolve, reject) => {
+    build.child.once('error', reject);
+    build.child.once('close', (code) => {
+      if (code === 0) resolve();
+      else reject(new Error('Build do Merchant Web falhou.\n' + build.tail()));
     });
+  });
+  passed('Build de produção do Merchant Web para a fixture real');
+  const website = launch([nextCli, 'start', '-H', '127.0.0.1', '-p', String(ports.merchant)], merchantDir, merchantEnv);
   try { await ready(async () => (await fetch(url(ports.merchant) + '/login')).ok, 'Merchant Web'); }
   catch (error) { throw new Error(error.message + '\n' + website.tail()); }
   try { browser = await chromium.launch({ headless: true }); }
