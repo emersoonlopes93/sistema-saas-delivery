@@ -394,6 +394,30 @@ export const generateSaasBillingSchema = z.object({
   adjustmentCents: z.number().int().min(-100_000_000_000).max(100_000_000_000).default(0),
 }).strict();
 
+export const historicalBillingSnapshotSchema = z.object({
+  subscriptionId: z.string().uuid(),
+  planVersionId: z.string().uuid(),
+  addOnCodes: z.array(z.string().trim().min(1).max(60)).max(50).refine((codes) => new Set(codes).size === codes.length),
+  stores: z.number().int().min(0).max(10_000_000).optional(),
+  users: z.number().int().min(0).max(10_000_000).optional(),
+  wholePeriodVerified: z.literal(true),
+}).strict();
+
+const billingDecisionEvidence = {
+  reason: z.string().trim().min(5).max(500),
+  evidenceRef: z.string().trim().min(3).max(160),
+};
+export const resolveBillingReconciliationSchema = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('retry'), ...billingDecisionEvidence }).strict(),
+  z.object({ action: z.literal('waive'), ...billingDecisionEvidence }).strict(),
+  z.object({ action: z.literal('attest'), ...billingDecisionEvidence, snapshot: historicalBillingSnapshotSchema }).strict(),
+]);
+export const approveSaasRefundCreditSchema = z.object({
+  refundEventId: z.string().uuid(),
+  creditCents: z.number().int().positive().max(100_000_000_000),
+  ...billingDecisionEvidence,
+}).strict();
+
 export const reviewSaasInvoiceSchema = z.object({
   action: z.enum(['issue', 'mark_pending_payment', 'mark_paid', 'mark_overdue', 'void', 'close_zero_balance', 'set_payment_instructions']),
   reason: z.string().trim().min(5).max(500),

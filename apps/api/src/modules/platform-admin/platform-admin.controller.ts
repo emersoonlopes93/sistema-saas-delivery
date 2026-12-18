@@ -246,6 +246,24 @@ export class PlatformAdminController {
 
   /* ---- Billing, Faturas & Financeiro da Plataforma ---- */
 
+  @Get('billing/reconciliation')
+  @RequirePlatformPermissions(PlatformPermissions.BILLING_MANAGE)
+  listBillingReconciliation() {
+    return this.billingService.listReconciliation();
+  }
+
+  @Post('billing/reconciliation/:id/resolve')
+  @RequirePlatformPermissions(PlatformPermissions.BILLING_MANAGE)
+  resolveBillingReconciliation(@Req() req: any, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) {
+    return this.billingService.resolveReconciliation(this.actor(req), id, body, req.correlationId);
+  }
+
+  @Post('billing/invoices/:id/refund-credits')
+  @RequirePlatformPermissions(PlatformPermissions.BILLING_MANAGE)
+  approveSaasRefundCredit(@Req() req: any, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) {
+    return this.billingService.approveRefundCredit(this.actor(req), id, body, req.correlationId);
+  }
+
   @Get('billing/invoices')
   @RequirePlatformPermissions(PlatformPermissions.BILLING_VIEW)
   listInvoices(

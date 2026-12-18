@@ -19,6 +19,7 @@ import { formatCurrencyCentsBRL, parseBrlReaisToCents } from '@saas/utils';
 import { PageHeader } from '@/components/page-header';
 import { usePlatformAdmin } from '@/components/platform-shell';
 import { platformApiClient } from '@/lib/api-client';
+import { BillingReconciliationQueue, RefundCreditAction } from './billing-reconciliation';
 
 interface BillingTenantOption {
   id: string;
@@ -38,6 +39,7 @@ export default function PlatformBillingPage() {
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState('');
   const [notice, setNotice] = React.useState('');
+  const [reconciliationRefresh, setReconciliationRefresh] = React.useState(0);
 
   // Generate / Recalculate modal
   const [genOpen, setGenOpen] = React.useState(false);
@@ -148,6 +150,7 @@ export default function PlatformBillingPage() {
       await load();
     } catch (err: any) {
       setError(err?.message || 'Falha ao apurar/gerar fatura.');
+      setReconciliationRefresh((value) => value + 1);
     } finally {
       setGenBusy(false);
     }
@@ -296,6 +299,7 @@ export default function PlatformBillingPage() {
         </div>
       )}
 
+      {canManage && <BillingReconciliationQueue refresh={reconciliationRefresh} />}
       {detail && (
         <Card className="border-primary/40">
           <CardContent className="space-y-4 p-6">
@@ -348,6 +352,7 @@ export default function PlatformBillingPage() {
                 </div>
               ))}
             </div>
+            {canManage && detail.paid_at && detail.status === 'paid' && <RefundCreditAction key={detail.id} invoiceId={detail.id} />}
             {canManage && detail.is_current && ['issued', 'pending_payment', 'overdue'].includes(detail.status) && (
               <div className="flex flex-wrap gap-2">
                 {detail.total_cents > 0 && <Button type="button" size="sm" variant="outline" onClick={() => {

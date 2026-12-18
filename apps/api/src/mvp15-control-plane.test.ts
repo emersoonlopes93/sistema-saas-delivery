@@ -290,6 +290,12 @@ test('MVP-15 PostgREST: distinguish current and scheduled plan FKs in all subscr
   const selections: Array<{ table: string; columns: string }> = [];
   const tenantId = '11111111-1111-4111-8111-111111111111';
   const db: any = {
+    async rpc(name: string, args: Record<string, unknown>) {
+      assert.equal(name, 'saas_reconcile_competence');
+      assert.equal(args.p_tenant, tenantId);
+      assert.equal(args.p_action, 'block');
+      return { data: { id: 'pending-history' }, error: null };
+    },
     from(table: string) {
       const chain: any = {
         select(columns: string) {
@@ -331,7 +337,7 @@ test('MVP-15 PostgREST: distinguish current and scheduled plan FKs in all subscr
     () => new PlatformBillingService(admin, audit).generateOrRecalculateInvoice(owner, {
       tenantId, competence: '2026-11',
     }),
-    (err: any) => err.status === 404,
+    (err: any) => err.status === 409 && err.getResponse().reconciliationId === 'pending-history',
   );
   await assert.rejects(
     () => new PlatformSubscriptionsService(admin, audit).manageSubscription(owner, tenantId, {

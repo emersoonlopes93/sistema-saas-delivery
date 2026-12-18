@@ -4,6 +4,8 @@ import type {
   EligibleRevenueRuleV2,
 } from '@saas/contracts';
 
+export class BillingReconciliationRequired extends Error {}
+
 export const DEFAULT_BILLING_PAGE_SIZE = 500;
 export const DEFAULT_IN_CHUNK_SIZE = 200;
 
@@ -376,7 +378,7 @@ export async function loadCompetenceOrdersAndRefunds(
     for (const ev of refundEventsRes.rows) {
       const timestamp = Date.parse(ev.created_at);
       if (strictRefundCutoff && !Number.isFinite(timestamp)) {
-        throw new InternalServerErrorException('Estorno sem data autoritativa para fechar a competência.');
+        throw new BillingReconciliationRequired('Estorno sem data autoritativa para fechar a competência.');
       }
       const target = strictRefundCutoff && timestamp >= endMs ? lateEventRefundsByOrder : eventRefundsByOrder;
       const amount = Number(ev.amount_cents ?? 0);
@@ -413,7 +415,7 @@ export async function loadCompetenceOrdersAndRefunds(
     const lateEventRefund = lateEventRefundsByOrder.get(o.id) ?? 0;
     if (strictRefundCutoff && (chRefund > evRefund + lateEventRefund
       || (evRefund + lateEventRefund === 0 && (payRec?.status === 'refunded' || o.payment_status === 'refunded')))) {
-      throw new InternalServerErrorException('Estorno sem eventos suficientes para conciliar a competência.');
+      throw new BillingReconciliationRequired('Estorno sem eventos suficientes para conciliar a competência.');
     }
     const persistedFallback =
       trackedRefund === 0 && (payRec?.status === 'refunded' || o.payment_status === 'refunded')
@@ -421,7 +423,7 @@ export async function loadCompetenceOrdersAndRefunds(
         : 0;
     const refundedCents = Math.min(totalCents, strictRefundCutoff ? evRefund : trackedRefund || persistedFallback);
     if (strictRefundCutoff && o.operational_status === 'canceled' && Date.parse(o.updated_at) >= endMs) {
-      throw new InternalServerErrorException('Pedido cancelado após o fechamento exige conciliação.');
+      throw new BillingReconciliationRequired('Pedido cancelado após o fechamento exige conciliação.');
     }
 
     if (refundedCents > 0) {

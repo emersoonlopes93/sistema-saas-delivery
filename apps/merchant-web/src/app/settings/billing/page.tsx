@@ -207,7 +207,7 @@ export default function TenantBillingOverviewPage() {
                     </span>
                   </summary>
                   <div className="mt-3 space-y-1">
-                    {(inv.saas_invoice_lines ?? []).map((line) => <p key={line.id}>{lineLabels[line.line_category] ?? 'Item da fatura'} · {displayMoney(line.amount_cents)}</p>)}
+                    {(inv.saas_invoice_lines ?? []).map((line) => <p key={line.id}>{line.code === 'refund_credit' ? 'Crédito por estorno' : lineLabels[line.line_category] ?? 'Item da fatura'} · {displayMoney(line.amount_cents)}</p>)}
                     {inv.paid_at && <p>Baixa registrada em {dateLabel(inv.paid_at)}</p>}
                     {inv.payment_instructions && <div className="my-2 rounded-md border p-3">
                       <p className="font-medium">Como pagar</p>
