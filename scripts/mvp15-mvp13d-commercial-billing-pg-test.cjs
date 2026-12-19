@@ -132,6 +132,35 @@ async function main() {
     assert.equal(sql("SELECT has_function_privilege('authenticated', 'public.publish_saas_plan_version(uuid,uuid)', 'EXECUTE');"), 'f');
     assert.equal(sql("SELECT has_function_privilege('authenticated', 'public.review_saas_invoice_controlled(uuid,text,text,uuid,uuid,text,text,text,bigint,text)', 'EXECUTE');"), 'f');
 
+    // MVP-13D.2 — same disposable chain, independent invoice.
+    const onlineInvoice=sql(`SELECT public.generate_saas_invoice_atomic(
+      '${tenant}', '${subscription}', '${version}', '2026-11', 'America/Sao_Paulo',
+      '2026-11-01T03:00:00Z', '2026-12-01T03:00:00Z',
+      '{}', 50000, 500, 0, 0, 0, 50000, 0, 10, 0, 0, '{}', '{}', '{}', '{}', '{}',
+      '[{"revenueKind":"subscription_fee","lineCategory":"base_fee","code":"starter","description":"Starter","quantity":1,"unitAmountCents":9900,"amountCents":9900}]',
+      9900, 0, 0, 9900, current_date + 2, 'issued')->>'invoiceId';`);
+    const reserve = (tenantId=tenant) => `SET ROLE service_role; SELECT public.reserve_saas_invoice_checkout(
+      '${onlineInvoice}','${tenantId}',gen_random_uuid(),'123','sandbox')->>'id';`;
+    assert.throws(()=>sql(reserve()),err=>String(err.stderr).includes('external_billing_disabled'));
+    sql("UPDATE public.platform_settings SET external_billing_enabled=true WHERE id='default';");
+    assert.throws(()=>sql(reserve('ff87fb79-c8d3-4993-a441-1fa656ae8939')),err=>String(err.stderr).includes('invoice_not_found'));
+    const attempts=await Promise.all([parallelSql(reserve()),parallelSql(reserve())]);
+    assert.equal(attempts[0],attempts[1]);
+    const attempt=attempts[0];
+    assert.throws(()=>sql(`UPDATE public.saas_invoices SET status='voided' WHERE id='${onlineInvoice}'`),err=>String(err.stderr).includes('external_checkout_open'));
+    const observe = (id,paid,status,detail,receiver='123')=>`SET ROLE service_role; SELECT public.observe_saas_invoice_checkout(
+      '${id}','ORDTST1234567890','${receiver}','sandbox','BRL',9900,${paid},'${status}','${detail}',NULL)->>'state';`;
+    assert.throws(()=>sql(observe(attempt,9900,'processed','accredited','456')),err=>String(err.stderr).includes('checkout_identity_mismatch'));
+    assert.equal(sql(observe(attempt,0,'created','created')),'open');
+    assert.equal(sql(`SELECT status FROM public.saas_invoices WHERE id='${onlineInvoice}'`),'issued');
+    const settles=await Promise.all([parallelSql(observe(attempt,9900,'processed','accredited')),parallelSql(observe(attempt,9900,'processed','accredited'))]);
+    assert.deepEqual(settles,['paid','paid']);
+    assert.equal(sql(`SELECT status FROM public.saas_invoices WHERE id='${onlineInvoice}'`),'paid');
+    assert.equal(sql(`SELECT count(*) FROM public.platform_audit_logs WHERE entity_id='${attempt}' AND action='SAAS_CHECKOUT_PAID'`),'1');
+    assert.equal(sql("SELECT has_table_privilege('authenticated','public.saas_invoice_checkouts','SELECT')"),'f');
+    assert.equal(sql("SELECT has_function_privilege('anon','public.reserve_saas_invoice_checkout(uuid,uuid,uuid,text,text)','EXECUTE')"),'f');
+    sql("UPDATE public.platform_settings SET external_billing_enabled=false WHERE id='default';");
+
     const legacyTenant = sql(`SELECT tenant_id FROM public.subscriptions WHERE id = '${legacySubscription}';`);
     const lifecycle = (action, actor = 'NULL') => `SET ROLE service_role; SELECT public.change_saas_subscription_lifecycle(
       '${legacySubscription}', '${legacyTenant}',

@@ -37,9 +37,11 @@ function dateLabel(value: string) {
 import { PageHeader } from '@/components/page-header';
 import { useMerchantAdmin } from '@/components/merchant-admin-shell';
 import { apiClient } from '@/lib/api-client';
+import { InvoiceCheckout } from './invoice-checkout';
 
 export default function TenantBillingOverviewPage() {
   const { tenantId } = useMerchantAdmin();
+  const [checkout, setCheckout] = React.useState<{available:boolean;environment:string;tenantId:string}|null>(null);
   const [data, setData] = React.useState<TenantBillingOverview | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState('');
@@ -61,6 +63,14 @@ export default function TenantBillingOverviewPage() {
   React.useEffect(() => {
     void load();
   }, [load]);
+
+  React.useEffect(() => {
+    let active = true;
+    setCheckout(null);
+    if (tenantId) void apiClient<{available:boolean;environment:string}>('/billing/checkout/availability',{tenantId})
+      .then(value => {if(active)setCheckout({...value,tenantId});}).catch(()=>{});
+    return ()=>{active=false;};
+  }, [tenantId]);
 
   if (loading) return <LoadingState message="Carregando plano e faturamento..." />;
   if (error) return <ErrorState message={error} onRetry={() => void load()} />;
@@ -213,6 +223,9 @@ export default function TenantBillingOverviewPage() {
                       <p className="font-medium">Como pagar</p>
                       <p className="whitespace-pre-wrap break-words">{inv.payment_instructions}</p>
                     </div>}
+                    {tenantId && checkout?.tenantId === tenantId && checkout.available && inv.total_cents > 0 &&
+                      ['issued','pending_payment','overdue'].includes(inv.status) &&
+                      <InvoiceCheckout key={tenantId+inv.id} tenantId={tenantId} invoiceId={inv.id} environment={checkout.environment} onRefresh={()=>void load()} />}
                     <Link href="/support" className="underline">Suporte sobre esta fatura</Link>
                   </div>
                 </details>

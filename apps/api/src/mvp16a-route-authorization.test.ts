@@ -11,6 +11,7 @@ const PUBLIC_BY_DESIGN: Record<string, string> = {
   'POST /public/integrations/99food/webhook': 'provider signature (didi-header-sign) + idempotency',
   'POST /public/integrations/99food/webhook/:connectionId': 'provider signature + connection secret + idempotency',
   'POST /public/payments/webhooks/mercado-pago': 'x-signature HMAC + replay window + idempotency',
+  'POST /public/saas-billing/webhooks/mercado-pago': 'x-signature HMAC + authenticated provider lookup + invoice identity reconciliation + atomic idempotency',
   'GET /platform/assistance/gateway/read': 'assisted-session token validated by SECURITY DEFINER RPC (MVP-15B.2)',
   'POST /platform/assistance/gateway/exchange': 'one-time handoff token validated by RPC',
   'POST /platform/assistance/gateway/context': 'assisted-session token validated by RPC',
