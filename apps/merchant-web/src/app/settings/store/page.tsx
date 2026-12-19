@@ -29,7 +29,7 @@ import {
   LoadingState,
 } from '@saas/ui';
 import { Permissions } from '@saas/permissions';
-import { normalizeBrazilianPhone } from '@saas/contracts';
+import { normalizeBrazilianPhone, resolveStorefrontPresentation, type StorefrontPresentation, type StorefrontShowcaseLayout } from '@saas/contracts';
 import { formatCNPJ, formatCPF, formatPhoneBR } from '@saas/utils';
 import { PageHeader } from '@/components/page-header';
 import { useMerchantAdmin } from '@/components/merchant-admin-shell';
@@ -62,7 +62,7 @@ interface StoreData {
   status: string;
   created_at: string;
   updated_at: string;
-  settings?: { minOrderAmount?: number; defaultPrepTimeMinutes?: number } | null;
+  settings?: { minOrderAmount?: number; defaultPrepTimeMinutes?: number; storefrontPresentation?: StorefrontPresentation } | null;
 }
 
 const ADDRESS_KEYS = ['street', 'number', 'complement', 'neighborhood', 'city', 'state', 'zipCode'] as const;
@@ -93,6 +93,7 @@ export default function StoreSettingsPage() {
   const [zipCode, setZipCode] = React.useState('');
   const [minOrder, setMinOrder] = React.useState('0');
   const [prepMinutes, setPrepMinutes] = React.useState('30');
+  const [presentation, setPresentation] = React.useState<StorefrontPresentation>(() => resolveStorefrontPresentation(undefined));
 
   // Monotonic request counters and AbortControllers to reject out-of-order / stale responses
   const activeTenantIdRef = React.useRef<string>('');
@@ -119,6 +120,7 @@ export default function StoreSettingsPage() {
     setZipCode(data.address?.zipCode || '');
     setMinOrder(String(data.settings?.minOrderAmount ?? 0));
     setPrepMinutes(String(data.settings?.defaultPrepTimeMinutes ?? 30));
+    setPresentation(resolveStorefrontPresentation(data.settings?.storefrontPresentation));
   }, []);
 
   const resetFormFields = React.useCallback(() => {
@@ -135,6 +137,7 @@ export default function StoreSettingsPage() {
     setZipCode('');
     setMinOrder('0');
     setPrepMinutes('30');
+    setPresentation(resolveStorefrontPresentation(undefined));
   }, []);
 
   const loadData = React.useCallback(
@@ -277,9 +280,11 @@ export default function StoreSettingsPage() {
       document.trim() !== origDoc ||
       Number(minOrder) !== (originalStore.settings?.minOrderAmount ?? 0) ||
       Number(prepMinutes) !== (originalStore.settings?.defaultPrepTimeMinutes ?? 30) ||
+      presentation.showCover !== resolveStorefrontPresentation(originalStore.settings?.storefrontPresentation).showCover ||
+      presentation.showcaseLayout !== resolveStorefrontPresentation(originalStore.settings?.storefrontPresentation).showcaseLayout ||
       addressChanged
     );
-  }, [originalStore, storeId, name, phone, document, currentAddressFields, minOrder, prepMinutes]);
+  }, [originalStore, storeId, name, phone, document, currentAddressFields, minOrder, prepMinutes, presentation]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -343,7 +348,12 @@ export default function StoreSettingsPage() {
     const payload: Record<string, unknown> = {
       expectedUpdatedAt: originalStore.updated_at,
     };
-    if (minValue !== (originalStore.settings?.minOrderAmount ?? 0) || prepValue !== (originalStore.settings?.defaultPrepTimeMinutes ?? 30)) payload.settings = { minOrderAmount: minValue, defaultPrepTimeMinutes: prepValue };
+    const settingsPatch: Record<string, unknown> = {};
+    if (minValue !== (originalStore.settings?.minOrderAmount ?? 0)) settingsPatch.minOrderAmount = minValue;
+    if (prepValue !== (originalStore.settings?.defaultPrepTimeMinutes ?? 30)) settingsPatch.defaultPrepTimeMinutes = prepValue;
+    const previousPresentation = resolveStorefrontPresentation(originalStore.settings?.storefrontPresentation);
+    if (presentation.showCover !== previousPresentation.showCover || presentation.showcaseLayout !== previousPresentation.showcaseLayout) settingsPatch.storefrontPresentation = presentation;
+    if (Object.keys(settingsPatch).length) payload.settings = settingsPatch;
 
     if (nameChanged) {
       payload.name = trimmedName;
@@ -629,6 +639,30 @@ export default function StoreSettingsPage() {
                   </p>
                 )}
               </div>
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card className="border border-border/80">
+          <CardHeader>
+            <CardTitle className="text-lg">Apresentação do cardápio</CardTitle>
+            <CardDescription>Personalize a exibição das vitrines e da capa nesta unidade.</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <label className="flex items-center gap-3 text-sm font-medium">
+              <input type="checkbox" className="h-4 w-4 accent-primary" checked={presentation.showCover} disabled={!canEdit || saving}
+                onChange={(e) => setPresentation(prev => ({ ...prev, showCover: e.target.checked }))} />
+              Mostrar capa quando houver imagem cadastrada
+            </label>
+            <div className="space-y-2">
+              <Label htmlFor="storefront-showcase-layout">Layout das vitrines</Label>
+              <select id="storefront-showcase-layout" className="w-full rounded-md border bg-background px-3 py-2 text-sm" disabled={!canEdit || saving}
+                value={presentation.showcaseLayout} onChange={(e) => setPresentation(prev => ({ ...prev, showcaseLayout: e.target.value as StorefrontShowcaseLayout }))}>
+                <option value="auto">Automático — carrossel mobile e grade desktop</option>
+                <option value="carousel">Carrossel horizontal</option>
+                <option value="grid">Grade responsiva</option>
+                <option value="list">Lista compacta</option>
+              </select>
             </div>
           </CardContent>
         </Card>

@@ -17,6 +17,20 @@ export const addressSchema = z.object({
 
 export type StoreAddress = z.infer<typeof addressSchema>;
 
+export const storefrontShowcaseLayoutSchema = z.enum(['auto', 'carousel', 'grid', 'list']);
+export type StorefrontShowcaseLayout = z.infer<typeof storefrontShowcaseLayoutSchema>;
+export const storefrontPresentationSchema = z.object({
+  showCover: z.boolean(),
+  showcaseLayout: storefrontShowcaseLayoutSchema,
+}).strict();
+export type StorefrontPresentation = z.infer<typeof storefrontPresentationSchema>;
+
+/** Only these allowlisted settings may be exposed to a public storefront. */
+export function resolveStorefrontPresentation(value: unknown): StorefrontPresentation {
+  const parsed = storefrontPresentationSchema.safeParse(value);
+  return parsed.success ? parsed.data : { showCover: true, showcaseLayout: 'auto' };
+}
+
 export const storeSettingsSchema = z.object({
   currency: z.string().default('BRL'),
   timezone: z.string().default('America/Sao_Paulo'),
@@ -27,6 +41,7 @@ export const storeSettingsSchema = z.object({
   deliveryFeeType: z.enum(['fixed', 'by_neighborhood', 'by_distance']).default('fixed'),
   defaultDeliveryFee: z.number().nonnegative().default(5.0),
   defaultPrepTimeMinutes: z.number().int().min(1).max(1440).default(30),
+  storefrontPresentation: storefrontPresentationSchema.optional(),
 });
 
 export type StoreSettings = z.infer<typeof storeSettingsSchema>;
@@ -133,6 +148,7 @@ export const updateStoreInputSchema = z
     settings: z.object({
       minOrderAmount: z.number().finite().min(0).max(1_000_000).refine((n) => Math.abs(n * 100 - Math.round(n * 100)) < 1e-7, 'Use no máximo duas casas decimais').optional(),
       defaultPrepTimeMinutes: z.number().int().min(1).max(1440).optional(),
+      storefrontPresentation: storefrontPresentationSchema.optional(),
     }).strict().refine((s) => Object.keys(s).length > 0, 'Informe uma configuração').optional(),
     expectedUpdatedAt: expectedUpdatedAtSchema,
   })

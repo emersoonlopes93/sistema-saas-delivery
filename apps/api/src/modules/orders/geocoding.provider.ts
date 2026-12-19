@@ -6,6 +6,7 @@ import {
   type StructuredDeliveryAddress,
 } from '@saas/contracts';
 import { createHash } from 'node:crypto';
+import { matchesBuildingAddress, rankAddressSuggestions } from './address-relevance.js';
 
 export const GEOCODING_PROVIDER = 'GEOCODING_PROVIDER';
 
@@ -80,7 +81,7 @@ export interface GeocodingProvider {
   ): Promise<GeocodingResolution>;
   autocompleteAddress?(
     query: DeliveryAddressAutocompleteQuery,
-    scope: { tenantId: string; storeId: string },
+    scope: { tenantId: string; storeId: string; cityHint?: string; stateHint?: string },
   ): Promise<GeocodingAutocompleteResult>;
 }
 
@@ -559,7 +560,7 @@ export class GeoapifyGeocodingProvider implements GeocodingProvider {
 
   async autocompleteAddress(
     query: DeliveryAddressAutocompleteQuery,
-    scope: { tenantId: string; storeId: string },
+    scope: { tenantId: string; storeId: string; cityHint?: string; stateHint?: string },
   ): Promise<GeocodingAutocompleteResult> {
     if (!this.isAvailable()) {
       return { status: 'unavailable', reason: 'unconfigured' };
@@ -570,6 +571,8 @@ export class GeoapifyGeocodingProvider implements GeocodingProvider {
       zipCode: query.zipCode ? query.zipCode.replace(/\D/g, '') : '',
       city: (query.city ?? '').trim().toLowerCase(),
       state: (query.state ?? '').trim().toUpperCase(),
+      cityHint: (scope.cityHint ?? '').trim().toLowerCase(),
+      stateHint: (scope.stateHint ?? '').trim().toUpperCase(),
     };
     const cacheKey = hashCacheKey('autocomplete', normalizedQuery);
     const cached = this.readCache<GeocodingAutocompleteResult>(cacheKey);
@@ -589,7 +592,7 @@ export class GeoapifyGeocodingProvider implements GeocodingProvider {
       '/v1/geocode/autocomplete',
       {
         text: parts.join(', '),
-        limit: '5',
+        limit: '10',
       },
       scope,
     );
@@ -598,7 +601,9 @@ export class GeoapifyGeocodingProvider implements GeocodingProvider {
       return { status: 'unavailable', reason: upstream.reason };
     }
 
-    const suggestions: DeliveryAddressSuggestion[] = upstream.candidates
+    const suggestions: DeliveryAddressSuggestion[] = rankAddressSuggestions(upstream.candidates, query, {
+      city: scope.cityHint, state: scope.stateHint,
+    })
       .slice(0, 5)
       .map((candidate) => ({
         suggestionId: candidate.id,
@@ -661,13 +666,25 @@ export class GeoapifyGeocodingProvider implements GeocodingProvider {
       params.state = address.state.trim().toUpperCase();
     }
 
-    const upstream = await this.requestGeoapify(
+    let upstream = await this.requestGeoapify(
       '/v1/geocode/search',
       params,
       scope,
     );
     if (!upstream.ok) {
       return { status: 'unavailable', reason: upstream.reason };
+    }
+
+    // Some providers still index a city-wide legacy CEP. Retry once without
+    // postcode only with explicit UF and a complete address; the exact
+    // building/street/city/UF checks below remain mandatory.
+    if (cleanCep.length === 8 && address.state?.trim() &&
+        !upstream.candidates.some(candidate => matchesBuildingAddress(candidate, address))) {
+      const { postcode: _postcode, ...withoutPostcode } = params;
+      const fallback = await this.requestGeoapify('/v1/geocode/search', withoutPostcode, scope);
+      if (fallback.ok && fallback.candidates.some(candidate => matchesBuildingAddress(candidate, address))) {
+        upstream = fallback;
+      }
     }
 
     if (upstream.candidates.length === 0) {
@@ -688,10 +705,7 @@ export class GeoapifyGeocodingProvider implements GeocodingProvider {
     const requestedState = (address.state ?? '').trim().toUpperCase();
     const requestedNeighborhood = normalizeText(address.neighborhood);
 
-    const buildingMatches = upstream.candidates.filter((candidate) => {
-      const candidateNum = (candidate.number ?? '').trim().toLowerCase();
-      return candidate.isConfirmableBuildingLevel && !isSn && candidateNum.length > 0 && candidateNum === requestedNumber;
-    });
+    const buildingMatches = upstream.candidates.filter(candidate => matchesBuildingAddress(candidate, address));
 
     if (buildingMatches.length === 0) {
       const first = upstream.candidates[0]!;
@@ -780,7 +794,7 @@ export class GeoapifyGeocodingProvider implements GeocodingProvider {
       precision: resolvedPrecision,
       confidence: top.confidence,
       normalizedAddress: {
-        zipCode: top.zipCode ?? cleanCep,
+        zipCode: cleanCep,
         street: top.street ?? address.street.trim(),
         number: top.number ?? address.number.trim(),
         neighborhood: top.neighborhood ?? address.neighborhood.trim(),
