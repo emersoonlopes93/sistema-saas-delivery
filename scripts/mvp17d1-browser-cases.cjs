@@ -17,6 +17,35 @@ module.exports = async function ({ page, apiOrigin }) {
   }
   assert.ok(compared >= 3);
   assert.deepEqual([...kinds].sort(), ['combo','simple'], 'both kinds share price semantics across showcases and categories');
+  // Check the actual default showcase layouts before the density/shape tests below.
+  const originalViewport = page.viewportSize();
+  try {
+    for (const width of [390, 1280]) {
+      await page.setViewportSize({ width, height: 844 });
+      const layout = await page.evaluate(() => {
+        const rows = [...document.querySelectorAll('.showcase-layout-auto')].map(row => {
+          const cards = [...row.querySelectorAll('.showcase-card')].map(card => card.getBoundingClientRect());
+          return {
+            count: cards.length,
+            sameRow: cards.length < 2 || Math.abs(cards[0].top - cards[1].top) < 2,
+            flow: getComputedStyle(row).gridAutoFlow,
+            scrolls: row.scrollWidth > row.clientWidth + 1,
+          };
+        });
+        return { rows, pageOverflows: document.documentElement.scrollWidth > window.innerWidth + 2 };
+      });
+      assert.ok(layout.rows.some(row => row.count >= 2), 'fixture renders a multi-product showcase');
+      assert.equal(layout.pageOverflows, false, `${width}px: no horizontal page overflow`);
+      for (const row of layout.rows) {
+        assert.equal(row.sameRow, true, `${width}px: the first two products should be side by side`);
+        assert.equal(row.flow, width === 390 ? 'column' : 'row');
+        if (width === 390 && row.count >= 3) assert.equal(row.scrolls, true, 'mobile row can scroll to remaining items');
+        if (width === 1280) assert.equal(row.scrolls, false, 'desktop keeps the grid within the page');
+      }
+    }
+  } finally {
+    if (originalViewport) await page.setViewportSize(originalViewport);
+  }
   for (const theme of ['light','dark']) {
     if (theme === 'dark') await page.getByRole('button', { name: 'Alternar tema', exact: true }).click();
     const results = await page.evaluate(async () => {
