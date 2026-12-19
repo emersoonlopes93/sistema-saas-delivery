@@ -221,9 +221,9 @@ As seções seguintes foram escritas durante PRs anteriores, em seus respectivos
 ---
 
 
-## MVP-15 + MVP-13D — Comercialização SaaS (18/12/2026)
+## MVP-15 + MVP-13D — Comercialização SaaS (19/12/2026)
 
-Candidato P0 local na branch `feat/mvp15-mvp13d-commercial-billing`, sincronizado com `main@a465728480cf013491bc9ac157ceba11a1860906` após a PR #97. O Self-Hosted DEV está em `73/73`, conforme homologação da logística informada pelo proprietário. As migrations candidatas de billing `#74` e `#75` passaram na cadeia completa em PostgreSQL 17.11 descartável, inclusive no upgrade com assinaturas legadas. O E2E com API real e Merchant Web passou na nova base. O fluxo assistido inclui editor de cinco faixas, simulação, contratação, fatura interna, consulta Merchant e baixa auditada. O Admin tem fila de conciliação por competência e aprova crédito único por evento de estorno posterior ao fechamento. Revisão técnica, CI, homologação operacional em DEV e autorizações remotas seguem pendentes. [Relatório comercial](docs/MVP15_MVP13D_COMERCIALIZACAO_SAAS.md)
+PR #99 integrada; CI pós-merge aprovada. A `main` avançou para `d29c01d981b5d46edac34d2fbd4095504e5e2bd4` com a PR #100 de logística antes do build da API, que foi publicado pelo Dokploy a partir da branch `main`. O Self-Hosted DEV está em `75/75`; backup prévio verificado e migrations #74/#75 aplicadas em sequência. A API responde health 200, container healthy e inclui as RPCs/endpoints de billing. A auditoria de RLS/RPCs segue aprovada. Vercel confirmou deployment do Platform Admin no SHA da PR #99; não há confirmação equivalente do alias/commit Merchant. Smoke funcional autenticado aguarda sessão de operador e tenant de teste autorizado. Nenhuma flag foi alterada; cobranças permanecem internas/assistidas, sem cobrança real. [Relatório comercial](docs/MVP15_MVP13D_COMERCIALIZACAO_SAAS.md)
 
 ## MVP-15 — Super Admin SaaS, Planos Híbridos, Billing, RBAC e Suporte (Implementado localmente em `feat/mvp15-saas-control-plane` — 22/11/2026)
 

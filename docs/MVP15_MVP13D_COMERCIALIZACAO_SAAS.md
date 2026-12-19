@@ -116,3 +116,42 @@ A revisão passou na cadeia de 75 migrations em PostgreSQL 17.11 descartável. O
 A apuração dos eventos de estorno é registrada separadamente dos créditos. Um evento que reduz a base elegível sem mudar a faixa permanece auditado para compor a apuração posterior, sem gerar crédito financeiro. A operação é serializada por tenant e o evento é único. Quando há impacto comercial, a aprovação exige o valor integral da diferença de faixa, limitado ao total pago, evitando perda de saldo por aprovação parcial. A memória original, a política de estornos e a fatura paga permanecem preservadas.
 
 A reprodução anterior à correção retornou 409 para um primeiro estorno de R$ 0,60 sem alteração imediata de faixa. A prova integrada cobre duas reduções de R$ 0,30 no mesmo pedido e R$ 0,60 em outro pedido da mesma fatura. A apuração concorrente de um evento sem crédito é idempotente. O crédito de R$ 80,00 é aplicado em competência posterior e a fatura paga original permanece intacta. Valores parciais são recusados para preservar a diferença comercial integral.
+
+## Publicação DEV e fechamento operacional — 19/12/2026
+
+### Main, migrations e backup
+
+- PR #99 integrada; CI pós-merge aprovada. Durante esta execução, a main avançou por integração independente da PR #100 (logística), para `d29c01d981b5d46edac34d2fbd4095504e5e2bd4`, ancestral de `1d348876d5638ad55bb9eab436c4fe1306965705`. O workspace paralelo não foi alterado.
+- O migration-gate oficial, por SSH com strict host key checking, confirmou Self-Hosted DEV `75/75` antes e depois. #74 `20261218203000_mvp15_mvp13d_plan_publication.sql` e #75 `20261218203100_mvp15_mvp13d_billing_reconciliation.sql` já estavam aplicadas. Backup lógico criptografado verificado antes da aplicação: `pedehub-self-hosted-dev-pre-migration-74-75.dump.gpg`, 5.635.110 bytes, SHA-256 `40352ca43e2130bee34e99cc1273bf8823c8e90188e852bf24be983b8980ee4e`; não foi feito ensaio de restauração completa, dispensado pelo escopo autorizado.
+- Auditoria anterior permanece aplicável: tabelas novas com RLS; `service_role` com leitura necessária, sem leitura direta para `anon`/`authenticated`; RPCs novos restritos ao serviço. Função trigger de #39 conserva ACL EXECUTE herdada, sem possibilidade de chamada direta como função; fica como hardening futuro, sem evidência de exposição de dados. Nenhuma migration foi editada ou reaplicada.
+
+### API Dokploy
+
+- Aplicação Dokploy `backend API` verificada com repositório `emersoonlopes93/sistema-saas-delivery`, branch `main`, Dockerfile `apps/api/Dockerfile`, context `/`. Deployment `qsAL_MGdKBXjUPXVIZ4yo` finalizou `done` em 19/12/2026 08:23:49 UTC; `autoDeploy` retornou a `false` após o disparo manual.
+- A imagem executada tem ID `sha256:804ec4030b8d6befe39cde9e5d9e53a3ac72f9edd27c7a6508b12834d2f66837`, criada 08:23:37 UTC. O trigger foi iniciado após o merge da PR #100; a fonte configurada permaneceu `main`. Container Swarm `running`, health `healthy`; endpoint `/api/health` HTTP 200; rota protegida `/api/platform/billing/reconciliation` respondeu 401 sem credenciais, confirmando rota e guard; strings de reconciliação e crédito presentes no bundle; nenhum marcador de erro/exception/fatal nos logs recentes. Imagem não tem label OCI de revision, portanto SHA não foi embutido no artefato; o commit de origem confirmado para a janela de build é `main@d29c01d981b5d46edac34d2fbd4095504e5e2bd4`.
+
+### Flags e risco de processamento automático
+
+Nenhuma variável ou credencial foi alterada; configuração e flags foram preservadas. Inspeção só de nomes/booleanos, sem revelar segredos:
+
+- `ONLINE_PIX_CHECKOUT_ENABLED=true` habilita rotas de checkout, não inicia tarefa no boot; `ONLINE_PIX_ENVIRONMENT=sandbox`. Não houve cobrança.
+- `INTEGRATIONS_WORKER_ENABLED=true` inicia ciclos periódicos de integração; `NINE9FOOD_POLLING_ENABLED=true` habilita polling dentro desses ciclos. A fila `integration_sync_jobs` tinha 24 completadas e 1 dead letter, sem pendentes. O restart retoma polls externos já existentes, mas não havia job ativo a drenar.
+- `NINE9FOOD_FINANCIAL_API_ENABLED=true` disponibiliza a API; `NINE9FOOD_FINANCIAL_WORKER_ENABLED=true` e `NINE9FOOD_FINANCIAL_AUTO_SYNC_ENABLED=true` iniciam worker e agendamento de consultas de dados financeiros da 99Food. As 12.182 execuções observadas estavam concluídas ou dead letter (12.176 concluídas, 6 dead letter); não havia execução pendente. São leituras/sincronização de dados, sem movimento de fundos.
+- `MERCADO_PAGO_RELEASE_REPORT_SYNC_ENABLED=true` permite recuperar tarefas de relatório e pode fazer chamadas ao provedor. Havia um relatório concluído e um `unknown`, este com 12/12 tentativas e inelegível para novo retry; logo, o restart não inicia a recuperação desse job.
+- `FINANCE_LEDGER_POSTING_ENABLED=true` habilita postagem global, mas não havia política de rollout habilitada por loja. Existia uma tarefa de evento `released` pendente e cinco em `skipped_shadow`, todas sem política; o fail-closed da aplicação impede postagem. `finance_ledger_outbox` estava vazio. Portanto nenhuma postagem contábil é iniciada automaticamente.
+- `MERCADO_PAGO_SPLIT_HOMOLOGATION_ENABLED=true` habilita disponibilidade de capabilities de homologação, sem timer ou worker de split. `OPERATIONAL_ALERTS_WORKER_ENABLED=true` executa avaliação periódica via RPC no próprio banco; não contata provedor financeiro.
+
+Esses dados não indicaram risco concreto de cobrança, transferência, postagem elegível ou repetição de job de relatório; as flags foram mantidas inalteradas. A sincronização 99Food e o polling de integrações podem continuar fazendo leituras externas rotineiras, já previstas pela configuração corrente.
+
+### Vercel e smoke funcional
+
+- GitHub reportou Platform Admin `success` para o SHA de billing `1d348876d5638ad55bb9eab436c4fe1306965705` (deployment Vercel `BgKy67rtsVicBA6rtqdx19oTCjkx`). No novo SHA `d29c01d` os projetos Admin, Storefront e Entregador reportaram `Skipped - Not affected`, coerente com a PR #100 não tocar nesses frontends.
+- Não apareceu status de deployment Merchant no SHA de billing. O Preview da PR #99 havia sido `Ready`, mas isso não prova associação ao alias DEV. Não há CLI/token/sessão Vercel disponível nesta execução para verificar o deployment/alias do Merchant ou republicá-lo. URLs consultadas: Admin `https://pedehub-admin.vercel.app/` redireciona para proteção SSO; Merchant `https://pedehub.vercel.app/settings/billing` redireciona para login. Os domínios respondem, mas commits/aliases exatos não foram confirmados pelo dashboard.
+- Smoke remoto objetivo: API health 200; rota admin billing protegida respondeu 401 sem sessão; Admin e Merchant encaminham para autenticação. Não houve teste visual/autenticado nem alterações de plano/assinatura/fatura em tenant DEV. O E2E real e SQL PostgreSQL 17.11 já aprovados para a PR #99 não foram repetidos. Nenhum APK, Storefront ou Entregador foi republicado.
+- Homologação humana sugerida após login: Admin `https://pedehub-admin.vercel.app/plans` (criar/editar plano de teste com cinco faixas, canais, simular e publicar) e rota `/tenants/<tenantId-de-teste>` (contratar/alterar usando tenant de teste autorizado); Merchant `https://pedehub.vercel.app/settings/billing` (conferir previsão, emitir/consultar fatura e baixa manual auditada via Admin/Billing). Não utilizar tenant de cliente nem efetuar pagamento externo.
+
+### Pendências e próxima etapa
+
+- Confirmar no Vercel dashboard se `pedehub.vercel.app` aponta para deployment Merchant contendo a PR #99; se estiver desatualizado, publicar apenas Merchant por workflow Vercel autorizado. Após acesso autenticado/MFA, executar o fluxo com tenant de teste e registrar evidências visuais. Trello não tinha integração/sessão disponível; resumo para atualização: PR #99 integrada; DEV 75/75; API healthy na main d29; Admin Vercel success no SHA billing; Merchant alias e smoke autenticado pendentes; sem cobrança real.
+- A ACL herdada de #39 fica como hardening futuro por não apresentar execução direta nem exposição efetiva. A cobrança externa automática/fiscal permanece fora do MVP assistido.
+- Próxima etapa estratégica preservada: **MVP-24A — Notificações transacionais ao consumidor via WhatsApp**.
