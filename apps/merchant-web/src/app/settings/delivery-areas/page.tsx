@@ -362,6 +362,10 @@ function Editor({
           setStoreOriginStatus('missing_address');
           return;
         }
+        if (origin.source !== 'unconfigured') {
+          setStoreOriginStatus(origin.status === 'not_found' ? 'not_found' : 'unavailable');
+          return;
+        }
       } catch {
         if (c.signal.aborted) return;
       }

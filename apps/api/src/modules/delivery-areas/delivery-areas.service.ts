@@ -145,8 +145,16 @@ export class DeliveryAreasService {
       .eq('id', scope.storeId)
       .maybeSingle();
 
-    if (error) this.fail(error);
-    if (!store) throw new NotFoundException('Unidade não encontrada.');
+    if (error || !store) {
+      return {
+        status: 'unavailable',
+        storeName: null,
+        addressLabel: null,
+        coordinates: null,
+        source: 'none',
+        precision: null,
+      };
+    }
 
     const storeName = typeof store.name === 'string' && store.name.trim() ? store.name.trim() : null;
     const rawAddress = store.address && typeof store.address === 'object' && !Array.isArray(store.address)

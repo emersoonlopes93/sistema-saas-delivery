@@ -1,10 +1,13 @@
 const { expect } = require('@playwright/test');
 
 async function ensureAdvancedOpen(page) {
-  const btn = page.getByRole('button', { name: /Opções avançadas/ });
-  if ((await btn.getAttribute('aria-expanded')) !== 'true') {
-    await btn.click();
+  const priority = page.getByLabel('Prioridade (maior valor vence em sobreposições)');
+  if (await priority.isVisible().catch(() => false)) return;
+  await page.getByRole('button', { name: /Opções avançadas/ }).click();
+  if (!(await priority.isVisible().catch(() => false))) {
+    await page.getByRole('button', { name: /Opções avançadas/ }).click();
   }
+  await expect(priority).toBeVisible();
 }
 
 // Exercises only the independent editor. No spatial persistence or coverage claims.
