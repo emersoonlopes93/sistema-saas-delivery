@@ -689,6 +689,20 @@ test('03C.5A Fundação do Checkout Geográfico: LEGACY inalterado, SHADOW compa
     },
   );
   expect(approxQuoteRes.status()).toBe(422);
+  expect((await approxQuoteRes.json()).code).toBe('location_confirmation_required');
+
+  const pinAddress = { zipCode:'01310-999',street:'Rua Apenas-CEP',number:'100',neighborhood:'Bela Vista',city:'São Paulo',state:'SP' };
+  const pinUrl = `${api}/public/menu/${tenantASlug}/${storeA2Slug}/delivery-quote`;
+  const rejectedPin = await request.post(pinUrl,{data:{address:pinAddress,confirmedLocation:{longitude:-46.85,latitude:-23.75}}});
+  expect(rejectedPin.status()).toBe(422);
+  expect((await rejectedPin.json()).code).toBe('location_mismatch');
+  const postalMismatch = await request.post(pinUrl,{data:{address:{...pinAddress,street:'Rua Outra'},confirmedLocation:{longitude:-46.64,latitude:-23.55}}});
+  expect(postalMismatch.status()).toBe(422);
+  expect((await postalMismatch.json()).code).toBe('postal_address_mismatch');
+  const confirmedPin = await request.post(pinUrl,{data:{address:pinAddress,confirmedLocation:{longitude:-46.64,latitude:-23.55}}});
+  expect(confirmedPin.status()).toBe(201);
+  expect((await confirmedPin.json()).decision).toBe('allowed');
+
 
   // Ambiguous matches -> 422
   const ambigQuoteRes = await request.post(
@@ -796,6 +810,8 @@ test('03C.5A Fundação do Checkout Geográfico: LEGACY inalterado, SHADOW compa
   await expect(confirmBtn).toBeDisabled();
 
   // Fill outside address first -> quote shows outside notice and keeps Confirmar pedido disabled
+  let unsolicitedSearches = 0;
+  page.on('request', r => { if (r.url().endsWith('/address-autocomplete')) unsolicitedSearches++; });
   await page.getByLabel('CEP', { exact: true }).fill('99999-000');
   await page.getByLabel('Número', { exact: true }).fill('999');
   await page.getByLabel('Rua', { exact: true }).fill('Rua Fora');
@@ -807,6 +823,7 @@ test('03C.5A Fundação do Checkout Geográfico: LEGACY inalterado, SHADOW compa
   );
   await expect(confirmBtn).toBeDisabled();
 
+  expect(unsolicitedSearches).toBe(0);
   // Use autocomplete search & select approximate suggestion -> shows precision guidance and keeps Confirmar pedido disabled
   await page.getByTestId('address-autocomplete-input').fill('Avenida Paulista');
   await page.getByTestId('address-autocomplete-btn').click();
@@ -825,6 +842,11 @@ test('03C.5A Fundação do Checkout Geográfico: LEGACY inalterado, SHADOW compa
   await expect(page.getByTestId('selected-address-confirmation')).toContainText(
     'Avenida Paulista, 1000',
   );
+  // Geographic suggestions no longer assert an unverified CEP.
+  if (!(await page.getByLabel('CEP', { exact: true }).inputValue())) {
+    await page.getByLabel('CEP', { exact: true }).fill('01310-100');
+    await expect(page.getByRole('button', { name: 'Buscar CEP' })).toBeEnabled();
+  }
   await page.getByRole('button', { name: 'Calcular cobertura e frete' }).click();
   await expect(page.getByTestId('delivery-quote-notice')).toContainText('Área Comercial A2');
   await expect(confirmBtn).toBeEnabled();

@@ -286,3 +286,5 @@ Todas as variáveis abaixo são opcionais e mantêm o envio remoto de Web Push d
 | `SAAS_BILLING_MP_RETURN_URL` | Para checkout | URL HTTPS | Retorno Merchant /settings/billing, sem confiar em parâmetros de pagamento |
 
 Configurar o tópico Orders (orders_v2) no painel Mercado Pago para a URL da API `/api/public/saas-billing/webhooks/mercado-pago`. Não reutilizar credenciais OAuth das lojas, não expor segredos no frontend. Manter flag desligada até autorização. Desabilitar criação não desabilita conciliação; preservar credenciais de cobranças em andamento.
+
+**Storefront — recuperação de localização (P0):** `NEXT_PUBLIC_DELIVERY_MAP_PROVIDER_APPROVED=false` (padrão) e `NEXT_PUBLIC_DELIVERY_MAP_STYLE_URL` (URL HTTPS de estilo MapLibre). Para mapa real, autorizar provedor e chave pública restrita ao domínio do cardápio; nunca reutilizar a chave privada da API. Sem mapa aprovado ou âncora disponível, GPS explícito permanece disponível apenas para o cliente no destino. Nenhuma variável remota alterada.

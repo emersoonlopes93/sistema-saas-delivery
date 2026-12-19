@@ -61,3 +61,24 @@ export function rankAddressSuggestions<T extends Candidate>(
       (explicitNumber && candidate.number?.toLowerCase() === explicitNumber ? 2 : 0) + candidate.confidence,
   })).sort((a, b) => b.score - a.score || a.index - b.index).map(row => row.candidate);
 }
+
+// Only used when postal data has been independently verified. Allow one spelling
+// substitution in one long token, never a different street type or token count.
+export function postalStreetMatches(candidate: string | null, expected: string): boolean {
+  const kind = streetKind(candidate), targetKind = streetKind(expected);
+  if (kind && targetKind && kind !== targetKind) return false;
+  const a = streetTokens(candidate), b = streetTokens(expected);
+  if (!a.length || a.length !== b.length) return false;
+  let edits = 0;
+  for (let i=0;i<a.length;i++) {
+    if (a[i] === b[i]) continue;
+    if (a[i].length < 6 || a[i].length !== b[i].length) return false;
+    edits += [...a[i]].filter((ch,j)=>ch!==b[i][j]).length;
+  }
+  return edits <= 1;
+}
+export function samePostalLocality(candidate: Candidate, address: {city:string;state?:string;neighborhood:string}): boolean {
+  return Boolean(address.state && candidate.state && normalizeAddressText(candidate.state)===normalizeAddressText(address.state)
+    && normalizeAddressText(candidate.city)===normalizeAddressText(address.city)
+    && normalizeAddressText(candidate.neighborhood) && normalizeAddressText(candidate.neighborhood)===normalizeAddressText(address.neighborhood));
+}

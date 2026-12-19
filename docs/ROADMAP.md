@@ -290,3 +290,7 @@ Remediação cliente ACL, inventário classificado e compatibilidade HTTP conclu
 **Hotfix checkout geográfico (19/12/2026):** explicitar ativação SHADOW para unidades sem zona nominal, validar presença de área de entrega ativa e orientar retirada quando indisponível. Sem promoção automática de modo ou alteração de preço; homologação DEV após os gates.
 
 **PR #105 — UX de configuração de entrega:** escolhas comerciais por bairro ou distância/mapa, teste de cobertura antes da ativação, avisos de faixas, confirmação explícita para mudanças de autoridade. Preservar regiões e taxas existentes, inclusive de tenants legados; não exigir conhecimento de flags internas. Homologar checkout e editor geográfico após CI.
+
+**PR #105 — gate em andamento (19/12/2026):** merge concluído, frontends READY e API Dokploy done, smoke pós-deploy aprovado para disponibilidade e cotação. Cotação geográfica e revisão de pedido verificadas no storefront público; bloqueio de CEP/geocodificação em imóveis sem coordenadas exatas permanece P0 de conversão. Não considerar pedido efetivamente criado, novo tenant homologado ou API publicada antes dos respectivos testes/status.
+
+**P0 checkout — CEP e confirmação de localização:** preservar dados postais atuais, busca livre independente, recuperar imóveis sem coordenadas exatas mediante confirmação validada pelo servidor, mantendo cobertura/tarifas e isolamento existentes. Migration candidata #77; publicação e homologação externa pendentes.
