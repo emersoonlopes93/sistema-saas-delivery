@@ -216,6 +216,105 @@ export class OrdersService {
     @Optional() @Inject(PizzasService) private readonly pizzas?: PizzasService,
   ) {}
   private get db() { return this.supabase.getAdminClient(); }
+  private readonly cepCache = new Map<string, { expiresAt: number; value: { status: 'found'; zipCode: string; street: string; neighborhood: string; city: string; state: string } | { status: 'not_found' } }>();
+
+  async lookupPublicCep(
+    tenantSlug: string,
+    storeSlug: string,
+    rawCep: string,
+    fetchImpl: typeof fetch = globalThis.fetch,
+  ): Promise<
+    | { status: 'found'; zipCode: string; street: string; neighborhood: string; city: string; state: string }
+    | { status: 'not_found' | 'unavailable' }
+  > {
+    const cleanCep = String(rawCep || '').replace(/\D/g, '');
+    if (!/^\d{8}$/.test(cleanCep)) {
+      throw new BadRequestException('CEP inválido. Informe 8 dígitos.');
+    }
+    await this.publicCatalog.resolve(tenantSlug, storeSlug);
+
+    const cached = this.cepCache.get(cleanCep);
+    if (cached && Date.now() < cached.expiresAt) {
+      return cached.value;
+    }
+
+    const formattedCep = `${cleanCep.slice(0, 5)}-${cleanCep.slice(5)}`;
+    const fetchJson = async (url: string) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 2500);
+      try {
+        const res = await fetchImpl(url, {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+          signal: controller.signal,
+        });
+        return {
+          ok: res.ok,
+          status: res.status,
+          body: (await res.json().catch(() => null)) as Record<string, any> | null,
+        };
+      } catch {
+        return null;
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    const setCached = (
+      value: { status: 'found'; zipCode: string; street: string; neighborhood: string; city: string; state: string } | { status: 'not_found' },
+      ttlMs: number,
+    ) => {
+      if (this.cepCache.size >= 1000) {
+        const oldest = this.cepCache.keys().next().value;
+        if (oldest) this.cepCache.delete(oldest);
+      }
+      this.cepCache.set(cleanCep, { expiresAt: Date.now() + ttlMs, value });
+    };
+
+    // 1) ViaCEP
+    const via = await fetchJson(`https://viacep.com.br/ws/${cleanCep}/json/`);
+    if (via?.ok && via.body) {
+      if (via.body.erro === true || via.body.erro === 'true') {
+        setCached({ status: 'not_found' }, 300_000);
+        return { status: 'not_found' };
+      }
+      if (typeof via.body.localidade === 'string' && typeof via.body.uf === 'string') {
+        const found = {
+          status: 'found' as const,
+          zipCode: formattedCep,
+          street: typeof via.body.logradouro === 'string' ? via.body.logradouro.trim() : '',
+          neighborhood: typeof via.body.bairro === 'string' ? via.body.bairro.trim() : '',
+          city: via.body.localidade.trim(),
+          state: via.body.uf.trim().toUpperCase(),
+        };
+        setCached(found, 86_400_000);
+        return found;
+      }
+    }
+
+    // 2) BrasilAPI fallback
+    const brasil = await fetchJson(`https://brasilapi.com.br/api/cep/v1/${cleanCep}`);
+    if (brasil) {
+      if (brasil.status === 404) {
+        setCached({ status: 'not_found' }, 300_000);
+        return { status: 'not_found' };
+      }
+      if (brasil.ok && brasil.body && typeof brasil.body.city === 'string' && typeof brasil.body.state === 'string') {
+        const found = {
+          status: 'found' as const,
+          zipCode: formattedCep,
+          street: typeof brasil.body.street === 'string' ? brasil.body.street.trim() : '',
+          neighborhood: typeof brasil.body.neighborhood === 'string' ? brasil.body.neighborhood.trim() : '',
+          city: brasil.body.city.trim(),
+          state: brasil.body.state.trim().toUpperCase(),
+        };
+        setCached(found, 86_400_000);
+        return found;
+      }
+    }
+
+    return { status: 'unavailable' };
+  }
 
   async checkoutConfig(tenantSlug: string, storeSlug: string) {
     const { tenant, store } = await this.publicCatalog.resolve(tenantSlug, storeSlug);

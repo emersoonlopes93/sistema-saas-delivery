@@ -205,6 +205,10 @@ jobs:
           PERF_SAMPLES: '3'
           MERCHANT_PERFORMANCE_EVIDENCE_DIR: /tmp/merchant-performance
 
+      - name: Verify MVP-16B PWA manifests, SW cache policy and logout cleanup in browser
+        if: needs.classify.outputs.run_merchant_web == 'true' || needs.classify.outputs.run_storefront == 'true' || needs.classify.outputs.full_ci == 'true'
+        run: node scripts/mvp16b-pwa-browser.cjs
+
       - name: Verify geographic editor with isolated real Auth and PostGIS
         if: needs.classify.outputs.run_merchant_web == 'true' || needs.classify.outputs.run_pg == 'true' || needs.classify.outputs.full_ci == 'true'
         run: GEO_ONLY=1 node scripts/postgis/run-http-integrated.cjs
@@ -224,10 +228,6 @@ jobs:
       - name: Verify reconciliation background refresh in browser
         if: needs.classify.outputs.run_merchant_web == 'true' || needs.classify.outputs.full_ci == 'true'
         run: node scripts/h6-ui-test.cjs
-
-      - name: Verify MVP-16B PWA manifests, SW cache policy and logout cleanup in browser
-        if: needs.classify.outputs.run_merchant_web == 'true' || needs.classify.outputs.run_storefront == 'true' || needs.classify.outputs.full_ci == 'true'
-        run: node scripts/mvp16b-pwa-browser.cjs
 
       - name: Verify MVP-16D Storefront redesign, white-label PWA icons and portal in browser
         if: needs.classify.outputs.run_storefront == 'true' || needs.classify.outputs.full_ci == 'true'
