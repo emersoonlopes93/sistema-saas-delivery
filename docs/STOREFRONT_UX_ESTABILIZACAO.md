@@ -32,6 +32,12 @@ Base Git: `main@a1e219299d509472ab87e3f0991b3330937c2b2e`. Nenhuma migration nov
 - Mantidas as asserções originais de densidade, fotos e temas; acrescentada cobertura no E2E real para duas colunas na mesma linha, rolagem contida em vitrines mobile com 3+ produtos, grade desktop e ausência de overflow da página em 390/1280px.
 - Build Storefront e sintaxe do E2E aprovados localmente; Chromium continua sem executável. Nova CI necessária antes de declarar regressões aprovadas; não houve homologação de endereço real, merge/deploy ou alteração de DEV.
 
+## CI verde e sincronização da candidata
+
+- HEAD `ab3dd7e405573bc9bd46efa43e20f7ffd21f48c8`: CI Build and Offline Tests `50516032998` SUCCESS, incluindo matriz checkout e MVP-17 Combos/Pizzas/Showcases em PostgreSQL 17.11 + Playwright; Android Gestor `50516032956` e Entregador `50516033011` SUCCESS.
+- Sincronização autorizada com `main@816e91219e2c913706ed658eb6302e05ea0e81f4` (3 commits de MVP-13D.2). Apenas os três documentos oficiais exigiram conciliar registros aditivos. As mudanças de código/banco da main foram preservadas sem alteração; migration #76 veio da main, não pertence ao Storefront e não foi aplicada por esta tarefa.
+- A nova árvore sincronizada requer CI própria antes de autorizar merge. Sem publicação, mudança de configuração, credenciais ou dados remotos. Homologação DEV com o endereço/erro real permanece pendente.
+
 ## Gates pendentes
 
 1. Revisar PR em draft e CI; rodar smoke e E2E descartável para entrega/retirada, CEP antigo/atual, endereço fora da área, cotação alterada, pagamento e idempotência.

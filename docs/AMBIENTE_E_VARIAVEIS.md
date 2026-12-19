@@ -273,3 +273,16 @@ Todas as variáveis abaixo são opcionais e mantêm o envio remoto de Web Push d
 | `WEB_PUSH_ALLOWED_HOSTS` | `apps/api` | Não | vazio | Config | Lista separada por vírgula de hosts/sufixos extras autorizados além da allowlist padrão de Web Push (`fcm.googleapis.com`, `updates.push.services.mozilla.com`, `*.push.apple.com`, `*.notify.windows.com`) |
 | `OPERATIONAL_ALERTS_WORKER_ENABLED` | `apps/api` | Não | `false` | Flag | Habilita o loop interno de reconciliação de alertas de estoque e atrasos operacionais em banco somente quando explicitamente `true` (desligado quando ausente, `false`, `MAINTENANCE_MODE=true` ou `NODE_ENV=test`) |
 | `OPERATIONAL_ALERTS_SCAN_INTERVAL_MS` | `apps/api` | Não | `30000` | Config | Intervalo em milissegundos (mínimo `10000`) da varredura periódica de `evaluate_store_operational_alerts` |
+
+### MVP-13D.2 — Checkout das faturas SaaS (Mercado Pago da plataforma)
+
+| Variável | Obrigatória | Tipo | Finalidade |
+| --- | --- | --- | --- |
+| `SAAS_BILLING_MP_ENABLED` | Não (false) | Flag backend | Autoriza novas cobranças somente junto com a opção SaaS Admin |
+| `SAAS_BILLING_MP_ENVIRONMENT` | Não (sandbox) | sandbox/production | Ambiente exclusivo de cobrança SaaS |
+| `SAAS_BILLING_MP_ACCESS_TOKEN` | Para checkout | Segredo backend | Token próprio da aplicação Mercado Pago PedeHub, nunca da loja |
+| `SAAS_BILLING_MP_WEBHOOK_SECRET` | Para checkout | Segredo backend | Assinatura da aplicação Mercado Pago PedeHub |
+| `SAAS_BILLING_MP_RECEIVER_ID` | Para checkout | Identificador numérico | Conta recebedora esperada no retorno autenticado |
+| `SAAS_BILLING_MP_RETURN_URL` | Para checkout | URL HTTPS | Retorno Merchant /settings/billing, sem confiar em parâmetros de pagamento |
+
+Configurar o tópico Orders (orders_v2) no painel Mercado Pago para a URL da API `/api/public/saas-billing/webhooks/mercado-pago`. Não reutilizar credenciais OAuth das lojas, não expor segredos no frontend. Manter flag desligada até autorização. Desabilitar criação não desabilita conciliação; preservar credenciais de cobranças em andamento.

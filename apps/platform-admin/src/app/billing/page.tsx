@@ -19,6 +19,7 @@ import { formatCurrencyCentsBRL, parseBrlReaisToCents } from '@saas/utils';
 import { PageHeader } from '@/components/page-header';
 import { usePlatformAdmin } from '@/components/platform-shell';
 import { platformApiClient } from '@/lib/api-client';
+import { CheckoutSettings, CheckoutAttempts } from './checkout-settings';
 import { BillingReconciliationQueue, RefundCreditAction } from './billing-reconciliation';
 
 interface BillingTenantOption {
@@ -252,6 +253,7 @@ export default function PlatformBillingPage() {
         }
       />
 
+      {canManage && <CheckoutSettings />}
       {notice && (
         <div className="flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-sm">
           <CheckCircle2 className="h-4 w-4 text-emerald-600" />
@@ -375,6 +377,7 @@ export default function PlatformBillingPage() {
                 </div>
               ))}
             </div>
+            {canManage && <CheckoutAttempts key={detail.id} invoiceId={detail.id} onUpdate={()=>void openDetail(detail.id)} />}
             {canManage && detail.paid_at && detail.status === 'paid' && <RefundCreditAction key={detail.id} invoiceId={detail.id} />}
             {canManage && detail.is_current && ['issued', 'pending_payment', 'overdue'].includes(detail.status) && (
               <div className="flex flex-wrap gap-2">
