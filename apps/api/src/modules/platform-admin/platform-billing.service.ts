@@ -163,7 +163,7 @@ export class PlatformBillingService {
 
   async approveRefundCredit(actor: PlatformAuthenticatedUser, invoiceId: string, rawBody: unknown, correlationId?: string) {
     const parsed = approveSaasRefundCreditSchema.safeParse(rawBody);
-    if (!parsed.success) throw new BadRequestException('Informe o estorno, o crédito em centavos e a evidência da apuração.');
+    if (!parsed.success) throw new BadRequestException('Informe o estorno, o impacto comercial em centavos e a evidência da apuração.');
     const input = parsed.data;
     const { data, error } = await this.db.rpc('saas_approve_refund_credit', {
       p_invoice: invoiceId, p_event: input.refundEventId, p_amount: input.creditCents, p_evidence: input.evidenceRef,

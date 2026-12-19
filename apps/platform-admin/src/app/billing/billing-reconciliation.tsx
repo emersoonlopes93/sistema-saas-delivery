@@ -119,18 +119,18 @@ export function RefundCreditAction({ invoiceId }: { invoiceId: string }) {
     if (!(event.currentTarget instanceof HTMLFormElement)) return;
     const form = new FormData(event.currentTarget);
     const parsed = parseBrlReaisToCents(readString(form, 'amount'), 100_000_000_000);
-    if (!parsed.ok || !parsed.cents) return setError('Informe o valor positivo do crédito em reais.');
+    if (!parsed.ok) return setError('Informe o impacto comercial apurado em reais.');
     setBusy(true);
     setError('');
     try {
-      const credit = await platformApiClient<{ available_from: string }>(
+      const credit = await platformApiClient<{ available_from?: string; assessed?: boolean }>(
         '/platform/billing/invoices/' + invoiceId + '/refund-credits',
         { method: 'POST', body: JSON.stringify({
           refundEventId: readString(form, 'refund'), creditCents: parsed.cents,
           reason: readString(form, 'reason'), evidenceRef: readString(form, 'evidence'),
         }) },
       );
-      setNotice('Crédito registrado. Disponível a partir da competência ' + credit.available_from + '.');
+      setNotice(credit.assessed ? 'Estorno apurado sem crédito imediato.' : 'Crédito registrado. Disponível a partir da competência ' + credit.available_from + '.');
       setOpen(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Falha ao registrar o crédito.');
@@ -148,7 +148,7 @@ export function RefundCreditAction({ invoiceId }: { invoiceId: string }) {
       <div className="space-y-3">
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         <label className="block text-sm">ID do evento de estorno<Input name="refund" required /></label>
-        <label className="block text-sm">Crédito aprovado em reais<Input name="amount" inputMode="decimal" required /></label>
+        <label className="block text-sm">Impacto comercial integral em reais (zero quando não houver crédito)<Input name="amount" inputMode="decimal" required /></label>
         <label className="block text-sm">Referência da evidência<Input name="evidence" required minLength={3} maxLength={160} /></label>
         <label className="block text-sm">Justificativa<Input name="reason" required minLength={5} maxLength={500} /></label>
       </div>

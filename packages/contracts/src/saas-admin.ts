@@ -415,7 +415,7 @@ export const resolveBillingReconciliationSchema = z.discriminatedUnion('action',
 ]);
 export const approveSaasRefundCreditSchema = z.object({
   refundEventId: z.string().uuid(),
-  creditCents: z.number().int().positive().max(100_000_000_000),
+  creditCents: z.number().int().min(0).max(100_000_000_000),
   ...billingDecisionEvidence,
 }).strict();
 

@@ -14,6 +14,19 @@ CREATE TABLE public.saas_billing_reconciliation (
   UNIQUE (tenant_id, competence)
 );
 
+CREATE TABLE public.saas_refund_assessments (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id uuid NOT NULL REFERENCES public.tenants(id) ON DELETE RESTRICT,
+  source_invoice_id uuid NOT NULL REFERENCES public.saas_invoices(id) ON DELETE RESTRICT,
+  refund_event_id uuid NOT NULL UNIQUE REFERENCES public.payment_events(id) ON DELETE RESTRICT,
+  eligible_reduction_cents bigint NOT NULL CHECK (eligible_reduction_cents >= 0),
+  credit_cents bigint NOT NULL CHECK (credit_cents >= 0),
+  evidence_ref text NOT NULL,
+  reason text NOT NULL,
+  approved_by uuid NOT NULL REFERENCES public.platform_users(id) ON DELETE RESTRICT,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
 CREATE TABLE public.saas_refund_credits (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   tenant_id uuid NOT NULL REFERENCES public.tenants(id) ON DELETE RESTRICT,
@@ -29,13 +42,15 @@ CREATE TABLE public.saas_refund_credits (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
+CREATE INDEX saas_refund_assessments_invoice_idx ON public.saas_refund_assessments(source_invoice_id);
 CREATE INDEX saas_refund_credits_tenant_cycle_idx ON public.saas_refund_credits(tenant_id, available_from, created_at, id);
 CREATE INDEX saas_refund_credits_invoice_idx ON public.saas_refund_credits(source_invoice_id);
 CREATE INDEX saas_reconciliation_queue_idx ON public.saas_billing_reconciliation(status, updated_at DESC, id);
 ALTER TABLE public.saas_billing_reconciliation ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.saas_refund_credits ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON public.saas_billing_reconciliation, public.saas_refund_credits FROM PUBLIC, anon, authenticated, service_role;
-GRANT SELECT ON public.saas_billing_reconciliation, public.saas_refund_credits TO service_role;
+ALTER TABLE public.saas_refund_assessments ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.saas_billing_reconciliation, public.saas_refund_credits, public.saas_refund_assessments FROM PUBLIC, anon, authenticated, service_role;
+GRANT SELECT ON public.saas_billing_reconciliation, public.saas_refund_credits, public.saas_refund_assessments TO service_role;
 
 CREATE FUNCTION public.saas_reconcile_competence(
   p_tenant uuid, p_competence text, p_action text, p_reason text, p_evidence text,
@@ -103,6 +118,7 @@ DECLARE
   statement public.saas_revenue_statements;
   refund public.payment_events;
   item public.saas_refund_credits;
+  assessment public.saas_refund_assessments;
   evidence jsonb;
   tiers jsonb;
   audit_id uuid;
@@ -118,10 +134,13 @@ BEGIN
     AND is_current AND paid_at IS NOT NULL AND total_cents > 0;
   IF NOT FOUND THEN RAISE EXCEPTION 'credit_requires_paid_invoice' USING ERRCODE = 'PT409'; END IF;
   PERFORM pg_advisory_xact_lock(hashtextextended('saas_credit:' || source.tenant_id, 0));
-  SELECT * INTO item FROM public.saas_refund_credits WHERE refund_event_id = p_event;
+  SELECT * INTO assessment FROM public.saas_refund_assessments WHERE refund_event_id = p_event;
   IF FOUND THEN
-    IF item.source_invoice_id = p_invoice AND item.credit_cents = p_amount THEN RETURN to_jsonb(item); END IF;
-    RAISE EXCEPTION 'refund_already_credited' USING ERRCODE = 'PT409';
+    IF assessment.source_invoice_id <> p_invoice OR assessment.credit_cents <> p_amount THEN
+      RAISE EXCEPTION 'refund_already_credited' USING ERRCODE = 'PT409';
+    END IF;
+    SELECT * INTO item FROM public.saas_refund_credits WHERE refund_event_id = p_event;
+    RETURN CASE WHEN FOUND THEN to_jsonb(item) ELSE jsonb_build_object('assessed',true,'creditCents',0) END;
   END IF;
 
   SELECT * INTO statement FROM public.saas_revenue_statements WHERE id = source.revenue_statement_id
@@ -161,7 +180,7 @@ BEGIN
       coalesce(sum(c.eligible_reduction_cents) FILTER (WHERE e.order_id = refund.order_id),0),
       coalesce(sum(e.amount_cents) FILTER (WHERE e.order_id = refund.order_id),0)
   INTO prior_reduction, prior_order_reduction, prior_order_refunds
-  FROM public.saas_refund_credits c JOIN public.payment_events e ON e.id = c.refund_event_id
+  FROM public.saas_refund_assessments c JOIN public.payment_events e ON e.id = c.refund_event_id
   WHERE c.source_invoice_id = source.id;
 
   reduction := CASE
@@ -180,14 +199,23 @@ BEGIN
   SELECT (tier.value->>'monthlyFeeCents')::bigint INTO tier_after FROM jsonb_array_elements(tiers) AS tier(value)
     WHERE (tier.value->>'fromCents')::bigint <= eligible_before - reduction
       AND coalesce((tier.value->>'upToCents')::bigint > eligible_before - reduction,true);
-  IF reduction <= 0 OR p_amount > coalesce(tier_before - tier_after,0) THEN
+  IF tier_before IS NULL OR tier_after IS NULL OR reduction < 0
+      OR p_amount IS DISTINCT FROM greatest(0, tier_before - tier_after) THEN
     RAISE EXCEPTION 'credit_exceeds_commercial_impact' USING ERRCODE = 'PT409';
   END IF;
-  IF p_amount IS NULL OR p_amount <= 0 OR p_amount > source.total_cents -
+  IF p_amount IS NULL OR p_amount < 0 OR p_amount > source.total_cents -
       coalesce((SELECT sum(credit_cents) FROM public.saas_refund_credits WHERE source_invoice_id = source.id),0)
       OR length(btrim(coalesce(p_reason,''))) < 5 OR length(btrim(coalesce(p_evidence,''))) < 3 THEN
     RAISE EXCEPTION 'credit_amount_or_evidence_invalid' USING ERRCODE = 'PT409';
   END IF;
+  INSERT INTO public.saas_refund_assessments(tenant_id,source_invoice_id,refund_event_id,eligible_reduction_cents,credit_cents,evidence_ref,reason,approved_by)
+  VALUES(source.tenant_id,source.id,refund.id,reduction,p_amount,p_evidence,p_reason,p_actor) RETURNING * INTO assessment;
+  INSERT INTO public.platform_audit_logs(actor_platform_user_id,actor_user_id,actor_role,action,entity_type,entity_id,
+    tenant_id,correlation_id,reason,after_state)
+    VALUES(p_actor,p_user,p_role,'SAAS_REFUND_ASSESSED','saas_refund_assessments',assessment.id::text,source.tenant_id,
+      coalesce(p_correlation,gen_random_uuid()::text),p_reason,to_jsonb(assessment));
+  IF p_amount = 0 THEN RETURN jsonb_build_object('assessed',true,'creditCents',0); END IF;
+
   INSERT INTO public.saas_refund_credits(tenant_id,source_invoice_id,refund_event_id,credit_cents,eligible_reduction_cents,available_from,
     evidence_ref,reason,approved_by)
   VALUES (source.tenant_id,source.id,refund.id,p_amount,reduction,

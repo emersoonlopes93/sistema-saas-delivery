@@ -253,7 +253,8 @@ async function main() {
     SELECT '${orderTenant}','${orderStore}',id,${n},gen_random_uuid(),repeat('a',64),'${origin}','pickup','Cliente sintético',
       '11955550101',${cents},${cents},'cash','paid','delivered','${month}-14T12:00:00Z'
     FROM public.customers WHERE tenant_id = '${orderTenant}' RETURNING id;`);
-  const order = addOrder(sourceMonth, 1);
+  const order = addOrder(sourceMonth, 1, { cents: 300000 });
+  const secondOrder = addOrder(sourceMonth, 5, { cents: 100 });
   const excluded = addOrder(sourceMonth, 3, { origin: 'ifood' });
   addOrder(creditMonth, 2);
   addOrder(nextMonth, 4);
@@ -278,15 +279,27 @@ async function main() {
   passed('Contratação, apuração, emissão concorrente, consulta e baixa auditada', { invoice, competence: sourceMonth, totalCents: 16000 });
 
   sql(`INSERT INTO public.payment_records(tenant_id,order_id,method,status,amount_cents)
-    VALUES ('${tenant}','${order}','cash','paid',300001), ('${tenant}','${excluded}','cash','paid',300001);`);
+    VALUES ('${tenant}','${order}','cash','paid',300001), ('${tenant}','${excluded}','cash','paid',300001), ('${tenant}','${secondOrder}','cash','paid',100);`);
   const refund = sql(`INSERT INTO public.payment_events(tenant_id,store_id,order_id,action,method,amount_cents,created_at)
-    VALUES ('${tenant}','${storeId}','${order}','refund','cash',1,'${creditMonth}-08T12:00:00Z') RETURNING id;`);
-  const creditRequest = { refundEventId: refund, creditCents: 8000, evidenceRef: 'E2E-REAPURACAO-01', reason: 'Estorno cruza o limite de uma faixa' };
+    VALUES ('${tenant}','${storeId}','${order}','refund','cash',30,'${creditMonth}-08T12:00:00Z') RETURNING id;`);
+  const sameOrderRefund = sql(`INSERT INTO public.payment_events(tenant_id,store_id,order_id,action,method,amount_cents,created_at)
+    VALUES ('${tenant}','${storeId}','${order}','refund','cash',30,'${creditMonth}-09T12:00:00Z') RETURNING id;`);
+  const nextRefund = sql(`INSERT INTO public.payment_events(tenant_id,store_id,order_id,action,method,amount_cents,created_at)
+    VALUES ('${tenant}','${storeId}','${secondOrder}','refund','cash',60,'${creditMonth}-10T12:00:00Z') RETURNING id;`);
+  const firstAssessment = { refundEventId: refund, creditCents: 0, evidenceRef: 'E2E-REAPURACAO-01', reason: 'Apuração do primeiro estorno parcial' };
+  const creditRequest = { refundEventId: nextRefund, creditCents: 8000, evidenceRef: 'E2E-REAPURACAO-01', reason: 'Estornos acumulados cruzam a faixa' };
   const creditRoute = '/platform/billing/invoices/' + invoice + '/refund-credits';
+  const assessments = await Promise.all([api(creditRoute, token, firstAssessment), api(creditRoute, token, firstAssessment)]);
+  assert.ok(assessments.every((item) => item.assessed && item.creditCents === 0));
+  assert.equal(sql(`SELECT count(*) FROM public.saas_refund_assessments WHERE refund_event_id = '${refund}';`), '1');
+  assert.equal(sql(`SELECT count(*) FROM public.saas_refund_credits WHERE refund_event_id = '${refund}';`), '0');
+  const anotherAssessment = await api(creditRoute, token, { ...firstAssessment, refundEventId: sameOrderRefund });
+  assert.equal(anotherAssessment.creditCents, 0);
   const excludedRefund = sql(`INSERT INTO public.payment_events(tenant_id,store_id,order_id,action,method,amount_cents,created_at)
     VALUES ('${tenant}','${storeId}','${excluded}','refund','cash',1,'${creditMonth}-08T12:00:00Z') RETURNING id;`);
   const excludedRequest = await api(creditRoute, token, { ...creditRequest, refundEventId: excludedRefund }, 409);
   assert.match(excludedRequest.message, /não contribuiu/);
+  await api(creditRoute, token, { ...creditRequest, creditCents: 4000 }, 409);
   await api(creditRoute, token, { ...creditRequest, creditCents: 8001 }, 409);
   const credits = await Promise.all([api(creditRoute, token, creditRequest), api(creditRoute, token, creditRequest)]);
   assert.equal(credits[0].id, credits[1].id);
