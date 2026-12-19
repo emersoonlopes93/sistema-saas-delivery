@@ -26,3 +26,9 @@ INSERT INTO public.modules VALUES ('70000000-0000-4000-8000-000000000001','catal
 INSERT INTO public.plans VALUES ('80000000-0000-4000-8000-000000000001','isolated');
 INSERT INTO public.plan_entitlements VALUES ('90000000-0000-4000-8000-000000000001','80000000-0000-4000-8000-000000000001','70000000-0000-4000-8000-000000000001');
 INSERT INTO public.subscriptions VALUES ('a0000000-0000-4000-8000-000000000001','20000000-0000-4000-8000-000000000001','80000000-0000-4000-8000-000000000001','active');
+
+-- Minimal commercial settings read by the geographic admin; synthetic stores only.
+CREATE TABLE public.delivery_zones(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),tenant_id uuid NOT NULL,store_id uuid NOT NULL,active boolean NOT NULL DEFAULT true,FOREIGN KEY(tenant_id,store_id) REFERENCES public.stores(tenant_id,id));
+CREATE TABLE public.store_order_settings(tenant_id uuid NOT NULL,store_id uuid PRIMARY KEY,delivery_enabled boolean NOT NULL DEFAULT true,FOREIGN KEY(tenant_id,store_id) REFERENCES public.stores(tenant_id,id));
+INSERT INTO public.store_order_settings(tenant_id,store_id) SELECT tenant_id,id FROM public.stores;
+GRANT SELECT ON public.delivery_zones,public.store_order_settings TO service_role;

@@ -95,7 +95,12 @@ export default function OrderSettings() {
           ).replace(",", "."),
         ) * 100,
       );
+      const previous = zones.find(item => item.id === zone.id);
+      const count = zones.filter(item => item.active).length;
+      const transition = (zone.active && !previous?.active && count === 0) || (!zone.active && previous?.active === true && count === 1);
+      if (transition && !window.confirm('Ativar o primeiro bairro ou desativar o último pode mudar a forma de cálculo da entrega. Confirma esta alteração?')) return;
       const payload = {
+        confirmDeliveryMethodChange: transition,
         name: zone.name,
         feeCents: fee,
         active: zone.active,
@@ -121,7 +126,7 @@ export default function OrderSettings() {
   return (
     <div className="space-y-6">
       <PageHeader eyebrow="Configurações da loja" title="Atendimento e entrega" description="Defina como esta unidade recebe pedidos e quais regiões atende." />
-      <Link href="/settings/delivery-areas" className="inline-block text-sm text-primary underline">Preparar áreas geográficas de entrega</Link>
+      <Link href="/settings/delivery-areas" className="inline-block text-sm text-primary underline">Escolher forma de entrega e configurar distância ou mapa</Link>
       {error && (
         <p
           role="alert"
@@ -179,7 +184,7 @@ export default function OrderSettings() {
                 <div>
                   <h2 className="font-semibold">Zonas de entrega</h2>
                   <p className="mt-1 text-sm text-muted-foreground">
-                    Adicione bairros ou regiões atendidas por esta loja.
+                    Bairros ativos têm prioridade no checkout. Se pretende calcular por distância ou mapa, mantenha os bairros inativos.
                   </p>
                 </div>
                 <Button

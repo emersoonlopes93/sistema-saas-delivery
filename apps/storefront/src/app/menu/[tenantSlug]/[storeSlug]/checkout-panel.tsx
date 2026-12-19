@@ -43,6 +43,7 @@ type Config = {
   defaultPrepTimeMinutes?: number;
   zones: { id: string; name: string; fee_cents: number }[];
   deliveryCheckoutMode?: "zone" | "geographic" | "unavailable";
+  deliveryUnavailableReason?: "geographic_not_enabled" | "no_delivery_regions" | "invalid_mode";
   operating?: PublicStoreOperatingState;
 };
 type AddressSuggestion = {
@@ -1299,13 +1300,15 @@ export function CheckoutPanel({
                               <input
                                 type="radio"
                                 checked={fulfillment === "delivery"}
+                                disabled={deliveryModeUnavailable}
                                 onChange={() => setFulfillment("delivery")}
                               />{" "}
                               Entrega
                             </label>
                           )}
                         </div>
-                        {fulfillment === "delivery" && (
+                        {config.deliveryEnabled && deliveryModeUnavailable && <p role="status" className="field-error">{config.deliveryUnavailableReason === "geographic_not_enabled" ? "A entrega está temporariamente indisponível nesta loja." : "Não há regiões disponíveis para entrega no momento."} {config.pickupEnabled ? "Você pode retirar seu pedido na loja." : "Tente novamente mais tarde."}</p>}
+                        {fulfillment === "delivery" && !deliveryModeUnavailable && (
                           <>
                             {consumerSession && savedAddresses.length > 0 && (
                               <div className="saved-addresses-bar">
@@ -1324,7 +1327,6 @@ export function CheckoutPanel({
                                 </div>
                               </div>
                             )}
-                            {deliveryModeUnavailable && <p role="status" className="field-error">A loja ainda não configurou regiões de entrega. Escolha retirada, se disponível.</p>}
                             {!isGeoQuoteFlow && !deliveryModeUnavailable && (
                               <label>
                                 Região atendida

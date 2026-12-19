@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { matchesBuildingAddress, rankAddressSuggestions } from './modules/orders/address-relevance.js';
-import { resolveDeliveryCheckoutMode } from './modules/orders/delivery-checkout-mode.js';
+import { resolveDeliveryCheckoutMode, deliveryUnavailableReason } from './modules/orders/delivery-checkout-mode.js';
 
 const address = { street: 'Rua Antônio Humberto', number: '779', city: 'Mongaguá', state: 'SP' };
 const valid = { ...address, neighborhood: 'Centro', zipCode: '11730000', confidence: .9, isConfirmableBuildingLevel: true };
@@ -33,13 +33,20 @@ test('autocomplete relevance rejects unrelated streets, respects city and priori
 });
 
 test('legacy without zones cannot enter geographic checkout; SHADOW preserves legacy fees', () => {
-  assert.equal(resolveDeliveryCheckoutMode(null, 0), 'unavailable');
-  assert.equal(resolveDeliveryCheckoutMode('LEGACY', 0), 'unavailable');
-  assert.equal(resolveDeliveryCheckoutMode('LEGACY', 1), 'zone');
-  assert.equal(resolveDeliveryCheckoutMode('SHADOW', 1), 'zone');
-  assert.equal(resolveDeliveryCheckoutMode('SHADOW', 0), 'geographic');
-  assert.equal(resolveDeliveryCheckoutMode('GEOGRAPHIC', 1), 'geographic');
-  assert.equal(resolveDeliveryCheckoutMode('INVALID', 1), 'unavailable');
+  assert.equal(resolveDeliveryCheckoutMode(null, 0, true), 'unavailable');
+  assert.equal(resolveDeliveryCheckoutMode('LEGACY', 0, true), 'unavailable');
+  assert.equal(resolveDeliveryCheckoutMode('LEGACY', 1, true), 'zone');
+  assert.equal(resolveDeliveryCheckoutMode('SHADOW', 1, true), 'zone');
+  assert.equal(resolveDeliveryCheckoutMode('SHADOW', 0, true), 'geographic');
+  assert.equal(resolveDeliveryCheckoutMode('GEOGRAPHIC', 1, true), 'geographic');
+  assert.equal(resolveDeliveryCheckoutMode('INVALID', 1, true), 'unavailable');
+  assert.equal(resolveDeliveryCheckoutMode('SHADOW', 0, false), 'unavailable');
+  assert.equal(resolveDeliveryCheckoutMode('GEOGRAPHIC', 0, false), 'unavailable');
+  assert.equal(resolveDeliveryCheckoutMode('SHADOW', 1, false), 'zone');
+  assert.equal(deliveryUnavailableReason('LEGACY', true), 'geographic_not_enabled');
+  assert.equal(deliveryUnavailableReason(null, false), 'no_delivery_regions');
+  assert.equal(deliveryUnavailableReason('SHADOW', false), 'no_delivery_regions');
+  assert.equal(deliveryUnavailableReason('INVALID', true), 'invalid_mode');
 });
 
 test('a current CEP absent from the provider index can still resolve an exact building, preserving the customer CEP', async () => {

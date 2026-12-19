@@ -1,5 +1,5 @@
 import { BadRequestException, Body, CanActivate, Controller, ExecutionContext, Get, Headers, HttpException, Injectable, Param, ParseUUIDPipe, Patch, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
-import { createDeliveryAreaInputSchema, testDeliveryPointInputSchema, updateDeliveryAreaInputSchema } from '@saas/contracts';
+import { createDeliveryAreaInputSchema, structuredDeliveryAddressSchema, testDeliveryPointInputSchema, updateDeliveryAreaInputSchema } from '@saas/contracts';
 import { Permissions } from '@saas/permissions';
 import { z } from 'zod';
 import { AuthGuard } from '../../core/guards/auth.guard.js';
@@ -30,6 +30,12 @@ export class DeliveryAreasController {
   @Get('mode') mode(@Req() req:any){return this.areas.getMode(this.scope(req));}
   @Get('store-origin') storeOrigin(@Req() req:any){return this.areas.getStoreOrigin(this.scope(req));}
   @Put('mode') setMode(@Req() req:any,@Body() body:unknown){const value=parse(modeSchema,body);return this.areas.setMode(this.scope(req),value.mode);}
+  @Put('checkout-method') activateCheckoutMethod(@Req() req:any,@Body() body:unknown){
+    const value=parse(z.object({method:z.enum(['neighborhood','distance_map']),confirmed:z.literal(true)}).strict(),body);
+    return this.areas.activateCheckoutMethod(this.scope(req),value.method);
+  }
+  @Post('preview-point') @UseGuards(DeliveryPointRateGuard) previewPoint(@Req() req:any,@Body() body:unknown){return this.areas.previewPoint(this.scope(req),parse(testDeliveryPointInputSchema,body));}
+  @Post('preview-address') @UseGuards(DeliveryPointRateGuard) previewAddress(@Req() req:any,@Body() body:unknown){return this.areas.previewAddress(this.scope(req),parse(structuredDeliveryAddressSchema,body));}
   @Post('test-point') @UseGuards(DeliveryPointRateGuard) testPoint(@Req() req:any,@Body() body:unknown){return this.areas.testPoint(this.scope(req),parse(testDeliveryPointInputSchema,body));}
   @Get(':id') get(@Req() req:any,@Param('id',ParseUUIDPipe) id:string){return this.areas.get(this.scope(req),id);}
   @Post() create(@Req() req:any,@Body() body:unknown,@Headers('idempotency-key') key:unknown){const requestKey=parse(z.string().uuid().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i),key);return this.areas.create(this.scope(req),parse(createDeliveryAreaInputSchema,body),requestKey.toLowerCase());}

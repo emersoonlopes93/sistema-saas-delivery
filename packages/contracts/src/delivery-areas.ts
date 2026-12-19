@@ -76,6 +76,11 @@ export const deliveryCoverageDecisionSchema = z.discriminatedUnion('decision', [
   z.object({ decision: z.literal('excluded'), covered: z.literal(false), exclusionId: z.string().uuid(), ruleVersion: z.number().int().positive() }).strict(),
   z.object({ decision: z.enum(['outside','invalid_point','unavailable','disabled']), covered: z.literal(false) }).strict(),
 ]);
+export const deliveryCoveragePreviewSchema = z.object({
+  coverage: deliveryCoverageDecisionSchema,
+  distanceFromAreaCenterMeters: z.number().int().nonnegative().nullable(),
+}).strict();
+export type DeliveryCoveragePreview = z.infer<typeof deliveryCoveragePreviewSchema>;
 export const deliveryModeSchema = z.enum(['LEGACY', 'SHADOW']);
 export type DeliveryAreaInput = z.infer<typeof createDeliveryAreaInputSchema>;
 export type DeliveryAreaShape = z.infer<typeof deliveryAreaShapeSchema>;
@@ -89,3 +94,34 @@ export const deliveryAreaDraftBundleSchema = z.object({
   format: z.literal('03c4-local-drafts-v1'),
   drafts: z.array(importedDeliveryAreaSchema).max(50),
 }).strict();
+
+// Administrative guidance only: the server's spatial evaluator remains authoritative.
+export type DeliveryCheckoutSetup = {
+  mode: 'LEGACY' | 'SHADOW';
+  hasActiveLegacyZones: boolean;
+  hasActiveDeliveryAreas: boolean;
+  method: 'neighborhood' | 'distance_map' | null;
+  deliveryEnabled: boolean;
+};
+export function distanceBandWarnings(areas: readonly { active: boolean; effect: 'allow' | 'exclude'; shape: DeliveryAreaShape }[]) {
+  const groups = new Map<string, Array<{ min: number; max: number }>>();
+  for (const area of areas) {
+    if (!area.active || area.effect !== 'allow' || area.shape.kind !== 'distance_band') continue;
+    const { center, minDistanceMeters: min, maxDistanceMeters: max } = area.shape;
+    const key = JSON.stringify([center.longitude, center.latitude]);
+    const group = groups.get(key) ?? [];
+    group.push({ min, max });
+    groups.set(key, group);
+  }
+  const warnings: Array<{ kind: 'gap' | 'overlap'; from: number; to: number }> = [];
+  for (const group of groups.values()) {
+    group.sort((a,b) => a.min-b.min || a.max-b.max);
+    let end = 0;
+    for (const band of group) {
+      if (band.min > end) warnings.push({kind:'gap',from:end,to:band.min});
+      else if (band.min < end) warnings.push({kind:'overlap',from:band.min,to:Math.min(band.max,end)});
+      end = Math.max(end, band.max);
+    }
+  }
+  return warnings;
+}
