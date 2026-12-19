@@ -8,6 +8,8 @@ import { pizzaCompositionLines, type PizzaPublicDetail, type PizzaSnapshot } fro
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
   DEFAULT_STORE_BRANDING_COLORS,
+  resolveStorefrontPresentation,
+  type StorefrontPresentation,
   type ConversionPlacement,
   type ConversionRecommendationItem,
   type StoreBrandingPublic,
@@ -147,6 +149,7 @@ type MenuData = {
     addressSummary?: string | null;
   };
   branding?: StoreBrandingPublic;
+  presentation?: StorefrontPresentation;
   capabilities?: {
     combos?: boolean;
     showcases?: boolean;
@@ -291,12 +294,13 @@ export default function Menu({
       if (!res.ok) throw new Error("unavailable");
       const json = (await res.json()) as {
         deliveryEnabled?: boolean;
+        deliveryCheckoutMode?: string;
         pickupEnabled?: boolean;
         operating?: PublicStoreOperatingState;
       };
       if (controller.signal.aborted || seq !== operatingSeq.current) return;
       setFulfillmentMeta({
-        deliveryEnabled: json.deliveryEnabled,
+        deliveryEnabled: json.deliveryEnabled && json.deliveryCheckoutMode !== "unavailable",
         pickupEnabled: json.pickupEnabled,
       });
       if (json.operating) {
@@ -1026,9 +1030,12 @@ export default function Menu({
 
   const branding = data?.branding ?? initialIdentity?.branding ?? null;
   const storeMeta = data?.store ?? initialIdentity?.store ?? null;
+  const presentation = resolveStorefrontPresentation(data?.presentation ?? initialIdentity?.presentation);
+  const showCover = presentation.showCover && Boolean(branding?.coverUrl);
   const displayName = branding?.displayName || storeMeta?.name || "Cardápio";
   const businessName = storeMeta?.businessName || "";
-  const description = branding?.description || "Escolha seus favoritos e personalize cada detalhe do seu pedido.";
+  const description = branding?.description?.trim() || "";
+  const distinctBusinessName = businessName.trim().toLocaleLowerCase("pt-BR") !== displayName.trim().toLocaleLowerCase("pt-BR") ? businessName : "";
 
   const brandVars = useMemo(() => {
     if (dark) return undefined;
@@ -1107,8 +1114,8 @@ export default function Menu({
             )}
           </span>
           <span className="brand-text">
-            <strong>{displayName}</strong>
-            <small>{businessName || "Cardápio digital"}</small>
+            <h1>{displayName}</h1>
+            {distinctBusinessName && <small>{distinctBusinessName}</small>}
           </span>
           <span
             className={headerBadgeClass}
@@ -1125,7 +1132,7 @@ export default function Menu({
             type="button"
             className="icon"
             onClick={() => setShareOpen(true)}
-            aria-label="Compartilhar cardápio e QR Code"
+            aria-label="Compartilhar / QR Code"
             title="Compartilhar e QR Code"
           >
             ↗
@@ -1156,54 +1163,27 @@ export default function Menu({
       </header>
 
       <main className="wrap">
-        <section className="hero-store">
-          <div
-            className="hero-cover"
-            style={
-              branding?.coverUrl
-                ? { backgroundImage: `url(${branding.coverUrl})` }
-                : undefined
-            }
-          >
-            <div className="hero-cover-scrim" />
-          </div>
-          <div className="hero-body">
-            <div className="hero-logo-box">
-              {branding?.logoUrl ? (
-                <img src={branding.logoUrl} alt={`Logo ${displayName}`} />
-              ) : (
-                <span>{displayName.slice(0, 2).toUpperCase()}</span>
+        {(showCover || description || fulfillmentMeta || storeMeta?.addressSummary) && (
+          <section className="store-intro" aria-label="Informações da loja">
+            {showCover && (
+              <div className="store-intro-cover" aria-hidden="true"
+                style={{ backgroundImage: `url(${branding?.coverUrl})` }} />
+            )}
+            <div className="store-intro-content">
+              <div className="store-intro-meta">
+                {fulfillmentMeta?.deliveryEnabled && <span>Entrega</span>}
+                {fulfillmentMeta?.pickupEnabled && <span>Retirada no balcão</span>}
+              </div>
+              {(description || storeMeta?.addressSummary) && (
+                <details className="store-intro-details">
+                  <summary>Sobre a loja</summary>
+                  {description && <p>{description}</p>}
+                  {storeMeta?.addressSummary && <p>{storeMeta.addressSummary}</p>}
+                </details>
               )}
             </div>
-            <div className="hero-copy">
-              <div className="hero-title-row">
-                <h1>{displayName}</h1>
-                {operatingSummary && (
-                  <span className="hero-hours-chip">{operatingSummary.badgeLabel}</span>
-                )}
-              </div>
-              <p className="hero-desc">{description}</p>
-              <div className="hero-meta-pills">
-                {fulfillmentMeta?.deliveryEnabled !== false && (
-                  <span className="meta-pill">Entrega disponível</span>
-                )}
-                {fulfillmentMeta?.pickupEnabled !== false && (
-                  <span className="meta-pill">Retirada no balcão</span>
-                )}
-                {storeMeta?.addressSummary && (
-                  <span className="meta-pill">{storeMeta.addressSummary}</span>
-                )}
-                <button
-                  type="button"
-                  className="meta-pill meta-pill-btn"
-                  onClick={() => setShareOpen(true)}
-                >
-                  Compartilhar / QR Code
-                </button>
-              </div>
-            </div>
-          </div>
-        </section>
+          </section>
+        )}
 
         {operatingLoadState === "error" && (
           <div
@@ -1339,14 +1319,14 @@ export default function Menu({
               activeCategory === "all" &&
               (data.showcases ?? []).map((showcase) =>
                 showcase.items.length > 0 ? (
-                  <section key={showcase.id} className="showcase-section">
+                  <section key={showcase.id} className="showcase-section" aria-labelledby={`showcase-title-${showcase.id}`}>
                     <div className="showcase-head">
-                      <h2>{showcase.name}</h2>
+                      <h2 id={`showcase-title-${showcase.id}`}>{showcase.name}</h2>
                       {showcase.label && (
                         <span className={`label-pill tone-${showcase.label.tone}`}>{showcase.label.name}</span>
                       )}
                     </div>
-                    <div className="showcase-row">
+                    <div className={`showcase-row showcase-layout-${presentation.showcaseLayout}`} role="group" aria-label={`Produtos de ${showcase.name}`} tabIndex={0}>
                       {showcase.items.map((item) => (
                         <button
                           key={item.id}
@@ -1357,7 +1337,7 @@ export default function Menu({
                           }
                         >
                           {item.imageUrl ? (
-                            <img src={item.imageUrl} alt={item.name} loading="lazy" />
+                            <img src={item.imageUrl} alt="" loading="lazy" />
                           ) : (
                             <span className="placeholder" aria-hidden="true">
                               {displayName.slice(0, 1).toUpperCase()}

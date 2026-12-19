@@ -545,6 +545,8 @@ async function main() {
     assert.equal(ssrRes.status, 200);
     const ssrHtml = await ssrRes.text();
     assert.match(ssrHtml, /Kigula Burger — Cardápio Digital/);
+    assert.equal((ssrHtml.match(/aria-label="Compartilhar \/ QR Code"/g) || []).length, 1);
+    assert.match(ssrHtml, /<header[^>]*>[\s\S]*?aria-label="Compartilhar \/ QR Code"[\s\S]*?<\/header>/);
     assert.match(ssrHtml, /property="og:image"/);
     assert.match(ssrHtml, /rel="canonical"/);
     assert.match(ssrHtml, /manifest\.webmanifest/);
@@ -649,8 +651,11 @@ async function main() {
     await page.getByText('Seu pedido foi enviado para a loja.').waitFor();
     await page.getByRole('button', { name: 'Voltar ao cardápio' }).click();
 
-    // Share / QR modal
-    await page.getByRole('button', { name: /Compartilhar \/ QR Code/i }).click();
+    // Share / QR modal: the compact header keeps a single accessible trigger.
+    const shareButton = page.getByRole('button', { name: 'Compartilhar / QR Code', exact: true });
+    assert.equal(await shareButton.count(), 1, 'Share trigger must not be duplicated');
+    assert.equal(await page.locator('header').getByRole('button', { name: 'Compartilhar / QR Code', exact: true }).count(), 1);
+    await shareButton.click();
     await page.getByTestId('storefront-qr-code').locator('svg').waitFor({ state: 'visible' });
     await page.getByRole('button', { name: 'Fechar compartilhamento' }).click();
 

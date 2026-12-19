@@ -1,3 +1,4 @@
+import type { StorefrontPresentation } from './store.js';
 import { z } from 'zod';
 import { BRAZILIAN_UFS, normalizeBrazilianPhone, normalizeCEP } from './br-validators.js';
 import { checkoutConversionContextSchema } from './conversion.js';
@@ -92,6 +93,7 @@ export interface StorePublicIdentityResponse {
     addressSummary: string | null;
   };
   branding: StoreBrandingPublic;
+  presentation?: StorefrontPresentation;
 }
 
 const consumerPhoneOptionalSchema = z

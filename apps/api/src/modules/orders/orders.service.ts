@@ -61,6 +61,8 @@ import {
   GeocodingProvider,
 } from './geocoding.provider.js';
 
+import { resolveDeliveryCheckoutMode } from './delivery-checkout-mode.js';
+
 const MANAGERIAL_ORDER_FINANCE_FIELDS = [
   'platform_fee_cents',
   'platform_net_cents',
@@ -319,15 +321,16 @@ export class OrdersService {
   async checkoutConfig(tenantSlug: string, storeSlug: string) {
     const { tenant, store } = await this.publicCatalog.resolve(tenantSlug, storeSlug);
     const configuredPixEnv = resolveOnlinePixCheckoutEnvironment();
-    const [settings, zones, operating, mpAccount] = await Promise.all([
+    const [settings, zones, operating, mpAccount, deliveryMode] = await Promise.all([
       this.db.from('store_order_settings').select('delivery_enabled,pickup_enabled,cash_enabled,card_enabled,pix_enabled').eq('tenant_id', tenant.id).eq('store_id', store.id).maybeSingle(),
       this.db.from('delivery_zones').select('id,name,fee_cents').eq('tenant_id', tenant.id).eq('store_id', store.id).eq('active', true).order('position').order('name'),
       this.db.rpc('evaluate_store_operating_state', { p_tenant_id: tenant.id, p_store_id: store.id }),
       configuredPixEnv
         ? activeOnlinePixAccountQuery(this.db, tenant.id, store.id, configuredPixEnv, 'id').maybeSingle()
         : Promise.resolve({ data: null, error: null }),
+      this.db.from('delivery_area_modes').select('mode').eq('tenant_id', tenant.id).eq('store_id', store.id).maybeSingle(),
     ]);
-    if (settings.error || zones.error || operating.error || !settings.data || !operating.data) throw new InternalServerErrorException('Checkout indisponível');
+    if (settings.error || zones.error || operating.error || deliveryMode.error || !settings.data || !operating.data) throw new InternalServerErrorException('Checkout indisponível');
     const operational = store as { minOrderAmount?: number; defaultPrepTimeMinutes?: number };
     const { localDateTime: _volatileLocalDateTime, ...publicOperating } = operating.data as Record<string, unknown>;
     return {
@@ -338,6 +341,7 @@ export class OrdersService {
       minOrderCents: Math.round(Number(operational?.minOrderAmount ?? 0) * 100),
       defaultPrepTimeMinutes: Number(operational?.defaultPrepTimeMinutes ?? 30),
       zones: zones.data ?? [],
+      deliveryCheckoutMode: resolveDeliveryCheckoutMode(deliveryMode.data?.mode, (zones.data ?? []).length),
       operating: publicOperating,
     };
   }
@@ -366,9 +370,13 @@ export class OrdersService {
       );
     }
 
+    const storeAddress = store.address && typeof store.address === 'object' && !Array.isArray(store.address)
+      ? store.address as Record<string, unknown> : {};
     const result = await this.geocoding.autocompleteAddress(query, {
       tenantId: tenant.id,
       storeId: store.id,
+      cityHint: typeof storeAddress.city === 'string' ? storeAddress.city : undefined,
+      stateHint: typeof storeAddress.state === 'string' ? storeAddress.state : undefined,
     });
     if (result.status === 'unavailable') {
       if (result.reason === 'rate_limited' || result.reason === 'quota_exceeded') {

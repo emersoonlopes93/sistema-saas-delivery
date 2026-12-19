@@ -42,6 +42,7 @@ type Config = {
   minOrderCents?: number;
   defaultPrepTimeMinutes?: number;
   zones: { id: string; name: string; fee_cents: number }[];
+  deliveryCheckoutMode?: "zone" | "geographic" | "unavailable";
   operating?: PublicStoreOperatingState;
 };
 type AddressSuggestion = {
@@ -58,6 +59,12 @@ type AddressSuggestion = {
   precision: string;
   isConfirmableBuildingLevel: boolean;
 };
+
+const deliveryAddressFields = ["zipCode", "street", "number", "neighborhood", "city", "state", "complement", "reference"] as const;
+const deliveryAddressKey = (values: FormData) => JSON.stringify(deliveryAddressFields.map(name => {
+  const value = String(values.get(name) || "").trim();
+  return name === "zipCode" ? value.replace(/\D/g, "") : value.toLocaleLowerCase("pt-BR").replace(/\s+/g, " ");
+}));
 
 const money = (c: number) =>
   new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(
@@ -160,6 +167,9 @@ export function CheckoutPanel({
   const formRef = useRef<HTMLFormElement>(null);
   const autocompleteAbortRef = useRef<AbortController | null>(null);
   const cepAbortRef = useRef<AbortController | null>(null);
+  const quoteAbortRef = useRef<AbortController | null>(null);
+  const addressRevisionRef = useRef(0);
+  const quotedAddressKeyRef = useRef("");
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fieldLookupTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastCepQueriedRef = useRef("");
@@ -235,6 +245,8 @@ export function CheckoutPanel({
       configSeqRef.current += 1;
       autocompleteAbortRef.current?.abort();
       cepAbortRef.current?.abort();
+      quoteAbortRef.current?.abort();
+      addressRevisionRef.current += 1;
       if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
       if (fieldLookupTimerRef.current) clearTimeout(fieldLookupTimerRef.current);
       return;
@@ -243,6 +255,11 @@ export function CheckoutPanel({
     setAvailabilityStatus("loading");
     setError("");
     setConfirmed(null);
+    quoteAbortRef.current?.abort();
+    addressRevisionRef.current += 1;
+    quotedAddressKeyRef.current = "";
+    setQuoting(false);
+    setSearchingAddress(false);
     setGeoQuote(null);
     setQuoteNotice("");
     setSearchQuery("");
@@ -303,9 +320,33 @@ export function CheckoutPanel({
     setIfEmpty("payerEmail", consumerSession.consumer.email);
   }, [open, config, consumerSession]);
 
+  function invalidateAddressQuote() {
+    addressRevisionRef.current += 1;
+    quotedAddressKeyRef.current = "";
+    quoteAbortRef.current?.abort();
+    setQuoting(false);
+    setGeoQuote(null);
+    setQuoteNotice("");
+  }
+
+  function cancelAddressLookups() {
+    autocompleteAbortRef.current?.abort();
+    cepAbortRef.current?.abort();
+    if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+    if (fieldLookupTimerRef.current) clearTimeout(fieldLookupTimerRef.current);
+    lastCepQueriedRef.current = "";
+    setSearchingAddress(false);
+    setCepStatus("idle");
+  }
+
   const applySavedAddress = (addr: any) => {
     const form = formRef.current;
     if (!form) return;
+    cancelAddressLookups();
+    invalidateAddressQuote();
+    setSelectedSuggestion(null);
+    setSearchQuery("");
+    setPrecisionWarning("");
     const assign = (name: string, val: string) => {
       const el = form.elements.namedItem(name) as HTMLInputElement | null;
       if (el) el.value = val;
@@ -327,7 +368,10 @@ export function CheckoutPanel({
     key.current = crypto.randomUUID();
   };
 
-  const isGeoQuoteFlow = Boolean(config && config.zones.length === 0);
+  // Compatibility for older API/fixtures during coordinated rollout; modern API supplies authoritative mode.
+  const deliveryCheckoutMode = config?.deliveryCheckoutMode ?? (config?.zones.length ? "zone" : "geographic");
+  const isGeoQuoteFlow = deliveryCheckoutMode === "geographic";
+  const deliveryModeUnavailable = deliveryCheckoutMode === "unavailable";
   const selectedZone = config?.zones.find((item) => item.id === zone);
   const activeGeoQuote =
     geoQuote && geoQuote.covered === true && geoQuote.decision === "allowed"
@@ -458,11 +502,11 @@ export function CheckoutPanel({
     autocompleteAbortRef.current = controller;
     setSearchingAddress(true);
 
-    const form = formRef.current;
-    const values = form ? new FormData(form) : null;
-    const zipRaw = (overrideContext?.zipCode ?? String(values?.get("zipCode") || "")).trim();
-    const cityRaw = (overrideContext?.city ?? String(values?.get("city") || "")).trim();
-    const stateRaw = (overrideContext?.state ?? String(values?.get("state") || "")).trim();
+    // A livre busca não herda o endereço anterior. Os campos estruturados
+    // fornecem seu contexto explicitamente.
+    const zipRaw = (overrideContext?.zipCode ?? "").trim();
+    const cityRaw = (overrideContext?.city ?? "").trim();
+    const stateRaw = (overrideContext?.state ?? "").trim();
 
     const body: Record<string, string> = { text: trimmed };
     if (/^\d{5}-?\d{3}$/.test(zipRaw)) body.zipCode = zipRaw;
@@ -478,6 +522,7 @@ export function CheckoutPanel({
       });
       if (controller.signal.aborted) return;
       const data = await response.json().catch(() => null);
+      if (controller.signal.aborted) return;
       if (!response.ok) {
         setSuggestions([]);
         setHasSearchedAddress(true);
@@ -507,6 +552,7 @@ export function CheckoutPanel({
   async function lookupCep(rawCep: string, force = false) {
     const digits = rawCep.replace(/\D/g, "");
     if (digits.length !== 8) {
+      cepAbortRef.current?.abort();
       setCepStatus("idle");
       lastCepQueriedRef.current = "";
       return;
@@ -516,6 +562,7 @@ export function CheckoutPanel({
 
     cepAbortRef.current?.abort();
     const controller = new AbortController();
+    const revision = addressRevisionRef.current;
     cepAbortRef.current = controller;
     setCepStatus("loading");
 
@@ -530,7 +577,7 @@ export function CheckoutPanel({
         return;
       }
       const data = await response.json().catch(() => null);
-      if (controller.signal.aborted || !data) return;
+      if (controller.signal.aborted || revision !== addressRevisionRef.current || !data) return;
       if (data.status === "not_found") {
         setCepStatus("not_found");
         return;
@@ -542,6 +589,9 @@ export function CheckoutPanel({
 
       const form = formRef.current;
       if (form) {
+        const currentCep = String(new FormData(form).get("zipCode") || "").replace(/\D/g, "");
+        if (currentCep !== digits) return;
+        invalidateAddressQuote();
         const assignIfSafe = (fieldName: string, nextVal: string) => {
           if (!nextVal) return;
           const el = form.elements.namedItem(fieldName) as HTMLInputElement | null;
@@ -550,7 +600,7 @@ export function CheckoutPanel({
           }
         };
         const zipEl = form.elements.namedItem("zipCode") as HTMLInputElement | null;
-        if (zipEl && data.zipCode) zipEl.value = data.zipCode;
+        if (zipEl && typeof data.zipCode === "string" && data.zipCode.replace(/\D/g, "") === digits) zipEl.value = data.zipCode;
         assignIfSafe("street", data.street || "");
         assignIfSafe("neighborhood", data.neighborhood || "");
         assignIfSafe("city", data.city || "");
@@ -597,12 +647,21 @@ export function CheckoutPanel({
       if (!numberVal && cityVal.length < 2 && !/^\d{5}-?\d{3}$/.test(zipVal)) return;
       const queryText = numberVal ? `${streetVal}, ${numberVal}` : streetVal;
       setSearchQuery(queryText);
-      void fetchAddressSuggestions(queryText);
+      void fetchAddressSuggestions(queryText, {
+        zipCode: zipVal,
+        city: cityVal,
+        state: String(values.get("state") || "").trim(),
+      });
     }, 350);
   }
 
   function handleSearchInputChange(nextValue: string) {
     setSearchQuery(nextValue);
+    autocompleteAbortRef.current?.abort();
+    if (fieldLookupTimerRef.current) clearTimeout(fieldLookupTimerRef.current);
+    setSearchingAddress(false);
+    setSuggestions([]);
+    setHasSearchedAddress(false);
     if (debounceTimerRef.current) {
       clearTimeout(debounceTimerRef.current);
     }
@@ -621,28 +680,36 @@ export function CheckoutPanel({
   function applySuggestion(suggestion: AddressSuggestion) {
     const form = formRef.current;
     if (!form) return;
+    cancelAddressLookups();
+    invalidateAddressQuote();
+    const previous = new FormData(form);
+    const previousCep = String(previous.get("zipCode") || "").trim();
+    const normalize = (value: unknown) => String(value ?? "").normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\s+/g, " ").trim();
+    const sameAddress = Boolean(normalize(previous.get("street")) &&
+      normalize(previous.get("street")) === normalize(suggestion.street) &&
+      normalize(previous.get("city")) === normalize(suggestion.city) &&
+      normalize(previous.get("state")) === normalize(suggestion.state));
+    const preservedCep = sameAddress ? previousCep : "";
     const setField = (fieldName: string, value: string | null) => {
-      if (!value) return;
       const input = form.elements.namedItem(fieldName) as HTMLInputElement | null;
       if (input) {
-        input.value = value;
+        input.value = value ?? "";
       }
     };
-    if (suggestion.zipCode) {
-      const formattedCep =
-        suggestion.zipCode.length === 8
-          ? `${suggestion.zipCode.slice(0, 5)}-${suggestion.zipCode.slice(5)}`
-          : suggestion.zipCode;
-      setField("zipCode", formattedCep);
+    if (!preservedCep) {
+      const cep = suggestion.zipCode ?? "";
+      setField("zipCode", cep.length === 8 ? `${cep.slice(0, 5)}-${cep.slice(5)}` : cep);
     }
-    if (suggestion.street) setField("street", suggestion.street);
-    if (suggestion.number) setField("number", suggestion.number);
-    if (suggestion.neighborhood) setField("neighborhood", suggestion.neighborhood);
-    if (suggestion.city) setField("city", suggestion.city);
-    if (suggestion.state) setField("state", suggestion.state);
+    setField("street", suggestion.street);
+    setField("number", suggestion.number);
+    setField("neighborhood", suggestion.neighborhood);
+    setField("city", suggestion.city);
+    setField("state", suggestion.state);
 
     cepAutoFilledRef.current = false;
     setSelectedSuggestion(suggestion);
+    setSearchQuery(suggestion.label);
     setSuggestions([]);
     setHasSearchedAddress(false);
     setGeoQuote(null);
@@ -658,6 +725,8 @@ export function CheckoutPanel({
       setPrecisionWarning(
         "Sugestão aproximada selecionada (sem número exato do imóvel). Informe ou confira o número, rua e CEP antes de calcular o frete.",
       );
+    } else if (preservedCep && suggestion.zipCode && preservedCep.replace(/\D/g, "") !== suggestion.zipCode.replace(/\D/g, "")) {
+      setPrecisionWarning("O CEP da sugestão diverge do informado. Confira o CEP atual antes de calcular o frete.");
     } else {
       setPrecisionWarning("");
     }
@@ -665,7 +734,7 @@ export function CheckoutPanel({
 
   async function requestDeliveryQuote() {
     const form = formRef.current;
-    if (!form || quoting) return;
+    if (!form || quoting || deliveryModeUnavailable || cepStatus === "loading") return;
     const values = new FormData(form);
     const stateVal = String(values.get("state") || "").trim().toUpperCase();
     const address: Record<string, string | undefined> = {
@@ -678,6 +747,16 @@ export function CheckoutPanel({
       complement: String(values.get("complement") || "").trim() || undefined,
       reference: String(values.get("reference") || "").trim() || undefined,
     };
+    if (!/^\d{5}-?\d{3}$/.test(address.zipCode ?? "") || !address.street || !address.number || !address.neighborhood || !address.city || (address.state && !/^[A-Z]{2}$/.test(address.state))) {
+      setError("Confira CEP, rua, número, bairro, cidade e UF antes de calcular o frete.");
+      return;
+    }
+    quoteAbortRef.current?.abort();
+    const controller = new AbortController();
+    quoteAbortRef.current = controller;
+    const revision = addressRevisionRef.current;
+    const addressKey = deliveryAddressKey(values);
+    quotedAddressKeyRef.current = "";
     setQuoting(true);
     setError("");
     setQuoteNotice("");
@@ -687,14 +766,17 @@ export function CheckoutPanel({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ address }),
+        signal: controller.signal,
       });
       const data = await response.json().catch(() => null);
-      if (!response.ok) {
+      if (controller.signal.aborted || revision !== addressRevisionRef.current || !formRef.current || deliveryAddressKey(new FormData(formRef.current)) !== addressKey) return;
+      if (!response.ok || !data) {
         throw Error(
           data?.message ||
           "Não foi possível validar o endereço para entrega.",
         );
       }
+      quotedAddressKeyRef.current = addressKey;
       setGeoQuote(data);
       setPrecisionWarning("");
       if (data.decision === "excluded") {
@@ -711,13 +793,14 @@ export function CheckoutPanel({
         );
       }
     } catch (reason) {
+      if (controller.signal.aborted || revision !== addressRevisionRef.current) return;
       setError(
         reason instanceof Error
           ? reason.message
           : "Não foi possível consultar a cobertura de entrega.",
       );
     } finally {
-      setQuoting(false);
+      if (!controller.signal.aborted && revision === addressRevisionRef.current) setQuoting(false);
     }
   }
 
@@ -762,6 +845,7 @@ export function CheckoutPanel({
 
   async function submit(form: HTMLFormElement) {
     if (!config || saving || confirmed) return;
+    if (fulfillment === "delivery" && (deliveryModeUnavailable || quoting || cepStatus === "loading")) { setError("A entrega ainda não está disponível para confirmação. Confira os dados e tente novamente."); return; }
     if (minimumMissing > 0) { setError(`Faltam ${money(minimumMissing)} em produtos para atingir o pedido mínimo.`); return; }
     setSaving(true);
     setError("");
@@ -847,7 +931,8 @@ export function CheckoutPanel({
     }
     if (fulfillment === "delivery") {
       if (isGeoQuoteFlow) {
-        if (!activeGeoQuote) {
+        if (!activeGeoQuote || quotedAddressKeyRef.current !== deliveryAddressKey(values) || Date.parse(activeGeoQuote.expiresAt) <= Date.now()) {
+          invalidateAddressQuote();
           setSaving(false);
           setError("Confirme o endereço e calcule o frete antes de finalizar.");
           return;
@@ -855,7 +940,7 @@ export function CheckoutPanel({
         payload.deliveryQuoteId = activeGeoQuote.quoteId;
         payload.expectedDeliveryFeeCents = activeGeoQuote.feeCents;
       } else {
-        if (!zone) {
+        if (!selectedZone) {
           setSaving(false);
           setError("Selecione a região de entrega antes de confirmar o pedido.");
           return;
@@ -1204,7 +1289,7 @@ export function CheckoutPanel({
                               <input
                                 type="radio"
                                 checked={fulfillment === "pickup"}
-                                onChange={() => setFulfillment("pickup")}
+                                onChange={() => { cancelAddressLookups(); invalidateAddressQuote(); setSelectedSuggestion(null); setSuggestions([]); setSearchQuery(""); setFulfillment("pickup"); }}
                               />{" "}
                               Retirar na loja
                             </label>
@@ -1239,7 +1324,8 @@ export function CheckoutPanel({
                                 </div>
                               </div>
                             )}
-                            {!isGeoQuoteFlow && (
+                            {deliveryModeUnavailable && <p role="status" className="field-error">A loja ainda não configurou regiões de entrega. Escolha retirada, se disponível.</p>}
+                            {!isGeoQuoteFlow && !deliveryModeUnavailable && (
                               <label>
                                 Região atendida
                                 <select
@@ -1343,16 +1429,20 @@ export function CheckoutPanel({
                             )}
                             <div
                               className="address-grid"
-                              onChange={(event) => {
+                              onChangeCapture={(event) => {
                                 const target = event.target as HTMLInputElement | null;
-                                if (target && ["street", "neighborhood", "city", "state"].includes(target.name)) {
+                                if (!target?.name) return;
+                                if (["street", "neighborhood", "city", "state"].includes(target.name)) {
                                   cepAutoFilledRef.current = false;
                                 }
-                                if (isGeoQuoteFlow && geoQuote) {
-                                  setGeoQuote(null);
-                                  setQuoteNotice("");
-                                  key.current = crypto.randomUUID();
-                                }
+                                const hadQuote = Boolean(geoQuote);
+                                cancelAddressLookups();
+                                invalidateAddressQuote();
+                                setSelectedSuggestion(null);
+                                setSuggestions([]);
+                                setHasSearchedAddress(false);
+                                setPrecisionWarning("");
+                                if (hadQuote) key.current = crypto.randomUUID();
                               }}
                             >
                               <div>
@@ -1371,7 +1461,7 @@ export function CheckoutPanel({
                                         e.target.value = `${digits.slice(0, 5)}-${digits.slice(5)}`;
                                         void lookupCep(digits);
                                       } else {
-                                        setCepStatus("idle");
+                                        void lookupCep(digits);
                                       }
                                     }}
                                   />
@@ -1444,7 +1534,7 @@ export function CheckoutPanel({
                                 <button
                                   type="button"
                                   className="secondary full"
-                                  disabled={quoting}
+                                  disabled={quoting || cepStatus === "loading"}
                                   onClick={() => void requestDeliveryQuote()}
                                 >
                                   {quoting
@@ -1723,7 +1813,7 @@ export function CheckoutPanel({
                             refreshingAvailability ||
                             blockedByStore ||
                             (fulfillment === "delivery" &&
-                              (isGeoQuoteFlow ? !activeGeoQuote : !zone))
+                              (deliveryModeUnavailable || quoting || cepStatus === "loading" || (isGeoQuoteFlow ? !activeGeoQuote : !selectedZone)))
                           }
                         >
                           {confirmLabel}
