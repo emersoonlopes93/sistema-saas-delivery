@@ -131,7 +131,32 @@ async function main() {
     assert.throws(() => sql(review('void')), (err) => String(err.stderr).includes('invoice_review_rejected'));
     assert.equal(sql("SELECT has_function_privilege('authenticated', 'public.publish_saas_plan_version(uuid,uuid)', 'EXECUTE');"), 'f');
     assert.equal(sql("SELECT has_function_privilege('authenticated', 'public.review_saas_invoice_controlled(uuid,text,text,uuid,uuid,text,text,text,bigint,text)', 'EXECUTE');"), 'f');
-    console.log('PostgreSQL 17.11: upgrade com assinatura legada, preservação de delivery_fleet, adicionais, publicação, vigência, revisão, instruções e baixa validados.');
+
+    const legacyTenant = sql(`SELECT tenant_id FROM public.subscriptions WHERE id = '${legacySubscription}';`);
+    const lifecycle = (action, actor = 'NULL') => `SET ROLE service_role; SELECT public.change_saas_subscription_lifecycle(
+      '${legacySubscription}', '${legacyTenant}',
+      '${action}', NULL, NULL, ${actor}, NULL, 'platform_owner', 'Transição de teste', 'commercial-lifecycle-test'
+    )->>'status';`;
+    assert.throws(() => sql(lifecycle('cancel', "'ff87fb79-c8d3-4993-a441-1fa656ae8939'")),
+      (err) => String(err.stderr).includes('foreign key constraint'));
+    assert.equal(sql(`SELECT status FROM public.subscriptions WHERE id = '${legacySubscription}';`), 'active');
+    assert.equal(sql(`SELECT count(*) FROM public.subscription_events WHERE subscription_id = '${legacySubscription}';`), '0');
+    assert.equal(sql(lifecycle('cancel')), 'canceled');
+    assert.equal(sql(lifecycle('reactivate')), 'active');
+    assert.equal(sql(`SELECT count(*) FROM public.subscription_events WHERE subscription_id = '${legacySubscription}' AND event_type IN ('canceled','reactivated');`), '2');
+    assert.equal(sql(`SELECT count(*) FROM public.platform_audit_logs WHERE entity_id = '${legacySubscription}' AND action IN ('SUBSCRIPTION_CANCEL','SUBSCRIPTION_REACTIVATE');`), '2');
+
+    sql(`UPDATE public.plan_versions SET effective_until = now() - interval '1 second' WHERE id = '${next}';`);
+    assert.throws(() => sql(publish(next)), (err) => String(err.stderr).includes('plan_version_not_publishable'));
+    assert.throws(() => sql(`SET ROLE service_role; SELECT public.set_saas_plan_availability('${plan}',true);`),
+      (err) => String(err.stderr).includes('plan_without_live_version'));
+    assert.equal(sql(`SET ROLE service_role; SELECT public.retire_saas_plan_version('${plan}', '${next}')->>'status';`), 'retired');
+    assert.equal(sql(`SELECT is_active FROM public.plans WHERE id = '${plan}';`), 'f');
+    assert.throws(() => sql(`SET ROLE service_role; SELECT public.set_saas_plan_availability('${plan}',true);`),
+      (err) => String(err.stderr).includes('plan_without_live_version'));
+    assert.equal(sql(`SELECT plan_version_id FROM public.subscriptions WHERE id = '${subscription}';`), next);
+    assert.equal(sql(legacyBinding), previousBinding);
+    console.log('PostgreSQL 17.11: upgrade, publicação, ciclo atômico, aposentadoria, entitlements, adicionais, revisão e baixa validados.');
   } finally {
     stopDisposable(name);
   }

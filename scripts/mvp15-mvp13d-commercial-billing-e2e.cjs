@@ -207,9 +207,10 @@ async function main() {
     const now = new Date();
     return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + delta, 1)).toISOString().slice(0,7);
   };
-  const sourceMonth = competence(-2);
-  const creditMonth = competence(-1);
-  const before = competence(-3) + '-05T12:00:00Z';
+  const sourceMonth = competence(-3);
+  const creditMonth = competence(-2);
+  const nextMonth = competence(-1);
+  const before = competence(-4) + '-05T12:00:00Z';
   const tiers = [300001, 600001, 1000001, 2000001, null].map((upToCents, i) =>
     ({ fromCents: [0,300001,600001,1000001,2000001][i], upToCents, monthlyFeeCents: [8000,16000,24000,32000,45000][i] }));
   const eligibleRevenueRule = { ruleVersion: 2, originSemantics: 'independent', includedOrigins: ['storefront','pos'], timezone: 'America/Sao_Paulo' };
@@ -241,17 +242,21 @@ async function main() {
   assert.equal(contract.plan_version_id, plan.version.id);
 
   // Seed the chronology of the already created contract and the historical order inputs.
-  sql(`UPDATE public.subscriptions SET created_at = '${before}' WHERE id = '${contract.id}';
+  sql(`UPDATE public.subscriptions SET created_at = '${before}', current_period_start = '${before}' WHERE id = '${contract.id}';
     UPDATE public.subscription_events SET created_at = '${before}' WHERE subscription_id = '${contract.id}';
     INSERT INTO public.customers(tenant_id,name,phone) VALUES ('${tenant}','Cliente sintético','11955550101');`);
-  const addOrder = (month, n) => sql(`INSERT INTO public.orders(tenant_id,store_id,customer_id,order_number,
+  const addOrder = (month, n, {
+    origin = 'storefront', cents = 300001, orderTenant = tenant, orderStore = storeId,
+  } = {}) => sql(`INSERT INTO public.orders(tenant_id,store_id,customer_id,order_number,
     idempotency_key,request_hash,source,fulfillment_type,customer_name,customer_phone,subtotal_cents,total_cents,
     payment_method,payment_status,operational_status,created_at)
-    SELECT '${tenant}','${storeId}',id,${n},gen_random_uuid(),repeat('a',64),'storefront','pickup','Cliente sintético',
-      '11955550101',300001,300001,'cash','paid','delivered','${month}-14T12:00:00Z'
-    FROM public.customers WHERE tenant_id = '${tenant}' RETURNING id;`);
+    SELECT '${orderTenant}','${orderStore}',id,${n},gen_random_uuid(),repeat('a',64),'${origin}','pickup','Cliente sintético',
+      '11955550101',${cents},${cents},'cash','paid','delivered','${month}-14T12:00:00Z'
+    FROM public.customers WHERE tenant_id = '${orderTenant}' RETURNING id;`);
   const order = addOrder(sourceMonth, 1);
+  const excluded = addOrder(sourceMonth, 3, { origin: 'ifood' });
   addOrder(creditMonth, 2);
+  addOrder(nextMonth, 4);
   const emit = (month, status = 201) => api('/platform/billing/generate', token, { tenantId: tenant, competence: month }, status);
   const firstPair = await Promise.all([emit(sourceMonth), emit(sourceMonth)]);
   const invoice = firstPair[0].invoiceId;
@@ -273,11 +278,16 @@ async function main() {
   passed('Contratação, apuração, emissão concorrente, consulta e baixa auditada', { invoice, competence: sourceMonth, totalCents: 16000 });
 
   sql(`INSERT INTO public.payment_records(tenant_id,order_id,method,status,amount_cents)
-    VALUES ('${tenant}','${order}','cash','paid',300001);`);
+    VALUES ('${tenant}','${order}','cash','paid',300001), ('${tenant}','${excluded}','cash','paid',300001);`);
   const refund = sql(`INSERT INTO public.payment_events(tenant_id,store_id,order_id,action,method,amount_cents,created_at)
     VALUES ('${tenant}','${storeId}','${order}','refund','cash',1,'${creditMonth}-08T12:00:00Z') RETURNING id;`);
   const creditRequest = { refundEventId: refund, creditCents: 8000, evidenceRef: 'E2E-REAPURACAO-01', reason: 'Estorno cruza o limite de uma faixa' };
   const creditRoute = '/platform/billing/invoices/' + invoice + '/refund-credits';
+  const excludedRefund = sql(`INSERT INTO public.payment_events(tenant_id,store_id,order_id,action,method,amount_cents,created_at)
+    VALUES ('${tenant}','${storeId}','${excluded}','refund','cash',1,'${creditMonth}-08T12:00:00Z') RETURNING id;`);
+  const excludedRequest = await api(creditRoute, token, { ...creditRequest, refundEventId: excludedRefund }, 409);
+  assert.match(excludedRequest.message, /não contribuiu/);
+  await api(creditRoute, token, { ...creditRequest, creditCents: 8001 }, 409);
   const credits = await Promise.all([api(creditRoute, token, creditRequest), api(creditRoute, token, creditRequest)]);
   assert.equal(credits[0].id, credits[1].id);
   assert.equal(credits[0].available_from, creditMonth);
@@ -311,11 +321,36 @@ async function main() {
   const second = await emit(creditMonth);
   assert.equal(second.totalCents, 8000);
   assert.equal(second.refundCreditCents, 8000);
-  const revised = await api('/platform/billing/generate', token, {
+  const initialRevision = await api('/platform/billing/generate', token, {
     tenantId: tenant, competence: creditMonth, recalculate: true, reason: 'Validar preservação do crédito da fixture',
   });
-  assert.equal(revised.totalCents, 8000);
-  assert.equal(sql(`SELECT count(*) FROM public.saas_invoice_lines WHERE invoice_id = '${revised.invoiceId}' AND code = 'refund_credit';`), '1');
+
+  assert.equal(initialRevision.totalCents, 8000);
+  await api('/platform/billing/invoices/' + initialRevision.invoiceId + '/review', token, {
+    action: 'void', reason: 'Validar anulação e liberação do crédito',
+  });
+  await api('/platform/billing/generate', token, {
+    tenantId: tenant, competence: creditMonth, recalculate: true, reason: 'Sem autorização explícita de substituição',
+  }, 409);
+  const nextInvoice = await emit(nextMonth);
+  assert.equal(nextInvoice.totalCents, 8000);
+  assert.equal(nextInvoice.refundCreditCents, 8000);
+  const replacementRequest = {
+    tenantId: tenant, competence: creditMonth, replaceVoidedInvoiceId: initialRevision.invoiceId,
+    reason: 'Substituir expressamente a fatura anulada da fixture',
+  };
+  const [newRevision, replay] = await Promise.all([
+    api('/platform/billing/generate', token, replacementRequest),
+    api('/platform/billing/generate', token, replacementRequest),
+  ]);
+  assert.equal(newRevision.invoiceId, replay.invoiceId);
+  assert.equal(newRevision.revision, initialRevision.revision + 1);
+  assert.equal(newRevision.totalCents, 16000);
+  assert.equal(newRevision.refundCreditCents, 0);
+  assert.equal(sql(`SELECT status FROM public.saas_invoices WHERE id = '${initialRevision.invoiceId}';`), 'voided');
+  assert.equal(sql(`SELECT count(*) FROM public.platform_audit_logs WHERE entity_id = '${newRevision.invoiceId}' AND action = 'SAAS_VOIDED_INVOICE_REPLACED';`), '1');
+  assert.equal(sql(`SELECT count(*) FROM public.saas_invoice_lines WHERE invoice_id = '${nextInvoice.invoiceId}' AND code = 'refund_credit';`), '1');
+  const revised = nextInvoice;
   assert.equal(sql(`SELECT row_to_json(i)::text FROM public.saas_invoices i WHERE id = '${invoice}';`), original);
   passed('Estorno pós-fechamento, crédito único, conciliação atestada e revisão', { creditId: credits[0].id, competence: creditMonth, invoice: revised.invoiceId });
 
@@ -327,6 +362,63 @@ async function main() {
   assert.equal(changed.plan_version_id, replacement.id);
   assert.equal(sql(`SELECT plan_version_id FROM public.saas_invoices WHERE id = '${invoice}';`), plan.version.id);
   passed('Mudança agendada, bloqueio antecipado, preservação da versão histórica e isolamento multi-tenant');
+
+  const foreignRoute = '/platform/tenants/' + foreign.tenant.id + '/subscription';
+  const oldContract = await api(foreignRoute, token, {
+    action: 'change_plan', planVersionId: replacement.id, effectiveMode: 'immediate', reason: 'Vínculo histórico local',
+  });
+  sql(`UPDATE public.subscriptions SET created_at = '${before}', current_period_start = '${before}' WHERE id = '${oldContract.id}';`);
+  await api(foreignRoute, token, { action: 'cancel', reason: 'Cancelar a assinatura no cenário histórico' });
+  await api(foreignRoute, token, { action: 'reactivate', reason: 'Reativar após período sem cobertura' });
+  sql(`UPDATE public.subscription_events SET created_at = CASE event_type
+      WHEN 'canceled' THEN '${sourceMonth}-15T12:00:00Z'::timestamptz ELSE '${nextMonth}-15T12:00:00Z'::timestamptz END
+    WHERE subscription_id = '${oldContract.id}' AND event_type IN ('canceled','reactivated');`);
+  const historicalGap = await api('/platform/billing/generate', token, {
+    tenantId: foreign.tenant.id, competence: creditMonth,
+  }, 409);
+  assert.match(historicalGap.message, /cancelada durante toda/);
+  const partial = await api('/platform/billing/generate', token, {
+    tenantId: foreign.tenant.id, competence: nextMonth,
+  }, 409);
+  assert.equal(partial.code, 'BILLING_RECONCILIATION_REQUIRED');
+  const originalEntitlements = await api('/entitlements', merchant.session.access_token, undefined, 200, tenant);
+  await api('/platform/plans/' + plan.plan.id + '/versions/' + replacement.id + '/retire', token, {
+    reason: 'Encerrar oferta preservando o contrato atual',
+  });
+  const listed = await api('/platform/plans', token);
+  assert.equal(listed.plans.find((item) => item.id === plan.plan.id).is_active, false);
+  const afterRetirement = await api('/entitlements', merchant.session.access_token, undefined, 200, tenant);
+  assert.deepEqual(afterRetirement.activeModules, originalEntitlements.activeModules);
+  assert.equal(sql(`SELECT plan_version_id FROM public.subscriptions WHERE id = '${contract.id}';`), replacement.id);
+  passed('Cancelamento, reativação, lacunas auditadas e aposentadoria sem perda de entitlements');
+
+  const legacyIdentity = await login('merchant-legacy-billing');
+  const legacy = await api('/onboarding', legacyIdentity.session.access_token, {
+    tenant: { name: 'Loja legada', slug: 'loja-legada-e2e' }, store: { name: 'Loja legada', slug: 'legada', phone: '11955550109' },
+  });
+  const legacyRule = { ...eligibleRevenueRule };
+  delete legacyRule.originSemantics;
+  const legacyPlan = await api('/platform/plans', token, {
+    ...terms, eligibleRevenueRule: legacyRule, activationMode: 'active', name: 'Plano legado', code: 'billing_legacy_e2e',
+  });
+  const legacyContract = await api('/platform/tenants/' + legacy.tenant.id + '/subscription', token, {
+    action: 'change_plan', planVersionId: legacyPlan.version.id, effectiveMode: 'immediate', reason: 'Vincular plano legado',
+  });
+  sql(`UPDATE public.subscriptions SET created_at = '${before}', current_period_start = '${before}' WHERE id = '${legacyContract.id}';
+    UPDATE public.subscription_events SET created_at = '${before}' WHERE subscription_id = '${legacyContract.id}';
+    INSERT INTO public.customers(tenant_id,name,phone) VALUES ('${legacy.tenant.id}','Cliente sintético','11955550101');`);
+  const legacyOrder = addOrder(sourceMonth, 1, { cents: 300002, orderTenant: legacy.tenant.id, orderStore: legacy.store.id });
+  const legacyRefund = sql(`INSERT INTO public.payment_records(tenant_id,order_id,method,status,amount_cents)
+    VALUES ('${legacy.tenant.id}','${legacyOrder}','cash','paid',300002);
+    INSERT INTO public.payment_events(tenant_id,store_id,order_id,action,method,amount_cents,created_at)
+    VALUES ('${legacy.tenant.id}','${legacy.store.id}','${legacyOrder}','refund','cash',1,'${creditMonth}-08T12:00:00Z') RETURNING id;`);
+  const legacyInvoice = await api('/platform/billing/generate', token, { tenantId: legacy.tenant.id, competence: sourceMonth });
+  assert.equal(legacyInvoice.totalCents, 16000);
+  await api('/platform/billing/invoices/' + legacyInvoice.invoiceId + '/review', token, manual);
+  const duplicateRefund = await api('/platform/billing/invoices/' + legacyInvoice.invoiceId + '/refund-credits',
+    token, { ...creditRequest, refundEventId: legacyRefund }, 409);
+  assert.match(duplicateRefund.message, /já foi considerado/);
+  passed('Estorno de canal excluído e estorno legado já apurado rejeitados');
 
   const merchantDir = path.join(root, 'apps/merchant-web');
   const nextCli = path.join(merchantDir, 'node_modules/next/dist/bin/next');

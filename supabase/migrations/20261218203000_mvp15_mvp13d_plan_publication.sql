@@ -21,13 +21,14 @@ BEGIN
   IF NOT FOUND THEN
     RAISE EXCEPTION 'plan_version_not_found' USING ERRCODE = 'PT404';
   END IF;
-  IF target.status = 'active' THEN
-    RETURN to_jsonb(target);
-  END IF;
-  IF target.status NOT IN ('draft', 'scheduled')
+  IF target.status NOT IN ('draft', 'scheduled', 'active')
       OR target.effective_from > published_at
+      OR target.effective_until <= published_at
       OR target.billing_cycle <> 'monthly' THEN
     RAISE EXCEPTION 'plan_version_not_publishable' USING ERRCODE = 'PT409';
+  END IF;
+  IF target.status = 'active' THEN
+    RETURN to_jsonb(target);
   END IF;
 
   IF EXISTS (
@@ -40,7 +41,16 @@ BEGIN
     WHERE plan_id = p_plan_id AND status = 'active';
   UPDATE public.plan_versions SET status = 'active', effective_until = NULL
     WHERE id = p_version_id RETURNING * INTO target;
-  UPDATE public.plans SET is_active = true WHERE id = p_plan_id;
+  UPDATE public.plans SET is_active = true, billing_cycle = target.billing_cycle,
+    price = CASE WHEN target.model = 'free' THEN 0
+      ELSE (target.base_fee_cents + coalesce((target.tiers->0->>'monthlyFeeCents')::bigint,0))/100.0 END
+  WHERE id = p_plan_id;
+  -- Existing legacy entitlements remain the fallback for historical bindings.
+  IF NOT EXISTS (SELECT 1 FROM public.plan_entitlements WHERE plan_id = p_plan_id) THEN
+    INSERT INTO public.plan_entitlements(plan_id,module_id)
+    SELECT p_plan_id, id FROM public.modules WHERE key = ANY(target.module_keys)
+    ON CONFLICT DO NOTHING;
+  END IF;
   RETURN to_jsonb(target);
 END;
 $$;
@@ -49,6 +59,115 @@ GRANT EXECUTE ON FUNCTION public.publish_saas_plan_version(uuid, uuid) TO servic
 
 ALTER TABLE public.saas_invoices ADD COLUMN IF NOT EXISTS payment_instructions text
   CHECK (payment_instructions IS NULL OR length(btrim(payment_instructions)) BETWEEN 5 AND 1000);
+
+CREATE FUNCTION public.set_saas_plan_availability(p_plan uuid, p_active boolean)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE item public.plans;
+BEGIN
+  PERFORM 1 FROM public.plans WHERE id = p_plan FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'plan_not_found' USING ERRCODE = 'PT404'; END IF;
+  IF p_active AND NOT EXISTS (
+    SELECT 1 FROM public.plan_versions WHERE plan_id = p_plan AND status = 'active'
+      AND billing_cycle = 'monthly' AND effective_from <= statement_timestamp()
+      AND (effective_until IS NULL OR effective_until > statement_timestamp())
+  ) THEN RAISE EXCEPTION 'plan_without_live_version' USING ERRCODE = 'PT409'; END IF;
+  UPDATE public.plans SET is_active = p_active WHERE id = p_plan RETURNING * INTO item;
+  RETURN to_jsonb(item);
+END;
+$$;
+
+CREATE FUNCTION public.retire_saas_plan_version(p_plan uuid, p_version uuid)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE item public.plan_versions;
+BEGIN
+  PERFORM 1 FROM public.plans WHERE id = p_plan FOR UPDATE;
+  SELECT * INTO item FROM public.plan_versions WHERE id = p_version AND plan_id = p_plan FOR UPDATE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'plan_version_not_found' USING ERRCODE = 'PT404'; END IF;
+  IF item.status <> 'retired' THEN
+    UPDATE public.plan_versions SET status = 'retired',
+      effective_until = CASE WHEN effective_from < statement_timestamp() THEN statement_timestamp() END
+    WHERE id = p_version RETURNING * INTO item;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM public.plan_versions WHERE plan_id = p_plan AND status = 'active'
+      AND billing_cycle = 'monthly' AND effective_from <= statement_timestamp()
+      AND (effective_until IS NULL OR effective_until > statement_timestamp())
+  ) THEN UPDATE public.plans SET is_active = false WHERE id = p_plan; END IF;
+  RETURN to_jsonb(item);
+END;
+$$;
+REVOKE ALL ON FUNCTION public.set_saas_plan_availability(uuid,boolean), public.retire_saas_plan_version(uuid,uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.set_saas_plan_availability(uuid,boolean), public.retire_saas_plan_version(uuid,uuid) TO service_role;
+
+UPDATE public.plans p SET is_active = false WHERE is_active AND NOT EXISTS (
+  SELECT 1 FROM public.plan_versions v WHERE v.plan_id = p.id AND v.status = 'active'
+    AND v.billing_cycle = 'monthly' AND v.effective_from <= statement_timestamp()
+    AND (v.effective_until IS NULL OR v.effective_until > statement_timestamp())
+    AND (v.effective_until IS NULL OR v.effective_until > statement_timestamp())
+);
+
+CREATE FUNCTION public.change_saas_subscription_lifecycle(
+  p_subscription uuid, p_tenant uuid, p_action text, p_trial_days int, p_grace_days int,
+  p_actor uuid, p_user uuid, p_role text, p_reason text, p_correlation text
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  before_sub public.subscriptions;
+  after_sub public.subscriptions;
+  terms public.plan_versions;
+  new_status text;
+  event_kind text;
+  trial_days int;
+  grace_days int;
+  changed_at timestamptz;
+  zone text;
+BEGIN
+  SELECT * INTO before_sub FROM public.subscriptions WHERE id = p_subscription AND tenant_id = p_tenant FOR UPDATE;
+  IF NOT FOUND OR length(btrim(coalesce(p_reason,''))) < 5 THEN
+    RAISE EXCEPTION 'subscription_lifecycle_invalid' USING ERRCODE = 'PT409';
+  END IF;
+  changed_at := clock_timestamp();
+  SELECT * INTO terms FROM public.plan_versions WHERE id = before_sub.plan_version_id;
+  trial_days := coalesce(p_trial_days, terms.trial_days);
+  grace_days := coalesce(p_grace_days, terms.grace_days, 7);
+  zone := coalesce(terms.eligible_revenue_rule->>'timezone', 'America/Sao_Paulo');
+  SELECT target, kind INTO new_status, event_kind FROM (VALUES
+    ('start_trial','trialing','trial_started'), ('enter_grace','grace','grace_entered'),
+    ('mark_past_due','past_due','past_due'), ('suspend','suspended','suspended'),
+    ('reactivate','active','reactivated'), ('cancel','canceled','canceled')
+  ) AS lifecycle(action,target,kind) WHERE action = p_action;
+  IF new_status IS NULL OR (p_action = 'start_trial' AND coalesce(trial_days,0) NOT BETWEEN 1 AND 365)
+      OR grace_days NOT BETWEEN 0 AND 90
+      OR (before_sub.status = 'canceled' AND p_action NOT IN ('cancel','reactivate')) THEN
+    RAISE EXCEPTION 'subscription_lifecycle_invalid' USING ERRCODE = 'PT409';
+  END IF;
+  IF before_sub.status = new_status AND p_action IN ('cancel','reactivate','suspend') THEN
+    RETURN to_jsonb(before_sub);
+  END IF;
+  UPDATE public.subscriptions SET status = new_status,
+    trial_ends_at = CASE WHEN p_action = 'start_trial' THEN changed_at + make_interval(days => trial_days) ELSE trial_ends_at END,
+    grace_ends_at = CASE WHEN p_action IN ('enter_grace','mark_past_due') THEN changed_at + make_interval(days => grace_days)
+      WHEN p_action = 'reactivate' THEN NULL ELSE grace_ends_at END,
+    suspended_at = CASE WHEN p_action = 'suspend' THEN changed_at
+      WHEN p_action IN ('reactivate','start_trial') THEN NULL ELSE suspended_at END,
+    canceled_at = CASE WHEN p_action = 'cancel' THEN changed_at WHEN p_action = 'reactivate' THEN NULL ELSE canceled_at END,
+    cancel_reason = CASE WHEN p_action = 'cancel' THEN p_reason ELSE cancel_reason END,
+    current_period_start = CASE WHEN p_action = 'reactivate' THEN changed_at ELSE current_period_start END,
+    current_period_end = CASE WHEN p_action = 'reactivate'
+      THEN (date_trunc('month', changed_at AT TIME ZONE zone) + interval '1 month') AT TIME ZONE zone ELSE current_period_end END
+  WHERE id = p_subscription RETURNING * INTO after_sub;
+  INSERT INTO public.subscription_events(subscription_id,tenant_id,event_type,from_status,to_status,
+    from_plan_version_id,to_plan_version_id,actor_type,actor_id,reason,created_at)
+  VALUES(p_subscription,p_tenant,event_kind,before_sub.status,after_sub.status,before_sub.plan_version_id,
+    after_sub.plan_version_id,'platform_user',p_actor,p_reason,changed_at);
+  INSERT INTO public.platform_audit_logs(actor_platform_user_id,actor_user_id,actor_role,action,entity_type,entity_id,
+    tenant_id,correlation_id,reason,before_state,after_state)
+  VALUES(p_actor,p_user,p_role,'SUBSCRIPTION_'||upper(p_action),'subscriptions',p_subscription::text,p_tenant,
+    coalesce(p_correlation,gen_random_uuid()::text),p_reason,to_jsonb(before_sub),to_jsonb(after_sub));
+  RETURN to_jsonb(after_sub);
+END;
+$$;
+REVOKE ALL ON FUNCTION public.change_saas_subscription_lifecycle(uuid,uuid,text,int,int,uuid,uuid,text,text,text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.change_saas_subscription_lifecycle(uuid,uuid,text,int,int,uuid,uuid,text,text,text) TO service_role;
 
 -- Review and audit under the same invoice lock used for issuance/revision.
 CREATE OR REPLACE FUNCTION public.review_saas_invoice_controlled(
@@ -246,7 +365,7 @@ BEGIN
 
   SELECT * INTO target FROM public.plan_versions WHERE id = target_id FOR SHARE;
   IF NOT FOUND OR (target_id IS DISTINCT FROM prior.plan_version_id AND
-      (target.status <> 'active' OR target.billing_cycle <> 'monthly' OR target.effective_from > now_at OR
+      (target.status <> 'active' OR target.billing_cycle <> 'monthly' OR target.effective_from > now_at OR target.effective_until <= now_at OR
         NOT EXISTS (SELECT 1 FROM public.plans WHERE id = target.plan_id AND is_active))) THEN
     RAISE EXCEPTION 'subscription_requires_active_plan_version' USING ERRCODE = 'PT409';
   END IF;
@@ -322,7 +441,8 @@ GRANT EXECUTE ON FUNCTION public.manage_saas_subscription_commercial(uuid, uuid,
 
 CREATE OR REPLACE FUNCTION public.revise_saas_invoice_from_snapshot(
   p_tenant_id uuid, p_competence text, p_due_date date, p_discount_cents bigint, p_adjustment_cents bigint,
-  p_actor_platform_user_id uuid, p_actor_user_id uuid, p_actor_role text, p_reason text, p_correlation_id text
+  p_actor_platform_user_id uuid, p_actor_user_id uuid, p_actor_role text, p_reason text, p_correlation_id text,
+  p_replace_voided_invoice_id uuid DEFAULT NULL
 ) RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -343,7 +463,7 @@ BEGIN
   PERFORM pg_advisory_xact_lock(hashtext('saas_billing:' || p_tenant_id::text || ':' || p_competence));
   SELECT * INTO original FROM public.saas_invoices
      WHERE tenant_id = p_tenant_id AND competence = p_competence AND is_current = true FOR UPDATE;
-  IF NOT FOUND OR original.status NOT IN ('draft', 'issued', 'pending_payment', 'overdue') THEN
+  IF NOT FOUND OR original.paid_at IS NOT NULL OR original.status NOT IN ('draft', 'issued', 'pending_payment', 'overdue', 'voided') THEN
     RAISE EXCEPTION 'invoice_revision_not_available' USING ERRCODE = 'PT409';
   END IF;
   SELECT * INTO statement FROM public.saas_revenue_statements WHERE id = original.revenue_statement_id
@@ -356,11 +476,15 @@ BEGIN
   END IF;
   due_on := coalesce(p_due_date, original.due_date);
   operation := jsonb_build_object('dueOn', due_on, 'discountCents', p_discount_cents,
-    'adjustmentCents', p_adjustment_cents, 'reason', p_reason);
-  IF original.calculation_memo->'revisionOperation' = operation THEN
+    'adjustmentCents', p_adjustment_cents, 'reason', p_reason, 'replaceVoidedInvoiceId', p_replace_voided_invoice_id);
+  IF original.status <> 'voided' AND original.calculation_memo->'revisionOperation' = operation THEN
     RETURN jsonb_build_object('ok', true, 'idempotentReplay', true, 'invoiceId', original.id,
       'statementId', original.revenue_statement_id, 'revision', original.revision,
       'invoiceNumber', original.invoice_number, 'totalCents', original.total_cents, 'status', original.status);
+  END IF;
+  IF (original.status = 'voided' AND p_replace_voided_invoice_id IS DISTINCT FROM original.id)
+      OR (original.status <> 'voided' AND p_replace_voided_invoice_id IS NOT NULL) THEN
+    RAISE EXCEPTION 'invoice_replacement_requires_current_void' USING ERRCODE = 'PT409';
   END IF;
   IF NOT EXISTS (
     SELECT 1 FROM public.saas_invoice_lines WHERE invoice_id = original.id AND line_category <> 'adjustment'
@@ -396,11 +520,11 @@ BEGIN
   INSERT INTO public.platform_audit_logs (
     actor_platform_user_id, actor_user_id, actor_role, action, entity_type, entity_id,
     tenant_id, correlation_id, reason, before_state, after_state
-  ) VALUES (p_actor_platform_user_id, p_actor_user_id, p_actor_role, 'SAAS_INVOICE_RECALCULATED',
+  ) VALUES (p_actor_platform_user_id, p_actor_user_id, p_actor_role, CASE WHEN p_replace_voided_invoice_id IS NULL THEN 'SAAS_INVOICE_RECALCULATED' ELSE 'SAAS_VOIDED_INVOICE_REPLACED' END,
     'saas_invoices', result->>'invoiceId', p_tenant_id, coalesce(p_correlation_id, gen_random_uuid()::text),
     p_reason, jsonb_build_object('invoiceId', original.id, 'revision', original.revision), result);
   RETURN result;
 END;
 $$;
-REVOKE ALL ON FUNCTION public.revise_saas_invoice_from_snapshot(uuid, text, date, bigint, bigint, uuid, uuid, text, text, text) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.revise_saas_invoice_from_snapshot(uuid, text, date, bigint, bigint, uuid, uuid, text, text, text) TO service_role;
+REVOKE ALL ON FUNCTION public.revise_saas_invoice_from_snapshot(uuid, text, date, bigint, bigint, uuid, uuid, text, text, text, uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.revise_saas_invoice_from_snapshot(uuid, text, date, bigint, bigint, uuid, uuid, text, text, text, uuid) TO service_role;

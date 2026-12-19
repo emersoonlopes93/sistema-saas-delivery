@@ -12,13 +12,11 @@ import {
 } from '@saas/contracts';
 import type { PlatformAuthenticatedUser } from '../../core/guards/platform-auth.guard.js';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
-import { PlatformAuditService } from './platform-audit.service.js';
 
 @Injectable()
 export class PlatformSubscriptionsService {
   constructor(
     private readonly supabaseService: SupabaseService,
-    private readonly audit: PlatformAuditService,
   ) {}
 
   private get db() {
@@ -53,13 +51,6 @@ export class PlatformSubscriptionsService {
 
     const now = new Date();
     const input = parsed.data;
-    const beforeState = {
-      status: sub.status,
-      planId: sub.plan_id,
-      planVersionId: sub.plan_version_id,
-      trialEndsAt: sub.trial_ends_at,
-      graceEndsAt: sub.grace_ends_at,
-    };
 
     if (input.action === 'change_plan' || input.action === 'set_addons' || input.action === 'apply_scheduled_change') {
       const timezone = sub.plan_versions?.eligible_revenue_rule?.timezone ?? 'America/Sao_Paulo';
@@ -90,127 +81,14 @@ export class PlatformSubscriptionsService {
       return data;
     }
 
-    // Transições de ciclo de vida
-    const patch: Record<string, unknown> = {};
-    let eventType: string = 'activated';
-    switch (input.action) {
-      case 'start_trial': {
-        const days = input.trialDays ?? sub.plan_versions?.trial_days;
-        if (!days) throw new BadRequestException('Informe o período de teste aprovado para a assinatura.');
-        patch.status = 'trialing';
-        patch.trial_ends_at = new Date(now.getTime() + days * 86_400_000).toISOString();
-        patch.suspended_at = null;
-        eventType = 'trial_started';
-        break;
-      }
-      case 'enter_grace': {
-        const days = input.graceDays ?? sub.plan_versions?.grace_days ?? 7;
-        patch.status = 'grace';
-        patch.grace_ends_at = new Date(now.getTime() + days * 86_400_000).toISOString();
-        eventType = 'grace_entered';
-        break;
-      }
-      case 'mark_past_due': {
-        const days = input.graceDays ?? sub.plan_versions?.grace_days ?? 7;
-        patch.status = 'past_due';
-        patch.grace_ends_at = new Date(now.getTime() + days * 86_400_000).toISOString();
-        eventType = 'past_due';
-        break;
-      }
-      case 'suspend': {
-        patch.status = 'suspended';
-        patch.suspended_at = now.toISOString();
-        eventType = 'suspended';
-        break;
-      }
-      case 'reactivate': {
-        patch.status = 'active';
-        patch.suspended_at = null;
-        patch.canceled_at = null;
-        patch.grace_ends_at = null;
-        patch.current_period_start = now.toISOString();
-        const timezone = sub.plan_versions?.eligible_revenue_rule?.timezone ?? 'America/Sao_Paulo';
-        patch.current_period_end = getCompetenceBoundsUtc(toCompetence(now, timezone), timezone).endExclusiveUtc.toISOString();
-        eventType = 'reactivated';
-        break;
-      }
-      case 'cancel': {
-        patch.status = 'canceled';
-        patch.canceled_at = now.toISOString();
-        patch.cancel_reason = input.reason;
-        eventType = 'canceled';
-        break;
-      }
-    }
-
-    const { data: updated, error: updErr } = await this.db
-      .from('subscriptions')
-      .update(patch)
-      .eq('id', sub.id)
-      .select('*')
-      .single();
-
-    if (updErr || !updated) {
-      throw new InternalServerErrorException('Não foi possível atualizar o ciclo da assinatura.');
-    }
-
-    await this.recordSubEvent(sub.id, tenantId, {
-      eventType,
-      fromStatus: sub.status,
-      toStatus: updated.status,
-      actorId: actor.platformUserId,
-      reason: input.reason,
+    const { data, error: operationError } = await this.db.rpc('change_saas_subscription_lifecycle', {
+      p_subscription: sub.id, p_tenant: tenantId, p_action: input.action,
+      p_trial_days: input.trialDays ?? null, p_grace_days: input.graceDays ?? null,
+      p_actor: actor.platformUserId, p_user: actor.userId, p_role: actor.role,
+      p_reason: input.reason, p_correlation: correlationId ?? null,
     });
-
-    await this.audit.record({
-      actorPlatformUserId: actor.platformUserId,
-      actorUserId: actor.userId,
-      actorRole: actor.role,
-      action: `SUBSCRIPTION_${input.action.toUpperCase()}`,
-      entityType: 'subscriptions',
-      entityId: sub.id,
-      tenantId,
-      correlationId,
-      reason: input.reason,
-      beforeState,
-      afterState: {
-        status: updated.status,
-        trialEndsAt: updated.trial_ends_at,
-        graceEndsAt: updated.grace_ends_at,
-        suspendedAt: updated.suspended_at,
-        canceledAt: updated.canceled_at,
-      },
-    });
-
-    return updated;
-  }
-
-  private async recordSubEvent(
-    subscriptionId: string,
-    tenantId: string,
-    params: {
-      eventType: string;
-      fromStatus: string | null;
-      toStatus: string | null;
-      fromPlanVersionId?: string | null;
-      toPlanVersionId?: string | null;
-      actorId: string;
-      reason: string;
-      metadata?: Record<string, unknown>;
-    },
-  ) {
-    await this.db.from('subscription_events').insert({
-      subscription_id: subscriptionId,
-      tenant_id: tenantId,
-      event_type: params.eventType,
-      from_status: params.fromStatus,
-      to_status: params.toStatus,
-      from_plan_version_id: params.fromPlanVersionId ?? null,
-      to_plan_version_id: params.toPlanVersionId ?? null,
-      actor_type: 'platform_user',
-      actor_id: params.actorId,
-      reason: params.reason,
-      metadata: params.metadata ?? {},
-    });
+    if (operationError?.code === 'PT409') throw new ConflictException('A situação da assinatura impede a operação.');
+    if (operationError || !data) throw new InternalServerErrorException('Falha ao atualizar e auditar o ciclo da assinatura.');
+    return data;
   }
 }

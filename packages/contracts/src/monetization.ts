@@ -310,6 +310,7 @@ function originMatchesRule(
 export function computeDetailedEligibleRevenue(
   rows: readonly DetailedRevenueOrderRow[],
   rawRule: Partial<EligibleRevenueRuleV2> = {},
+  recordContribution?: (order: DetailedRevenueOrderRow, eligibleCents: number, refundDeductionCents: number) => void,
 ): DetailedEligibleRevenueResult {
   const rule = eligibleRevenueRuleV2Schema.parse(rawRule);
   const seenOrderIds = new Set<string>();
@@ -425,6 +426,7 @@ export function computeDetailedEligibleRevenue(
     refundsCents += refundDeduction;
     feesCents += (rule.deductPaymentFees && (rule.originSemantics !== 'independent' || rule.calculationMode !== 'gross') ? paymentFee : 0);
     eligibleCents += finalOrderEligible;
+    if (finalOrderEligible > 0) recordContribution?.(row, finalOrderEligible, refundDeduction);
 
     const orderExcluded = Math.max(0, grossReference - finalOrderEligible);
     excludedCents += orderExcluded;

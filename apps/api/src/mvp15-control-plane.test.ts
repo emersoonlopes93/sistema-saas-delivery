@@ -340,7 +340,7 @@ test('MVP-15 PostgREST: distinguish current and scheduled plan FKs in all subscr
     (err: any) => err.status === 409 && err.getResponse().reconciliationId === 'pending-history',
   );
   await assert.rejects(
-    () => new PlatformSubscriptionsService(admin, audit).manageSubscription(owner, tenantId, {
+    () => new PlatformSubscriptionsService(admin).manageSubscription(owner, tenantId, {
       action: 'cancel', reason: 'Validacao relacional',
     }),
     (err: any) => err.status === 404,

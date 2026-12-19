@@ -28,6 +28,8 @@ import {
   BillingReconciliationRequired,
   fetchAllPaginated,
   loadCompetenceOrdersAndRefunds,
+  resolveBillingCoverage,
+  type BillingLifecycleEvent,
 } from './platform-billing.helpers.js';
 
 @Injectable()
@@ -167,7 +169,20 @@ export class PlatformBillingService {
       p_invoice: invoiceId, p_event: input.refundEventId, p_amount: input.creditCents, p_evidence: input.evidenceRef,
       p_reason: input.reason, ...this.operator(actor, correlationId),
     });
-    if (error?.code === 'PT409') throw new ConflictException('Fatura, estorno ou saldo incompatível com este crédito.');
+    if (error?.code === 'PT409') {
+      const messages: Record<string, string> = {
+        refund_order_not_invoiced: 'O pedido não contribuiu para o faturamento elegível da fatura original.',
+        refund_already_in_statement: 'O estorno já foi considerado na apuração histórica.',
+        credit_exceeds_commercial_impact: 'O crédito excede a diferença comercial comprovada para o estorno.',
+      };
+      throw new ConflictException(messages[error.message] ?? 'Fatura, estorno ou saldo incompatível com este crédito.');
+    }
+    if (data?.reconciliationRequired) {
+      throw new ConflictException({
+        message: `A memória não comprova o impacto comercial. Encaminhe o estorno à conciliação com a referência ${data.auditId}.`,
+        code: 'REFUND_CREDIT_RECONCILIATION_REQUIRED', auditId: data.auditId,
+      });
+    }
     if (error) throw new InternalServerErrorException('Não foi possível registrar o crédito.');
     return data;
   }
@@ -204,7 +219,7 @@ export class PlatformBillingService {
     }
 
     const input = parsed.data;
-    if (input.recalculate && (!input.reason || input.reason.trim().length < 5)) {
+    if ((input.recalculate || input.replaceVoidedInvoiceId) && (!input.reason || input.reason.trim().length < 5)) {
       throw new BadRequestException('Recálculo exige motivo com ao menos 5 caracteres.');
     }
 
@@ -215,12 +230,13 @@ export class PlatformBillingService {
         throw new BadRequestException('Informe uma data de vencimento válida após a competência.');
       }
     }
-    if (input.recalculate) {
+    if (input.recalculate || input.replaceVoidedInvoiceId) {
       const { data, error } = await this.db.rpc('revise_saas_invoice_from_snapshot', {
         p_tenant_id: input.tenantId, p_competence: input.competence, p_due_date: input.dueDate ?? null,
         p_discount_cents: input.discountCents, p_adjustment_cents: input.adjustmentCents,
         p_actor_platform_user_id: actor.platformUserId, p_actor_user_id: actor.userId, p_actor_role: actor.role,
         p_reason: input.reason, p_correlation_id: correlationId ?? null,
+        p_replace_voided_invoice_id: input.replaceVoidedInvoiceId ?? null,
       });
       if (error?.code === 'PT409') {
         throw new ConflictException('A situação ou a memória da fatura exige conciliação antes de emitir uma revisão.');
@@ -266,32 +282,25 @@ export class PlatformBillingService {
     let bounds = getCompetenceBoundsUtc(input.competence, rule.timezone);
     let historicalAddOns: { addon_code: string; monthly_fee_cents: number; activated_at: string }[] | undefined;
     if (!snapshot) {
-      const [events, lifecycle, previous] = await Promise.all([
+      const [events, previous] = await Promise.all([
         this.db.from('subscription_events')
           .select('from_plan_version_id, created_at, metadata').eq('subscription_id', sub.id)
           .eq('tenant_id', input.tenantId)
           .in('event_type', ['upgraded', 'downgrade_applied', 'plan_version_migrated', 'addon_added', 'addon_removed'])
           .gte('created_at', bounds.startUtc.toISOString())
           .order('created_at').order('id').limit(1).maybeSingle(),
-        this.db.from('subscription_events').select('id').eq('subscription_id', sub.id)
-          .eq('tenant_id', input.tenantId).in('event_type', ['canceled', 'reactivated', 'trial_started'])
-          .gte('created_at', bounds.startUtc.toISOString()).lt('created_at', bounds.endExclusiveUtc.toISOString())
-          .limit(1).maybeSingle(),
         rule.originSemantics === 'independent' ? this.db.from('saas_invoices')
           .select('id, status, revision, revenue_statement_id, invoice_number, total_cents')
           .eq('tenant_id', input.tenantId).eq('competence', input.competence).eq('is_current', true).maybeSingle()
           : Promise.resolve({ data: null, error: null }),
       ]);
-      if (events.error || lifecycle.error || previous.error) throw new InternalServerErrorException('Não foi possível confirmar o histórico da competência.');
+      if (events.error || previous.error) throw new InternalServerErrorException('Não foi possível confirmar o histórico da competência.');
       if (previous.data) {
         const invoice = previous.data;
         return {
           ok: true, idempotentReplay: true, invoiceId: invoice.id, statementId: invoice.revenue_statement_id,
           revision: invoice.revision, invoiceNumber: invoice.invoice_number, totalCents: invoice.total_cents, status: invoice.status,
         };
-      }
-      if (lifecycle.data) {
-        throw new BillingReconciliationRequired('Cancelamento, reativação ou início de teste na competência exige conciliação.');
       }
       if (events.data) {
         const change = events.data;
@@ -312,14 +321,21 @@ export class PlatformBillingService {
     }
 
     if (bounds.endExclusiveUtc.getTime() > Date.now()) throw new ConflictException('A competência em aberto está disponível somente para estimativa.');
-    if (pv.billing_cycle === 'yearly' || sub.status === 'trialing'
-        || (sub.trial_ends_at && Date.parse(sub.trial_ends_at) > bounds.startUtc.getTime())) {
-      throw new BillingReconciliationRequired('A competência exige conciliação do ciclo de cobrança ou do período de teste.');
-    }
     const start = bounds.startUtc.getTime();
     const end = bounds.endExclusiveUtc.getTime();
-    if (!sub.created_at || Date.parse(sub.created_at) > start || Date.parse(pv.effective_from) > start
-        || (sub.canceled_at && Date.parse(sub.canceled_at) < end)) {
+    const lifecycle = await fetchAllPaginated<BillingLifecycleEvent>(
+      (from, to) => this.db.from('subscription_events')
+        .select('created_at,from_status,to_status', { count: 'exact' })
+        .eq('subscription_id', sub.id).eq('tenant_id', input.tenantId)
+        .in('event_type', ['created', 'trial_started', 'activated', 'grace_entered', 'past_due', 'suspended', 'reactivated', 'canceled'])
+        .order('created_at').order('id').range(from, to),
+      { label: 'subscription_events (lifecycle)' },
+    );
+    const coverage = resolveBillingCoverage(sub, lifecycle.rows, start, end);
+    if (coverage === 'canceled') {
+      throw new BillingReconciliationRequired('A assinatura permaneceu cancelada durante toda a competência. Encerre sem cobrança.');
+    }
+    if (coverage !== 'covered' || pv.billing_cycle === 'yearly' || Date.parse(pv.effective_from) > start) {
       throw new BillingReconciliationRequired('O histórico não comprova cobertura integral da competência. Encaminhe para conciliação.');
     }
     if (pv.usage_rules?.some(({ metric }: { metric: string }) =>
@@ -355,8 +371,18 @@ export class PlatformBillingService {
 
     const revenueRows: DetailedRevenueOrderRow[] = ordersResult.rows;
     let revenue: ReturnType<typeof computeDetailedEligibleRevenue>;
+    const eligibleOrderEvidence: Record<string, {
+      eligibleCents: number; totalCents: number; refundedCents: number;
+      countedRefundEventIds: string[]; ambiguousRefunds: boolean;
+    }> = Object.create(null);
     try {
-      revenue = computeDetailedEligibleRevenue(revenueRows, rule);
+      revenue = computeDetailedEligibleRevenue(revenueRows, rule, (order, eligibleCents) => {
+        eligibleOrderEvidence[order.orderId] = {
+          eligibleCents, totalCents: order.totalCents, refundedCents: order.refundedCents,
+          countedRefundEventIds: ordersResult.countedRefundEvents.get(order.orderId) ?? [],
+          ambiguousRefunds: ordersResult.ambiguousRefundOrders.has(order.orderId),
+        };
+      });
     } catch (error) {
       if (error instanceof RangeError) throw new BillingReconciliationRequired(error.message);
       throw error;
@@ -461,6 +487,7 @@ export class PlatformBillingService {
         totalSalesCents: revenue.totalSalesCents,
         salesByOrigin: revenue.salesByOrigin,
         completeness: ordersResult.auditMeta,
+        eligibleOrderEvidence,
       },
       p_invoice_memo: {
         ...calculated.memo,

@@ -388,6 +388,7 @@ export const generateSaasBillingSchema = z.object({
   tenantId: z.string().uuid(),
   competence: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Competência deve ser YYYY-MM'),
   recalculate: z.boolean().default(false),
+  replaceVoidedInvoiceId: z.string().uuid().optional(),
   reason: z.string().trim().min(3).max(500).optional(),
   dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   discountCents: z.number().int().min(0).max(100_000_000_000).default(0),

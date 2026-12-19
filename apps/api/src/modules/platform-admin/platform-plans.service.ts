@@ -119,6 +119,7 @@ export class PlatformPlansService {
       throw new InternalServerErrorException('Não foi possível carregar planos e versões.');
     }
 
+    const now = Date.now();
     const versionsByPlan = new Map<string, any[]>();
     for (const v of versions ?? []) {
       const list = versionsByPlan.get(v.plan_id) ?? [];
@@ -129,32 +130,13 @@ export class PlatformPlansService {
     return {
       plans: (plans ?? []).map((p: any) => ({
         ...p,
+        is_active: p.is_active && (versionsByPlan.get(p.id) ?? []).some((v) => v.status === 'active'
+          && v.billing_cycle === 'monthly' && Date.parse(v.effective_from) <= now
+          && (!v.effective_until || Date.parse(v.effective_until) > now)),
         versions: versionsByPlan.get(p.id) ?? [],
       })),
       modules: modules ?? [],
     };
-  }
-
-  private async syncLegacyPlanEntitlements(planId: string, moduleKeys: readonly string[], priceCents: number) {
-    const { data: modules } = await this.db
-      .from('modules')
-      .select('id, key')
-      .in('key', [...moduleKeys]);
-
-    await this.db.from('plan_entitlements').delete().eq('plan_id', planId);
-    if (modules && modules.length > 0) {
-      await this.db.from('plan_entitlements').insert(
-        modules.map((m: any) => ({
-          plan_id: planId,
-          module_id: m.id,
-        })),
-      );
-    }
-
-    await this.db
-      .from('plans')
-      .update({ price: Number((priceCents / 100).toFixed(2)) })
-      .eq('id', planId);
   }
 
   async createPlan(actor: PlatformAuthenticatedUser, rawBody: unknown, correlationId?: string) {
@@ -200,7 +182,7 @@ export class PlatformPlansService {
     const referencePriceCents =
       parsed.data.model === 'free'
         ? 0
-        : parsed.data.tiers[0]?.monthlyFeeCents ?? parsed.data.baseFeeCents;
+        : parsed.data.baseFeeCents + (parsed.data.tiers[0]?.monthlyFeeCents ?? 0);
 
     const { data: plan, error: planErr } = await this.db
       .from('plans')
@@ -210,7 +192,7 @@ export class PlatformPlansService {
         description: parsed.data.description ?? null,
         price: Number((referencePriceCents / 100).toFixed(2)),
         billing_cycle: parsed.data.billingCycle,
-        is_active: activation === 'active',
+        is_active: false,
       })
       .select('*')
       .single();
@@ -240,7 +222,7 @@ export class PlatformPlansService {
         eligible_revenue_rule: parsed.data.eligibleRevenueRule ?? DEFAULT_ELIGIBLE_REVENUE_RULE,
         trial_days: parsed.data.trialDays,
         grace_days: parsed.data.graceDays,
-        status: activation,
+        status: activation === 'active' ? 'draft' : activation,
         effective_from: effectiveFrom,
         is_public: parsed.data.isPublic,
         created_by_platform_user_id: actor.platformUserId,
@@ -254,7 +236,7 @@ export class PlatformPlansService {
       throw new InternalServerErrorException('Falha ao criar versão inicial do plano.');
     }
 
-    await this.syncLegacyPlanEntitlements(plan.id, parsed.data.moduleKeys, referencePriceCents);
+    const savedVersion = activation === 'active' ? await this.publishVersion(plan.id, version.id) : version;
 
     await this.audit.record({
       actorPlatformUserId: actor.platformUserId,
@@ -265,10 +247,10 @@ export class PlatformPlansService {
       entityId: version.id,
       correlationId,
       reason: parsed.data.changeReason,
-      afterState: { planCode: plan.code, version: 1, model: version.model, status: version.status },
+      afterState: { planCode: plan.code, version: 1, model: savedVersion.model, status: savedVersion.status },
     });
 
-    return { plan, version };
+    return { plan: { ...plan, is_active: savedVersion.status === 'active' }, version: savedVersion };
   }
 
   async createPlanVersion(
@@ -411,14 +393,12 @@ export class PlatformPlansService {
       throw new NotFoundException('Versão do plano não encontrada.');
     }
 
-    if (version.status === nextStatus) return version;
+    if (version.status === 'retired' && nextStatus === 'retired') return version;
     let updated;
     if (nextStatus === 'active') {
       updated = await this.publishVersion(planId, versionId);
     } else {
-      const result = await this.db.from('plan_versions')
-        .update({ status: 'retired', effective_until: Date.parse(version.effective_from) < Date.now() ? new Date().toISOString() : null })
-        .eq('id', versionId).eq('status', version.status).select('*').maybeSingle();
+      const result = await this.db.rpc('retire_saas_plan_version', { p_plan: planId, p_version: versionId });
       if (result.error || !result.data) throw new ConflictException('A situação da versão mudou. Atualize a página.');
       updated = result.data;
     }
@@ -456,13 +436,8 @@ export class PlatformPlansService {
       .maybeSingle();
     if (!current) throw new NotFoundException('Plano não encontrado.');
 
-    const { data: updated, error } = await this.db
-      .from('plans')
-      .update({ is_active: isActive })
-      .eq('id', planId)
-      .select('*')
-      .single();
-
+    const { data: updated, error } = await this.db.rpc('set_saas_plan_availability', { p_plan: planId, p_active: isActive });
+    if (error?.code === 'PT409') throw new ConflictException('Publique uma versão mensal vigente antes de disponibilizar o plano.');
     if (error || !updated) {
       throw new InternalServerErrorException('Falha ao atualizar estado comercial do plano.');
     }

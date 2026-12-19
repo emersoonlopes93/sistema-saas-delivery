@@ -20,6 +20,7 @@ CREATE TABLE public.saas_refund_credits (
   source_invoice_id uuid NOT NULL REFERENCES public.saas_invoices(id) ON DELETE RESTRICT,
   refund_event_id uuid NOT NULL UNIQUE REFERENCES public.payment_events(id) ON DELETE RESTRICT,
   credit_cents bigint NOT NULL CHECK (credit_cents > 0),
+  eligible_reduction_cents bigint NOT NULL CHECK (eligible_reduction_cents > 0),
   available_from text NOT NULL CHECK (available_from ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'),
   applied_competence text,
   evidence_ref text NOT NULL,
@@ -102,7 +103,16 @@ DECLARE
   statement public.saas_revenue_statements;
   refund public.payment_events;
   item public.saas_refund_credits;
-  sale_time timestamptz;
+  evidence jsonb;
+  tiers jsonb;
+  audit_id uuid;
+  prior_order_refunds bigint;
+  prior_order_reduction bigint;
+  prior_reduction bigint;
+  reduction bigint;
+  tier_before bigint;
+  tier_after bigint;
+  eligible_before bigint;
 BEGIN
   SELECT * INTO source FROM public.saas_invoices WHERE id = p_invoice AND status = 'paid'
     AND is_current AND paid_at IS NOT NULL AND total_cents > 0;
@@ -121,27 +131,66 @@ BEGIN
     AND created_at <= statement_timestamp();
   IF NOT FOUND OR statement.id IS NULL THEN RAISE EXCEPTION 'refund_event_not_eligible' USING ERRCODE = 'PT409'; END IF;
 
-  IF statement.rule_snapshot->>'competenceEvent' = 'payment_confirmed' THEN
-    SELECT min(candidate.at) INTO sale_time FROM (
-      SELECT created_at AS at FROM public.payment_events WHERE tenant_id = source.tenant_id
-        AND order_id = refund.order_id AND action = 'confirm'
-      UNION ALL
-      SELECT confirmed_at FROM public.payment_charges WHERE tenant_id = source.tenant_id AND order_id = refund.order_id
-    ) candidate;
-  ELSE
-    SELECT created_at INTO sale_time FROM public.orders WHERE tenant_id = source.tenant_id AND id = refund.order_id;
+
+  evidence := statement.calculation_memo->'eligibleOrderEvidence'->(refund.order_id::text);
+  IF jsonb_typeof(statement.calculation_memo->'eligibleOrderEvidence') = 'object' AND evidence IS NULL THEN
+    RAISE EXCEPTION 'refund_order_not_invoiced' USING ERRCODE = 'PT409';
   END IF;
-  IF sale_time IS NULL OR sale_time < statement.period_start_utc OR sale_time >= statement.period_end_exclusive_utc THEN
-    RAISE EXCEPTION 'refund_outside_source_competence' USING ERRCODE = 'PT409';
+  IF (evidence->'countedRefundEventIds') ? refund.id::text THEN
+    RAISE EXCEPTION 'refund_already_in_statement' USING ERRCODE = 'PT409';
+  END IF;
+  tiers := source.calculation_memo#>'{planSnapshot,tiers}';
+  IF evidence IS NULL OR evidence->>'ambiguousRefunds' IS DISTINCT FROM 'false'
+      OR jsonb_typeof(tiers) IS DISTINCT FROM 'array' THEN
+    SELECT id INTO audit_id FROM public.platform_audit_logs
+      WHERE action = 'SAAS_REFUND_CREDIT_RECONCILIATION_REQUIRED' AND entity_id = refund.id::text
+        AND tenant_id = source.tenant_id AND after_state->>'invoiceId' = source.id::text
+      ORDER BY created_at LIMIT 1;
+    IF NOT FOUND THEN
+      INSERT INTO public.platform_audit_logs(actor_platform_user_id,actor_user_id,actor_role,action,entity_type,entity_id,
+        tenant_id,correlation_id,reason,after_state)
+      VALUES(p_actor,p_user,p_role,'SAAS_REFUND_CREDIT_RECONCILIATION_REQUIRED','payment_events',refund.id::text,
+        source.tenant_id,coalesce(p_correlation,gen_random_uuid()::text),p_reason,
+        jsonb_build_object('invoiceId',source.id,'evidenceRef',p_evidence,'requestedCents',p_amount))
+      RETURNING id INTO audit_id;
+    END IF;
+    RETURN jsonb_build_object('reconciliationRequired',true,'auditId',audit_id);
+  END IF;
+
+  SELECT coalesce(sum(c.eligible_reduction_cents),0),
+      coalesce(sum(c.eligible_reduction_cents) FILTER (WHERE e.order_id = refund.order_id),0),
+      coalesce(sum(e.amount_cents) FILTER (WHERE e.order_id = refund.order_id),0)
+  INTO prior_reduction, prior_order_reduction, prior_order_refunds
+  FROM public.saas_refund_credits c JOIN public.payment_events e ON e.id = c.refund_event_id
+  WHERE c.source_invoice_id = source.id;
+
+  reduction := CASE
+    WHEN statement.rule_snapshot->>'refundPolicy' = 'exclude_canceled' AND
+      (evidence->>'refundedCents')::bigint + prior_order_refunds + refund.amount_cents >= (evidence->>'totalCents')::bigint
+      THEN (evidence->>'eligibleCents')::bigint - prior_order_reduction
+    WHEN statement.rule_snapshot->>'refundPolicy' <> 'gross_only'
+      AND statement.rule_snapshot->>'subtractRefunds' = 'true'
+      THEN least(refund.amount_cents, (evidence->>'eligibleCents')::bigint - prior_order_reduction)
+    ELSE 0
+  END;
+  eligible_before := statement.eligible_revenue_cents - prior_reduction;
+  SELECT (tier.value->>'monthlyFeeCents')::bigint INTO tier_before FROM jsonb_array_elements(tiers) AS tier(value)
+    WHERE (tier.value->>'fromCents')::bigint <= eligible_before
+      AND coalesce((tier.value->>'upToCents')::bigint > eligible_before,true);
+  SELECT (tier.value->>'monthlyFeeCents')::bigint INTO tier_after FROM jsonb_array_elements(tiers) AS tier(value)
+    WHERE (tier.value->>'fromCents')::bigint <= eligible_before - reduction
+      AND coalesce((tier.value->>'upToCents')::bigint > eligible_before - reduction,true);
+  IF reduction <= 0 OR p_amount > coalesce(tier_before - tier_after,0) THEN
+    RAISE EXCEPTION 'credit_exceeds_commercial_impact' USING ERRCODE = 'PT409';
   END IF;
   IF p_amount IS NULL OR p_amount <= 0 OR p_amount > source.total_cents -
       coalesce((SELECT sum(credit_cents) FROM public.saas_refund_credits WHERE source_invoice_id = source.id),0)
       OR length(btrim(coalesce(p_reason,''))) < 5 OR length(btrim(coalesce(p_evidence,''))) < 3 THEN
     RAISE EXCEPTION 'credit_amount_or_evidence_invalid' USING ERRCODE = 'PT409';
   END IF;
-  INSERT INTO public.saas_refund_credits(tenant_id,source_invoice_id,refund_event_id,credit_cents,available_from,
+  INSERT INTO public.saas_refund_credits(tenant_id,source_invoice_id,refund_event_id,credit_cents,eligible_reduction_cents,available_from,
     evidence_ref,reason,approved_by)
-  VALUES (source.tenant_id,source.id,refund.id,p_amount,
+  VALUES (source.tenant_id,source.id,refund.id,p_amount,reduction,
     greatest(to_char(to_date(source.competence,'YYYY-MM') + interval '1 month','YYYY-MM'),
       to_char(refund.created_at AT TIME ZONE statement.timezone,'YYYY-MM')),
     p_evidence,p_reason,p_actor) RETURNING * INTO item;

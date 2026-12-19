@@ -156,6 +156,29 @@ export default function PlatformBillingPage() {
     }
   }
 
+  async function replaceVoidedInvoice(invoice: { id: string; tenant_id: string; competence: string }) {
+    const reason = window.prompt('Informe o motivo para emitir uma nova revisão da fatura anulada.');
+    if (!reason?.trim()) return;
+    setError('');
+    setNotice('');
+    try {
+      const result = await platformApiClient<{ invoiceId: string; invoiceNumber: string }>('/platform/billing/generate', {
+        method: 'POST',
+        body: JSON.stringify({
+          tenantId: invoice.tenant_id,
+          competence: invoice.competence,
+          replaceVoidedInvoiceId: invoice.id,
+          reason: reason.trim(),
+        }),
+      });
+      setNotice(`Revisão ${result.invoiceNumber} emitida.`);
+      await load();
+      await openDetail(result.invoiceId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Falha ao substituir fatura anulada.');
+    }
+  }
+
   async function openDetail(invoiceId: string) {
     try {
       const data = await platformApiClient<any>(`/platform/billing/invoices/${invoiceId}`);
@@ -391,6 +414,11 @@ export default function PlatformBillingPage() {
                   Anular Fatura
                 </Button>
               </div>
+            )}
+            {detail.status === 'voided' && detail.is_current && canManage && (
+              <Button size="sm" variant="outline" onClick={() => void replaceVoidedInvoice(detail)}>
+                Emitir nova revisão da fatura anulada
+              </Button>
             )}
           </CardContent>
         </Card>
