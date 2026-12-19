@@ -1,8 +1,8 @@
 # MVP-20 + MVP-22 — Logística Própria, Gestão de Entregas e Aplicativo do Entregador (Android)
 
-**Status:** Implementado localmente / em preparação para revisão e gates (DEV remoto, publicação e homologação física pendentes de autorização).  
-**Branch:** `feat/mvp20-22-own-delivery-driver-app`  
-**Base Git:** `c330a4c7b56c39e2474ac81f93f0f57f13ed6665` (PR #20 `feat/mvp11-ifood-foundation` preservada intacta; Gestor Android R3 `com.pedehub.gestor` preservado intacto).
+**Status:** Integrado em `main`, publicado no ambiente DEV e **aprovado pelo proprietário nos testes funcionais de logística e do PedeHub Entregador** (consolidado com o acabamento MVP-20B + MVP-22B na PR #97 · `main@a465728480cf013491bc9ac157ceba11a1860906` · DEV `73/73` · Gestor Android R3 `com.pedehub.gestor` e PR #20 preservados intactos).
+**Histórico inicial:** PR #95 (`73893681e10f1858e839bee95f7f0c4a42155c26`), PR #96 (`3dccec1e2c1b1a8120c322e3ccb0ba8f5893bedf`) e migration `#72`; complementado pela PR #97 e migration `#73` (ver [MVP20B_MVP22B_GESTAO_ENTREGADORES_E_GANHOS.md](MVP20B_MVP22B_GESTAO_ENTREGADORES_E_GANHOS.md)).
+**Base Git inicial:** `c330a4c7b56c39e2474ac81f93f0f57f13ed6665`.
 
 ---
 
