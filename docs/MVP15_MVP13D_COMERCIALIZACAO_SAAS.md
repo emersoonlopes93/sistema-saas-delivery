@@ -2,12 +2,23 @@
 
 ## Base e coordenação
 
-- Base sincronizada `origin/main@3dccec1e2c1b1a8120c322e3ccb0ba8f5893bedf`, PR #96 integrada.
+- Base atual `origin/main@a465728480cf013491bc9ac157ceba11a1860906`, com a PR #97 integrada. Os três patches de billing de `7c27a11` a `bf00714` foram reaplicados por rebase e conferidos com `git range-diff`. A primeira rodada de validação partiu de `3dccec1e2c1b1a8120c322e3ccb0ba8f5893bedf`.
 - Worktree `C:/Projetos/Sistema-SaaS-Billing`, branch `feat/mvp15-mvp13d-commercial-billing`. O SHA da entrega é o commit que contém este relatório.
-- A base tem 72 migrations SQL na raiz. A [PR #97 de logística](https://github.com/emersoonlopes93/sistema-saas-delivery/pull/97), em `8c533f73223d6f6dba0d7a0c24b3b5d8ea96e3af`, contém `20261218120000_mvp20b_22b_driver_management_remuneration.sql`. Esta entrega adiciona `20261218203000_mvp15_mvp13d_plan_publication.sql` e `20261218203100_mvp15_mvp13d_billing_reconciliation.sql`. A comparação com `git merge-tree` encontrou timestamps distintos e mesclou automaticamente os três documentos compartilhados. As duas frentes devem entrar sequencialmente com nova verificação de diffs e CI.
-- PR #20 de iFood era o único aberto na consulta inicial. Os arquivos de trabalho das outras worktrees foram preservados.
-- O gate `--target=self-hosted-dev --json` parou antes de acessar o remoto. A execução requer identidade SSH e arquivo de hosts conhecidos. A presença da migration de logística na árvore Git comprova apenas o inventário do repositório.
+- O inventário tem 73 migrations na `main` e 75 na branch. A cadeia comum começa pelas mesmas 73 migrations na mesma ordem, com a `#73` idêntica à da `main`. O Self-Hosted DEV está em `73/73` e a logística publicada foi homologada funcionalmente, conforme informado pelo proprietário. [PR #97](https://github.com/emersoonlopes93/sistema-saas-delivery/pull/97)
+- A comparação local manteve os contratos de entregas, RBAC, guards de entitlements, aplicativo Entregador e Gestor em sua versão da `main`. Os arquivos compartilhados por ambas as frentes eram os três documentos de status, roadmap e matriz. As mudanças de billing na API, no Merchant e nos contratos de monetização foram reaplicadas integralmente.
+- O inventário remoto encontrou a PR #20 do iFood e a PR #98 de encerramento documental da logística. [PR #98](https://github.com/emersoonlopes93/sistema-saas-delivery/pull/98)
+- A validação desta rodada usou apenas o stack descartável. Backup com restauração e `migration-gate --target=self-hosted-dev` pertencem ao futuro gate de aplicação das migrations de billing no DEV.
 - Referências operacionais [fluxo de engenharia](CI_AND_ENGINEERING_FLOW.md), [gate de migrations](OPERATIONAL_MIGRATIONS_GATE.md) e [cartão MVP-13D](https://trello.com/c/S1S5pBDR).
+
+## Sequência das migrations
+
+| Ordem | Arquivo | Dependência e finalidade |
+| --- | --- | --- |
+| 73 | `20261218120000_mvp20b_22b_driver_management_remuneration.sql` | Logística integrada na PR #97 e aplicada no DEV conforme informado pelo proprietário. |
+| 74 | `20261218203000_mvp15_mvp13d_plan_publication.sql` | Usa as tabelas de assinatura e faturamento da base e introduz publicação, mudanças agendadas e transições auditadas. |
+| 75 | `20261218203100_mvp15_mvp13d_billing_reconciliation.sql` | Complementa a emissão da #74 com conciliação histórica, crédito único de estorno e alocação em fatura posterior. |
+
+A cadeia completa foi aplicada em ordem no PostgreSQL 17.11 descartável. Os timestamps são distintos.
 
 ## Implementação local
 
@@ -33,7 +44,7 @@
 - Os próximos testes dependem da conta da plataforma e da confirmação de métodos, custos e regras comerciais. A referência de integração deve ser `invoice_id/revision`. O adaptador precisa confirmar status, valor, moeda e recebedor, deduplicar eventos, limitar novas tentativas e expor divergências para conciliação.
 - Emissão fiscal, repasses e recorrência ficam no backlog. O próximo gate técnico exige revisão, CI e autorização de merge. Migration Self-Hosted DEV, deploy, configuração e ativação comercial seguem autorizações próprias.
 
-## Evidências de validação
+## Evidências anteriores à sincronização com a PR #97
 
 | Verificação | Resultado observado |
 | --- | --- |
@@ -52,7 +63,7 @@ Capturas locais com dados sintéticos
 - Admin [desktop](../test-results/commercial-billing-final/mvp15-control-plane-Comerc-61af3-om-cinco-faixas-e-simulação/admin-planos-desktop.png) e [390 px](../test-results/commercial-billing-final/mvp15-control-plane-Comerc-61af3-om-cinco-faixas-e-simulação/admin-planos-390px.png).
 - Merchant [desktop](../test-results/commercial-merchant/mvp15-control-plane-Comerc-6ba83-fatura-em-desktop-e-celular/merchant-assinatura-desktop.png) e [390 px](../test-results/commercial-merchant/mvp15-control-plane-Comerc-6ba83-fatura-em-desktop-e-celular/merchant-assinatura-390px.png).
 
-## Validação do fechamento local
+## Validação do fechamento local antes da PR #97
 
 | Verificação | Resultado observado |
 | --- | --- |
@@ -68,8 +79,24 @@ Para reproduzir a execução real, instale as dependências com o lockfile conge
 
 A própria execução em banco descartável cria usuários fictícios no GoTrue, realiza MFA TOTP, cria e publica o plano, contrata dois tenants pela API e ajusta as datas das fixtures para competências encerradas. Os pedidos e eventos históricos de teste são inseridos no banco descartável. Simulação, apuração, emissão, conciliação, baixa, crédito e mudanças de plano usam a API NestJS com persistência real. A fixture confirmou a mesma cobrança de R$ 160,00 na simulação e na emissão, um único registro de baixa nas tentativas concorrentes e um crédito de R$ 80,00 na competência posterior. A revisão manteve uma linha de crédito e a fatura de origem permaneceu idêntica. A tentativa de vincular o histórico de outro tenant foi rejeitada. O encerramento sem cobrança deixou a competência sem fatura. A revisão com operador e a homologação em DEV seguem pendentes.
 
-O E2E real foi aprovado com oito etapas. As operações administrativas foram exercitadas por HTTP. O Playwright abriu o Merchant com uma sessão genuína emitida pelo GoTrue, validou a resposta de billing, a ausência de evidência interna e a exibição do crédito. A página de 390 px passou na verificação de largura. O resultado e as capturas são artefatos locais gerados pelo script. [Resultado JSON](../test-results/commercial-billing-real/resultado.json) · [Merchant 390 px](../test-results/commercial-billing-real/merchant-390px.png) · [Merchant desktop](../test-results/commercial-billing-real/merchant-desktop.png)
+O E2E real foi aprovado com oito etapas. As operações administrativas foram exercitadas por HTTP. O Playwright abriu o Merchant com uma sessão genuína emitida pelo GoTrue, validou a resposta de billing, a ausência de evidência interna e a exibição do crédito. A página de 390 px passou na verificação de largura. O resultado e as capturas anteriores foram preservados no diretório local `commercial-billing-real-bf00714`. [Resultado JSON anterior](../test-results/commercial-billing-real-bf00714/resultado.json) · [Merchant 390 px anterior](../test-results/commercial-billing-real-bf00714/merchant-390px.png) · [Merchant desktop anterior](../test-results/commercial-billing-real-bf00714/merchant-desktop.png)
+
+## Revalidação sobre a main após a PR #97
+
+| Verificação | Resultado observado |
+| --- | --- |
+| `pnpm install --frozen-lockfile --offline` com filtros de billing | Aprovado para API, SaaS Admin, Merchant e suas dependências. |
+| Contratos e permissões | 129/129 e 14/14 aprovados, respectivamente. |
+| API, RBAC, entitlements e diagnóstico de regressões | 27/27 aprovados. Os seis casos dos arquivos de importação XLSX 99Food e limpeza de catálogo passaram isolados na execução direcionada. As falhas anteriores da suíte ampla não foram reproduzidas. |
+| PostgreSQL 17.11 descartável | 75/75 migrations. Foram criadas assinaturas de teste na base #73 antes de aplicar #74 e #75. O upgrade preservou a versão contratada e o entitlement `delivery_fleet` do Pro. O adicional conservou preço e módulo após a vigência, e foi recusada a troca para um plano incompatível com o adicional ativo. |
+| Checks de ambiente, CI e cabeçalhos de segurança | 18/18 aprovados. |
+| Builds de contratos, permissões, API, SaaS Admin e Merchant Web | Aprovados. |
+| E2E real reexecutado em 18/12/2026 | 8/8 etapas aprovadas com NestJS, GoTrue, PostgREST, PostgreSQL 17.11 e Playwright. |
+
+A nova rodada confirmou MFA AAL2, simulação em cinco faixas, contratação, publicação e mudança agendada de versão, emissão concorrente, revisão e baixa auditada. Também confirmou o crédito único de estorno, a conciliação com ateste e o isolamento entre tenants. O Merchant consultou a API real e exibiu o crédito em 390 px e desktop. A evidência anterior continua preservada. [Resultado JSON](../test-results/commercial-billing-real/resultado.json) · [Merchant 390 px](../test-results/commercial-billing-real/merchant-390px.png) · [Merchant desktop](../test-results/commercial-billing-real/merchant-desktop.png)
+
+O P0 assistido concentra a próxima revisão. A sequência estratégica segue para INFRA-PROD e depois para o piloto MVP-16C. A CI da `main` que contém a logística foi concluída com sucesso. A CI da branch de billing depende da publicação para revisão. [CI da main](https://github.com/emersoonlopes93/sistema-saas-delivery/actions/runs/50397383944)
 
 ### Publicação para revisão
 
-A branch local parte de `7c27a11ee78b3d7ac6123642df6902e5a5988867`. O GitHub ainda não recebeu o incremento. Na integração Git consultada, o mesmo commit da PR #97 teve Previews automáticos no Merchant, Storefront e Entregador. A publicação pode consumir cota de build e gerar URLs de Preview. A configuração do SaaS Admin para esta branch não foi confirmada. A abertura de PR e a execução da CI ficam para a publicação. [Configuração de projetos Vercel](https://vercel.com/docs/project-configuration/project-settings)
+A branch local reaplica sobre a `main` atual os três patches iniciados em `7c27a11ee78b3d7ac6123642df6902e5a5988867`. O GitHub ainda não recebeu o incremento. Na integração Git consultada, o mesmo commit da PR #97 teve Previews automáticos no Merchant, Storefront e Entregador. A publicação pode consumir cota de build e gerar URLs de Preview. A configuração do SaaS Admin para esta branch não foi confirmada. A abertura de PR e a execução da CI ficam para a publicação. [Configuração de projetos Vercel](https://vercel.com/docs/project-configuration/project-settings)

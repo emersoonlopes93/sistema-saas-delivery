@@ -26,13 +26,32 @@ async function main() {
       CREATE SCHEMA extensions;`);
     const directory = resolve(__dirname, '../supabase/migrations');
     const files = readdirSync(directory).filter((file) => file.endsWith('.sql')).sort();
-    sql(files.map((file) => readFileSync(resolve(directory, file), 'utf8').replace(/^\uFEFF/, '')).join('\n'));
-    console.log('Migrations aplicadas: ' + files.length);
+    const publicationIndex = files.indexOf('20261218203000_mvp15_mvp13d_plan_publication.sql');
+    assert.ok(publicationIndex > 0);
+    const migrationSql = (file) => readFileSync(resolve(directory, file), 'utf8').replace(/^\uFEFF/, '');
+    sql(files.slice(0, publicationIndex).map(migrationSql).join('\n'));
     const tenant = sql("INSERT INTO public.tenants(name, slug) VALUES ('Billing Fixture', 'billing-fixture') RETURNING id;");
     const version = sql(`
       INSERT INTO public.subscriptions(tenant_id, plan_id, status)
       SELECT '${tenant}', id, 'active' FROM public.plans WHERE code = 'starter' RETURNING plan_version_id;
     `);
+    const legacySubscription = sql(`
+      WITH tenant AS (INSERT INTO public.tenants(name, slug)
+        VALUES ('Legacy Fleet Fixture', 'legacy-fleet-fixture') RETURNING id)
+      INSERT INTO public.subscriptions(tenant_id, plan_id, status)
+      SELECT tenant.id, plans.id, 'active' FROM tenant CROSS JOIN public.plans WHERE plans.code = 'pro'
+      RETURNING id;
+    `);
+    const legacyBinding = `SELECT s.plan_version_id || ':' || ('delivery_fleet' = ANY(v.module_keys))
+      FROM public.subscriptions s JOIN public.plan_versions v ON v.id = s.plan_version_id
+      WHERE s.id = '${legacySubscription}';`;
+    const previousBinding = sql(legacyBinding);
+    assert.match(previousBinding, /^[0-9a-f-]{36}:(true|t)$/);
+
+    for (const file of files.slice(publicationIndex)) sql(migrationSql(file));
+    console.log('Migrations aplicadas: ' + files.length);
+    assert.equal(sql(legacyBinding), previousBinding);
+    assert.equal(sql(`SELECT plan_version_id FROM public.subscriptions WHERE tenant_id = '${tenant}';`), version);
     const plan = sql(`SELECT plan_id FROM public.plan_versions WHERE id = '${version}';`);
     const scheduled = sql(`
       INSERT INTO public.plan_versions(plan_id, plan_code, version, model, status, effective_from)
@@ -41,7 +60,7 @@ async function main() {
     const next = sql(`
       INSERT INTO public.plan_versions(plan_id, plan_code, version, model, status, effective_from, addons)
       VALUES ('${plan}', 'starter', 3, 'free', 'draft', now() - interval '1 day',
-        '[{"code":"fixture-addon","name":"Adicional de teste","monthlyFeeCents":100}]') RETURNING id;
+        '[{"code":"fixture-addon","name":"Adicional de teste","monthlyFeeCents":100,"moduleKey":"delivery_fleet"}]') RETURNING id;
     `);
     const publish = (id) => `SET ROLE service_role; SELECT public.publish_saas_plan_version('${plan}', '${id}')->>'status';`;
     assert.throws(() => sql(publish(scheduled)), (err) => String(err.stderr).includes('plan_version_not_publishable'));
@@ -65,7 +84,14 @@ async function main() {
     assert.equal(sql(`SELECT count(*) FROM public.subscription_addons WHERE subscription_id = '${subscription}';`), '0');
     sql(`UPDATE public.subscriptions SET scheduled_addons_effective_at = now() - interval '1 second' WHERE id = '${subscription}';`);
     assert.deepEqual(await Promise.all([parallelSql(change('apply_scheduled')), parallelSql(change('apply_scheduled'))]), [next, next]);
-    assert.equal(sql(`SELECT monthly_fee_cents FROM public.subscription_addons WHERE subscription_id = '${subscription}' AND status = 'active';`), '100');
+    assert.equal(sql(`SELECT monthly_fee_cents || ':' || module_key FROM public.subscription_addons
+      WHERE subscription_id = '${subscription}' AND status = 'active';`), '100:delivery_fleet');
+    const versionWithoutAddon = sql(`SELECT id FROM public.plan_versions
+      WHERE plan_code = 'pro' AND status = 'active';`);
+    assert.throws(() => sql(change('schedule_plan', "'" + versionWithoutAddon + "'", "now() + interval '1 day'")),
+      (err) => String(err.stderr).includes('subscription_incompatible_addons'));
+    assert.equal(sql(`SELECT plan_version_id FROM public.subscriptions WHERE id = '${subscription}';`), next);
+    assert.equal(sql(legacyBinding), previousBinding);
     const invoice = sql(`
       SELECT public.generate_saas_invoice_atomic(
         '${tenant}', (SELECT id FROM public.subscriptions WHERE tenant_id = '${tenant}'), '${version}',
@@ -105,7 +131,7 @@ async function main() {
     assert.throws(() => sql(review('void')), (err) => String(err.stderr).includes('invoice_review_rejected'));
     assert.equal(sql("SELECT has_function_privilege('authenticated', 'public.publish_saas_plan_version(uuid,uuid)', 'EXECUTE');"), 'f');
     assert.equal(sql("SELECT has_function_privilege('authenticated', 'public.review_saas_invoice_controlled(uuid,text,text,uuid,uuid,text,text,text,bigint,text)', 'EXECUTE');"), 'f');
-    console.log('PostgreSQL 17.11: publicação, vigência, adicionais, vínculo, revisão, instruções e baixa validados.');
+    console.log('PostgreSQL 17.11: upgrade com assinatura legada, preservação de delivery_fleet, adicionais, publicação, vigência, revisão, instruções e baixa validados.');
   } finally {
     stopDisposable(name);
   }
