@@ -1132,7 +1132,7 @@ export default function Menu({
             type="button"
             className="icon"
             onClick={() => setShareOpen(true)}
-            aria-label="Compartilhar cardápio e QR Code"
+            aria-label="Compartilhar / QR Code"
             title="Compartilhar e QR Code"
           >
             ↗

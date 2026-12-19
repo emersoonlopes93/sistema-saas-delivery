@@ -19,6 +19,12 @@ Base Git: `main@a1e219299d509472ab87e3f0991b3330937c2b2e`. Nenhuma migration nov
 - Smoke local browser incluído em `scripts/storefront-presentation-smoke.cjs`: tenta testar 320/360/390/430/768/1024/1440 px, modos e capa, mas o binário Chromium não existe no ambiente. Executar com Chromium funcional e build apontando para fixture local na porta 3101.
 - E2E real PostgreSQL/checkout não realizado neste ambiente (sem Docker/PostgreSQL disponível); sem pedido real de teste e sem confirmar a causa específica do erro reportado.
 
+## Correção da CI da PR #104
+
+- Execução `50512155656`: classificação, monorepo, testes offline e validações DB anteriores ao E2E passaram; builds Android de gestor e entregador também passaram. O job falhou no E2E MVP-16D ao procurar o nome acessível histórico `Compartilhar / QR Code`; o redesign mudou o nome, embora o acionador único continuasse no cabeçalho.
+- Restaurado o nome acessível histórico sem reinserir botão duplicado. Regressão SSR e Playwright agora exige exatamente um acionador no cabeçalho e mantém a abertura do QR e fechamento do modal.
+- Build local Storefront, verificação de sintaxe e SSR com fixture local aprovados. E2E local completo ainda bloqueado pela ausência do executável Chromium. Nova CI precisa confirmar todos os passos (inclusive os anteriormente pulados).
+
 ## Gates pendentes
 
 1. Revisar PR em draft e CI; rodar smoke e E2E descartável para entrega/retirada, CEP antigo/atual, endereço fora da área, cotação alterada, pagamento e idempotência.
