@@ -133,6 +133,10 @@ export function CheckoutPanel({
   const [searchingAddress, setSearchingAddress] = useState(false);
   const [selectedSuggestion, setSelectedSuggestion] =
     useState<AddressSuggestion | null>(null);
+  const [hasSearchedAddress, setHasSearchedAddress] = useState(false);
+  const [cepStatus, setCepStatus] = useState<
+    "idle" | "loading" | "found" | "not_found" | "unavailable"
+  >("idle");
   const [precisionWarning, setPrecisionWarning] = useState("");
   const [attributionText, setAttributionText] = useState(
     "Powered by Geoapify · © OpenStreetMap contributors",
@@ -155,7 +159,11 @@ export function CheckoutPanel({
 
   const formRef = useRef<HTMLFormElement>(null);
   const autocompleteAbortRef = useRef<AbortController | null>(null);
+  const cepAbortRef = useRef<AbortController | null>(null);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const fieldLookupTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastCepQueriedRef = useRef("");
+  const cepAutoFilledRef = useRef(false);
   const key = useRef("");
 
   useEffect(() => {
@@ -226,7 +234,9 @@ export function CheckoutPanel({
       configAbortRef.current?.abort();
       configSeqRef.current += 1;
       autocompleteAbortRef.current?.abort();
+      cepAbortRef.current?.abort();
       if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+      if (fieldLookupTimerRef.current) clearTimeout(fieldLookupTimerRef.current);
       return;
     }
     setConfig(null);
@@ -238,6 +248,10 @@ export function CheckoutPanel({
     setSearchQuery("");
     setSuggestions([]);
     setSelectedSuggestion(null);
+    setHasSearchedAddress(false);
+    setCepStatus("idle");
+    lastCepQueriedRef.current = "";
+    cepAutoFilledRef.current = false;
     setPrecisionWarning("");
     setCouponInput(preselectedCoupon || "");
     setAppliedCoupon(null);
@@ -304,6 +318,10 @@ export function CheckoutPanel({
     assign("city", addr.city || "");
     assign("state", addr.state || "");
     assign("reference", addr.reference || "");
+    cepAutoFilledRef.current = false;
+    setCepStatus("idle");
+    setSuggestions([]);
+    setHasSearchedAddress(false);
     setGeoQuote(null);
     setQuoteNotice("");
     key.current = crypto.randomUUID();
@@ -422,11 +440,15 @@ export function CheckoutPanel({
     setCouponInput("");
   }
 
-  async function fetchAddressSuggestions(rawText: string) {
+  async function fetchAddressSuggestions(
+    rawText: string,
+    overrideContext?: { zipCode?: string; city?: string; state?: string },
+  ) {
     const trimmed = rawText.trim();
     if (trimmed.length < 3) {
       autocompleteAbortRef.current?.abort();
       setSuggestions([]);
+      setHasSearchedAddress(false);
       setSearchingAddress(false);
       return;
     }
@@ -438,9 +460,9 @@ export function CheckoutPanel({
 
     const form = formRef.current;
     const values = form ? new FormData(form) : null;
-    const zipRaw = String(values?.get("zipCode") || "").trim();
-    const cityRaw = String(values?.get("city") || "").trim();
-    const stateRaw = String(values?.get("state") || "").trim();
+    const zipRaw = (overrideContext?.zipCode ?? String(values?.get("zipCode") || "")).trim();
+    const cityRaw = (overrideContext?.city ?? String(values?.get("city") || "")).trim();
+    const stateRaw = (overrideContext?.state ?? String(values?.get("state") || "")).trim();
 
     const body: Record<string, string> = { text: trimmed };
     if (/^\d{5}-?\d{3}$/.test(zipRaw)) body.zipCode = zipRaw;
@@ -458,6 +480,7 @@ export function CheckoutPanel({
       const data = await response.json().catch(() => null);
       if (!response.ok) {
         setSuggestions([]);
+        setHasSearchedAddress(true);
         setError(
           data?.message ||
           "Não foi possível buscar sugestões de endereço no momento.",
@@ -465,6 +488,7 @@ export function CheckoutPanel({
         return;
       }
       setSuggestions(Array.isArray(data?.suggestions) ? data.suggestions : []);
+      setHasSearchedAddress(true);
       if (typeof data?.attribution === "string" && data.attribution) {
         setAttributionText(data.attribution);
       }
@@ -480,6 +504,103 @@ export function CheckoutPanel({
     }
   }
 
+  async function lookupCep(rawCep: string, force = false) {
+    const digits = rawCep.replace(/\D/g, "");
+    if (digits.length !== 8) {
+      setCepStatus("idle");
+      lastCepQueriedRef.current = "";
+      return;
+    }
+    if (!force && digits === lastCepQueriedRef.current) return;
+    lastCepQueriedRef.current = digits;
+
+    cepAbortRef.current?.abort();
+    const controller = new AbortController();
+    cepAbortRef.current = controller;
+    setCepStatus("loading");
+
+    try {
+      const response = await fetch(`${path}/cep/${digits}`, {
+        method: "GET",
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
+      if (!response.ok) {
+        setCepStatus("unavailable");
+        return;
+      }
+      const data = await response.json().catch(() => null);
+      if (controller.signal.aborted || !data) return;
+      if (data.status === "not_found") {
+        setCepStatus("not_found");
+        return;
+      }
+      if (data.status !== "found") {
+        setCepStatus("unavailable");
+        return;
+      }
+
+      const form = formRef.current;
+      if (form) {
+        const assignIfSafe = (fieldName: string, nextVal: string) => {
+          if (!nextVal) return;
+          const el = form.elements.namedItem(fieldName) as HTMLInputElement | null;
+          if (el && (!el.value.trim() || cepAutoFilledRef.current)) {
+            el.value = nextVal;
+          }
+        };
+        const zipEl = form.elements.namedItem("zipCode") as HTMLInputElement | null;
+        if (zipEl && data.zipCode) zipEl.value = data.zipCode;
+        assignIfSafe("street", data.street || "");
+        assignIfSafe("neighborhood", data.neighborhood || "");
+        assignIfSafe("city", data.city || "");
+        assignIfSafe("state", data.state || "");
+        cepAutoFilledRef.current = true;
+
+        const numberEl = form.elements.namedItem("number") as HTMLInputElement | null;
+        const currentNumber = numberEl?.value.trim() || "";
+        if (data.street && !currentNumber && numberEl) {
+          numberEl.focus();
+        }
+        if (isGeoQuoteFlow && data.street && currentNumber) {
+          const queryText = `${data.street}, ${currentNumber}`;
+          setSearchQuery(queryText);
+          void fetchAddressSuggestions(queryText, {
+            zipCode: data.zipCode,
+            city: data.city,
+            state: data.state,
+          });
+        }
+      }
+      setCepStatus("found");
+      setGeoQuote(null);
+      setQuoteNotice("");
+      setPrecisionWarning("");
+    } catch (reason: any) {
+      if (reason?.name === "AbortError" || controller.signal.aborted) return;
+      setCepStatus("unavailable");
+    }
+  }
+
+  function scheduleSuggestionsFromAddressFields() {
+    if (!isGeoQuoteFlow) return;
+    if (fieldLookupTimerRef.current) clearTimeout(fieldLookupTimerRef.current);
+    fieldLookupTimerRef.current = setTimeout(() => {
+      const form = formRef.current;
+      if (!form) return;
+      const values = new FormData(form);
+      const streetVal = String(values.get("street") || "").trim();
+      const numberVal = String(values.get("number") || "").trim();
+      const cityVal = String(values.get("city") || "").trim();
+      const zipVal = String(values.get("zipCode") || "").trim();
+      if (streetVal.length < 3) return;
+      if (!numberVal && cityVal.length < 2 && !/^\d{5}-?\d{3}$/.test(zipVal)) return;
+      const queryText = numberVal ? `${streetVal}, ${numberVal}` : streetVal;
+      setSearchQuery(queryText);
+      void fetchAddressSuggestions(queryText);
+    }, 350);
+  }
+
   function handleSearchInputChange(nextValue: string) {
     setSearchQuery(nextValue);
     if (debounceTimerRef.current) {
@@ -488,6 +609,7 @@ export function CheckoutPanel({
     if (nextValue.trim().length < 3) {
       autocompleteAbortRef.current?.abort();
       setSuggestions([]);
+      setHasSearchedAddress(false);
       setSearchingAddress(false);
       return;
     }
@@ -519,14 +641,20 @@ export function CheckoutPanel({
     if (suggestion.city) setField("city", suggestion.city);
     if (suggestion.state) setField("state", suggestion.state);
 
+    cepAutoFilledRef.current = false;
     setSelectedSuggestion(suggestion);
     setSuggestions([]);
+    setHasSearchedAddress(false);
     setGeoQuote(null);
     setQuoteNotice("");
     setError("");
     key.current = crypto.randomUUID();
 
     if (!suggestion.isConfirmableBuildingLevel) {
+      const numEl = form.elements.namedItem("number") as HTMLInputElement | null;
+      if (numEl && !numEl.value.trim()) {
+        numEl.focus();
+      }
       setPrecisionWarning(
         "Sugestão aproximada selecionada (sem número exato do imóvel). Informe ou confira o número, rua e CEP antes de calcular o frete.",
       );
@@ -1130,9 +1258,12 @@ export function CheckoutPanel({
                             )}
                             {isGeoQuoteFlow && (
                               <div className="address-autocomplete-box">
-                                <label>
+                                <label htmlFor="checkout-address-search">
                                   Buscar sugestões de endereço
+                                </label>
+                                <div className="address-search-row">
                                   <input
+                                    id="checkout-address-search"
                                     type="search"
                                     data-testid="address-autocomplete-input"
                                     value={searchQuery}
@@ -1141,22 +1272,22 @@ export function CheckoutPanel({
                                     }
                                     placeholder="Digite rua, número e cidade..."
                                   />
-                                </label>
-                                <button
-                                  type="button"
-                                  className="secondary full"
-                                  data-testid="address-autocomplete-btn"
-                                  disabled={
-                                    searchingAddress || searchQuery.trim().length < 3
-                                  }
-                                  onClick={() =>
-                                    void fetchAddressSuggestions(searchQuery)
-                                  }
-                                >
-                                  {searchingAddress
-                                    ? "Buscando sugestões..."
-                                    : "Buscar sugestões"}
-                                </button>
+                                  <button
+                                    type="button"
+                                    className="secondary"
+                                    data-testid="address-autocomplete-btn"
+                                    disabled={
+                                      searchingAddress || searchQuery.trim().length < 3
+                                    }
+                                    onClick={() =>
+                                      void fetchAddressSuggestions(searchQuery)
+                                    }
+                                  >
+                                    {searchingAddress
+                                      ? "Buscando..."
+                                      : "Buscar sugestões"}
+                                  </button>
+                                </div>
                                 {suggestions.length > 0 && (
                                   <ul
                                     data-testid="address-suggestions-list"
@@ -1166,20 +1297,30 @@ export function CheckoutPanel({
                                       <li key={item.suggestionId}>
                                         <button
                                           type="button"
-                                          className="secondary full"
                                           data-testid={`address-suggestion-${item.suggestionId}`}
                                           onClick={() => applySuggestion(item)}
                                         >
-                                          <span>{item.label}</span>{" "}
-                                          <small>
+                                          <span>{item.label}</span>
+                                          <small
+                                            className={`suggestion-badge ${
+                                              item.isConfirmableBuildingLevel
+                                                ? "confirmed"
+                                                : "approx"
+                                            }`}
+                                          >
                                             {item.isConfirmableBuildingLevel
-                                              ? "· Imóvel confirmado"
-                                              : "· Localização aproximada (informe o número)"}
+                                              ? "Imóvel confirmado"
+                                              : "Localização aproximada (informe o número)"}
                                           </small>
                                         </button>
                                       </li>
                                     ))}
                                   </ul>
+                                )}
+                                {hasSearchedAddress && !searchingAddress && suggestions.length === 0 && (
+                                  <p className="hint" role="status">
+                                    Nenhuma sugestão encontrada. Preencha pelo CEP ou informe rua, número, bairro, cidade e UF abaixo.
+                                  </p>
                                 )}
                                 {selectedSuggestion && (
                                   <p
@@ -1193,7 +1334,7 @@ export function CheckoutPanel({
                                   <p
                                     role="status"
                                     data-testid="address-precision-warning"
-                                    className="state"
+                                    className="quote-status warning"
                                   >
                                     {precisionWarning}
                                   </p>
@@ -1202,7 +1343,11 @@ export function CheckoutPanel({
                             )}
                             <div
                               className="address-grid"
-                              onChange={() => {
+                              onChange={(event) => {
+                                const target = event.target as HTMLInputElement | null;
+                                if (target && ["street", "neighborhood", "city", "state"].includes(target.name)) {
+                                  cepAutoFilledRef.current = false;
+                                }
                                 if (isGeoQuoteFlow && geoQuote) {
                                   setGeoQuote(null);
                                   setQuoteNotice("");
@@ -1210,25 +1355,70 @@ export function CheckoutPanel({
                                 }
                               }}
                             >
-                              <label>
-                                CEP
-                                <input name="zipCode" required />
-                              </label>
+                              <div>
+                                <label htmlFor="checkout-zipcode">CEP</label>
+                                <div className="cep-input-row">
+                                  <input
+                                    id="checkout-zipcode"
+                                    name="zipCode"
+                                    inputMode="numeric"
+                                    maxLength={9}
+                                    placeholder="00000-000"
+                                    required
+                                    onChange={(e) => {
+                                      const digits = e.target.value.replace(/\D/g, "").slice(0, 8);
+                                      if (digits.length === 8) {
+                                        e.target.value = `${digits.slice(0, 5)}-${digits.slice(5)}`;
+                                        void lookupCep(digits);
+                                      } else {
+                                        setCepStatus("idle");
+                                      }
+                                    }}
+                                  />
+                                  <button
+                                    type="button"
+                                    className="secondary"
+                                    disabled={cepStatus === "loading"}
+                                    onClick={() => {
+                                      const val = (formRef.current?.elements.namedItem("zipCode") as HTMLInputElement | null)?.value || "";
+                                      void lookupCep(val, true);
+                                    }}
+                                  >
+                                    {cepStatus === "loading" ? "..." : "Buscar CEP"}
+                                  </button>
+                                </div>
+                                {cepStatus === "found" && (
+                                  <small className="hint">CEP localizado! Informe o número do imóvel.</small>
+                                )}
+                                {cepStatus === "not_found" && (
+                                  <small className="field-error">CEP não encontrado. Preencha o endereço manualmente.</small>
+                                )}
+                              </div>
                               <label>
                                 Número
-                                <input name="number" required />
+                                <input
+                                  name="number"
+                                  required
+                                  placeholder="Ex.: 150"
+                                  onChange={() => scheduleSuggestionsFromAddressFields()}
+                                />
                               </label>
                               <label className="wide">
                                 Rua
-                                <input name="street" required />
+                                <input
+                                  name="street"
+                                  required
+                                  placeholder="Nome da rua ou avenida"
+                                  onChange={() => scheduleSuggestionsFromAddressFields()}
+                                />
                               </label>
                               <label>
                                 Bairro
-                                <input name="neighborhood" required />
+                                <input name="neighborhood" required placeholder="Seu bairro" />
                               </label>
                               <label>
                                 Cidade
-                                <input name="city" required />
+                                <input name="city" required placeholder="Sua cidade" />
                               </label>
                               {isGeoQuoteFlow && (
                                 <label>
@@ -1242,11 +1432,11 @@ export function CheckoutPanel({
                               )}
                               <label>
                                 Complemento
-                                <input name="complement" />
+                                <input name="complement" placeholder="Apto, bloco, casa..." />
                               </label>
                               <label>
                                 Referência
-                                <input name="reference" />
+                                <input name="reference" placeholder="Próximo a..." />
                               </label>
                             </div>
                             {isGeoQuoteFlow && (
@@ -1264,7 +1454,13 @@ export function CheckoutPanel({
                                 {quoteNotice && (
                                   <p
                                     data-testid="delivery-quote-notice"
-                                    className="hint"
+                                    className={`quote-status ${
+                                      activeGeoQuote
+                                        ? "success"
+                                        : geoQuote?.decision === "excluded"
+                                          ? "error"
+                                          : "warning"
+                                    }`}
                                   >
                                     {quoteNotice}
                                   </p>

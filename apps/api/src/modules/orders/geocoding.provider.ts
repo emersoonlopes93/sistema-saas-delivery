@@ -676,18 +676,30 @@ export class GeoapifyGeocodingProvider implements GeocodingProvider {
       return notFound;
     }
 
-    const top = upstream.candidates[0]!;
     const requestedNumber = address.number.trim().toLowerCase();
     const isSn = requestedNumber === 's/n' || requestedNumber === 'sn';
-    const candidateNumber = (top.number ?? '').trim().toLowerCase();
-    const numberMatches =
-      !isSn && candidateNumber.length > 0 && candidateNumber === requestedNumber;
+    const normalizeText = (val?: string | null) =>
+      (val ?? '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/\s+/g, ' ')
+        .trim();
+    const requestedState = (address.state ?? '').trim().toUpperCase();
+    const requestedNeighborhood = normalizeText(address.neighborhood);
 
-    // Never accept CEP centroid, city, suburb, or street-only results as building location
-    if (!top.isConfirmableBuildingLevel || !numberMatches) {
+    const buildingMatches = upstream.candidates.filter((candidate) => {
+      const candidateNum = (candidate.number ?? '').trim().toLowerCase();
+      return candidate.isConfirmableBuildingLevel && !isSn && candidateNum.length > 0 && candidateNum === requestedNumber;
+    });
+
+    if (buildingMatches.length === 0) {
+      const first = upstream.candidates[0]!;
+      const firstNumber = (first.number ?? '').trim().toLowerCase();
+      const firstNumberMatches = !isSn && firstNumber.length > 0 && firstNumber === requestedNumber;
       const isNonBuildingMatch =
-        (top.resultType !== 'building' && top.resultType !== 'amenity') ||
-        !numberMatches;
+        (first.resultType !== 'building' && first.resultType !== 'amenity') ||
+        !firstNumberMatches;
       const reason: GeocodingInsufficientPrecisionReason = isNonBuildingMatch
         ? 'approximate_location'
         : 'low_confidence';
@@ -699,12 +711,41 @@ export class GeoapifyGeocodingProvider implements GeocodingProvider {
       return insufficient;
     }
 
-    // Detect ambiguous candidates (2+ building-level results with close confidence far apart)
-    const competing = upstream.candidates
+    // Prioriza candidatos que realmente correspondem a UF, CEP e bairro informados pelo cliente
+    let narrowed = buildingMatches;
+    if (requestedState) {
+      const byState = narrowed.filter((c) => c.state === requestedState);
+      if (byState.length > 0) narrowed = byState;
+    }
+    if (cleanCep.length === 8) {
+      const byExactCep = narrowed.filter((c) => c.zipCode === cleanCep);
+      if (byExactCep.length > 0) {
+        narrowed = byExactCep;
+      } else {
+        const byPrefixCep = narrowed.filter((c) => c.zipCode?.slice(0, 5) === cleanCep.slice(0, 5));
+        if (byPrefixCep.length > 0) narrowed = byPrefixCep;
+      }
+    }
+    if (requestedNeighborhood) {
+      const byNeighborhood = narrowed.filter((c) => {
+        const cn = normalizeText(c.neighborhood);
+        return (
+          cn.length > 0 &&
+          (cn === requestedNeighborhood ||
+            cn.includes(requestedNeighborhood) ||
+            requestedNeighborhood.includes(cn))
+        );
+      });
+      if (byNeighborhood.length > 0) narrowed = byNeighborhood;
+    }
+
+    const top = narrowed[0]!;
+
+    // Detect ambiguous candidates only among compatible filtered candidates
+    const competing = narrowed
       .slice(1)
       .find(
         (candidate) =>
-          candidate.isConfirmableBuildingLevel &&
           Math.abs(top.confidence - candidate.confidence) <= 0.1 &&
           (haversineMeters(
             top.longitude,
