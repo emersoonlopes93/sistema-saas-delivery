@@ -27,6 +27,7 @@ import { SupportModule } from './modules/support/support.module.js';
 import { HealthModule } from './core/health/health.module.js';
 import { SecurityModule } from './core/security/csp-report.controller.js';
 import { ConsumerPortalModule } from './modules/consumer-portal/consumer-portal.module.js';
+import { SaasCheckoutModule } from './modules/saas-checkout/saas-checkout.module.js';
 import { ConversionModule } from './modules/conversion/conversion.module.js';
 
 @Module({
@@ -60,6 +61,7 @@ import { ConversionModule } from './modules/conversion/conversion.module.js';
     NotificationsModule,
     PrintingModule,
     PlatformAdminModule,
+    SaasCheckoutModule,
     SupportModule,
     ConsumerPortalModule,
     ConversionModule,

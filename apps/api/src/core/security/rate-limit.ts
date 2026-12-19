@@ -66,10 +66,10 @@ export function defaultRatePolicies(env: NodeJS.ProcessEnv = process.env): RateL
   return [
     { name: 'native-revocation', match: (m,p)=>m==='POST'&&p==='/api/notifications/native/devices/revoke-capability', limit:30, windowMs:minute },
     // Provider callbacks: signature + idempotency are enforced in the services; this only bounds abuse.
-    { name: 'webhook', match: (_m, p) => p.startsWith('/api/public/payments/webhooks') || p.startsWith('/api/public/integrations'), limit: n(env.RATE_LIMIT_WEBHOOK_PER_MIN, 600), windowMs: minute },
+    { name: 'webhook', match: (_m, p) => p.startsWith('/api/public/saas-billing/webhooks') || p.startsWith('/api/public/payments/webhooks') || p.startsWith('/api/public/integrations'), limit: n(env.RATE_LIMIT_WEBHOOK_PER_MIN, 600), windowMs: minute },
     { name: 'onboarding', match: startsWith('/api/onboarding'), limit: n(env.RATE_LIMIT_ONBOARDING_PER_MIN, 20), windowMs: minute },
     { name: 'public-order-write', match: (m, p) => m === 'POST' && p.startsWith('/api/public/orders'), limit: n(env.RATE_LIMIT_PUBLIC_ORDER_PER_MIN, 30), windowMs: minute },
-    { name: 'payment-write', match: (m, p) => m === 'POST' && (p.startsWith('/api/payments/online') || p.startsWith('/api/public/payments')), limit: n(env.RATE_LIMIT_PAYMENT_WRITE_PER_MIN, 60), windowMs: minute },
+    { name: 'payment-write', match: (m, p) => m === 'POST' && (p.startsWith('/api/billing/checkout') || p.startsWith('/api/payments/online') || p.startsWith('/api/public/payments')), limit: n(env.RATE_LIMIT_PAYMENT_WRITE_PER_MIN, 60), windowMs: minute },
     { name: 'csp-report', match: (m, p) => m === 'POST' && p.startsWith('/api/public/security'), limit: n(env.RATE_LIMIT_CSP_REPORT_PER_MIN, 60), windowMs: minute },
     { name: 'public-read', match: startsWith('/api/public'), limit: n(env.RATE_LIMIT_PUBLIC_PER_MIN, 300), windowMs: minute },
     { name: 'export-report', match: (m, p) => m === 'GET' && /\/(export|exports|report|reports|csv|dre)(\/|$)/.test(p), limit: n(env.RATE_LIMIT_EXPORT_PER_MIN, 30), windowMs: minute },
