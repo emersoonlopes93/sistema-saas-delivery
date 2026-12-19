@@ -221,6 +221,10 @@ As seções seguintes foram escritas durante PRs anteriores, em seus respectivos
 ---
 
 
+## MVP-15 + MVP-13D — Comercialização SaaS (18/12/2026)
+
+Candidato P0 local na branch `feat/mvp15-mvp13d-commercial-billing`, sincronizado com `main@a465728480cf013491bc9ac157ceba11a1860906` após a PR #97. O Self-Hosted DEV está em `73/73`, conforme homologação da logística informada pelo proprietário. As migrations candidatas de billing `#74` e `#75` passaram na cadeia completa em PostgreSQL 17.11 descartável, inclusive no upgrade com assinaturas legadas. O E2E com API real e Merchant Web passou na nova base. O fluxo assistido inclui editor de cinco faixas, simulação, contratação, fatura interna, consulta Merchant e baixa auditada. O Admin tem fila de conciliação por competência e aprova crédito único por evento de estorno posterior ao fechamento. Revisão técnica, CI, homologação operacional em DEV e autorizações remotas seguem pendentes. [Relatório comercial](docs/MVP15_MVP13D_COMERCIALIZACAO_SAAS.md)
+
 ## MVP-15 — Super Admin SaaS, Planos Híbridos, Billing, RBAC e Suporte (Implementado localmente em `feat/mvp15-saas-control-plane` — 22/11/2026)
 
 Implementado na branch `feat/mvp15-saas-control-plane` (PR #33, base sincronizada com `main@7c8e734`, ainda sem merge na `main` e **sem promoção para o Supabase DEV**). Em convivência com o **MVP-10.5 (`20261122120000_mvp10_5_99food_financial_api.sql`, PR #32)**, não há colisão de timestamps: `20261122180000_mvp15_saas_control_plane.sql` corresponde à **migration #39** na ordem cronológica combinada (totalizando 39 migrations após integração de ambos os PRs), preservando o nome de arquivo já publicado. Todas as flags de cobrança externa automática e split Pix permanecem desativadas por padrão (`false`).

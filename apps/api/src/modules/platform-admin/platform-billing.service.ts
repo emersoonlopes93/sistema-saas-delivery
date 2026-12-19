@@ -6,7 +6,10 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import {
+  approveSaasRefundCreditSchema,
   calculateMonthlyInvoice,
+  historicalBillingSnapshotSchema,
+  resolveBillingReconciliationSchema,
   computeDetailedEligibleRevenue,
   createCommissionRuleVersionSchema,
   DEFAULT_ELIGIBLE_REVENUE_RULE,
@@ -22,8 +25,11 @@ import type { PlatformAuthenticatedUser } from '../../core/guards/platform-auth.
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { PlatformAuditService } from './platform-audit.service.js';
 import {
+  BillingReconciliationRequired,
   fetchAllPaginated,
   loadCompetenceOrdersAndRefunds,
+  resolveBillingCoverage,
+  type BillingLifecycleEvent,
 } from './platform-billing.helpers.js';
 
 @Injectable()
@@ -125,7 +131,81 @@ export class PlatformBillingService {
     return invoice;
   }
 
-  async generateOrRecalculateInvoice(
+  private operator(actor: PlatformAuthenticatedUser, correlationId?: string) {
+    return { p_actor: actor.platformUserId, p_user: actor.userId, p_role: actor.role, p_correlation: correlationId ?? null };
+  }
+
+  async listReconciliation() {
+    const { data, error } = await this.db.from('saas_billing_reconciliation')
+      .select('id,tenant_id,competence,status,cause,evidence_ref,decision_reason,updated_at')
+      .in('status', ['blocked', 'retry']).order('updated_at', { ascending: false }).order('id').limit(100);
+    if (error) throw new InternalServerErrorException('Não foi possível consultar pendências de faturamento.');
+    return { items: data ?? [] };
+  }
+
+  async resolveReconciliation(actor: PlatformAuthenticatedUser, id: string, rawBody: unknown, correlationId?: string) {
+    const parsed = resolveBillingReconciliationSchema.safeParse(rawBody);
+    if (!parsed.success) throw new BadRequestException('Informe a decisão, a justificativa e a referência da evidência.');
+    const { data: item, error: lookupError } = await this.db.from('saas_billing_reconciliation')
+      .select('tenant_id,competence').eq('id', id).maybeSingle();
+    if (lookupError) throw new InternalServerErrorException('Não foi possível consultar a pendência.');
+    if (!item) throw new NotFoundException('Pendência de faturamento não encontrada.');
+    const input = parsed.data;
+    const { data, error } = await this.db.rpc('saas_reconcile_competence', {
+      p_tenant: item.tenant_id, p_competence: item.competence, p_action: input.action, p_reason: input.reason,
+      p_evidence: input.evidenceRef, p_snapshot: input.action === 'attest' ? input.snapshot : null,
+      ...this.operator(actor, correlationId),
+    });
+    if (error?.code === 'PT409') throw new ConflictException('A decisão ou a vinculação histórica não é compatível com esta pendência.');
+    if (error) throw new InternalServerErrorException('Não foi possível registrar a decisão de conciliação.');
+    return data;
+  }
+
+  async approveRefundCredit(actor: PlatformAuthenticatedUser, invoiceId: string, rawBody: unknown, correlationId?: string) {
+    const parsed = approveSaasRefundCreditSchema.safeParse(rawBody);
+    if (!parsed.success) throw new BadRequestException('Informe o estorno, o impacto comercial em centavos e a evidência da apuração.');
+    const input = parsed.data;
+    const { data, error } = await this.db.rpc('saas_approve_refund_credit', {
+      p_invoice: invoiceId, p_event: input.refundEventId, p_amount: input.creditCents, p_evidence: input.evidenceRef,
+      p_reason: input.reason, ...this.operator(actor, correlationId),
+    });
+    if (error?.code === 'PT409') {
+      const messages: Record<string, string> = {
+        refund_order_not_invoiced: 'O pedido não contribuiu para o faturamento elegível da fatura original.',
+        refund_already_in_statement: 'O estorno já foi considerado na apuração histórica.',
+        credit_exceeds_commercial_impact: 'O crédito excede a diferença comercial comprovada para o estorno.',
+      };
+      throw new ConflictException(messages[error.message] ?? 'Fatura, estorno ou saldo incompatível com este crédito.');
+    }
+    if (data?.reconciliationRequired) {
+      throw new ConflictException({
+        message: `A memória não comprova o impacto comercial. Encaminhe o estorno à conciliação com a referência ${data.auditId}.`,
+        code: 'REFUND_CREDIT_RECONCILIATION_REQUIRED', auditId: data.auditId,
+      });
+    }
+    if (error) throw new InternalServerErrorException('Não foi possível registrar o crédito.');
+    return data;
+  }
+
+  async generateOrRecalculateInvoice(actor: PlatformAuthenticatedUser, rawBody: unknown, correlationId?: string) {
+    try {
+      return await this.generate(actor, rawBody, correlationId);
+    } catch (error) {
+      if (!(error instanceof BillingReconciliationRequired)) throw error;
+      const input = generateSaasBillingSchema.parse(rawBody);
+      const { data, error: auditError } = await this.db.rpc('saas_reconcile_competence', {
+        p_tenant: input.tenantId, p_competence: input.competence, p_action: 'block', p_reason: error.message,
+        p_evidence: null, p_snapshot: null, ...this.operator(actor, correlationId),
+      });
+      if (auditError) {
+        if (auditError.code === 'PT409') throw new ConflictException('A competência já possui uma fatura corrente. Consulte o histórico.');
+        throw new InternalServerErrorException('A emissão foi bloqueada. Não foi possível registrar a pendência.');
+      }
+      throw new ConflictException({ message: error.message, code: 'BILLING_RECONCILIATION_REQUIRED', reconciliationId: data?.id });
+    }
+  }
+
+  private async generate(
     actor: PlatformAuthenticatedUser,
     rawBody: unknown,
     correlationId?: string,
@@ -139,72 +219,178 @@ export class PlatformBillingService {
     }
 
     const input = parsed.data;
-    if (input.recalculate && (!input.reason || input.reason.trim().length < 5)) {
+    if ((input.recalculate || input.replaceVoidedInvoiceId) && (!input.reason || input.reason.trim().length < 5)) {
       throw new BadRequestException('Recálculo exige motivo com ao menos 5 caracteres.');
     }
 
-    const { data: sub, error: subErr } = await this.db
+    if (input.dueDate) {
+      const due = new Date(input.dueDate + 'T00:00:00Z');
+      if (!Number.isFinite(due.getTime()) || due.toISOString().slice(0, 10) !== input.dueDate
+          || input.dueDate.slice(0, 7) <= input.competence) {
+        throw new BadRequestException('Informe uma data de vencimento válida após a competência.');
+      }
+    }
+    if (input.recalculate || input.replaceVoidedInvoiceId) {
+      const { data, error } = await this.db.rpc('revise_saas_invoice_from_snapshot', {
+        p_tenant_id: input.tenantId, p_competence: input.competence, p_due_date: input.dueDate ?? null,
+        p_discount_cents: input.discountCents, p_adjustment_cents: input.adjustmentCents,
+        p_actor_platform_user_id: actor.platformUserId, p_actor_user_id: actor.userId, p_actor_role: actor.role,
+        p_reason: input.reason, p_correlation_id: correlationId ?? null,
+        p_replace_voided_invoice_id: input.replaceVoidedInvoiceId ?? null,
+      });
+      if (error?.code === 'PT409') {
+        throw new ConflictException('A situação ou a memória da fatura exige conciliação antes de emitir uma revisão.');
+      }
+      if (error || !data) throw new InternalServerErrorException('Falha ao emitir revisão com a memória original.');
+      return this.confirmIssuedTotals(data);
+    }
+
+    const { data: decision, error: decisionError } = await this.db.from('saas_billing_reconciliation')
+      .select('id,status,historical_snapshot').eq('tenant_id', input.tenantId).eq('competence', input.competence).maybeSingle();
+    if (decisionError) throw new InternalServerErrorException('Não foi possível verificar a conciliação da competência.');
+    if (decision?.status === 'blocked' || decision?.status === 'waived') {
+      throw new ConflictException({
+        message: decision.status === 'waived' ? 'Competência encerrada sem cobrança por decisão auditada.' : 'Resolva a pendência antes de tentar emitir a fatura.',
+        code: 'BILLING_RECONCILIATION_REQUIRED', reconciliationId: decision.id,
+      });
+    }
+    const snapshot = decision?.historical_snapshot ? historicalBillingSnapshotSchema.parse(decision.historical_snapshot) : null;
+    const subscriptionQuery = this.db
       .from('subscriptions')
       .select('*, plan_versions:plan_versions!subscriptions_plan_version_id_fkey(*), plans:plans!subscriptions_plan_id_fkey(*)')
-      .eq('tenant_id', input.tenantId)
-      .neq('status', 'canceled')
-      .order('created_at', { ascending: false })
-      .limit(1)
-      .maybeSingle();
-
-    if (subErr || !sub || !sub.plan_versions) {
-      throw new NotFoundException('Tenant não possui assinatura com versão de plano vinculada.');
+      .eq('tenant_id', input.tenantId);
+    const { data: sub, error: subErr } = await (snapshot
+      ? subscriptionQuery.eq('id', snapshot.subscriptionId)
+      : subscriptionQuery.lt('created_at', getCompetenceBoundsUtc(input.competence, 'Etc/GMT+12').endExclusiveUtc.toISOString())
+        .order('created_at', { ascending: false }).limit(1)).maybeSingle();
+    if (subErr) throw new InternalServerErrorException('Falha ao consultar o histórico da assinatura.');
+    if (!sub || (!sub.plan_versions && !snapshot)) {
+      const { data: tenant, error: tenantError } = await this.db.from('tenants').select('id').eq('id', input.tenantId).maybeSingle();
+      if (tenantError) throw new InternalServerErrorException('Falha ao consultar a empresa.');
+      if (!tenant) throw new NotFoundException('Empresa não encontrada.');
+      throw new BillingReconciliationRequired('A competência não tem assinatura histórica comprovada.');
     }
 
-    const pv = sub.plan_versions;
-    const rule = eligibleRevenueRuleV2Schema.parse(
-      pv.eligible_revenue_rule ?? DEFAULT_ELIGIBLE_REVENUE_RULE,
-    );
-    const bounds = getCompetenceBoundsUtc(input.competence, rule.timezone);
+    let pv = sub.plan_versions;
+    if (snapshot) {
+      const { data: version, error: versionError } = await this.db.from('plan_versions').select('*').eq('id', snapshot.planVersionId).maybeSingle();
+      if (versionError) throw new InternalServerErrorException('Falha ao consultar a versão atestada.');
+      if (!version) throw new BillingReconciliationRequired('A versão mencionada na evidência não está disponível.');
+      pv = version;
+    }
+    let rule = eligibleRevenueRuleV2Schema.parse(pv.eligible_revenue_rule ?? DEFAULT_ELIGIBLE_REVENUE_RULE);
+    let bounds = getCompetenceBoundsUtc(input.competence, rule.timezone);
+    let historicalAddOns: { addon_code: string; monthly_fee_cents: number; activated_at: string }[] | undefined;
+    if (!snapshot) {
+      const [events, previous] = await Promise.all([
+        this.db.from('subscription_events')
+          .select('from_plan_version_id, created_at, metadata').eq('subscription_id', sub.id)
+          .eq('tenant_id', input.tenantId)
+          .in('event_type', ['upgraded', 'downgrade_applied', 'plan_version_migrated', 'addon_added', 'addon_removed'])
+          .gte('created_at', bounds.startUtc.toISOString())
+          .order('created_at').order('id').limit(1).maybeSingle(),
+        rule.originSemantics === 'independent' ? this.db.from('saas_invoices')
+          .select('id, status, revision, revenue_statement_id, invoice_number, total_cents')
+          .eq('tenant_id', input.tenantId).eq('competence', input.competence).eq('is_current', true).maybeSingle()
+          : Promise.resolve({ data: null, error: null }),
+      ]);
+      if (events.error || previous.error) throw new InternalServerErrorException('Não foi possível confirmar o histórico da competência.');
+      if (previous.data) {
+        const invoice = previous.data;
+        return {
+          ok: true, idempotentReplay: true, invoiceId: invoice.id, statementId: invoice.revenue_statement_id,
+          revision: invoice.revision, invoiceNumber: invoice.invoice_number, totalCents: invoice.total_cents, status: invoice.status,
+        };
+      }
+      if (events.data) {
+        const change = events.data;
+        if (!change.from_plan_version_id || Date.parse(change.created_at) < bounds.endExclusiveUtc.getTime()
+            || !Array.isArray(change.metadata?.previousAddOns)) {
+          throw new BillingReconciliationRequired('O histórico da competência exige conciliação antes da emissão.');
+        }
+        const { data: oldVersion, error: oldError } = await this.db.from('plan_versions').select('*')
+          .eq('id', change.from_plan_version_id).maybeSingle();
+        if (oldError || !oldVersion) throw new InternalServerErrorException('Não foi possível recuperar a versão histórica.');
+        const oldRule = eligibleRevenueRuleV2Schema.parse(oldVersion.eligible_revenue_rule ?? DEFAULT_ELIGIBLE_REVENUE_RULE);
+        if (oldRule.timezone !== rule.timezone) throw new BillingReconciliationRequired('Mudança de fuso exige conciliação da competência.');
+        pv = oldVersion;
+        rule = oldRule;
+        bounds = getCompetenceBoundsUtc(input.competence, rule.timezone);
+        historicalAddOns = change.metadata.previousAddOns;
+      }
+    }
 
-    const [ordersResult, { data: addons }, { count: storeCount }, { count: userCount }, pixEntriesRes] =
+    if (bounds.endExclusiveUtc.getTime() > Date.now()) throw new ConflictException('A competência em aberto está disponível somente para estimativa.');
+    const start = bounds.startUtc.getTime();
+    const end = bounds.endExclusiveUtc.getTime();
+    const lifecycle = await fetchAllPaginated<BillingLifecycleEvent>(
+      (from, to) => this.db.from('subscription_events')
+        .select('created_at,from_status,to_status', { count: 'exact' })
+        .eq('subscription_id', sub.id).eq('tenant_id', input.tenantId)
+        .in('event_type', ['created', 'trial_started', 'activated', 'grace_entered', 'past_due', 'suspended', 'reactivated', 'canceled'])
+        .order('created_at').order('id').range(from, to),
+      { label: 'subscription_events (lifecycle)' },
+    );
+    const coverage = resolveBillingCoverage(sub, lifecycle.rows, start, end);
+    if (coverage === 'canceled') {
+      throw new BillingReconciliationRequired('A assinatura permaneceu cancelada durante toda a competência. Encerre sem cobrança.');
+    }
+    if (coverage !== 'covered' || pv.billing_cycle === 'yearly' || Date.parse(pv.effective_from) > start) {
+      throw new BillingReconciliationRequired('O histórico não comprova cobertura integral da competência. Encaminhe para conciliação.');
+    }
+    if (pv.usage_rules?.some(({ metric }: { metric: string }) =>
+      (metric === 'stores' && snapshot?.stores == null) || (metric === 'users' && snapshot?.users == null))) {
+      throw new BillingReconciliationRequired('Os excedentes de lojas e usuários exigem um snapshot de uso no fechamento.');
+    }
+
+    if (snapshot) {
+      historicalAddOns = snapshot.addOnCodes.map((code) => ({
+        addon_code: code, activated_at: bounds.startUtc.toISOString(),
+        monthly_fee_cents: pv.addons?.find((addon: { code: string }) => addon.code === code)?.monthlyFeeCents,
+      }));
+    }
+    const [ordersResult, addonResult] =
       await Promise.all([
         loadCompetenceOrdersAndRefunds(this.db, input.tenantId, bounds, rule),
-        this.db
+        historicalAddOns ? Promise.resolve({ data: historicalAddOns, error: null, count: historicalAddOns.length }) : this.db
           .from('subscription_addons')
-          .select('addon_code')
+          .select('addon_code, monthly_fee_cents, activated_at, canceled_at, status', { count: 'exact' })
           .eq('subscription_id', sub.id)
-          .eq('status', 'active'),
-        this.db
-          .from('stores')
-          .select('id', { count: 'exact', head: true })
-          .eq('tenant_id', input.tenantId)
-          .eq('status', 'active'),
-        this.db
-          .from('tenant_memberships')
-          .select('id', { count: 'exact', head: true })
-          .eq('tenant_id', input.tenantId)
-          .eq('status', 'active'),
-        fetchAllPaginated<any>(
-          (from, to) =>
-            this.db
-              .from('platform_commission_entries')
-              .select('entry_type, amount_cents, created_at', { count: 'exact' })
-              .eq('tenant_id', input.tenantId)
-              .gte('created_at', bounds.startUtc.toISOString())
-              .lt('created_at', bounds.endExclusiveUtc.toISOString())
-              .order('created_at', { ascending: true })
-              .order('id', { ascending: true })
-              .range(from, to),
-          { label: 'platform_commission_entries' },
-        ),
+          .eq('tenant_id', input.tenantId),
       ]);
+    const { data: addonRecords, error: addonsError } = addonResult;
+    if (addonsError || !Array.isArray(addonRecords)
+        || addonResult.count !== addonRecords.length) {
+      throw new InternalServerErrorException('Apuração incompleta de adicionais.');
+    }
+    if (!historicalAddOns && addonRecords.some((addon: any) =>
+      addon.status === 'canceled' && Date.parse(addon.activated_at) < end
+        && (!addon.canceled_at || Date.parse(addon.canceled_at) > start)
+    )) throw new BillingReconciliationRequired('Há adicionais cancelados com vigência histórica a conciliar.');
+    const addons = historicalAddOns ?? addonRecords.filter((addon: any) => addon.status === 'active');
 
     const revenueRows: DetailedRevenueOrderRow[] = ordersResult.rows;
-    const revenue = computeDetailedEligibleRevenue(revenueRows, rule);
-
-    let pixAccruedCents = 0;
-    let pixReversedCents = 0;
-    for (const entry of pixEntriesRes.rows) {
-      if (entry.entry_type === 'accrued') pixAccruedCents += Number(entry.amount_cents ?? 0);
-      if (entry.entry_type === 'reversed') pixReversedCents += Number(entry.amount_cents ?? 0);
+    let revenue: ReturnType<typeof computeDetailedEligibleRevenue>;
+    const eligibleOrderEvidence: Record<string, {
+      eligibleCents: number; totalCents: number; refundedCents: number;
+      countedRefundEventIds: string[]; ambiguousRefunds: boolean;
+    }> = Object.create(null);
+    try {
+      revenue = computeDetailedEligibleRevenue(revenueRows, rule, (order, eligibleCents) => {
+        eligibleOrderEvidence[order.orderId] = {
+          eligibleCents, totalCents: order.totalCents, refundedCents: order.refundedCents,
+          countedRefundEventIds: ordersResult.countedRefundEvents.get(order.orderId) ?? [],
+          ambiguousRefunds: ordersResult.ambiguousRefundOrders.has(order.orderId),
+        };
+      });
+    } catch (error) {
+      if (error instanceof RangeError) throw new BillingReconciliationRequired(error.message);
+      throw error;
     }
-    const netPixCommissionCents = Math.max(0, pixAccruedCents - pixReversedCents);
+
+    if (rule.originSemantics === 'independent' && (
+      revenue.exclusionsSummary.unknown_origin || revenue.exclusionsSummary.missing_payment_confirmation_timestamp
+    )) throw new BillingReconciliationRequired('Há pedidos cuja origem ou confirmação precisa ser conciliada antes da emissão.');
 
     const parsedPlan = planVersionSchema.parse({
       planCode: pv.plan_code,
@@ -222,6 +408,14 @@ export class PlatformBillingService {
       effectiveFrom: new Date(pv.effective_from).toISOString(),
     });
 
+    if ((addons ?? []).some((addon: any) =>
+      !addon.activated_at || Date.parse(addon.activated_at) > bounds.startUtc.getTime()
+      || parsedPlan.addOns.find((item) => item.code === addon.addon_code)?.monthlyFeeCents !== Number(addon.monthly_fee_cents)
+    )) throw new BillingReconciliationRequired('Os adicionais exigem conciliação do preço e da vigência.');
+    if (parsedPlan.usageRules.some(({ metric }) => metric === 'pix_charges')) {
+      throw new BillingReconciliationRequired('A métrica de cobranças Pix exige conciliação antes da emissão.');
+    }
+
     const calculated = calculateMonthlyInvoice({
       tenantId: input.tenantId,
       competence: input.competence,
@@ -230,10 +424,9 @@ export class PlatformBillingService {
       activeAddOnCodes: (addons ?? []).map((a: any) => a.addon_code),
       usageMetrics: {
         orders: revenue.includedOrderCount,
-        stores: storeCount ?? 0,
-        users: userCount ?? 0,
+        ...(snapshot?.stores !== undefined ? { stores: snapshot.stores } : {}),
+        ...(snapshot?.users !== undefined ? { users: snapshot.users } : {}),
       },
-      pixCommissionCents: netPixCommissionCents > 0 ? netPixCommissionCents : undefined,
     });
 
     const totalCents = Math.max(
@@ -241,6 +434,7 @@ export class PlatformBillingService {
       calculated.subtotalCents - input.discountCents + input.adjustmentCents,
     );
 
+    if (!Number.isSafeInteger(totalCents)) throw new BadRequestException('Total da fatura supera o limite de segurança.');
     const [y, m] = input.competence.split('-').map(Number);
     const defaultDue = new Date(Date.UTC(y!, m!, 5)).toISOString().slice(0, 10);
 
@@ -290,9 +484,18 @@ export class PlatformBillingService {
       p_exclusions_summary: revenue.exclusionsSummary,
       p_statement_memo: {
         ...revenue.memo,
+        totalSalesCents: revenue.totalSalesCents,
+        salesByOrigin: revenue.salesByOrigin,
         completeness: ordersResult.auditMeta,
+        eligibleOrderEvidence,
       },
-      p_invoice_memo: calculated.memo,
+      p_invoice_memo: {
+        ...calculated.memo,
+        planSnapshot: parsedPlan,
+        activeAddOnSnapshot: addons ?? [],
+        ...(sub.updated_at ? { observedSubscriptionUpdatedAt: sub.updated_at } : {}),
+        ...(snapshot ? { historicalReconciliationId: decision?.id, historicalSnapshot: snapshot } : {}),
+      },
       p_lines: rpcLines,
       p_subtotal_cents: calculated.subtotalCents,
       p_discount_cents: input.discountCents,
@@ -300,12 +503,13 @@ export class PlatformBillingService {
       p_total_cents: totalCents,
       p_due_date: input.dueDate ?? defaultDue,
       p_status: 'issued',
-      p_recalculate: input.recalculate,
+      p_recalculate: false,
       p_reason: input.reason ?? null,
       p_actor_platform_user_id: actor.platformUserId,
     });
 
     if (rpcErr) {
+      if (rpcErr.code === 'PT409') throw new ConflictException('A situação da competência ou do crédito impede a emissão.');
       if (rpcErr.message?.includes('cannot_recalculate_paid_invoice')) {
         throw new ConflictException(
           'Fatura já paga nesta competência não pode ser recalculada diretamente; utilize revisão/ajuste.',
@@ -314,20 +518,30 @@ export class PlatformBillingService {
       throw new InternalServerErrorException('Falha ao gerar fatura SaaS atomicamente.');
     }
 
+    const result = await this.confirmIssuedTotals(rpcResult);
+    if ((rpcResult as { idempotentReplay?: boolean } | null)?.idempotentReplay) return result;
     await this.audit.record({
       actorPlatformUserId: actor.platformUserId,
       actorUserId: actor.userId,
       actorRole: actor.role,
-      action: input.recalculate ? 'SAAS_INVOICE_RECALCULATED' : 'SAAS_INVOICE_GENERATED',
+      action: 'SAAS_INVOICE_GENERATED',
       entityType: 'saas_invoices',
       entityId: (rpcResult as any)?.invoiceId ?? null,
       tenantId: input.tenantId,
       correlationId,
       reason: input.reason ?? 'Apuração mensal de competência',
-      afterState: rpcResult,
+      afterState: result,
     });
 
-    return rpcResult;
+    return result;
+  }
+
+  private async confirmIssuedTotals(result: any) {
+    if (!result?.invoiceId) return result;
+    const { data, error } = await this.db.from('saas_invoices').select('total_cents,calculation_memo')
+      .eq('id', result.invoiceId).maybeSingle();
+    if (error) throw new InternalServerErrorException('Não foi possível confirmar o total da fatura.');
+    return data ? { ...result, totalCents: data.total_cents, refundCreditCents: data.calculation_memo?.refundCreditCents ?? 0 } : result;
   }
 
   async reviewInvoice(
@@ -345,98 +559,22 @@ export class PlatformBillingService {
       });
     }
 
-    const { data: invoice, error } = await this.db
-      .from('saas_invoices')
-      .select('*')
-      .eq('id', invoiceId)
-      .maybeSingle();
-
-    if (error || !invoice) {
-      throw new NotFoundException('Fatura não encontrada.');
-    }
-
-    const statusMap: Record<string, string> = {
-      issue: 'issued',
-      mark_pending_payment: 'pending_payment',
-      mark_paid: 'paid',
-      mark_overdue: 'overdue',
-      void: 'voided',
-    };
-
-    const nextStatus = statusMap[parsed.data.action]!;
-    if (invoice.status === 'voided' && nextStatus !== 'voided') {
-      throw new ConflictException('Fatura anulada não pode ser reativada.');
-    }
-
-    const now = new Date().toISOString();
-    const isManualPaid = parsed.data.action === 'mark_paid';
-    const existingMemo =
-      invoice.calculation_memo && typeof invoice.calculation_memo === 'object'
-        ? (invoice.calculation_memo as Record<string, unknown>)
-        : {};
-
-    const updatedMemo = isManualPaid
-      ? {
-        ...existingMemo,
-        manualPaymentConfirmation: {
-          confirmationType: 'manual_platform_review',
-          bankSettlementVerified: false,
-          confirmedAt: now,
-          confirmedByPlatformUserId: actor.platformUserId,
-          evidenceRef: parsed.data.manualEvidenceRef,
-          reason: parsed.data.reason,
-          notice:
-            'Baixa registrada manualmente pelo Control Plane; NÃO representa liquidação bancária automática nem split confirmado.',
-        },
-      }
-      : undefined;
-
-    const recordedNotes = isManualPaid
-      ? `[CONFIRMAÇÃO MANUAL — SEM LIQUIDAÇÃO BANCÁRIA VERIFICADA | Ref: ${parsed.data.manualEvidenceRef}] ${parsed.data.reason}`
-      : parsed.data.reason;
-
-    const { data: updated, error: updErr } = await this.db
-      .from('saas_invoices')
-      .update({
-        status: nextStatus,
-        ...(nextStatus === 'issued' && !invoice.issued_at ? { issued_at: now } : {}),
-        ...(nextStatus === 'paid' ? { paid_at: now } : {}),
-        ...(nextStatus === 'voided' ? { voided_at: now } : {}),
-        ...(updatedMemo ? { calculation_memo: updatedMemo } : {}),
-        notes: recordedNotes,
-      })
-      .eq('id', invoiceId)
-      .select('*')
-      .single();
-
-    if (updErr || !updated) {
-      throw new InternalServerErrorException('Falha ao atualizar status da fatura.');
-    }
-
-    await this.audit.record({
-      actorPlatformUserId: actor.platformUserId,
-      actorUserId: actor.userId,
-      actorRole: actor.role,
-      action: `SAAS_INVOICE_${parsed.data.action.toUpperCase()}`,
-      entityType: 'saas_invoices',
-      entityId: invoiceId,
-      tenantId: invoice.tenant_id,
-      correlationId,
-      reason: parsed.data.reason,
-      beforeState: { status: invoice.status },
-      afterState: {
-        status: updated.status,
-        ...(isManualPaid
-          ? {
-            confirmationType: 'manual_platform_review',
-            bankSettlementVerified: false,
-            manualEvidenceRef: parsed.data.manualEvidenceRef,
-          }
-          : {}),
-      },
+    const input = parsed.data;
+    const { data, error } = await this.db.rpc('review_saas_invoice_controlled', {
+      p_invoice_id: invoiceId, p_action: input.action, p_reason: input.reason,
+      p_actor_platform_user_id: actor.platformUserId, p_actor_user_id: actor.userId,
+      p_actor_role: actor.role, p_correlation_id: correlationId ?? null,
+      p_evidence: input.manualEvidenceRef ?? null, p_received_cents: input.manualReceivedCents ?? null,
+      p_payment_instructions: input.paymentInstructions ?? null,
     });
-
-    return updated;
+    if (error?.code === 'PT404') throw new NotFoundException('Fatura não encontrada.');
+    if (error?.code === 'PT409') throw new ConflictException(
+      error.message === 'manual_payment_amount_or_evidence_mismatch'
+        ? 'O valor recebido precisa coincidir com o valor integral da fatura. Encaminhe divergências para conciliação.'
+        : 'A situação, o vencimento ou o saldo da fatura impedem esta operação.',
+    );
+    if (error || !data) throw new InternalServerErrorException('Falha ao atualizar e auditar a fatura.');
+    return data;
   }
 
   async getPlatformFinanceOverview(competence?: string) {

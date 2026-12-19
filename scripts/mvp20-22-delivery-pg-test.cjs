@@ -2,7 +2,8 @@
 
 /**
  * MVP-20/22 — ensaio em PostgreSQL 17.11 descartável (Docker):
- * upgrade 71 -> 72 migrations, RPCs de jornada/atribuição/lote/comandos/GPS, ACL e idempotência.
+ * upgrade 71 -> 72 -> 73 e compatibilidade com migrations posteriores. Verifica RPCs de jornada,
+ * atribuição, lote, comandos e GPS, ACL e idempotência.
  * Não toca nenhum banco remoto.
  */
 const assert = require('node:assert/strict');
@@ -69,17 +70,15 @@ async function main() {
 
     const dir = path.join(root, 'supabase/migrations');
     const files = fs.readdirSync(dir).filter((f) => f.endsWith('.sql')).sort();
-    assert.ok(files.includes(MIGRATION_72));
-    assert.ok(files.includes(MIGRATION_73));
-    assert.equal(files.length, 73, 'contagem esperada de migrations: 73');
-    const baseline = files.filter((f) => f !== MIGRATION_72 && f !== MIGRATION_73);
-    assert.equal(baseline.length, 71);
+    assert.deepEqual(files.slice(71, 73), [MIGRATION_72, MIGRATION_73], 'ordem das migrations de logística');
+    const baseline = files.slice(0, 71);
     for (const f of baseline) sql(fs.readFileSync(path.join(dir, f), 'utf8'));
     // Upgrade 71 -> 72 -> 73 + reaplicação idempotente
     sql(fs.readFileSync(path.join(dir, MIGRATION_72), 'utf8'));
     sql(fs.readFileSync(path.join(dir, MIGRATION_72), 'utf8'));
     sql(fs.readFileSync(path.join(dir, MIGRATION_73), 'utf8'));
     sql(fs.readFileSync(path.join(dir, MIGRATION_73), 'utf8'));
+    for (const f of files.slice(73)) sql(fs.readFileSync(path.join(dir, f), 'utf8'));
 
     // ---------- seed ----------
     sql(`
@@ -474,7 +473,7 @@ async function main() {
       AND table_name IN ('driver_operational_sessions','order_delivery_runs','delivery_run_events','driver_last_locations','delivery_store_pay_settings','driver_store_pay_overrides','driver_pay_shifts','driver_delivery_earnings')
       AND column_name ~ '(phone|email|name|address|token)'`), '0');
 
-    console.log('MVP-20/22 + 20B/22B PG test: OK (73 migrations, upgrade 71->72->73, remuneração, turnos, RPCs, ACL/RLS)');
+    console.log(`MVP-20/22 + 20B/22B PG test: OK (${files.length} migrations, upgrade 71->72->73, remuneração, turnos, RPCs, ACL/RLS)`);
   } finally {
     try { run(['rm', '-f', container]); } catch { /* noop */ }
   }

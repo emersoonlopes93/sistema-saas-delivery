@@ -277,7 +277,53 @@ test('MVP-15 detailed eligible revenue: deduplicates orders, handles fees/discou
       action: 'mark_paid',
       reason: 'Confirmado manualmente pelo admin',
       manualEvidenceRef: 'COMPROVANTE-MANUAL-99',
+      manualReceivedCents: 9900,
     }).success,
     true,
   );
+});
+
+test('faixas comerciais inclusivas em BRL selecionam um único preço', () => {
+  const tiers = [
+    { fromCents: 0, upToCents: 300001, monthlyFeeCents: 8000 },
+    { fromCents: 300001, upToCents: 600001, monthlyFeeCents: 16000 },
+    { fromCents: 600001, upToCents: 1000001, monthlyFeeCents: 24000 },
+    { fromCents: 1000001, upToCents: 2000001, monthlyFeeCents: 32000 },
+    { fromCents: 2000001, upToCents: null, monthlyFeeCents: 45000 },
+  ];
+  const plan = planVersionSchema.parse({
+    planCode: 'fixture_faixas', version: 1, model: 'revenue_tier_hybrid',
+    effectiveFrom: '2026-12-18T00:00:00-03:00', tiers,
+  });
+  const cases = [
+    [0, 8000], [299999, 8000], [300000, 8000], [300001, 16000],
+    [600000, 16000], [600001, 24000], [1000000, 24000], [1000001, 32000],
+    [2000000, 32000], [2000001, 45000],
+  ];
+  for (const [eligibleRevenueCents, expected] of cases) {
+    const invoice = calculateMonthlyInvoice({ tenantId: 'fixture', competence: '2026-11', plan, eligibleRevenueCents: eligibleRevenueCents! });
+    assert.equal(invoice.subtotalCents, expected);
+    assert.equal(invoice.lines.length, 1);
+  }
+  assert.equal(planVersionSchema.safeParse({ ...plan, tiers: [tiers[0], { ...tiers[4], fromCents: 300002 }] }).success, false);
+});
+
+test('regra comercial explícita usa marketplace residual e mantém agrupamento legado', () => {
+  const order = {
+    orderId: 'one', storeId: 'store', origin: '99food' as const, status: 'delivered' as const,
+    subtotalCents: 10000, deliveryFeeCents: 0, discountCents: 0, refundedCents: 0, totalCents: 10000,
+  };
+  const legacyRule = { includedOrigins: ['marketplace' as const] };
+  assert.equal(computeDetailedEligibleRevenue([order], legacyRule).eligibleCents, 10000);
+  const strictRule = { ...legacyRule, originSemantics: 'independent' as const, ruleVersion: 2 };
+  const result = computeDetailedEligibleRevenue([
+    order, { ...order, orderId: 'other', origin: 'marketplace' }, { ...order, orderId: 'unknown', origin: 'unknown' }, order,
+  ], strictRule);
+  assert.equal(result.eligibleCents, 10000);
+  assert.equal(result.totalSalesCents, 30000);
+  assert.equal(result.exclusionsSummary.unknown_origin?.count, 1);
+  assert.equal(result.deduplicatedCount, 1);
+  assert.throws(() => computeDetailedEligibleRevenue([order], {
+    ...strictRule, includedOrigins: ['99food'], deductPaymentFees: true,
+  }));
 });

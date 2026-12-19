@@ -1,416 +1,521 @@
 'use client';
 
 import * as React from 'react';
-import { CheckCircle2, Layers, Plus } from 'lucide-react';
 import {
-  ALL_MODULE_KEYS,
-  PlatformPermissions,
-  type BillingModel,
-  type ModuleKey,
+  ALL_MODULE_KEYS, DEFAULT_ELIGIBLE_REVENUE_RULE, PlatformPermissions,
+  createPlatformPlanSchema, createPlatformPlanVersionSchema, planVersionSchema,
+  orderOriginForRevenueEnum, orderStatusForRevenueEnum,
+  type BillingModel, type EligibleRevenueRuleV2, type PlanVersion, type RevenueTier,
 } from '@saas/contracts';
-import {
-  Badge,
-  Button,
-  Card,
-  CardContent,
-  EmptyState,
-  ErrorState,
-  Input,
-  Label,
-  LoadingState,
-  ModalForm,
-} from '@saas/ui';
-import { formatCurrencyCentsBRL } from '@saas/utils';
+import { Badge, Button, Card, CardContent, ErrorState, Input, LoadingState } from '@saas/ui';
+import { formatCurrencyCentsBRL, parseBrlReaisToCents } from '@saas/utils';
 import { PageHeader } from '@/components/page-header';
 import { usePlatformAdmin } from '@/components/platform-shell';
 import { platformApiClient } from '@/lib/api-client';
 
+const models: Record<BillingModel, string> = {
+  free: 'Gratuito', fixed: 'Preço fixo', revenue_tier_hybrid: 'Por faixa', hybrid_composed: 'Híbrido composto',
+};
+const states: Record<string, string> = {
+  draft: 'Rascunho', scheduled: 'Agendada', active: 'Ativa', retired: 'Aposentada',
+};
+const channels = {
+  storefront: 'Cardápio', pos: 'PDV', ifood: 'iFood', '99food': '99Food', marketplace: 'Outros marketplaces',
+};
+const statuses = {
+  pending: 'Pendente', accepted: 'Aceito', preparing: 'Em preparo', ready: 'Pronto',
+  dispatched: 'Despachado', delivered: 'Entregue', canceled: 'Cancelado',
+};
+
+type VersionRow = {
+  id: string; version: number; status: string; model: BillingModel; billing_cycle: PlanVersion['billingCycle'];
+  base_fee_cents: number; tiers: RevenueTier[]; addons: PlanVersion['addOns']; usage_rules: PlanVersion['usageRules'];
+  module_keys: PlanVersion['moduleKeys']; limits: PlanVersion['limits'];
+  eligible_revenue_rule?: EligibleRevenueRuleV2 | null; trial_days: number | null; grace_days: number | null;
+  is_public: boolean; effective_from: string;
+};
+type PlanRow = { id: string; code: string; name: string; description: string | null; is_active: boolean; versions: VersionRow[] };
+type TierInput = { upper: string; fee: string };
+type AddOnInput = { code: string; name: string; fee: string; moduleKey: PlanVersion['moduleKeys'][number] | '' };
+type UsageInput = { metric: PlanVersion['usageRules'][number]['metric']; quantity: string; fee: string; label: string };
+type LimitInput = { resource: string; quantity: string };
+const metrics = { orders: 'Pedidos elegíveis', stores: 'Lojas', users: 'Usuários', pix_charges: 'Cobranças Pix' };
+type Draft = {
+  code: string; name: string; description: string; model: BillingModel; base: string; tiers: TierInput[];
+  modules: PlanVersion['moduleKeys']; limits: LimitInput[]; addOns: AddOnInput[]; usage: UsageInput[];
+  cycle: PlanVersion['billingCycle']; trial: string; grace: string; public: boolean;
+  rule: EligibleRevenueRuleV2 | undefined; activation: 'draft' | 'scheduled' | 'active'; startsAt: string; reason: string;
+};
+type Preview = {
+  revenue: { eligibleCents: number; excludedCents: number; byOrigin: Record<string, number>; exclusionsSummary: Record<string, { count: number; amountCents: number }> };
+  invoice: { subtotalCents: number; lines: Array<{ code: string; description: string; amountCents: number }> };
+  nextTier: RevenueTier | null; remainingCents: number | null;
+};
+
+const inputClass = 'w-full rounded-md border border-input bg-background px-3 py-2 text-sm';
+const money = formatCurrencyCentsBRL;
+
 export default function PlatformPlansPage() {
   const { can } = usePlatformAdmin();
   const canManage = can(PlatformPermissions.PLANS_MANAGE);
-
-  const [plans, setPlans] = React.useState<any[]>([]);
+  const [data, setData] = React.useState<{ plans: PlanRow[]; modules: { key: string; name: string }[] }>();
   const [loading, setLoading] = React.useState(true);
+  const [loadError, setLoadError] = React.useState('');
+  const [editor, setEditor] = React.useState<{ plan?: PlanRow; source?: VersionRow; draft: Draft }>();
   const [error, setError] = React.useState('');
   const [notice, setNotice] = React.useState('');
-
-  // Create plan / version modal
-  const [modalMode, setModalMode] = React.useState<'new_plan' | 'new_version' | null>(null);
-  const [targetPlanId, setTargetPlanId] = React.useState('');
-  const [code, setCode] = React.useState('');
-  const [name, setName] = React.useState('');
-  const [model, setModel] = React.useState<BillingModel>('hybrid_composed');
-  const [baseFeeReais, setBaseFeeReais] = React.useState('0');
-  const [tierFeeReais, setTierFeeReais] = React.useState('0');
-  const [maxStores, setMaxStores] = React.useState('');
-  const [maxUsers, setMaxUsers] = React.useState('');
-  const [selectedModules, setSelectedModules] = React.useState<ModuleKey[]>([
-    'core_saas',
-    'catalog',
-    'orders',
-    'storefront',
-  ]);
-  const [activationMode, setActivationMode] = React.useState<'active' | 'scheduled' | 'draft'>('active');
-  const [effectiveFrom, setEffectiveFrom] = React.useState(
-    () => new Date().toISOString().slice(0, 16),
-  );
-  const [reason, setReason] = React.useState('');
   const [busy, setBusy] = React.useState(false);
+  const [sales, setSales] = React.useState<Partial<Record<keyof typeof channels, string>>>({});
+  const [preview, setPreview] = React.useState<Preview>();
+  const [simulatedAddOns, setSimulatedAddOns] = React.useState<string[]>([]);
+  const [simulatedUsage, setSimulatedUsage] = React.useState<Partial<Record<UsageInput['metric'], string>>>({});
 
   const load = React.useCallback(async () => {
     setLoading(true);
-    setError('');
+    setLoadError('');
     try {
-      const res = await platformApiClient<{ plans: any[] }>('/platform/plans');
-      setPlans(res.plans ?? []);
-    } catch (err: any) {
-      setError(err?.message || 'Erro ao carregar planos.');
+      setData(await platformApiClient('/platform/plans'));
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Erro ao carregar planos.');
     } finally {
       setLoading(false);
     }
   }, []);
+  React.useEffect(() => { void load(); }, [load]);
 
-  React.useEffect(() => {
-    void load();
-  }, [load]);
-
-  function toggleModule(mod: ModuleKey) {
-    setSelectedModules((prev) =>
-      prev.includes(mod) ? prev.filter((m) => m !== mod) : [...prev, mod],
-    );
+  function open(plan?: PlanRow, source?: VersionRow) {
+    setError('');
+    setSales({});
+    setSimulatedAddOns([]);
+    setSimulatedUsage({});
+    setPreview(undefined);
+    setEditor({ plan, source, draft: {
+      code: plan?.code ?? '', name: plan?.name ?? '', description: plan?.description ?? '',
+      model: source?.model ?? 'fixed', base: source ? formatBrlInput(source.base_fee_cents) : '',
+      tiers: source ? [...source.tiers].sort((a, b) => a.fromCents - b.fromCents).map((tier) => ({
+        upper: tier.upToCents === null ? '' : formatBrlInput(tier.upToCents - 1), fee: formatBrlInput(tier.monthlyFeeCents),
+      })) : [{ upper: '', fee: '' }],
+      modules: source?.module_keys ?? ['core_saas', 'catalog', 'orders', 'storefront'],
+      limits: Object.entries(source?.limits ?? { stores: null, users: null })
+        .map(([resource, limit]) => ({ resource, quantity: limit == null ? '' : String(limit) })),
+      addOns: (source?.addons ?? []).map((item) => ({
+        code: item.code, name: item.name, fee: formatBrlInput(item.monthlyFeeCents), moduleKey: item.moduleKey ?? '',
+      })),
+      usage: (source?.usage_rules ?? []).map((item) => ({
+        metric: item.metric, quantity: String(item.includedQuantity), fee: formatBrlInput(item.unitOverageCents), label: item.description ?? '',
+      })),
+      cycle: source?.billing_cycle ?? 'monthly',
+      trial: source?.trial_days == null ? '' : String(source.trial_days),
+      grace: source?.grace_days == null ? '' : String(source.grace_days),
+      public: source?.is_public ?? true,
+      rule: source ? source.eligible_revenue_rule ?? undefined : { ...DEFAULT_ELIGIBLE_REVENUE_RULE, originSemantics: 'independent', ruleVersion: 2 },
+      activation: 'draft', startsAt: source ? new Date(source.effective_from).toISOString() : '', reason: '',
+    } });
   }
 
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    setBusy(true);
+  function patchDraft(values: Partial<Draft>) {
+    setPreview(undefined);
+    setEditor((current) => current && ({ ...current, draft: { ...current.draft, ...values } }));
+  }
+
+  function buildDraft(draft: Draft, simulate: boolean) {
+    const startsAt = draft.activation === 'active' && !simulate ? new Date().toISOString()
+      : draft.startsAt ? new Date(draft.startsAt).toISOString() : new Date().toISOString();
+    let lower = 0;
+    const tierInputs = draft.model === 'free' ? [] : draft.model === 'fixed' ? [draft.tiers[0] ?? { fee: '', upper: '' }] : draft.tiers;
+    const tiers = tierInputs.map((input, index) => {
+      const upper = index === tierInputs.length - 1 ? null : parseBrl(input.upper, 'Limite da faixa ' + (index + 1)) + 1;
+      const tier = { fromCents: lower, upToCents: upper, monthlyFeeCents: parseBrl(input.fee, 'Preço da faixa ' + (index + 1)) };
+      if (upper !== null) lower = upper;
+      return tier;
+    });
+    const resources = draft.limits.map((limit) => limit.resource.trim());
+    if (resources.some((resource) => !resource) || new Set(resources).size !== resources.length) {
+      throw new Error('Informe um nome único para cada recurso com limite.');
+    }
+    const values = {
+      model: draft.model, baseFeeCents: draft.model === 'hybrid_composed' ? parseBrl(draft.base || '0', 'Mensalidade base') : 0,
+      tiers, moduleKeys: draft.modules,
+      limits: Object.fromEntries(draft.limits.map((limit) => [
+        limit.resource.trim(), limit.quantity === '' ? null : parseQuantity(limit.quantity, 'Limite'),
+      ])),
+      addOns: draft.addOns.map((item) => ({
+        code: item.code.trim(), name: item.name.trim(), monthlyFeeCents: parseBrl(item.fee, 'Preço do adicional'),
+        ...(item.moduleKey && { moduleKey: item.moduleKey }),
+      })),
+      usageRules: draft.usage.map((item) => ({
+        metric: item.metric, includedQuantity: parseQuantity(item.quantity, 'Franquia'),
+        unitOverageCents: parseBrl(item.fee, 'Preço por unidade'), ...(item.label.trim() && { description: item.label.trim() }),
+      })),
+      billingCycle: draft.cycle, trialDays: draft.trial === '' ? null : Number(draft.trial),
+      graceDays: draft.grace === '' ? null : Number(draft.grace),
+      isPublic: draft.public, eligibleRevenueRule: draft.rule, effectiveFrom: startsAt,
+    };
+    const planCheck = planVersionSchema.safeParse({
+      ...values, planCode: draft.code || (simulate ? 'simulacao' : ''), version: (editor?.source?.version ?? 0) + 1,
+    });
+    if (!planCheck.success) throw new Error(validationMessage(planCheck.error.issues));
+    return { values, plan: planCheck.data };
+  }
+
+  async function save(event: React.FormEvent) {
+    event.preventDefault();
+    if (!editor) return;
     setError('');
     setNotice('');
+    setBusy(true);
     try {
-      const baseFeeCents = Math.max(0, Math.round(Number(baseFeeReais || 0) * 100));
-      const tierFeeCents = Math.max(0, Math.round(Number(tierFeeReais || 0) * 100));
-      const tiers =
-        model === 'free'
-          ? []
-          : [{ fromCents: 0, upToCents: null, monthlyFeeCents: tierFeeCents }];
-      const limits: Record<string, number | null> = {
-        stores: maxStores.trim() ? Number(maxStores) : null,
-        users: maxUsers.trim() ? Number(maxUsers) : null,
-      };
-      const effIso = new Date(effectiveFrom).toISOString();
-
-      if (modalMode === 'new_plan') {
-        await platformApiClient('/platform/plans', {
-          method: 'POST',
-          body: JSON.stringify({
-            code: code.trim().toLowerCase(),
-            name: name.trim(),
-            model,
-            baseFeeCents,
-            tiers,
-            moduleKeys: selectedModules,
-            limits,
-            effectiveFrom: effIso,
-            activateImmediately: activationMode === 'active',
-            changeReason: reason.trim() || 'Criação inicial de plano',
-          }),
-        });
-        setNotice('Plano comercial criado com versão inicial.');
-      } else if (modalMode === 'new_version' && targetPlanId) {
-        await platformApiClient(`/platform/plans/${targetPlanId}/versions`, {
-          method: 'POST',
-          body: JSON.stringify({
-            model,
-            baseFeeCents,
-            tiers,
-            moduleKeys: selectedModules,
-            limits,
-            effectiveFrom: effIso,
-            activationMode,
-            changeReason: reason.trim(),
-          }),
-        });
-        setNotice('Nova versão de plano criada preservando contratos anteriores.');
-      }
-
-      setModalMode(null);
-      setReason('');
+      const { draft, plan } = editor;
+      if (draft.activation === 'scheduled' && !draft.startsAt) throw new Error('Informe a data e o fuso da vigência.');
+      const { values } = buildDraft(draft, false);
+      const changes = { ...values, activationMode: draft.activation, changeReason: draft.reason };
+      const validation = plan ? createPlatformPlanVersionSchema.safeParse(changes) : createPlatformPlanSchema.safeParse({
+        ...changes, code: draft.code, name: draft.name, description: draft.description,
+      });
+      if (!validation.success) throw new Error(validationMessage(validation.error.issues));
+      if (draft.activation !== 'draft' && !window.confirm('Confirmar a publicação desta versão para novas contratações?')) return;
+      await platformApiClient(plan ? '/platform/plans/' + plan.id + '/versions' : '/platform/plans', {
+        method: 'POST', body: JSON.stringify(validation.data),
+      });
+      setEditor(undefined);
+      setNotice('Versão salva.');
       await load();
-    } catch (err: any) {
-      setError(err?.message || 'Erro ao salvar plano/versão.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao salvar versão.');
     } finally {
       setBusy(false);
     }
   }
 
+  async function simulate() {
+    if (!editor) return;
+    setError('');
+    setPreview(undefined);
+    setBusy(true);
+    try {
+      const { plan } = buildDraft(editor.draft, true);
+      const amounts = orderOriginForRevenueEnum.options.flatMap((origin) =>
+        sales[origin]?.trim() ? [{ origin, subtotalCents: parseBrl(sales[origin]!, channels[origin]) }] : []);
+      const usageMetrics = Object.fromEntries(Object.entries(simulatedUsage)
+        .filter(([metric, value]) => metric !== 'pix_charges' && value !== '')
+        .map(([metric, value]) => [metric, parseQuantity(value, metrics[metric as UsageInput['metric']])]));
+      setPreview(await platformApiClient('/platform/plans/simulate', {
+        method: 'POST', body: JSON.stringify({
+          plan, amounts, usageMetrics,
+          activeAddOnCodes: simulatedAddOns.filter((code) => plan.addOns.some((addon) => addon.code === code)),
+        }),
+      }));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao simular.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function transition(plan: PlanRow, version: VersionRow, action: 'activate' | 'retire') {
+    const reason = window.prompt('Informe o motivo para confirmar a alteração.');
+    if (!reason) return;
+    setError('');
+    setBusy(true);
+    try {
+      await platformApiClient('/platform/plans/' + plan.id + '/versions/' + version.id + '/' + action, {
+        method: 'POST', body: JSON.stringify({ reason }),
+      });
+      setNotice('Situação da versão atualizada.');
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao alterar versão.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const draft = editor?.draft;
+  const rule = draft?.rule ?? DEFAULT_ELIGIBLE_REVENUE_RULE;
+  const modules = new Map(data?.modules.map((module) => [module.key, module.name]));
   return (
     <div className="space-y-6">
-      <PageHeader
-        eyebrow="Motor Comercial"
-        title="Planos e Versões Comerciais"
-        description="Configure planos gratuitos, fixos, por faixa de faturamento e híbridos compostos com versionamento sem retroatividade."
-        action={
-          canManage && (
-            <Button
-              onClick={() => {
-                setCode('');
-                setName('');
-                setReason('Novo plano comercial');
-                setModalMode('new_plan');
-              }}
-            >
-              <Plus className="mr-2 h-4 w-4" />
-              Novo Plano
-            </Button>
-          )
-        }
-      />
-
-      {notice && (
-        <div className="flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3 text-sm">
-          <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-          <span>{notice}</span>
-        </div>
-      )}
-      {error && <ErrorState message={error} onRetry={() => void load()} />}
-
-      {loading ? (
-        <LoadingState message="Carregando planos e versões..." />
-      ) : plans.length === 0 ? (
-        <EmptyState
-          title="Nenhum plano cadastrado"
-          description="Crie o primeiro plano comercial da plataforma."
-          icon={Layers}
-        />
-      ) : (
-        <div className="space-y-4">
-          {plans.map((plan) => (
-            <Card key={plan.id}>
-              <CardContent className="space-y-4 p-6">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <h2 className="text-lg font-semibold">{plan.name}</h2>
-                      <Badge variant="outline">{plan.code}</Badge>
-                      <Badge variant={plan.is_active ? 'success' : 'secondary'}>
-                        {plan.is_active ? 'Comercialmente Ativo' : 'Desativado'}
-                      </Badge>
-                    </div>
-                    {plan.description && (
-                      <p className="mt-1 text-xs text-muted-foreground">{plan.description}</p>
-                    )}
-                  </div>
-                  {canManage && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => {
-                        setTargetPlanId(plan.id);
-                        const latest = plan.versions?.[0];
-                        if (latest) {
-                          setModel(latest.model);
-                          setBaseFeeReais(String((latest.base_fee_cents ?? 0) / 100));
-                          setTierFeeReais(String((latest.tiers?.[0]?.monthlyFeeCents ?? 0) / 100));
-                          setSelectedModules(latest.module_keys ?? ['core_saas']);
-                          setMaxStores(latest.limits?.stores != null ? String(latest.limits.stores) : '');
-                          setMaxUsers(latest.limits?.users != null ? String(latest.limits.users) : '');
-                        }
-                        setReason('');
-                        setModalMode('new_version');
-                      }}
-                    >
-                      <Plus className="mr-1.5 h-3.5 w-3.5" />
-                      Nova Versão
-                    </Button>
-                  )}
-                </div>
-
-                <div className="divide-y divide-border rounded-lg border border-border p-3">
-                  {(plan.versions ?? []).map((v: any) => (
-                    <div key={v.id} className="space-y-2 py-3 first:pt-0 last:pb-0">
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-semibold">Versão v{v.version}</span>
-                          <Badge variant="outline">{v.model}</Badge>
-                          <Badge variant={v.status === 'active' ? 'success' : 'secondary'}>
-                            {v.status}
-                          </Badge>
-                          <span className="text-xs text-muted-foreground">
-                            Base: {formatCurrencyCentsBRL(Number(v.base_fee_cents ?? 0))} · Faixas: {v.tiers?.length ?? 0}
-                          </span>
-                        </div>
-                        <span className="text-xs text-muted-foreground">
-                          Vigência: {new Date(v.effective_from).toLocaleDateString('pt-BR')}
-                        </span>
-                      </div>
-                      <div className="flex flex-wrap gap-1.5">
-                        {(v.module_keys ?? []).map((m: string) => (
-                          <Badge key={m} variant="outline" className="text-[11px]">
-                            {m}
-                          </Badge>
-                        ))}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </CardContent>
-            </Card>
-          ))}
-        </div>
-      )}
-
-      <ModalForm
-        open={modalMode !== null}
-        onOpenChange={(open) => !open && setModalMode(null)}
-        title={modalMode === 'new_plan' ? 'Criar Plano Comercial' : 'Publicar Nova Versão do Plano'}
-        description="Alterações criam uma nova versão imutável; contratos vigentes não são alterados retroativamente."
-        submitLabel={modalMode === 'new_plan' ? 'Criar Plano' : 'Publicar Versão'}
-        isLoading={busy}
-        onSubmit={handleSubmit}
-      >
-        <div className="space-y-3">
-          {modalMode === 'new_plan' && (
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div>
-                <Label htmlFor="plan-code" required>Código</Label>
-                <Input
-                  id="plan-code"
-                  required
-                  value={code}
-                  onChange={(e) => setCode(e.target.value)}
-                  placeholder="ex: growth_hybrid"
-                />
+      <PageHeader title="Planos e versões" description="Configure preços, recursos e regras de faturamento da assinatura."
+        action={canManage && <Button onClick={() => open()}>Novo plano</Button>} />
+      {notice && <p role="status">{notice}</p>}
+      {loadError && <ErrorState message={loadError} onRetry={() => void load()} />}
+      {loading && <LoadingState message="Carregando planos…" />}
+      {draft && <Card><CardContent className="p-4 sm:p-6">
+        <form onSubmit={save} className="space-y-5">
+          <h2 className="text-xl font-semibold">{editor?.source ? 'Clonar versão ' + editor.source.version : 'Novo plano'}</h2>
+          {editor?.source && <p className="text-sm text-muted-foreground">As assinaturas existentes continuam vinculadas à versão que contrataram.</p>}
+          {error && <p className="text-sm text-destructive" role="alert">{error}</p>}
+          <fieldset disabled={busy} className="space-y-4">
+            <details open><summary className="cursor-pointer font-semibold">Identificação</summary>
+              <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                <Field label="Código" value={draft.code} readOnly={!!editor?.plan} change={(code) => patchDraft({ code })} />
+                <Field label="Nome" value={draft.name} readOnly={!!editor?.plan} change={(name) => patchDraft({ name })} />
+                <Field label="Descrição" value={draft.description} readOnly={!!editor?.plan} change={(description) => patchDraft({ description })} />
               </div>
-              <div>
-                <Label htmlFor="plan-name" required>Nome</Label>
-                <Input
-                  id="plan-name"
-                  required
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="ex: Plano Growth Híbrido"
-                />
-              </div>
-            </div>
-          )}
-
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div>
-              <Label htmlFor="plan-model">Modelo Comercial</Label>
-              <select
-                id="plan-model"
-                value={model}
-                onChange={(e) => setModel(e.target.value as BillingModel)}
-                className="mt-1 h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
-              >
-                <option value="free">Gratuito (free)</option>
-                <option value="fixed">Fixo (fixed)</option>
-                <option value="revenue_tier_hybrid">Por Faixas (revenue_tier_hybrid)</option>
-                <option value="hybrid_composed">Híbrido Composto (hybrid_composed)</option>
-              </select>
-            </div>
-            <div>
-              <Label htmlFor="plan-activation">Ativação</Label>
-              <select
-                id="plan-activation"
-                value={activationMode}
-                onChange={(e) => setActivationMode(e.target.value as any)}
-                className="mt-1 h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
-              >
-                <option value="active">Ativar imediatamente</option>
-                <option value="scheduled">Agendar vigência</option>
-                <option value="draft">Rascunho</option>
-              </select>
-            </div>
-          </div>
-
-          {model !== 'free' && (
-            <div className="grid gap-3 sm:grid-cols-2">
-              <div>
-                <Label htmlFor="base-fee">Mensalidade Base (R$)</Label>
-                <Input
-                  id="base-fee"
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  value={baseFeeReais}
-                  onChange={(e) => setBaseFeeReais(e.target.value)}
-                />
-              </div>
-              <div>
-                <Label htmlFor="tier-fee">Faixa Inicial [0, ∞) (R$)</Label>
-                <Input
-                  id="tier-fee"
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  value={tierFeeReais}
-                  onChange={(e) => setTierFeeReais(e.target.value)}
-                />
-              </div>
-            </div>
-          )}
-
-          <div className="grid gap-3 sm:grid-cols-3">
-            <div>
-              <Label htmlFor="limit-stores">Limite de Lojas (vazio = ilimitado)</Label>
-              <Input
-                id="limit-stores"
-                type="number"
-                min="0"
-                value={maxStores}
-                onChange={(e) => setMaxStores(e.target.value)}
-              />
-            </div>
-            <div>
-              <Label htmlFor="limit-users">Limite de Usuários</Label>
-              <Input
-                id="limit-users"
-                type="number"
-                min="0"
-                value={maxUsers}
-                onChange={(e) => setMaxUsers(e.target.value)}
-              />
-            </div>
-            <div>
-              <Label htmlFor="effective-from">Vigência</Label>
-              <Input
-                id="effective-from"
-                type="datetime-local"
-                value={effectiveFrom}
-                onChange={(e) => setEffectiveFrom(e.target.value)}
-              />
-            </div>
-          </div>
-
-          <div>
-            <Label>Módulos Habilitados</Label>
-            <div className="mt-1.5 grid grid-cols-2 gap-1.5 rounded-lg border border-border p-3 text-xs sm:grid-cols-3">
-              {ALL_MODULE_KEYS.map((mod) => (
-                <label key={mod} className="flex items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={selectedModules.includes(mod)}
-                    onChange={() => toggleModule(mod)}
-                  />
-                  <span>{mod}</span>
+            </details>
+            <details open><summary className="cursor-pointer font-semibold">Cobrança</summary>
+              <div className="mt-3 space-y-3">
+                <label className="block text-sm">Modelo
+                  <select aria-label="Modelo" className={inputClass} value={draft.model} onChange={(event) => {
+                    const model = event.target.value as BillingModel;
+                    patchDraft({ model, tiers: (model === 'fixed' || model === 'revenue_tier_hybrid') && !draft.tiers.length ? [{ upper: '', fee: '' }] : draft.tiers });
+                  }}>
+                    {Object.entries(models).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+                  </select>
                 </label>
-              ))}
+                {draft.model === 'hybrid_composed' && <Field label="Mensalidade base em reais" value={draft.base} change={(base) => patchDraft({ base })} />}
+                {draft.model === 'free' && <p className="text-sm">Mensalidade base gratuita. Adicionais contratados podem gerar cobrança.</p>}
+                {(draft.model === 'fixed' ? [draft.tiers[0] ?? { upper: '', fee: '' }] : draft.model === 'free' ? [] : draft.tiers).map((tier, index, visible) => (
+                  <div key={index} className="space-y-2 rounded-md border p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <strong>{draft.model === 'fixed' ? 'Mensalidade' : 'Faixa ' + (index + 1)}</strong>
+                      {draft.model !== 'fixed' && <div className="flex flex-wrap gap-1">
+                        <Button type="button" size="sm" variant="outline" disabled={index === 0} onClick={() => {
+                          const tiers = [...draft.tiers];
+                          [tiers[index - 1], tiers[index]] = [tiers[index]!, tiers[index - 1]!];
+                          patchDraft({ tiers });
+                        }}>Subir</Button>
+                        <Button type="button" size="sm" variant="outline" disabled={visible.length === 1 && draft.model === 'revenue_tier_hybrid'}
+                          onClick={() => patchDraft({ tiers: draft.tiers.filter((_, row) => row !== index) })}>Remover</Button>
+                      </div>}
+                    </div>
+                    {draft.model !== 'fixed' && <p className="text-sm">De {index === 0 ? money(0) : nextStart(visible[index - 1]!.upper)} {index === visible.length - 1 ? 'em diante' : ''}</p>}
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      {index !== visible.length - 1 && <Field label="Até, inclusive, em reais" value={tier.upper}
+                        change={(upper) => patchDraft({ tiers: visible.map((row, i) => i === index ? { ...row, upper } : row) })} />}
+                      <Field label="Preço mensal em reais" value={tier.fee}
+                        change={(fee) => patchDraft({ tiers: (draft.model === 'fixed' ? visible : draft.tiers).map((row, i) => i === index ? { ...row, fee } : row) })} />
+                    </div>
+                  </div>
+                ))}
+                {(draft.model === 'hybrid_composed' || draft.model === 'revenue_tier_hybrid') &&
+                  <Button type="button" variant="outline" disabled={draft.tiers.length >= 50}
+                    onClick={() => patchDraft({ tiers: [...draft.tiers, { upper: '', fee: '' }] })}>Adicionar faixa</Button>}
+              </div>
+            </details>
+            <details><summary className="cursor-pointer font-semibold">Faturamento elegível</summary>
+              <div className="mt-3 space-y-3">
+                {!rule.originSemantics && <div className="space-y-2">
+                  <p className="text-sm">Nesta regra histórica, a seleção de marketplace inclui também iFood e 99Food.</p>
+                  <Button type="button" variant="outline" onClick={() => patchDraft({ rule: { ...rule, ruleVersion: rule.ruleVersion + 1, originSemantics: 'independent' } })}>Separar os canais nesta versão</Button>
+                </div>}
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {orderOriginForRevenueEnum.options.map((origin) => <Toggle key={origin} label={channels[origin]}
+                    checked={rule.includedOrigins.includes(origin)} change={() => patchDraft({ rule: { ...rule, includedOrigins: toggle(rule.includedOrigins, origin) } })} />)}
+                  {orderStatusForRevenueEnum.options.map((status) => <Toggle key={status} label={statuses[status]}
+                    checked={rule.includedStatuses.includes(status)} change={() => patchDraft({ rule: { ...rule, includedStatuses: toggle(rule.includedStatuses, status) } })} />)}
+                </div>
+                <Field label="Fuso horário IANA da competência" value={rule.timezone} change={(timezone) => patchDraft({ rule: { ...rule, timezone } })} />
+                <label className="block text-sm">Evento de competência
+                  <select className={inputClass} value={rule.competenceEvent} onChange={(event) => patchDraft({ rule: { ...rule, competenceEvent: event.target.value as EligibleRevenueRuleV2['competenceEvent'] } })}>
+                    <option value="order_created">Criação do pedido</option><option value="payment_confirmed">Confirmação do pagamento</option>
+                  </select>
+                </label>
+                {rule.competenceEvent === 'payment_confirmed' && <label className="block text-sm">Confirmação sem data registrada
+                  <select className={inputClass} value={rule.unconfirmedPaymentTimestampPolicy} onChange={(event) => patchDraft({ rule: { ...rule, unconfirmedPaymentTimestampPolicy: event.target.value as EligibleRevenueRuleV2['unconfirmedPaymentTimestampPolicy'] } })}>
+                    <option value="exclude_for_reconciliation">Excluir para conciliação</option><option value="include_by_order_created_at_legacy">Usar a data do pedido (legado)</option>
+                  </select>
+                </label>}
+                <label className="block text-sm">Composição
+                  <select className={inputClass} value={rule.calculationMode} onChange={(event) => patchDraft({ rule: { ...rule, calculationMode: event.target.value as EligibleRevenueRuleV2['calculationMode'] } })}>
+                    <option value="gross">Bruta</option><option value="net_eligible">Líquida elegível</option>
+                  </select>
+                </label>
+                <label className="block text-sm">Política de estornos
+                  <select className={inputClass} value={rule.refundPolicy} onChange={(event) => patchDraft({ rule: { ...rule, refundPolicy: event.target.value as EligibleRevenueRuleV2['refundPolicy'] } })}>
+                    <option value="subtract_refunds">Considerar dedução</option><option value="exclude_canceled">Excluir cancelados e estornos integrais</option><option value="gross_only">Ignorar estornos</option>
+                  </select>
+                </label>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {([
+                    ['includeDeliveryFee', 'Incluir frete', false], ['includeServiceFee', 'Incluir taxa de serviço', false],
+                    ['subtractRefunds', 'Deduzir estornos', rule.refundPolicy === 'gross_only'],
+                    ['subtractDiscounts', 'Deduzir descontos', rule.calculationMode === 'gross'],
+                    ['deductPaymentFees', 'Deduzir taxas de pagamento', rule.calculationMode === 'gross'],
+                  ] as const).map(([key, label, inactive]) => <Toggle key={key} label={label}
+                    checked={!inactive && rule[key]} disabled={inactive} change={(checked) => patchDraft({ rule: { ...rule, [key]: checked } })} />)}
+                </div>
+                <p className="text-sm text-muted-foreground">A composição bruta ignora descontos e taxas de pagamento. A política de estornos continua aplicável.</p>
+              </div>
+            </details>
+            <details><summary className="cursor-pointer font-semibold">Recursos e limites</summary>
+              <div className="my-3 grid gap-2 sm:grid-cols-2">
+                {ALL_MODULE_KEYS.map((key) => <Toggle key={key} label={modules.get(key) ?? key.replaceAll('_', ' ')}
+                  checked={draft.modules.includes(key)} change={() => patchDraft({ modules: toggle(draft.modules, key) })} />)}
+              </div>
+              <p className="mb-2 text-sm text-muted-foreground">Campo vazio significa ilimitado. Zero bloqueia o recurso.</p>
+              <div className="space-y-2">
+                {draft.limits.map((limit, index) => <div key={index} className="flex flex-wrap items-end gap-2 rounded-md border p-2">
+                  <Field label="Recurso" value={limit.resource} change={(resource) => patchDraft({ limits: updateRow(draft.limits, index, { resource }) })} />
+                  <Field label="Limite" value={limit.quantity} type="number" change={(quantity) => patchDraft({ limits: updateRow(draft.limits, index, { quantity }) })} />
+                  <Button type="button" variant="outline" onClick={() => patchDraft({ limits: draft.limits.filter((_, i) => i !== index) })}>Remover limite</Button>
+                </div>)}
+                <Button type="button" variant="outline" onClick={() => patchDraft({ limits: [...draft.limits, { resource: '', quantity: '' }] })}>Adicionar limite</Button>
+              </div>
+            </details>
+            <details><summary className="cursor-pointer font-semibold">Adicionais e excedentes</summary>
+              <div className="mt-3 space-y-3">
+                {draft.addOns.map((item, index) => <div key={index} className="grid gap-2 rounded-md border p-3 sm:grid-cols-2">
+                  <Field label="Código do adicional" value={item.code} change={(code) => patchDraft({ addOns: updateRow(draft.addOns, index, { code }) })} />
+                  <Field label="Nome do adicional" value={item.name} change={(name) => patchDraft({ addOns: updateRow(draft.addOns, index, { name }) })} />
+                  <Field label="Preço mensal em reais" value={item.fee} change={(fee) => patchDraft({ addOns: updateRow(draft.addOns, index, { fee }) })} />
+                  <label className="block text-sm">Módulo incluído
+                    <select className={inputClass} value={item.moduleKey}
+                      onChange={(event) => patchDraft({ addOns: updateRow(draft.addOns, index, { moduleKey: event.target.value as AddOnInput['moduleKey'] }) })}>
+                      <option value="">Sem módulo adicional</option>
+                      {ALL_MODULE_KEYS.map((key) => <option key={key} value={key}>{modules.get(key) ?? key.replaceAll('_', ' ')}</option>)}
+                    </select>
+                  </label>
+                  <Button type="button" variant="outline" onClick={() => patchDraft({ addOns: draft.addOns.filter((_, i) => i !== index) })}>Remover adicional</Button>
+                </div>)}
+                <Button type="button" variant="outline" disabled={draft.addOns.length >= 50}
+                  onClick={() => patchDraft({ addOns: [...draft.addOns, { code: '', name: '', fee: '', moduleKey: '' }] })}>Adicionar adicional</Button>
+                <p className="text-sm text-muted-foreground">O excedente de pedidos considera os pedidos elegíveis. Lojas, usuários e cobranças Pix exigem apuração histórica antes de faturar.</p>
+                {draft.usage.map((item, index) => <div key={index} className="grid gap-2 rounded-md border p-3 sm:grid-cols-2">
+                  <label className="block text-sm">Métrica
+                    <select className={inputClass} value={item.metric} onChange={(event) => patchDraft({ usage: updateRow(draft.usage, index, { metric: event.target.value as UsageInput['metric'] }) })}>
+                      <option value="orders">{metrics.orders}</option>
+                      {item.metric !== 'orders' && <option value={item.metric}>{metrics[item.metric]} (legado)</option>}
+                    </select>
+                  </label>
+                  <Field label="Franquia" type="number" value={item.quantity} change={(quantity) => patchDraft({ usage: updateRow(draft.usage, index, { quantity }) })} />
+                  <Field label="Preço por unidade em reais" value={item.fee} change={(fee) => patchDraft({ usage: updateRow(draft.usage, index, { fee }) })} />
+                  <Field label="Descrição do excedente" value={item.label} change={(label) => patchDraft({ usage: updateRow(draft.usage, index, { label }) })} />
+                  <Button type="button" variant="outline" onClick={() => patchDraft({ usage: draft.usage.filter((_, i) => i !== index) })}>Remover excedente</Button>
+                </div>)}
+                {draft.model !== 'free' && <Button type="button" variant="outline" disabled={draft.usage.some(({ metric }) => metric === 'orders')}
+                  onClick={() => patchDraft({ usage: [...draft.usage, { metric: 'orders', quantity: '', fee: '', label: '' }] })}>Adicionar excedente de pedidos</Button>}
+              </div>
+            </details>
+            <details open><summary className="cursor-pointer font-semibold">Vigência e visibilidade</summary>
+              <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                <Field label="Dias de teste" type="number" value={draft.trial} change={(trial) => patchDraft({ trial })} />
+                <Field label="Dias de carência" type="number" value={draft.grace} change={(grace) => patchDraft({ grace })} />
+                <Toggle label="Visível no catálogo" checked={draft.public} change={(value) => patchDraft({ public: value })} />
+                <label className="block text-sm">Publicação
+                  <select className={inputClass} value={draft.activation} onChange={(event) => patchDraft({ activation: event.target.value as Draft['activation'] })}>
+                    <option value="draft">Salvar rascunho</option>
+                    <option value="scheduled" disabled={draft.cycle === 'yearly'}>Agendar</option>
+                    <option value="active" disabled={draft.cycle === 'yearly'}>Publicar agora</option>
+                  </select>
+                </label>
+                {draft.activation !== 'active' && <Field label="Vigência em ISO 8601 com fuso" value={draft.startsAt}
+                  change={(startsAt) => patchDraft({ startsAt })} />}
+                <Field label="Motivo da alteração" value={draft.reason} change={(reason) => patchDraft({ reason })} />
+                {draft.cycle === 'yearly' && <p className="text-sm">Ciclo anual legado. A cobrança atual trabalha com competências mensais.</p>}
+              </div>
+            </details>
+            <details><summary className="cursor-pointer font-semibold">Simulação</summary>
+              <p className="my-3 text-sm">Informe subtotais brutos de pedidos entregues. Esta simulação simples não recebe frete, descontos, taxas ou estornos.</p>
+              <div className="grid gap-3 sm:grid-cols-2">
+                {orderOriginForRevenueEnum.options.map((origin) => <Field key={origin} label={channels[origin] + ' em reais'}
+                  value={sales[origin] ?? ''} change={(value) => { setSales({ ...sales, [origin]: value }); setPreview(undefined); }} />)}
+              </div>
+              {draft.addOns.filter((addon) => addon.code && addon.name).map((addon) => <Toggle
+                key={addon.code} label={'Incluir ' + addon.name} checked={simulatedAddOns.includes(addon.code)}
+                change={() => { setSimulatedAddOns(toggle(simulatedAddOns, addon.code)); setPreview(undefined); }} />)}
+              {draft.usage.filter(({ metric }) => metric !== 'pix_charges').map(({ metric }) => <Field key={metric}
+                label={'Quantidade simulada de ' + metrics[metric].toLowerCase()} type="number" value={simulatedUsage[metric] ?? ''}
+                change={(value) => { setSimulatedUsage({ ...simulatedUsage, [metric]: value }); setPreview(undefined); }} />)}
+              <Button type="button" variant="outline" className="my-3" onClick={() => void simulate()}>Simular mensalidade</Button>
+              {preview && <div aria-live="polite" className="space-y-1 text-sm">
+                <p>Faturamento elegível {money(preview.revenue.eligibleCents)} · Exclusões {money(preview.revenue.excludedCents)}</p>
+                {Object.entries(preview.revenue.byOrigin).map(([origin, cents]) => <p key={origin}>{channels[origin as keyof typeof channels]} {money(cents)}</p>)}
+                {Object.entries(preview.revenue.exclusionsSummary).map(([reason, entry]) =>
+                  <p key={reason}>{reason === 'origin_excluded' ? 'Canal fora da regra' : 'Pedido fora das condições'} · {entry.count} · {money(entry.amountCents)}</p>)}
+                {preview.remainingCents !== null && <p>Faltam {money(preview.remainingCents)} para a próxima faixa.</p>}
+                {preview.invoice.lines.map((line) => <p key={line.code}>{line.description} · {money(line.amountCents)}</p>)}
+                <strong>Estimativa {money(preview.invoice.subtotalCents)}</strong>
+              </div>}
+            </details>
+            <div className="flex flex-wrap gap-2">
+              <Button type="submit">{busy ? 'Processando…' : 'Salvar versão'}</Button>
+              <Button type="button" variant="outline" onClick={() => setEditor(undefined)}>Cancelar</Button>
             </div>
-          </div>
-
-          <div>
-            <Label htmlFor="plan-reason" required>Motivo / Histórico</Label>
-            <Input
-              id="plan-reason"
-              required
-              minLength={5}
-              value={reason}
-              onChange={(e) => setReason(e.target.value)}
-              placeholder="Descreva a alteração comercial..."
-            />
-          </div>
+          </fieldset>
+        </form>
+      </CardContent></Card>}
+      {!draft && error && <p role="alert" className="text-destructive">{error}</p>}
+      {data?.plans.map((plan) => <Card key={plan.id}><CardContent className="space-y-3 p-4 sm:p-6">
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="text-lg font-semibold">{plan.name}</h2>
+          <Badge variant="outline">{plan.code}</Badge>
+          <Badge variant={plan.is_active ? 'success' : 'secondary'}>{plan.is_active ? 'Disponível' : 'Indisponível'}</Badge>
         </div>
-      </ModalForm>
+        {plan.description && <p className="text-sm">{plan.description}</p>}
+        {plan.versions.map((version) => <details className="rounded-md border p-3" key={version.id}>
+          <summary className="cursor-pointer text-sm font-medium">v{version.version} · {states[version.status]} · {models[version.model]} · {referencePrice(version)}</summary>
+          <div className="mt-3 space-y-2 text-sm">
+            <p>Vigência {new Date(version.effective_from).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })}</p>
+            {version.tiers.map((tier) => <p key={tier.fromCents}>{money(tier.fromCents)} {tier.upToCents === null ? 'em diante' : 'até ' + money(tier.upToCents - 1)} · {money(tier.monthlyFeeCents)}</p>)}
+            {canManage && <div className="flex flex-wrap gap-2">
+              <Button size="sm" variant="outline" onClick={() => open(plan, version)}>Clonar versão</Button>
+              {['draft', 'scheduled'].includes(version.status) && version.billing_cycle === 'monthly' &&
+                <Button size="sm" disabled={busy || Date.parse(version.effective_from) > Date.now()} onClick={() => void transition(plan, version, 'activate')}>Ativar</Button>}
+              {['active', 'scheduled'].includes(version.status) &&
+                <Button size="sm" variant="outline" disabled={busy} onClick={() => void transition(plan, version, 'retire')}>Aposentar</Button>}
+            </div>}
+          </div>
+        </details>)}
+      </CardContent></Card>)}
+      {!loading && data?.plans.length === 0 && <p>Nenhum plano cadastrado.</p>}
     </div>
   );
+}
+
+function Field({ label, value, change, readOnly, type = 'text' }: {
+  label: string; value: string; change: (value: string) => void; readOnly?: boolean; type?: 'text' | 'number';
+}) {
+  return <label className="block text-sm">{label}
+    <Input type={type} value={value} readOnly={readOnly} onChange={(event) => change(event.target.value)} />
+  </label>;
+}
+
+function Toggle({ label, checked, change, disabled }: {
+  label: string; checked: boolean; change: (checked: boolean) => void; disabled?: boolean;
+}) {
+  return <label className="flex items-center gap-2 text-sm">
+    <input type="checkbox" checked={checked} disabled={disabled} onChange={(event) => change(event.target.checked)} />{label}
+  </label>;
+}
+
+function toggle<T>(items: T[], value: T): T[] {
+  return items.includes(value) ? items.filter((item) => item !== value) : [...items, value];
+}
+
+function updateRow<T>(rows: T[], index: number, patch: Partial<T>) {
+  return rows.map((row, i) => i === index ? { ...row, ...patch } : row);
+}
+
+function parseQuantity(value: string, field: string) {
+  const digits = value.trim();
+  if (!/^\d+$/.test(digits) || !Number.isSafeInteger(Number(digits))) throw new Error(field + ': informe um número inteiro não negativo.');
+  return Number(digits);
+}
+
+function validationMessage(issues: ReadonlyArray<{ path: ReadonlyArray<string | number>; message: string }>) {
+  return issues.map((issue) => (issue.path.length ? issue.path.join(' / ') + ' — ' : '') + issue.message).join(' · ');
+}
+
+function referencePrice(version: VersionRow): string {
+  if (version.model === 'free') return 'Base gratuita';
+  const minimum = version.tiers.length ? Math.min(...version.tiers.map((tier) => tier.monthlyFeeCents)) : 0;
+  const base = version.model === 'hybrid_composed' ? version.base_fee_cents : 0;
+  return (version.tiers.length > 1 ? 'A partir de ' : '') + money(base + minimum);
+}
+
+function nextStart(previousUpper: string): string {
+  try { return money(parseBrl(previousUpper, 'Limite') + 1); } catch { return 'definir limite anterior'; }
+}
+
+function formatBrlInput(cents: number) {
+  const digits = String(cents).padStart(3, '0');
+  return digits.slice(0, -2) + ',' + digits.slice(-2);
+}
+
+function parseBrl(value: string, field: string) {
+  const parsed = parseBrlReaisToCents(value, 100_000_000_000);
+  if (!parsed.ok || parsed.cents === null) throw new Error(field + ': informe um valor válido em reais.');
+  const cents = parsed.cents;
+  return cents;
 }

@@ -79,6 +79,7 @@ export type UnconfirmedPaymentTimestampPolicy = z.infer<typeof unconfirmedPaymen
 
 export const eligibleRevenueRuleV2Schema = z.object({
   ruleVersion: z.number().int().min(1).default(1),
+  originSemantics: z.literal('independent').optional(),
   competenceEvent: competenceEventEnum.default('order_created'),
   unconfirmedPaymentTimestampPolicy: unconfirmedPaymentTimestampPolicyEnum.default('exclude_for_reconciliation'),
   includedOrigins: z.array(orderOriginForRevenueEnum).min(1).default(['storefront', 'pos']),
@@ -91,7 +92,27 @@ export const eligibleRevenueRuleV2Schema = z.object({
   deductPaymentFees: z.boolean().default(false),
   calculationMode: z.enum(['gross', 'net_eligible']).default('net_eligible'),
   timezone: z.string().trim().min(1).max(80).default('America/Sao_Paulo'),
-}).strict();
+}).strict().superRefine((rule, ctx) => {
+  if (rule.originSemantics !== 'independent') return;
+  try {
+    new Intl.DateTimeFormat('pt-BR', { timeZone: rule.timezone });
+  } catch {
+    ctx.addIssue({ code: 'custom', path: ['timezone'], message: 'Informe um fuso horário IANA válido' });
+  }
+  for (const field of ['includedOrigins', 'includedStatuses'] as const) {
+    if (new Set(rule[field]).size !== rule[field].length) {
+      ctx.addIssue({ code: 'custom', path: [field], message: 'Selecione cada opção uma vez' });
+    }
+  }
+  if (rule.calculationMode === 'net_eligible' && rule.deductPaymentFees &&
+      rule.includedOrigins.some((origin) => ['ifood', '99food', 'marketplace'].includes(origin))) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['deductPaymentFees'],
+      message: 'Taxas por pedido de marketplace ainda exigem conciliação',
+    });
+  }
+});
 export type EligibleRevenueRuleV2 = z.infer<typeof eligibleRevenueRuleV2Schema>;
 
 export const DEFAULT_ELIGIBLE_REVENUE_RULE: EligibleRevenueRuleV2 = eligibleRevenueRuleV2Schema.parse({});
@@ -116,6 +137,17 @@ export const planVersionSchema = z.object({
   effectiveFrom: z.string().datetime({ offset: true }),
 }).strict().superRefine((plan, ctx) => {
   const fail = (message: string) => ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['tiers'], message });
+  if (plan.eligibleRevenueRule?.originSemantics === 'independent') {
+    if (plan.model !== 'hybrid_composed' && plan.baseFeeCents !== 0) {
+      ctx.addIssue({ code: 'custom', path: ['baseFeeCents'], message: 'A base pertence ao híbrido composto' });
+    }
+    if (new Set(plan.addOns.map((item) => item.code)).size !== plan.addOns.length) {
+      ctx.addIssue({ code: 'custom', path: ['addOns'], message: 'Os códigos dos adicionais devem ser únicos' });
+    }
+    if (new Set(plan.usageRules.map((item) => item.metric)).size !== plan.usageRules.length) {
+      ctx.addIssue({ code: 'custom', path: ['usageRules'], message: 'Configure cada métrica uma vez' });
+    }
+  }
   if (plan.model === 'free') {
     if (plan.tiers.length > 0) fail('Plano gratuito não possui faixas');
     if (plan.baseFeeCents > 0) fail('Plano gratuito não possui mensalidade base');
@@ -214,7 +246,7 @@ export function computeEligibleRevenue(rows: readonly RevenueOrderRow[], rule: E
 export type DetailedRevenueOrderRow = {
   orderId: string;
   storeId: string;
-  origin: 'storefront' | 'pos' | '99food' | 'ifood' | 'marketplace';
+  origin: OrderOriginForRevenue | 'unknown';
   status: OrderStatusForRevenue;
   subtotalCents: number;
   deliveryFeeCents: number;
@@ -232,6 +264,8 @@ export type DetailedEligibleRevenueResult = {
   eligibleCents: number;
   excludedCents: number;
   grossOrdersCents: number;
+  totalSalesCents: number;
+  salesByOrigin: Record<string, number>;
   deliveryFeeCents: number;
   discountsCents: number;
   refundsCents: number;
@@ -245,6 +279,7 @@ export type DetailedEligibleRevenueResult = {
   memo: {
     formulaVersion: string;
     ruleVersion: number;
+    originSemantics?: 'independent';
     competenceEvent: CompetenceEvent;
     unconfirmedPaymentTimestampPolicy: UnconfirmedPaymentTimestampPolicy;
     timezone: string;
@@ -263,18 +298,19 @@ function assertSafeCents(name: string, value: number): void {
 
 function originMatchesRule(
   origin: DetailedRevenueOrderRow['origin'],
-  includedOrigins: readonly OrderOriginForRevenue[],
+  rule: EligibleRevenueRuleV2,
 ): boolean {
-  if (includedOrigins.includes(origin)) return true;
-  if ((origin === '99food' || origin === 'ifood') && includedOrigins.includes('marketplace')) {
-    return true;
-  }
-  return false;
+  if (origin === 'unknown') return false;
+  if (rule.includedOrigins.includes(origin)) return true;
+  return rule.originSemantics !== 'independent'
+    && (origin === '99food' || origin === 'ifood')
+    && rule.includedOrigins.includes('marketplace');
 }
 
 export function computeDetailedEligibleRevenue(
   rows: readonly DetailedRevenueOrderRow[],
   rawRule: Partial<EligibleRevenueRuleV2> = {},
+  recordContribution?: (order: DetailedRevenueOrderRow, eligibleCents: number, refundDeductionCents: number) => void,
 ): DetailedEligibleRevenueResult {
   const rule = eligibleRevenueRuleV2Schema.parse(rawRule);
   const seenOrderIds = new Set<string>();
@@ -293,6 +329,8 @@ export function computeDetailedEligibleRevenue(
   let eligibleCents = 0;
   let excludedCents = 0;
   let grossOrdersCents = 0;
+  let totalSalesCents = 0;
+  const salesByOrigin: Record<string, number> = {};
   let deliveryFeeCents = 0;
   let discountsCents = 0;
   let refundsCents = 0;
@@ -320,13 +358,15 @@ export function computeDetailedEligibleRevenue(
       continue;
     }
     seenOrderIds.add(row.orderId);
+    totalSalesCents += row.totalCents;
+    salesByOrigin[row.origin] = (salesByOrigin[row.origin] ?? 0) + row.totalCents;
 
     const grossReference = row.subtotalCents + row.deliveryFeeCents + serviceFee;
 
-    if (!originMatchesRule(row.origin, rule.includedOrigins)) {
+    if (!originMatchesRule(row.origin, rule)) {
       excludedOrderCount += 1;
       excludedCents += row.totalCents;
-      recordExclusion('origin_excluded', row.totalCents);
+      recordExclusion(row.origin === 'unknown' ? 'unknown_origin' : 'origin_excluded', row.totalCents);
       continue;
     }
 
@@ -355,6 +395,10 @@ export function computeDetailedEligibleRevenue(
       continue;
     }
 
+    if (rule.originSemantics === 'independent' && rule.calculationMode === 'net_eligible'
+        && rule.deductPaymentFees && row.paymentFeeCents === undefined) {
+      throw new RangeError('Taxa de pagamento indisponível para conciliação');
+    }
     let orderEligible: number;
     if (rule.calculationMode === 'gross') {
       orderEligible = row.subtotalCents
@@ -380,8 +424,9 @@ export function computeDetailedEligibleRevenue(
     deliveryFeeCents += row.deliveryFeeCents;
     discountsCents += row.discountCents;
     refundsCents += refundDeduction;
-    feesCents += (rule.deductPaymentFees ? paymentFee : 0);
+    feesCents += (rule.deductPaymentFees && (rule.originSemantics !== 'independent' || rule.calculationMode !== 'gross') ? paymentFee : 0);
     eligibleCents += finalOrderEligible;
+    if (finalOrderEligible > 0) recordContribution?.(row, finalOrderEligible, refundDeduction);
 
     const orderExcluded = Math.max(0, grossReference - finalOrderEligible);
     excludedCents += orderExcluded;
@@ -393,10 +438,16 @@ export function computeDetailedEligibleRevenue(
     byOrigin[row.origin] = (byOrigin[row.origin] ?? 0) + finalOrderEligible;
   }
 
+  for (const [field, amount] of Object.entries({
+    eligibleCents, excludedCents, grossOrdersCents, totalSalesCents, deliveryFeeCents, discountsCents, refundsCents, feesCents,
+  })) assertSafeCents(field, amount);
+
   return {
     eligibleCents,
     excludedCents,
     grossOrdersCents,
+    totalSalesCents,
+    salesByOrigin,
     deliveryFeeCents,
     discountsCents,
     refundsCents,
@@ -408,8 +459,9 @@ export function computeDetailedEligibleRevenue(
     byOrigin,
     exclusionsSummary,
     memo: {
-      formulaVersion: INVOICE_FORMULA_VERSION,
+      formulaVersion: rule.originSemantics === 'independent' ? '2' : INVOICE_FORMULA_VERSION,
       ruleVersion: rule.ruleVersion,
+      ...(rule.originSemantics ? { originSemantics: rule.originSemantics } : {}),
       competenceEvent: rule.competenceEvent,
       unconfirmedPaymentTimestampPolicy: rule.unconfirmedPaymentTimestampPolicy,
       timezone: rule.timezone,
@@ -533,6 +585,7 @@ export function calculateMonthlyInvoice(input: {
   pixCommissionCents?: number;
 }): MonthlyInvoice {
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(input.competence)) throw new RangeError('Competência deve ser YYYY-MM');
+  assertSafeCents('eligibleRevenueCents', input.eligibleRevenueCents);
   const lines: PlatformRevenueLine[] = [];
   let selectedTier: RevenueTier | null = null;
   const baseFeeCents = input.plan.baseFeeCents ?? 0;
@@ -575,6 +628,7 @@ export function calculateMonthlyInvoice(input: {
         const overageUnits = Math.max(0, observed - usageRule.includedQuantity);
         if (overageUnits > 0 && usageRule.unitOverageCents > 0) {
           const amountCents = overageUnits * usageRule.unitOverageCents;
+          assertSafeCents('usageOverageCents', amountCents);
           lines.push({
             kind: 'subscription_fee',
             code: `overage:${usageRule.metric}`,
@@ -617,13 +671,15 @@ export function calculateMonthlyInvoice(input: {
     });
   }
 
+  const subtotalCents = lines.reduce((sum, line) => sum + line.amountCents, 0);
+  assertSafeCents('subtotalCents', subtotalCents);
   return {
     tenantId: input.tenantId,
     competence: input.competence,
     lines,
-    subtotalCents: lines.reduce((sum, line) => sum + line.amountCents, 0),
+    subtotalCents,
     memo: {
-      formulaVersion: INVOICE_FORMULA_VERSION,
+      formulaVersion: input.plan.eligibleRevenueRule?.originSemantics === 'independent' ? '2' : INVOICE_FORMULA_VERSION,
       planCode: input.plan.planCode,
       planVersion: input.plan.version,
       model: input.plan.model,

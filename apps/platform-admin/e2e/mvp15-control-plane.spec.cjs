@@ -210,6 +210,17 @@ async function setupPlatformMocks(page) {
       return json({ plans, modules: [] });
     }
 
+    if (path === '/plans/simulate' && method === 'POST') {
+      const body = req.postDataJSON();
+      expect(body.plan.eligibleRevenueRule.originSemantics).toBe('independent');
+      expect(body.plan.tiers.map((tier) => tier.upToCents)).toEqual([300001, 600001, 1000001, 2000001, null]);
+      expect(body.amounts).toEqual([{ origin: 'storefront', subtotalCents: 300001 }]);
+      return json({
+        revenue: { eligibleCents: 300001, excludedCents: 0, byOrigin: { storefront: 300001 }, exclusionsSummary: {} },
+        invoice: { subtotalCents: 16000, lines: [{ code: 'test', description: 'Faixa de faturamento', amountCents: 16000 }] },
+        remainingCents: 300000,
+      });
+    }
     if (path === '/plans' && method === 'POST') {
       const body = req.postDataJSON();
       plans = [
@@ -479,8 +490,8 @@ async function setupMerchantMocks(page) {
     const json = (body, status = 200) =>
       route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
 
-    if (path === '/assistance/context' || path === '/assistance/edit-context') {
-      return route.fulfill({ status: 204, body: '' });
+    if (['/assistance/session', '/assistance/context', '/assistance/edit-context'].includes(path)) {
+      return route.fulfill({ status: 204 });
     }
 
     if (path === '/onboarding/user-tenants') {
@@ -545,6 +556,10 @@ async function setupMerchantMocks(page) {
           accessLevel: 'full',
           plan: { code: 'pro', name: 'Plano Profissional' },
           planVersion: { version: 1, moduleKeys: ['core_saas', 'catalog', 'orders'] },
+          activeAddOns: [{ code: 'fixture-addon', name: 'Adicional de teste', monthlyFeeCents: 100 }],
+          currentPeriodStart: '2026-11-01T03:00:00Z',
+          currentPeriodEnd: '2026-12-01T03:00:00Z',
+          trialEndsAt: null, graceEndsAt: null, scheduledChangeEffectiveAt: null,
           limits: { stores: 2, users: 10 },
           usage: { stores: 1, users: 4, ordersCurrentMonth: 90 },
         },
@@ -552,7 +567,11 @@ async function setupMerchantMocks(page) {
           competence: '2026-11',
           timezone: 'America/Sao_Paulo',
           eligibleRevenueCents: 450000,
-          excludedRevenueCents: 30000,
+          totalSalesCents: 480000,
+          salesByOrigin: { storefront: 480000 },
+          eligibleByOrigin: { storefront: 450000 },
+          estimatedLines: [],
+          reconciliationRequired: false,
           includedOrderCount: 90,
           estimatedTotalCents: 19900,
         },
@@ -564,6 +583,8 @@ async function setupMerchantMocks(page) {
             total_cents: 19900,
             status: 'issued',
             due_date: '2026-12-05',
+            revision: 1,
+            saas_invoice_lines: [{ id: 'line-1', code: 'pro', line_category: 'tier_fee', amount_cents: 19900 }],
           },
         ],
       });
@@ -593,13 +614,6 @@ test('MVP-15 Platform Admin Desktop & Mobile: full navigation, plans, billing me
   // Plans
   await page.getByRole('link', { name: 'Planos e Versões' }).click();
   await expect(page.getByText('Plano Profissional')).toBeVisible();
-  await page.getByRole('button', { name: 'Novo Plano' }).click();
-  await page.getByLabel('Código').fill('hybrid_test');
-  await page.getByLabel('Nome').fill('Plano Híbrido Teste');
-  await page.getByLabel('Motivo / Histórico').fill('Teste E2E criação plano');
-  await page.getByRole('button', { name: 'Criar Plano' }).click();
-  await expect(page.getByText('Plano Híbrido Teste')).toBeVisible();
-
   // Billing & Calculation Memo
   await page.getByRole('link', { name: 'Faturas e Billing' }).click();
   await expect(page.getByText('PEDE-202611-11111111-R1')).toBeVisible();
@@ -660,7 +674,7 @@ test('MVP-15 Merchant Web Help & Support + Billing Overview on Desktop & Mobile'
   // Tenant Billing Overview
   await page.goto('http://127.0.0.1:3016/settings/billing');
   await expect(page.getByText('Plano Profissional (v1)')).toBeVisible();
-  await expect(page.getByText('PEDE-202611-11111111-R1')).toBeVisible();
+  await expect(page.getByText(/PEDE-202611-11111111-R1/)).toBeVisible();
 
   // Mobile check
   await page.setViewportSize({ width: 390, height: 844 });
@@ -668,4 +682,48 @@ test('MVP-15 Merchant Web Help & Support + Billing Overview on Desktop & Mobile'
   await expect(page.getByRole('heading', { name: 'Ajuda e Suporte' })).toBeVisible();
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 2);
   expect(overflow).toBe(false);
+});
+
+test('Comercialização SaaS: editor com cinco faixas e simulação', async ({ page }, testInfo) => {
+  await setupPlatformMocks(page);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('http://127.0.0.1:3015/plans');
+  await expect(page.getByRole('heading', { name: 'Planos e versões' })).toBeVisible();
+  await page.getByRole('button', { name: 'Novo plano' }).click();
+  await page.getByLabel('Código', { exact: true }).fill('hybrid_test');
+  await page.getByLabel('Nome', { exact: true }).fill('Plano Híbrido Teste');
+  await page.getByLabel('Modelo', { exact: true }).selectOption('revenue_tier_hybrid');
+  for (let index = 0; index < 4; index++) await page.getByRole('button', { name: 'Adicionar faixa' }).click();
+  for (const [index, upper] of ['3.000,00', '6.000,00', '10.000,00', '20.000,00'].entries()) {
+    await page.getByLabel('Até, inclusive, em reais').nth(index).fill(upper);
+  }
+  for (const [index, fee] of ['80,00', '160,00', '240,00', '320,00', '450,00'].entries()) {
+    await page.getByLabel('Preço mensal em reais').nth(index).fill(fee);
+  }
+  await page.getByText('Simulação', { exact: true }).click();
+  await page.getByLabel('Cardápio em reais').fill('3.000,01');
+  await page.getByRole('button', { name: 'Simular mensalidade' }).click();
+  await expect(page.getByText(/Estimativa.*160,00/)).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('admin-planos-desktop.png'), fullPage: true });
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 2)).toBe(true);
+  await page.screenshot({ path: testInfo.outputPath('admin-planos-390px.png'), fullPage: true });
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.getByLabel('Motivo da alteração').fill('Teste E2E criação plano');
+  await page.getByRole('button', { name: 'Salvar versão' }).click();
+  await expect(page.getByText('Plano Híbrido Teste')).toBeVisible();
+});
+
+test('Comercialização SaaS: assinatura e fatura em desktop e celular', async ({ page }, testInfo) => {
+  await setupMerchantMocks(page);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('http://127.0.0.1:3016/settings/billing');
+  await expect(page.getByRole('heading', { name: 'Meu plano e assinatura' })).toBeVisible();
+  await expect(page.getByText(/PEDE-202611-11111111-R1/)).toBeVisible();
+  await page.getByText(/PEDE-202611-11111111-R1/).click();
+  await expect(page.getByRole('link', { name: 'Suporte sobre esta fatura' })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('merchant-assinatura-desktop.png'), fullPage: true });
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 2)).toBe(true);
+  await page.screenshot({ path: testInfo.outputPath('merchant-assinatura-390px.png'), fullPage: true });
 });

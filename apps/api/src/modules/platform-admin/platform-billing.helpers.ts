@@ -4,6 +4,8 @@ import type {
   EligibleRevenueRuleV2,
 } from '@saas/contracts';
 
+export class BillingReconciliationRequired extends Error {}
+
 export const DEFAULT_BILLING_PAGE_SIZE = 500;
 export const DEFAULT_IN_CHUNK_SIZE = 200;
 
@@ -94,15 +96,17 @@ export function chunkArray<T>(items: readonly T[], chunkSize = DEFAULT_IN_CHUNK_
   return chunks;
 }
 
-function mapOrderOrigin(source: string | null | undefined): DetailedRevenueOrderRow['origin'] {
+function mapOrderOrigin(source: string | null | undefined, rule: EligibleRevenueRuleV2): DetailedRevenueOrderRow['origin'] {
   if (source === '99food' || source === 'ifood' || source === 'pos' || source === 'storefront') {
     return source;
   }
-  return 'storefront';
+  return rule.originSemantics === 'independent' ? 'unknown' : 'storefront';
 }
 
 export interface CompetenceOrdersResult {
   rows: DetailedRevenueOrderRow[];
+  countedRefundEvents: Map<string, string[]>;
+  ambiguousRefundOrders: Set<string>;
   auditMeta: {
     competenceEvent: EligibleRevenueRuleV2['competenceEvent'];
     unconfirmedPaymentTimestampPolicy: EligibleRevenueRuleV2['unconfirmedPaymentTimestampPolicy'];
@@ -110,6 +114,7 @@ export interface CompetenceOrdersResult {
     pagesFetched: number;
     refundedOrdersCount: number;
     totalPersistedRefundsCents: number;
+    postClosingRefundsCents?: number;
     reconciliation: {
       missingPaymentTimestampCount: number;
       missingPaymentTimestampCents: number;
@@ -324,6 +329,11 @@ export async function loadCompetenceOrdersAndRefunds(
 
   // Consulta reembolsos reais persistidos (payment_events action='refund', payment_charges.refunded_cents, payment_records)
   const eventRefundsByOrder = new Map<string, number>();
+  const lateEventRefundsByOrder = new Map<string, number>();
+  const countedRefundEvents = new Map<string, string[]>();
+  const ambiguousRefundOrders = new Set<string>();
+  const strictRefundCutoff = rule.originSemantics === 'independent' &&
+    rule.refundPolicy !== 'gross_only' && (rule.subtractRefunds || rule.refundPolicy === 'exclude_canceled');
   const chargeRefundsByOrder = new Map<string, number>();
   const recordRefundByOrder = new Map<string, { status: string; amountCents: number }>();
 
@@ -333,7 +343,7 @@ export async function loadCompetenceOrdersAndRefunds(
         (from, to) =>
           db
             .from('payment_events')
-            .select('order_id, amount_cents', { count: 'exact' })
+            .select('id, order_id, amount_cents, created_at', { count: 'exact' })
             .eq('tenant_id', tenantId)
             .eq('action', 'refund')
             .in('order_id', idChunk)
@@ -370,8 +380,22 @@ export async function loadCompetenceOrdersAndRefunds(
     pagesFetched += refundEventsRes.pagesFetched + chargesRes.pagesFetched + payRecordsRes.pagesFetched;
 
     for (const ev of refundEventsRes.rows) {
-      const prev = eventRefundsByOrder.get(ev.order_id) ?? 0;
-      eventRefundsByOrder.set(ev.order_id, prev + Math.max(0, Number(ev.amount_cents ?? 0)));
+      const timestamp = Date.parse(ev.created_at);
+      if (strictRefundCutoff && !Number.isFinite(timestamp)) {
+        throw new BillingReconciliationRequired('Estorno sem data autoritativa para fechar a competência.');
+      }
+      const target = strictRefundCutoff && timestamp >= endMs ? lateEventRefundsByOrder : eventRefundsByOrder;
+      const amount = Number(ev.amount_cents ?? 0);
+      if (!Number.isSafeInteger(amount) || amount < 0) {
+        throw new InternalServerErrorException('Valor de estorno inválido.');
+      }
+      target.set(ev.order_id, (target.get(ev.order_id) ?? 0) + amount);
+      if (target === eventRefundsByOrder && amount > 0) {
+        const ids = countedRefundEvents.get(ev.order_id) ?? [];
+        if (ev.id) ids.push(ev.id);
+        else ambiguousRefundOrders.add(ev.order_id);
+        countedRefundEvents.set(ev.order_id, ids);
+      }
     }
     for (const ch of chargesRes.rows) {
       const prev = chargeRefundsByOrder.get(ch.order_id) ?? 0;
@@ -398,11 +422,20 @@ export async function loadCompetenceOrdersAndRefunds(
     // refund_online_pix_charge espelha estorno total em payment_events; Math.max evita dupla contagem
     const trackedRefund = Math.max(chRefund, evRefund);
     const payRec = recordRefundByOrder.get(o.id);
+    const lateEventRefund = lateEventRefundsByOrder.get(o.id) ?? 0;
+    if (strictRefundCutoff && (chRefund > evRefund + lateEventRefund
+      || (evRefund + lateEventRefund === 0 && (payRec?.status === 'refunded' || o.payment_status === 'refunded')))) {
+      throw new BillingReconciliationRequired('Estorno sem eventos suficientes para conciliar a competência.');
+    }
     const persistedFallback =
       trackedRefund === 0 && (payRec?.status === 'refunded' || o.payment_status === 'refunded')
         ? Math.min(totalCents, payRec?.amountCents || totalCents)
         : 0;
-    const refundedCents = Math.min(totalCents, trackedRefund || persistedFallback);
+    const refundedCents = Math.min(totalCents, strictRefundCutoff ? evRefund : trackedRefund || persistedFallback);
+    if (!strictRefundCutoff && refundedCents > evRefund) ambiguousRefundOrders.add(o.id);
+    if (strictRefundCutoff && o.operational_status === 'canceled' && Date.parse(o.updated_at) >= endMs) {
+      throw new BillingReconciliationRequired('Pedido cancelado após o fechamento exige conciliação.');
+    }
 
     if (refundedCents > 0) {
       refundedOrdersCount += 1;
@@ -420,13 +453,15 @@ export async function loadCompetenceOrdersAndRefunds(
     return {
       orderId: o.id,
       storeId: o.store_id,
-      origin: mapOrderOrigin(o.source),
+      origin: mapOrderOrigin(o.source, rule),
       status: o.operational_status,
       subtotalCents: Math.max(0, Number(o.subtotal_cents ?? 0)),
       deliveryFeeCents: Math.max(0, Number(o.delivery_fee_cents ?? 0)),
       discountCents: Math.max(0, Number(o.discount_cents ?? 0)),
       serviceFeeCents: Math.max(0, Number(o.service_fee_cents ?? 0)),
-      paymentFeeCents: Math.max(0, Number(o.payment_processing_fee_cents ?? 0)),
+      ...(rule.originSemantics === 'independent' && o.payment_processing_fee_cents == null
+        ? {}
+        : { paymentFeeCents: Math.max(0, Number(o.payment_processing_fee_cents ?? 0)) }),
       totalCents,
       refundedCents,
       createdAt: o.created_at,
@@ -441,6 +476,8 @@ export async function loadCompetenceOrdersAndRefunds(
 
   return {
     rows,
+    countedRefundEvents,
+    ambiguousRefundOrders,
     auditMeta: {
       competenceEvent: rule.competenceEvent,
       unconfirmedPaymentTimestampPolicy: rule.unconfirmedPaymentTimestampPolicy,
@@ -448,6 +485,7 @@ export async function loadCompetenceOrdersAndRefunds(
       pagesFetched,
       refundedOrdersCount,
       totalPersistedRefundsCents,
+      ...(strictRefundCutoff ? { postClosingRefundsCents: [...lateEventRefundsByOrder.values()].reduce((sum, cents) => sum + cents, 0) } : {}),
       reconciliation: {
         missingPaymentTimestampCount,
         missingPaymentTimestampCents,
@@ -459,4 +497,53 @@ export async function loadCompetenceOrdersAndRefunds(
       },
     },
   };
+}
+
+export type BillingLifecycleEvent = {
+  created_at: string;
+  from_status: string | null;
+  to_status: string | null;
+};
+
+// Replay the recorded lifecycle across a half-open billing period.
+export function resolveBillingCoverage(
+  subscription: { created_at: string; status: string; canceled_at?: string | null; trial_ends_at?: string | null; current_period_start?: string | null },
+  events: readonly BillingLifecycleEvent[],
+  start: number,
+  end: number,
+): 'covered' | 'canceled' | 'reconcile' {
+  const coveredStatuses = new Set(['active', 'grace', 'past_due']);
+  const created = Date.parse(subscription.created_at);
+  if (!Number.isFinite(created) || created > start) return 'reconcile';
+  let state = events.length === 0 ? subscription.status : events[0]!.from_status;
+  let cursor = created;
+  let hasCoverage = false;
+  let hasCancellation = false;
+  let hasUncertainCoverage = false;
+  const record = (until: number) => {
+    if (Math.max(cursor, start) >= Math.min(until, end)) return;
+    if (state === 'canceled') hasCancellation = true;
+    else if (state && coveredStatuses.has(state)) hasCoverage = true;
+    else hasUncertainCoverage = true;
+  };
+  for (const event of events) {
+    const at = Date.parse(event.created_at);
+    if (!event.to_status || !Number.isFinite(at) || at < cursor || event.from_status !== state) return 'reconcile';
+    record(at);
+    state = event.to_status;
+    cursor = at;
+  }
+  if (state !== subscription.status) return 'reconcile';
+  if (events.length === 0 && subscription.canceled_at) {
+    const canceled = Date.parse(subscription.canceled_at);
+    if (state !== 'canceled' || !Number.isFinite(canceled) || canceled < created) return 'reconcile';
+    if (canceled >= end) return 'reconcile';
+    if (canceled > start) return 'reconcile';
+  }
+  record(end);
+  if (hasCancellation && !hasCoverage && !hasUncertainCoverage) return 'canceled';
+  if (hasCancellation || hasUncertainCoverage || !hasCoverage) return 'reconcile';
+  if (events.length === 0 && (Date.parse(subscription.trial_ends_at ?? '') > start
+    || Date.parse(subscription.current_period_start ?? '') > start)) return 'reconcile';
+  return 'covered';
 }

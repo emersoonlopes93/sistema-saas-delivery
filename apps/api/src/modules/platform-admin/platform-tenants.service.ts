@@ -208,6 +208,8 @@ export class PlatformTenantsService {
           canceled_at,
           cancel_reason,
           scheduled_change_effective_at,
+          scheduled_addon_codes,
+          scheduled_addons_effective_at,
           custom_limits,
           plans:plans!subscriptions_plan_id_fkey(id, code, name, billing_cycle),
           plan_versions:plan_versions!subscriptions_plan_version_id_fkey(id, plan_code, version, model, base_fee_cents, tiers, addons, usage_rules, module_keys, limits)
@@ -314,6 +316,9 @@ export class PlatformTenantsService {
             graceEndsAt: subRow.grace_ends_at,
             suspendedAt: subRow.suspended_at,
             canceledAt: subRow.canceled_at,
+            scheduledChangeEffectiveAt: subRow.scheduled_change_effective_at,
+            scheduledAddOnCodes: canViewSubscriptions ? subRow.scheduled_addon_codes : null,
+            scheduledAddOnsEffectiveAt: subRow.scheduled_addons_effective_at,
             plan: subRow.plans,
             planVersion: sanitizedPlanVersion,
             activeAddOns: addons.map((a) => ({

@@ -297,6 +297,7 @@ export const createPlatformPlanSchema = z.object({
   isPublic: z.boolean().default(true),
   effectiveFrom: z.string().datetime({ offset: true }).optional(),
   activateImmediately: z.boolean().default(true),
+  activationMode: z.enum(['draft', 'scheduled', 'active']).optional(),
   changeReason: z.string().trim().min(3).max(400).default('Criação inicial do plano'),
 }).strict();
 
@@ -339,21 +340,98 @@ export const manageTenantSubscriptionSchema = z.object({
   reason: z.string().trim().min(5).max(500),
 }).strict();
 
+export interface TenantBillingOverview {
+  subscription: {
+    id: string;
+    status: string;
+    accessLevel: string;
+    currentPeriodStart: string | null;
+    currentPeriodEnd: string | null;
+    trialEndsAt: string | null;
+    graceEndsAt: string | null;
+    scheduledChangeEffectiveAt: string | null;
+    plan: { name: string } | null;
+    planVersion: { version: number; moduleKeys: string[] } | null;
+    activeAddOns: { code: string; name: string; monthlyFeeCents: number }[];
+    limits: Record<string, number | null>;
+    usage: { stores: number | null; users: number | null; ordersCurrentMonth: number | null };
+  } | null;
+  currentCompetence: {
+    competence: string;
+    timezone: string;
+    totalSalesCents: number | null;
+    eligibleRevenueCents: number | null;
+    includedOrderCount: number | null;
+    salesByOrigin: Record<string, number>;
+    eligibleByOrigin: Record<string, number>;
+    exclusions?: Record<string, { count: number; amountCents: number }>;
+    selectedTier: import('./monetization.js').RevenueTier | null;
+    estimatedTotalCents: number | null;
+    estimatedLines: import('./monetization.js').PlatformRevenueLine[];
+    reconciliationRequired: boolean;
+  };
+  invoices: {
+    id: string;
+    invoice_number: string;
+    competence: string;
+    revision: number;
+    total_cents: number;
+    status: string;
+    due_date: string | null;
+    paid_at: string | null;
+    payment_instructions?: string | null;
+    saas_invoice_lines: { id: string; code: string; line_category: string; amount_cents: number }[];
+  }[];
+}
+
 export const generateSaasBillingSchema = z.object({
   tenantId: z.string().uuid(),
   competence: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Competência deve ser YYYY-MM'),
   recalculate: z.boolean().default(false),
+  replaceVoidedInvoiceId: z.string().uuid().optional(),
   reason: z.string().trim().min(3).max(500).optional(),
   dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   discountCents: z.number().int().min(0).max(100_000_000_000).default(0),
   adjustmentCents: z.number().int().min(-100_000_000_000).max(100_000_000_000).default(0),
 }).strict();
 
+export const historicalBillingSnapshotSchema = z.object({
+  subscriptionId: z.string().uuid(),
+  planVersionId: z.string().uuid(),
+  addOnCodes: z.array(z.string().trim().min(1).max(60)).max(50).refine((codes) => new Set(codes).size === codes.length),
+  stores: z.number().int().min(0).max(10_000_000).optional(),
+  users: z.number().int().min(0).max(10_000_000).optional(),
+  wholePeriodVerified: z.literal(true),
+}).strict();
+
+const billingDecisionEvidence = {
+  reason: z.string().trim().min(5).max(500),
+  evidenceRef: z.string().trim().min(3).max(160),
+};
+export const resolveBillingReconciliationSchema = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('retry'), ...billingDecisionEvidence }).strict(),
+  z.object({ action: z.literal('waive'), ...billingDecisionEvidence }).strict(),
+  z.object({ action: z.literal('attest'), ...billingDecisionEvidence, snapshot: historicalBillingSnapshotSchema }).strict(),
+]);
+export const approveSaasRefundCreditSchema = z.object({
+  refundEventId: z.string().uuid(),
+  creditCents: z.number().int().min(0).max(100_000_000_000),
+  ...billingDecisionEvidence,
+}).strict();
+
 export const reviewSaasInvoiceSchema = z.object({
-  action: z.enum(['issue', 'mark_pending_payment', 'mark_paid', 'mark_overdue', 'void']),
+  action: z.enum(['issue', 'mark_pending_payment', 'mark_paid', 'mark_overdue', 'void', 'close_zero_balance', 'set_payment_instructions']),
   reason: z.string().trim().min(5).max(500),
   manualEvidenceRef: z.string().trim().min(3).max(160).optional(),
+  manualReceivedCents: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
+  paymentInstructions: z.string().trim().min(5).max(1000).optional(),
 }).strict().superRefine((val, ctx) => {
+  if (val.action === 'set_payment_instructions' && !val.paymentInstructions) {
+    ctx.addIssue({ code: 'custom', path: ['paymentInstructions'], message: 'Informe as instruções aprovadas para esta fatura.' });
+  }
+  if (val.action === 'mark_paid' && val.manualReceivedCents === undefined) {
+    ctx.addIssue({ code: 'custom', path: ['manualReceivedCents'], message: 'Informe em centavos o valor recebido.' });
+  }
   if (val.action === 'mark_paid' && (!val.manualEvidenceRef || val.manualEvidenceRef.trim().length < 3)) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,

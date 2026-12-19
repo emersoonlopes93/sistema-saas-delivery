@@ -6,14 +6,46 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import {
+  calculateMonthlyInvoice,
+  computeDetailedEligibleRevenue,
   createPlatformPlanSchema,
   createPlatformPlanVersionSchema,
   DEFAULT_ELIGIBLE_REVENUE_RULE,
   planVersionSchema,
+  orderOriginForRevenueEnum,
+  toCompetence,
 } from '@saas/contracts';
+import { z } from 'zod';
 import type { PlatformAuthenticatedUser } from '../../core/guards/platform-auth.guard.js';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { PlatformAuditService } from './platform-audit.service.js';
+
+const simulationSchema = z.object({
+  plan: planVersionSchema,
+  amounts: z.array(z.object({
+    origin: orderOriginForRevenueEnum,
+    subtotalCents: z.number().int().min(0).max(100_000_000_000),
+    deliveryFeeCents: z.number().int().min(0).max(100_000_000_000).default(0),
+    discountCents: z.number().int().min(0).max(100_000_000_000).default(0),
+    serviceFeeCents: z.number().int().min(0).max(100_000_000_000).default(0),
+    paymentFeeCents: z.number().int().min(0).max(100_000_000_000).optional(),
+    refundedCents: z.number().int().min(0).max(100_000_000_000).default(0),
+  }).strict()).max(5),
+  activeAddOnCodes: z.array(z.string().min(1).max(60)).max(50).default([]),
+  usageMetrics: z.object({
+    orders: z.number().int().min(0).max(10_000_000).optional(),
+    stores: z.number().int().min(0).max(10_000_000).optional(),
+    users: z.number().int().min(0).max(10_000_000).optional(),
+  }).strict().default({}),
+}).strict();
+
+function validatePublication(mode: 'draft' | 'scheduled' | 'active', effectiveFrom: string, cycle: string) {
+  const future = Date.parse(effectiveFrom) > Date.now();
+  if (mode === 'draft') return;
+  if (cycle !== 'monthly') throw new BadRequestException('O ciclo anual legado está disponível somente para consulta e rascunho.');
+  if (mode === 'active' && future) throw new BadRequestException('A vigência futura exige agendamento.');
+  if (mode === 'scheduled' && !future) throw new BadRequestException('O agendamento exige uma vigência futura.');
+}
 
 @Injectable()
 export class PlatformPlansService {
@@ -24,6 +56,51 @@ export class PlatformPlansService {
 
   private get db() {
     return this.supabaseService.getAdminClient();
+  }
+
+  simulate(raw: unknown) {
+    const parsed = simulationSchema.safeParse(raw);
+    if (!parsed.success) throw new BadRequestException(parsed.error.issues[0]?.message ?? 'Dados de simulação inválidos.');
+    const { plan, amounts, activeAddOnCodes, usageMetrics } = parsed.data;
+    const rule = plan.eligibleRevenueRule ?? DEFAULT_ELIGIBLE_REVENUE_RULE;
+    if (plan.billingCycle !== 'monthly') throw new BadRequestException('Somente o ciclo mensal está disponível para simulação.');
+    if (plan.model !== 'free' && plan.usageRules.some(({ metric }) => metric === 'pix_charges' || usageMetrics[metric] === undefined)) {
+      throw new BadRequestException('Informe a quantidade de todas as métricas de excedente simuladas.');
+    }
+    if (activeAddOnCodes.some((code) => !plan.addOns.some((addon) => addon.code === code))) {
+      throw new BadRequestException('Selecione adicionais configurados neste plano.');
+    }
+    if (rule.calculationMode === 'net_eligible' && rule.deductPaymentFees &&
+        amounts.some((row) => row.paymentFeeCents === undefined)) {
+      throw new BadRequestException('Informe a taxa de pagamento para cada canal da simulação.');
+    }
+    if (new Set(amounts.map((row) => row.origin)).size !== amounts.length) {
+      throw new BadRequestException('Informe um subtotal por canal.');
+    }
+    const rows = amounts.map((row) => ({
+      orderId: row.origin, storeId: 'simulacao', ...row, status: 'delivered' as const,
+      totalCents: Math.max(0, row.subtotalCents + row.deliveryFeeCents + row.serviceFeeCents - row.discountCents),
+      hasAuthoritativePaymentTimestamp: true,
+    }));
+    const revenue = computeDetailedEligibleRevenue(rows, rule);
+    const invoice = calculateMonthlyInvoice({
+      tenantId: 'simulacao', competence: toCompetence(new Date(), rule.timezone), plan,
+      eligibleRevenueCents: revenue.eligibleCents,
+      activeAddOnCodes, usageMetrics,
+    });
+    const edge = invoice.memo.selectedTier?.upToCents ?? null;
+    return {
+      revenue, invoice,
+      nextTier: plan.tiers.find((tier) => tier.fromCents === edge) ?? null,
+      remainingCents: edge === null ? null : edge - revenue.eligibleCents,
+    };
+  }
+
+  private async publishVersion(planId: string, versionId: string) {
+    const { data, error } = await this.db.rpc('publish_saas_plan_version', { p_plan_id: planId, p_version_id: versionId });
+    if (error?.code === 'PT409') throw new ConflictException('A situação, a vigência ou o ciclo impedem a ativação.');
+    if (!data || error) throw new InternalServerErrorException('Falha ao publicar a versão do plano.');
+    return data;
   }
 
   async listPlans() {
@@ -42,6 +119,7 @@ export class PlatformPlansService {
       throw new InternalServerErrorException('Não foi possível carregar planos e versões.');
     }
 
+    const now = Date.now();
     const versionsByPlan = new Map<string, any[]>();
     for (const v of versions ?? []) {
       const list = versionsByPlan.get(v.plan_id) ?? [];
@@ -52,32 +130,13 @@ export class PlatformPlansService {
     return {
       plans: (plans ?? []).map((p: any) => ({
         ...p,
+        is_active: p.is_active && (versionsByPlan.get(p.id) ?? []).some((v) => v.status === 'active'
+          && v.billing_cycle === 'monthly' && Date.parse(v.effective_from) <= now
+          && (!v.effective_until || Date.parse(v.effective_until) > now)),
         versions: versionsByPlan.get(p.id) ?? [],
       })),
       modules: modules ?? [],
     };
-  }
-
-  private async syncLegacyPlanEntitlements(planId: string, moduleKeys: readonly string[], priceCents: number) {
-    const { data: modules } = await this.db
-      .from('modules')
-      .select('id, key')
-      .in('key', [...moduleKeys]);
-
-    await this.db.from('plan_entitlements').delete().eq('plan_id', planId);
-    if (modules && modules.length > 0) {
-      await this.db.from('plan_entitlements').insert(
-        modules.map((m: any) => ({
-          plan_id: planId,
-          module_id: m.id,
-        })),
-      );
-    }
-
-    await this.db
-      .from('plans')
-      .update({ price: Number((priceCents / 100).toFixed(2)) })
-      .eq('id', planId);
   }
 
   async createPlan(actor: PlatformAuthenticatedUser, rawBody: unknown, correlationId?: string) {
@@ -91,6 +150,8 @@ export class PlatformPlansService {
     }
 
     const effectiveFrom = parsed.data.effectiveFrom ?? new Date().toISOString();
+    const activation = parsed.data.activationMode ?? (parsed.data.activateImmediately ? 'active' : 'draft');
+    validatePublication(activation, effectiveFrom, parsed.data.billingCycle);
     const versionCheck = planVersionSchema.safeParse({
       planCode: parsed.data.code,
       version: 1,
@@ -121,7 +182,7 @@ export class PlatformPlansService {
     const referencePriceCents =
       parsed.data.model === 'free'
         ? 0
-        : parsed.data.tiers[0]?.monthlyFeeCents ?? parsed.data.baseFeeCents;
+        : parsed.data.baseFeeCents + (parsed.data.tiers[0]?.monthlyFeeCents ?? 0);
 
     const { data: plan, error: planErr } = await this.db
       .from('plans')
@@ -131,7 +192,7 @@ export class PlatformPlansService {
         description: parsed.data.description ?? null,
         price: Number((referencePriceCents / 100).toFixed(2)),
         billing_cycle: parsed.data.billingCycle,
-        is_active: parsed.data.activateImmediately,
+        is_active: false,
       })
       .select('*')
       .single();
@@ -161,7 +222,7 @@ export class PlatformPlansService {
         eligible_revenue_rule: parsed.data.eligibleRevenueRule ?? DEFAULT_ELIGIBLE_REVENUE_RULE,
         trial_days: parsed.data.trialDays,
         grace_days: parsed.data.graceDays,
-        status: parsed.data.activateImmediately ? 'active' : 'draft',
+        status: activation === 'active' ? 'draft' : activation,
         effective_from: effectiveFrom,
         is_public: parsed.data.isPublic,
         created_by_platform_user_id: actor.platformUserId,
@@ -175,7 +236,7 @@ export class PlatformPlansService {
       throw new InternalServerErrorException('Falha ao criar versão inicial do plano.');
     }
 
-    await this.syncLegacyPlanEntitlements(plan.id, parsed.data.moduleKeys, referencePriceCents);
+    const savedVersion = activation === 'active' ? await this.publishVersion(plan.id, version.id) : version;
 
     await this.audit.record({
       actorPlatformUserId: actor.platformUserId,
@@ -186,10 +247,10 @@ export class PlatformPlansService {
       entityId: version.id,
       correlationId,
       reason: parsed.data.changeReason,
-      afterState: { planCode: plan.code, version: 1, model: version.model, status: version.status },
+      afterState: { planCode: plan.code, version: 1, model: savedVersion.model, status: savedVersion.status },
     });
 
-    return { plan, version };
+    return { plan: { ...plan, is_active: savedVersion.status === 'active' }, version: savedVersion };
   }
 
   async createPlanVersion(
@@ -252,13 +313,7 @@ export class PlatformPlansService {
       });
     }
 
-    if (parsed.data.activationMode === 'active') {
-      await this.db
-        .from('plan_versions')
-        .update({ status: 'retired', effective_until: new Date().toISOString() })
-        .eq('plan_id', planId)
-        .eq('status', 'active');
-    }
+    validatePublication(parsed.data.activationMode, parsed.data.effectiveFrom, parsed.data.billingCycle);
 
     const { data: version, error: insErr } = await this.db
       .from('plan_versions')
@@ -278,7 +333,7 @@ export class PlatformPlansService {
         eligible_revenue_rule: parsed.data.eligibleRevenueRule ?? DEFAULT_ELIGIBLE_REVENUE_RULE,
         trial_days: parsed.data.trialDays,
         grace_days: parsed.data.graceDays,
-        status: parsed.data.activationMode,
+        status: parsed.data.activationMode === 'active' ? 'draft' : parsed.data.activationMode,
         effective_from: parsed.data.effectiveFrom,
         is_public: parsed.data.isPublic,
         created_by_platform_user_id: actor.platformUserId,
@@ -291,13 +346,9 @@ export class PlatformPlansService {
       throw new InternalServerErrorException('Não foi possível criar nova versão do plano.');
     }
 
-    if (parsed.data.activationMode === 'active') {
-      const refPrice =
-        parsed.data.model === 'free'
-          ? 0
-          : parsed.data.tiers[0]?.monthlyFeeCents ?? parsed.data.baseFeeCents;
-      await this.syncLegacyPlanEntitlements(plan.id, parsed.data.moduleKeys, refPrice);
-    }
+    const savedVersion = parsed.data.activationMode === 'active'
+      ? await this.publishVersion(planId, version.id)
+      : version;
 
     await this.audit.record({
       actorPlatformUserId: actor.platformUserId,
@@ -316,7 +367,7 @@ export class PlatformPlansService {
       },
     });
 
-    return version;
+    return savedVersion;
   }
 
   async transitionPlanVersion(
@@ -342,35 +393,14 @@ export class PlatformPlansService {
       throw new NotFoundException('Versão do plano não encontrada.');
     }
 
+    if (version.status === 'retired' && nextStatus === 'retired') return version;
+    let updated;
     if (nextStatus === 'active') {
-      await this.db
-        .from('plan_versions')
-        .update({ status: 'retired', effective_until: new Date().toISOString() })
-        .eq('plan_id', planId)
-        .eq('status', 'active')
-        .neq('id', versionId);
-    }
-
-    const { data: updated, error: updErr } = await this.db
-      .from('plan_versions')
-      .update({
-        status: nextStatus,
-        ...(nextStatus === 'retired' ? { effective_until: new Date().toISOString() } : {}),
-      })
-      .eq('id', versionId)
-      .select('*')
-      .single();
-
-    if (updErr || !updated) {
-      throw new InternalServerErrorException('Falha ao atualizar status da versão.');
-    }
-
-    if (nextStatus === 'active') {
-      const refPrice =
-        updated.model === 'free'
-          ? 0
-          : Number(updated.tiers?.[0]?.monthlyFeeCents ?? updated.base_fee_cents ?? 0);
-      await this.syncLegacyPlanEntitlements(planId, updated.module_keys ?? ['core_saas'], refPrice);
+      updated = await this.publishVersion(planId, versionId);
+    } else {
+      const result = await this.db.rpc('retire_saas_plan_version', { p_plan: planId, p_version: versionId });
+      if (result.error || !result.data) throw new ConflictException('A situação da versão mudou. Atualize a página.');
+      updated = result.data;
     }
 
     await this.audit.record({
@@ -406,13 +436,8 @@ export class PlatformPlansService {
       .maybeSingle();
     if (!current) throw new NotFoundException('Plano não encontrado.');
 
-    const { data: updated, error } = await this.db
-      .from('plans')
-      .update({ is_active: isActive })
-      .eq('id', planId)
-      .select('*')
-      .single();
-
+    const { data: updated, error } = await this.db.rpc('set_saas_plan_availability', { p_plan: planId, p_active: isActive });
+    if (error?.code === 'PT409') throw new ConflictException('Publique uma versão mensal vigente antes de disponibilizar o plano.');
     if (error || !updated) {
       throw new InternalServerErrorException('Falha ao atualizar estado comercial do plano.');
     }

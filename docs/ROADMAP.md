@@ -206,7 +206,8 @@ Toda mudança deve atualizar este roadmap, o status do projeto e documentação 
 | **MVP-13B — Pix online Mercado Pago, OAuth, webhooks, charge/refund** | PR #53 (`fix/mercadopago-production-payment-readiness`); migrations **51/51 aplicadas no DEV**; **tecnicamente encerrado** | Homologado em produção (OAuth, Pix, webhook, estorno total, split real); estorno parcial e liberação comercial geral permanecem como gates comerciais ([MVP13BC_ENCERRAMENTO_TECNICO.md](MVP13BC_ENCERRAMENTO_TECNICO.md)) |
 | **MVP-13C — Conciliação financeira Pix** | PR #53; contabilização exata de linhas e UI comercial de **Demonstrativos importados** concluídas | Payments API, tarifa efetiva, liquidação do lojista e Release Report `69420430` homologados; modelo `reserve` em quarentena segura e `settled_platform_commission_cents = NULL` até evidência na conta principal PedeHub |
 | **Gate H0–H6 Mercado Pago** | Plano [MVP13C_GATE_HOMOLOGACAO_MERCADO_PAGO.md](MVP13C_GATE_HOMOLOGACAO_MERCADO_PAGO.md) | Homologar sandbox OAuth, Pix, webhook, reembolso, split Pix `application_fee` e liquidação; contrato/capacidade comprovada antes de qualquer `verified` |
-| **MVP-13D — Automação de cobrança SaaS/recebíveis** | Planejamento, não confundir com o faturamento interno do MVP-15 | Integração externa de cobrança, inadimplência, repasse de comissão, fiscal e operação financeira ainda pendentes |
+| **MVP-15 + MVP-13D — Comercialização SaaS** | P0 local pronto para revisão técnica | Planos por versão, baixa assistida, conciliação histórica, crédito auditado pós-fechamento e transparência no Merchant. Base pós-PR #97 e cadeia `73→75` validada localmente. Homologação operacional em DEV pendente. [Relatório de entrega](MVP15_MVP13D_COMERCIALIZACAO_SAAS.md) |
+| **MVP-13D — Automação de cobrança SaaS/recebíveis** | Planejada | Integração externa, repasses, fiscal e conciliação automatizada aguardam condições comerciais e homologação |
 
 ## 3. Administração SaaS e assistência
 

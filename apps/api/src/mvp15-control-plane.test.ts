@@ -290,6 +290,12 @@ test('MVP-15 PostgREST: distinguish current and scheduled plan FKs in all subscr
   const selections: Array<{ table: string; columns: string }> = [];
   const tenantId = '11111111-1111-4111-8111-111111111111';
   const db: any = {
+    async rpc(name: string, args: Record<string, unknown>) {
+      assert.equal(name, 'saas_reconcile_competence');
+      assert.equal(args.p_tenant, tenantId);
+      assert.equal(args.p_action, 'block');
+      return { data: { id: 'pending-history' }, error: null };
+    },
     from(table: string) {
       const chain: any = {
         select(columns: string) {
@@ -298,6 +304,7 @@ test('MVP-15 PostgREST: distinguish current and scheduled plan FKs in all subscr
         },
         eq() { return chain; },
         neq() { return chain; },
+        lt() { return chain; },
         in() { return chain; },
         order() { return chain; },
         limit() { return chain; },
@@ -330,10 +337,10 @@ test('MVP-15 PostgREST: distinguish current and scheduled plan FKs in all subscr
     () => new PlatformBillingService(admin, audit).generateOrRecalculateInvoice(owner, {
       tenantId, competence: '2026-11',
     }),
-    (err: any) => err.status === 404,
+    (err: any) => err.status === 409 && err.getResponse().reconciliationId === 'pending-history',
   );
   await assert.rejects(
-    () => new PlatformSubscriptionsService(admin, audit).manageSubscription(owner, tenantId, {
+    () => new PlatformSubscriptionsService(admin).manageSubscription(owner, tenantId, {
       action: 'cancel', reason: 'Validacao relacional',
     }),
     (err: any) => err.status === 404,
@@ -1114,6 +1121,7 @@ test('MVP-15 Billing exhaustiveness: paginates >2,500 multi-store orders & >1,00
     id: 'sub-1',
     tenant_id: tenantId,
     status: 'active',
+    created_at: '2026-01-01T00:00:00Z',
     plan_versions: {
       id: 'pv-1',
       plan_code: 'hybrid_pro',
@@ -1199,7 +1207,8 @@ test('MVP-15 Billing exhaustiveness: paginates >2,500 multi-store orders & >1,00
   assert.equal(rpcParams.p_by_store[storeIds[0]!], 835 * 1334);
   assert.equal(rpcParams.p_by_store[storeIds[1]!], 835 * 1334);
   assert.equal(rpcParams.p_by_store[storeIds[2]!], 835 * 1334);
-  assert.equal(rpcParams.p_subtotal_cents, 10000 + 15000 + 25000);
+  assert.equal(rpcParams.p_subtotal_cents, 10000 + 15000);
+  assert.ok(rpcParams.p_lines.every((line: { lineCategory: string }) => line.lineCategory !== 'pix_commission'));
   assert.equal(rpcParams.p_statement_memo.completeness.totalFetchedOrders, 2505);
   assert.equal(rpcParams.p_statement_memo.completeness.pagesFetched, 45); // 6 páginas de pedidos + 13 chunks x 3 tabelas de pagamento/reembolso
 
@@ -1242,6 +1251,7 @@ test('MVP-15 Billing refunds & competenceEvent: partial/post-sale refunds withou
     id: 'sub-1',
     tenant_id: tenantId,
     status: 'active',
+    created_at: '2026-01-01T00:00:00Z',
     plan_versions: {
       id: 'pv-1',
       plan_code: 'pro',
@@ -1506,6 +1516,17 @@ test('MVP-15 Support & Manual mark_paid hardening: grant store scoping, x-store-
         calculation_memo: { formulaVersion: '1' },
       },
     ],
+  }, {
+    onRpc: (name, args) => {
+      assert.equal(name, 'review_saas_invoice_controlled');
+      assert.equal(args.p_received_cents, 9900);
+      return { data: {
+        status: 'paid',
+        calculation_memo: { manualPaymentConfirmation: {
+          confirmationType: 'manual_platform_review', bankSettlementVerified: false, evidenceRef: args.p_evidence,
+        } },
+      }, error: null };
+    },
   });
   const billingSvc = new PlatformBillingService(
     { getAdminClient: () => invoiceDb } as any,
@@ -1525,6 +1546,7 @@ test('MVP-15 Support & Manual mark_paid hardening: grant store scoping, x-store-
     action: 'mark_paid',
     reason: 'Recebimento conferido em extrato avulso',
     manualEvidenceRef: 'PROTOCOLO-EXT-20261122',
+    manualReceivedCents: 9900,
   });
   assert.equal(paidManual.status, 'paid');
   assert.equal(paidManual.calculation_memo.manualPaymentConfirmation.confirmationType, 'manual_platform_review');

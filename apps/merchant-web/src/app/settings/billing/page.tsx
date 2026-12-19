@@ -11,13 +11,36 @@ import {
   LoadingState,
 } from '@saas/ui';
 import { formatCurrencyCentsBRL } from '@saas/utils';
+import type { TenantBillingOverview } from '@saas/contracts';
+
+const billingStatuses: Record<string, string> = {
+  active: 'Ativa', trialing: 'Em teste', grace: 'Em carência', past_due: 'Em atraso',
+  suspended: 'Suspensa', canceled: 'Cancelada', issued: 'Emitida', pending_payment: 'Aguardando pagamento',
+  paid: 'Paga', overdue: 'Vencida', voided: 'Anulada', superseded: 'Substituída', no_payment_due: 'Sem valor a pagar',
+};
+const billingOrigins: Record<string, string> = { storefront: 'Cardápio', pos: 'PDV', ifood: 'iFood', '99food': '99Food', marketplace: 'Outros marketplaces', unknown: 'Canal a identificar' };
+const exclusionLabels: Record<string, string> = {
+  origin_excluded: 'Canal fora da regra', unknown_origin: 'Canal a identificar', status_excluded: 'Situação fora da regra',
+  canceled_status: 'Pedidos cancelados', full_refund_excluded: 'Estornos integrais ou cancelamentos',
+  missing_payment_confirmation_timestamp: 'Confirmação sem data registrada', refund_deduction: 'Estornos deduzidos',
+  duplicate_order: 'Duplicidades removidas',
+};
+const lineLabels: Record<string, string> = { base_fee: 'Mensalidade', tier_fee: 'Faixa de faturamento', usage_overage: 'Excedente', addon_fee: 'Adicional', pix_commission: 'Comissão Pix', adjustment: 'Ajuste' };
+
+function displayMoney(cents: number | null | undefined) {
+  return cents == null ? 'Indisponível' : formatCurrencyCentsBRL(cents);
+}
+
+function dateLabel(value: string) {
+  return new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo', dateStyle: 'short' }).format(new Date(value.length === 10 ? value + 'T12:00:00Z' : value));
+}
 import { PageHeader } from '@/components/page-header';
 import { useMerchantAdmin } from '@/components/merchant-admin-shell';
 import { apiClient } from '@/lib/api-client';
 
 export default function TenantBillingOverviewPage() {
   const { tenantId } = useMerchantAdmin();
-  const [data, setData] = React.useState<any>(null);
+  const [data, setData] = React.useState<TenantBillingOverview | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState('');
 
@@ -26,7 +49,7 @@ export default function TenantBillingOverviewPage() {
     setLoading(true);
     setError('');
     try {
-      const res = await apiClient<any>('/billing/subscription-overview', { tenantId });
+      const res = await apiClient<TenantBillingOverview>('/billing/subscription-overview', { tenantId });
       setData(res);
     } catch (err: any) {
       setError(err?.message || 'Erro ao carregar dados do plano e assinatura.');
@@ -56,9 +79,8 @@ export default function TenantBillingOverviewPage() {
       </Link>
 
       <PageHeader
-        eyebrow="Assinatura SaaS PedeHub"
-        title="Plano, Recursos e Faturamento"
-        description="Acompanhe seu plano contratado, módulos habilitados, faturamento elegível apurado na competência e faturas emitidas."
+        title="Meu plano e assinatura"
+        description="Consulte o plano contratado, a previsão do mês e suas faturas."
       />
 
       {subscription?.accessLevel && subscription.accessLevel !== 'full' && (
@@ -66,7 +88,7 @@ export default function TenantBillingOverviewPage() {
           <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
           <div>
             <p className="font-semibold">
-              Status de acesso: {subscription.accessLevel} ({subscription.status})
+              Acesso limitado · {billingStatuses[subscription.status] ?? subscription.status}
             </p>
             <p className="text-xs text-muted-foreground">
               Caso precise regularizar sua assinatura ou esclarecer dúvidas, acesse{' '}
@@ -89,7 +111,7 @@ export default function TenantBillingOverviewPage() {
               </div>
               {subscription && (
                 <Badge variant={subscription.status === 'active' ? 'success' : 'secondary'}>
-                  {subscription.status}
+                  {billingStatuses[subscription.status] ?? subscription.status}
                 </Badge>
               )}
             </div>
@@ -101,16 +123,19 @@ export default function TenantBillingOverviewPage() {
                   {subscription.planVersion ? `(v${subscription.planVersion.version})` : ''}
                 </p>
                 <p className="text-xs text-muted-foreground">
-                  Lojas ativas: {subscription.usage.stores}
-                  {subscription.limits?.stores != null ? ` / ${subscription.limits.stores}` : ' (ilimitado)'}
+                  Lojas ativas {subscription.usage.stores ?? 'indisponível'} · Limite {subscription.limits.stores ?? 'ilimitado'}
                   {' · '}
-                  Usuários: {subscription.usage.users}
-                  {subscription.limits?.users != null ? ` / ${subscription.limits.users}` : ' (ilimitado)'}
+                  Usuários {subscription.usage.users ?? 'indisponível'} · Limite {subscription.limits.users ?? 'ilimitado'}
                 </p>
+                {subscription.currentPeriodEnd && <p>Fim do período {dateLabel(subscription.currentPeriodEnd)}</p>}
+                {subscription.trialEndsAt && <p>Fim do teste {dateLabel(subscription.trialEndsAt)}</p>}
+                {subscription.graceEndsAt && <p>Fim da carência {dateLabel(subscription.graceEndsAt)}</p>}
+                {subscription.scheduledChangeEffectiveAt && <p>Mudança agendada para {dateLabel(subscription.scheduledChangeEffectiveAt)}</p>}
+                {(subscription.activeAddOns ?? []).map((addon) => <p key={addon.code}>{addon.name} · {displayMoney(addon.monthlyFeeCents)} por mês</p>)}
                 <div className="flex flex-wrap gap-1.5">
                   {(subscription.planVersion?.moduleKeys ?? []).map((m: string) => (
                     <Badge key={m} variant="outline">
-                      {m}
+                      {m.replaceAll('_', ' ')}
                     </Badge>
                   ))}
                 </div>
@@ -130,19 +155,36 @@ export default function TenantBillingOverviewPage() {
               <div className="rounded-lg border border-border p-3">
                 <p className="text-xs text-muted-foreground">Faturamento Elegível</p>
                 <p className="mt-1 font-bold">
-                  {formatCurrencyCentsBRL(currentCompetence.eligibleRevenueCents)}
+                  {displayMoney(currentCompetence.eligibleRevenueCents)}
                 </p>
               </div>
               <div className="rounded-lg border border-border p-3">
                 <p className="text-xs text-muted-foreground">Valor Previsto do Plano</p>
                 <p className="mt-1 font-bold">
-                  {formatCurrencyCentsBRL(currentCompetence.estimatedTotalCents)}
+                  {displayMoney(currentCompetence.estimatedTotalCents)}
                 </p>
               </div>
             </div>
+            {currentCompetence.reconciliationRequired && <p role="status" className="text-sm">Apuração em conciliação.</p>}
+            <p className="text-sm">Total de vendas apuradas {displayMoney(currentCompetence.totalSalesCents)}</p>
             <p className="text-xs text-muted-foreground">
-              Pedidos elegíveis apurados: {currentCompetence.includedOrderCount} · Fuso: {currentCompetence.timezone}
+              Pedidos elegíveis {currentCompetence.includedOrderCount ?? 'indisponível'} · {currentCompetence.timezone}
             </p>
+            {Object.entries(currentCompetence.salesByOrigin ?? {}).map(([origin, cents]) => (
+              <p key={origin} className="text-sm">{billingOrigins[origin] ?? origin} · {displayMoney(cents)} em vendas
+                {currentCompetence.eligibleByOrigin?.[origin] != null && ' · ' + displayMoney(currentCompetence.eligibleByOrigin[origin]) + ' elegíveis'}</p>
+            ))}
+            {Object.entries(currentCompetence.exclusions ?? {}).map(([reason, entry]) => (
+              <p key={reason} className="text-xs text-muted-foreground">{exclusionLabels[reason] ?? 'Exclusão'} · {entry.count} · {displayMoney(entry.amountCents)}</p>
+            ))}
+            {currentCompetence.selectedTier && <p className="text-sm">
+              Faixa atual a partir de {displayMoney(currentCompetence.selectedTier.fromCents)}
+              {currentCompetence.selectedTier.upToCents !== null && currentCompetence.eligibleRevenueCents !== null &&
+                ' · Faltam ' + displayMoney(currentCompetence.selectedTier.upToCents - currentCompetence.eligibleRevenueCents) + ' para a próxima faixa'}
+            </p>}
+            {(currentCompetence.estimatedLines ?? []).map((line) => <p className="text-sm" key={line.kind + ':' + line.code}>
+              {line.description ?? line.code} · {displayMoney(line.amountCents)}
+            </p>)}
           </CardContent>
         </Card>
       </div>
@@ -154,19 +196,26 @@ export default function TenantBillingOverviewPage() {
             <p className="text-sm text-muted-foreground">Nenhuma fatura emitida até o momento.</p>
           ) : (
             <div className="divide-y divide-border text-sm">
-              {invoices.map((inv: any) => (
-                <div key={inv.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
-                  <div>
-                    <p className="font-medium">{inv.invoice_number}</p>
-                    <p className="text-xs text-muted-foreground">
-                      Competência {inv.competence} · Vencimento {inv.due_date}
-                    </p>
+              {invoices.map((inv) => (
+                <details key={inv.id} className="py-3">
+                  <summary className="cursor-pointer">
+                    <span className="font-semibold">{inv.invoice_number} · {displayMoney(inv.total_cents)}</span>
+                    <span className="ml-2"><Badge variant="outline">{inv.status === 'paid' && inv.total_cents === 0 && !inv.paid_at ? 'Sem valor a pagar' : billingStatuses[inv.status] ?? inv.status}</Badge></span>
+                    <span className="mt-1 block text-xs text-muted-foreground">
+                      Competência {inv.competence} · Revisão {inv.revision}
+                      {inv.due_date && ' · Vencimento ' + dateLabel(inv.due_date)}
+                    </span>
+                  </summary>
+                  <div className="mt-3 space-y-1">
+                    {(inv.saas_invoice_lines ?? []).map((line) => <p key={line.id}>{line.code === 'refund_credit' ? 'Crédito por estorno' : lineLabels[line.line_category] ?? 'Item da fatura'} · {displayMoney(line.amount_cents)}</p>)}
+                    {inv.paid_at && <p>Baixa registrada em {dateLabel(inv.paid_at)}</p>}
+                    {inv.payment_instructions && <div className="my-2 rounded-md border p-3">
+                      <p className="font-medium">Como pagar</p>
+                      <p className="whitespace-pre-wrap break-words">{inv.payment_instructions}</p>
+                    </div>}
+                    <Link href="/support" className="underline">Suporte sobre esta fatura</Link>
                   </div>
-                  <div className="flex items-center gap-2">
-                    <span className="font-semibold">{formatCurrencyCentsBRL(inv.total_cents)}</span>
-                    <Badge variant="outline">{inv.status}</Badge>
-                  </div>
-                </div>
+                </details>
               ))}
             </div>
           )}

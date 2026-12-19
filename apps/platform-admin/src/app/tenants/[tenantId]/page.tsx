@@ -40,7 +40,9 @@ export default function PlatformTenantDetailPage() {
   // Subscription action modal
   const [subModalOpen, setSubModalOpen] = React.useState(false);
   const [subAction, setSubAction] = React.useState('change_plan');
-  const [selectedPlanId, setSelectedPlanId] = React.useState('');
+  const [selectedVersionId, setSelectedVersionId] = React.useState('');
+  const [selectedAddOnCodes, setSelectedAddOnCodes] = React.useState<string[]>([]);
+  const [subDays, setSubDays] = React.useState('');
   const [subReason, setSubReason] = React.useState('');
   const [subBusy, setSubBusy] = React.useState(false);
 
@@ -112,13 +114,17 @@ export default function PlatformTenantDetailPage() {
         method: 'POST',
         body: JSON.stringify({
           action: subAction,
-          ...(subAction === 'change_plan' && selectedPlanId ? { planId: selectedPlanId } : {}),
+          ...(subAction === 'change_plan' ? { planVersionId: selectedVersionId, effectiveMode: 'period_end' } : {}),
+          ...(subAction === 'set_addons' ? { activeAddOnCodes: selectedAddOnCodes } : {}),
+          ...(subAction === 'start_trial' && subDays ? { trialDays: Number(subDays) } : {}),
+          ...(['enter_grace', 'mark_past_due'].includes(subAction) && subDays ? { graceDays: Number(subDays) } : {}),
           reason: subReason.trim(),
         }),
       });
       setSubModalOpen(false);
       setSubReason('');
-      setNotice('Operação de assinatura aplicada e auditada com sucesso.');
+      setSubDays('');
+      setNotice(['change_plan', 'set_addons'].includes(subAction) ? 'Alteração agendada para a próxima competência.' : 'Operação de assinatura registrada.');
       await load();
     } catch (err: any) {
       setError(err?.message || 'Falha ao atualizar assinatura.');
@@ -596,11 +602,18 @@ export default function PlatformTenantDetailPage() {
             <select
               id="sub-action"
               value={subAction}
-              onChange={(e) => setSubAction(e.target.value)}
+              onChange={(e) => {
+                setSubAction(e.target.value);
+                setSelectedVersionId('');
+                setSubDays('');
+                setSelectedAddOnCodes(subscription?.scheduledAddOnCodes ?? subscription?.activeAddOns?.map((item: { addonCode: string }) => item.addonCode) ?? []);
+              }}
               className="mt-1 h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
             >
-              <option value="change_plan">Alterar Plano</option>
-              <option value="start_trial">Iniciar Trial</option>
+              <option value="change_plan">Agendar troca de plano</option>
+              <option value="set_addons">Agendar adicionais</option>
+              <option value="apply_scheduled_change">Efetivar alterações com vigência iniciada</option>
+              <option value="start_trial">Iniciar período de teste</option>
               <option value="enter_grace">Colocar em Carência</option>
               <option value="mark_past_due">Marcar Inadimplente</option>
               <option value="suspend">Suspender Assinatura</option>
@@ -611,24 +624,44 @@ export default function PlatformTenantDetailPage() {
 
           {subAction === 'change_plan' && (
             <div>
-              <Label htmlFor="sub-plan">Plano de Destino</Label>
+              <Label htmlFor="sub-plan">Plano e versão de destino</Label>
               <select
                 id="sub-plan"
-                value={selectedPlanId}
-                onChange={(e) => setSelectedPlanId(e.target.value)}
+                value={selectedVersionId}
+                onChange={(e) => setSelectedVersionId(e.target.value)}
                 required
                 className="mt-1 h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
               >
                 <option value="">Selecione um plano...</option>
-                {plans.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name} ({p.code})
-                  </option>
-                ))}
+                {plans.filter((plan) => plan.is_active).flatMap((plan) =>
+                  (plan.versions ?? []).filter((version: { status: string; billing_cycle: string; effective_from: string }) =>
+                    version.status === 'active' && version.billing_cycle === 'monthly' && Date.parse(version.effective_from) <= Date.now(),
+                  ).map((version: { id: string; version: number }) =>
+                    <option key={version.id} value={version.id}>{plan.name} · v{version.version}</option>,
+                  ),
+                )}
               </select>
             </div>
           )}
 
+          {subAction === 'set_addons' && <div className="space-y-2">
+            <p className="text-sm">Selecione os adicionais para a próxima competência.</p>
+            {(subscription?.planVersion?.addons ?? []).map((item: { code: string; name: string }) =>
+              <label className="flex items-center gap-2 text-sm" key={item.code}>
+                <input type="checkbox" checked={selectedAddOnCodes.includes(item.code)} onChange={(event) =>
+                  setSelectedAddOnCodes((codes) => event.target.checked ? [...codes, item.code] : codes.filter((code) => code !== item.code))
+                } />
+                {item.name}
+              </label>,
+            )}
+          </div>}
+          {['start_trial', 'enter_grace', 'mark_past_due'].includes(subAction) && <label className="block text-sm">
+            Dias da política aprovada
+            <Input type="number" min={1} max={subAction === 'start_trial' ? 365 : 90} value={subDays}
+              onChange={(event) => setSubDays(event.target.value)} />
+          </label>}
+          {subscription?.scheduledChangeEffectiveAt && <p className="text-sm">Troca de plano agendada para {new Date(subscription.scheduledChangeEffectiveAt).toLocaleString('pt-BR')}.</p>}
+          {subscription?.scheduledAddOnsEffectiveAt && <p className="text-sm">Adicionais agendados para {new Date(subscription.scheduledAddOnsEffectiveAt).toLocaleString('pt-BR')}.</p>}
           <div>
             <Label htmlFor="sub-reason" required>
               Motivo / Auditoria
