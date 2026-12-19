@@ -86,9 +86,9 @@ export function OrdersSettings() {
     "POST",
   );
   const updateZoneMutation = useApiMutation<
-    { id: string; name: string; feeCents: number; active: boolean; position: number },
+    { id: string; name: string; feeCents: number; active: boolean; position: number; confirmDeliveryMethodChange: boolean },
     DeliveryZoneRow
-  >((b) => `/orders/delivery-zones/${b.id}`, "PUT", { payload: (b) => ({ name: b.name, feeCents: b.feeCents, active: b.active, position: b.position }) });
+  >((b) => `/orders/delivery-zones/${b.id}`, "PUT", { payload: (b) => ({ name: b.name, feeCents: b.feeCents, active: b.active, position: b.position, confirmDeliveryMethodChange: b.confirmDeliveryMethodChange }) });
 
   const [sync, setSync] = useState<DraftSyncState<OrderSettingsState>>({
     draft: EMPTY_SETTINGS,
@@ -168,6 +168,10 @@ export function OrdersSettings() {
     const err = validateDeliveryZoneInput(zoneSheet.name, zoneSheet.feeCents);
     if (err) return setZoneError(err);
 
+    const prior = zonesQuery.data?.items.find(z => z.id === zoneSheet.id);
+    const count = zonesQuery.data?.items.filter(z => z.active).length ?? 0;
+    const transition = (zoneSheet.active && !prior?.active && count === 0) || (!zoneSheet.active && prior?.active === true && count === 1);
+    if (transition && !window.confirm('Alterar o primeiro ou último bairro ativo pode mudar a cobrança de entrega. Confirma?')) return;
     try {
       if (zoneSheet.id) {
         await updateZoneMutation.mutateAsync({
@@ -176,12 +180,15 @@ export function OrdersSettings() {
           feeCents: zoneSheet.feeCents,
           active: zoneSheet.active,
           position: zoneSheet.position,
+          confirmDeliveryMethodChange: transition,
         });
       } else {
         await createZoneMutation.mutateAsync({
           name: zoneSheet.name.trim(),
           feeCents: zoneSheet.feeCents,
+          active: zoneSheet.active,
           position: zoneSheet.position,
+          confirmDeliveryMethodChange: transition,
         });
       }
       setZoneSheet((p) => ({ ...p, open: false }));

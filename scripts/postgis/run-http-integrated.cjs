@@ -89,6 +89,11 @@ function command(command,args,env){const r=spawnSync(command,args,{cwd:root,stdi
     ALTER TABLE public.subscriptions ADD COLUMN current_period_end timestamptz, ADD COLUMN custom_limits jsonb;
   `);
   sql('saas_delivery_geo_real',fs.readFileSync(path.join(root,'supabase/migrations/20261109055653_geographic_delivery_areas.sql'),'utf8'));
+  const geographicCheckoutSql=fs.readFileSync(path.join(root,'supabase/migrations/20261112120000_geographic_checkout_foundation.sql'),'utf8');
+  const evaluatorStart=geographicCheckoutSql.indexOf('CREATE OR REPLACE FUNCTION public.evaluate_delivery_coverage_point(');
+  const evaluatorEnd=geographicCheckoutSql.indexOf('CREATE OR REPLACE FUNCTION public.create_delivery_quote(');
+  if(evaluatorStart<0||evaluatorEnd<=evaluatorStart)throw Error('Geographic evaluator definition missing');
+  sql('saas_delivery_geo_real',geographicCheckoutSql.slice(evaluatorStart,evaluatorEnd));
   const activeIdempotencyMigration=path.join(root,'supabase/migrations/20261109234459_delivery_area_creation_idempotency.sql');
   const idempotencyMigration=fs.existsSync(activeIdempotencyMigration)?activeIdempotencyMigration:path.join(root,'supabase/migrations/proposals/20261109234459_delivery_area_creation_idempotency.sql');
   sql('saas_delivery_geo_real',fs.readFileSync(idempotencyMigration,'utf8'));

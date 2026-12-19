@@ -1,4 +1,6 @@
 import { useMemo, useRef, useState } from "react";
+import { distanceBandWarnings, type DeliveryCoveragePreview, type DeliveryCheckoutSetup } from "@saas/contracts";
+import { Link } from "react-router-dom";
 import { Permissions } from "@saas/permissions";
 import { randomId } from "../runtime";
 import {
@@ -285,14 +287,14 @@ export function DeliveryAreasSettings() {
     "/delivery-areas?limit=100&offset=0",
     canManage,
   );
-  const modeQuery = useResource<{ mode: "LEGACY" | "SHADOW" }>(
+  const modeQuery = useResource<DeliveryCheckoutSetup>(
     "delivery-areas-mode",
     "/delivery-areas/mode",
     canManage,
   );
 
-  const modeMutation = useApiMutation<{ mode: "LEGACY" | "SHADOW"; confirmed?: boolean }, { mode: "LEGACY" | "SHADOW" }>(
-    "/delivery-areas/mode",
+  const modeMutation = useApiMutation<{ method: "neighborhood" | "distance_map"; confirmed: true }, DeliveryCheckoutSetup>(
+    "/delivery-areas/checkout-method",
     "PUT",
   );
   const createMutation = useApiMutation<{ area: Record<string, unknown>; key: string }, DeliveryAreaItem>(
@@ -304,8 +306,8 @@ export function DeliveryAreasSettings() {
     { id: string; expectedVersion: number; area: Record<string, unknown> },
     DeliveryAreaItem
   >((b) => `/delivery-areas/${b.id}`, "PATCH", { payload: (b) => ({ expectedVersion: b.expectedVersion, area: b.area }) });
-  const testPointMutation = useApiMutation<LonLat, CoverageDecision>(
-    "/delivery-areas/test-point",
+  const testPointMutation = useApiMutation<LonLat, DeliveryCoveragePreview>(
+    "/delivery-areas/preview-point",
     "POST",
   );
 
@@ -313,6 +315,17 @@ export function DeliveryAreasSettings() {
   const [testPin, setTestPin] = useState<LonLat>(DEFAULT_CENTER);
   const [testResult, setTestResult] = useState<CoverageDecision | null>(null);
   const [testError, setTestError] = useState("");
+  const [testDistance,setTestDistance]=useState<number|null>(null);
+  const [testAddress, setTestAddress] = useState({zipCode:"",street:"",number:"",neighborhood:"",city:"",state:""});
+  const addressPreview = useApiMutation<Record<string, string>, DeliveryCoveragePreview>("/delivery-areas/preview-address", "POST");
+  async function runAddressPreview() {
+    setTestError(""); setTestResult(null);
+    try {
+      const {state,...address}=testAddress;
+      const preview=await addressPreview.mutateAsync({...address,...(state.trim()?{state}:{})});
+      setTestResult(preview.coverage); setTestDistance(preview.distanceFromAreaCenterMeters);
+    } catch (err) { setTestError(err instanceof Error ? err.message : "Não foi possível testar endereço."); }
+  }
   const [modeError, setModeError] = useState("");
 
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -354,13 +367,13 @@ export function DeliveryAreasSettings() {
   const filteredItems = allItems.filter((a) =>
     filterEffect === "all" ? true : a.area.effect === filterEffect,
   );
-  const currentMode = modeQuery.data?.mode ?? "LEGACY";
+  const setup = modeQuery.data;
 
-  async function switchMode(next: "LEGACY" | "SHADOW") {
-    if (next === "LEGACY" && !window.confirm("Sem zonas nominais, desativar a cobertura geográfica pode impedir pedidos com entrega. Continuar?")) return;
+  async function switchMode(method: "neighborhood" | "distance_map") {
+    if (!window.confirm("Usar esta forma de cobrança nas próximas entregas?")) return;
     setModeError("");
     try {
-      await modeMutation.mutateAsync(next === "SHADOW" ? { mode: "SHADOW", confirmed: true } : { mode: "LEGACY" });
+      await modeMutation.mutateAsync({method, confirmed: true});
       await modeQuery.refetch();
     } catch (err) {
       setModeError(err instanceof Error ? err.message : "Erro ao alterar modo.");
@@ -372,7 +385,7 @@ export function DeliveryAreasSettings() {
     setTestResult(null);
     try {
       const res = await testPointMutation.mutateAsync(testPin);
-      setTestResult(res);
+      setTestResult(res.coverage); setTestDistance(res.distanceFromAreaCenterMeters);
     } catch (err) {
       setTestError(err instanceof Error ? err.message : "Erro ao testar ponto.");
     }
@@ -427,38 +440,35 @@ export function DeliveryAreasSettings() {
       />
       <OfflineBanner />
 
-      <Message>
-        <strong>Aviso operacional:</strong> zonas nominais ativas continuam prioritárias. Sem elas, habilitar a cobertura geográfica usa as áreas ativas no checkout real.
-      </Message>
-
-      <Section title="Modo de avaliação geográfica">
+      <Section title="Como você cobra a entrega?">
         <DataState query={modeQuery}>
+          <Message>{setup?.method && setup.deliveryEnabled ? 'Entrega configurada: ' + (setup.method === 'distance_map' ? 'por distância ou mapa' : 'por bairros ou regiões') : 'Configuração de entrega pendente.'}</Message>
           <div className="chip-row">
-            <button
-              type="button"
-              aria-pressed={currentMode === "LEGACY"}
-              disabled={!online || modeMutation.isPending}
-              onClick={() => void switchMode("LEGACY")}
-            >
-              Desativar cobertura geográfica
-            </button>
-            <button
-              type="button"
-              aria-pressed={currentMode === "SHADOW"}
-              disabled={!online || modeMutation.isPending}
-              onClick={() => void switchMode("SHADOW")}
-            >
-              Ativar cobertura geográfica
-            </button>
+            <button type="button" aria-pressed={setup?.method === 'distance_map'}
+              disabled={!online || modeMutation.isPending || setup?.method === 'distance_map' || !setup?.hasActiveDeliveryAreas || setup.hasActiveLegacyZones}
+              onClick={() => void switchMode('distance_map')}>Usar distância ou mapa</button>
+            <button type="button" aria-pressed={setup?.method === 'neighborhood'}
+              disabled={!online || modeMutation.isPending || setup?.method === 'neighborhood' || !setup?.hasActiveLegacyZones}
+              onClick={() => void switchMode('neighborhood')}>Usar bairros ou regiões</button>
           </div>
+          {setup?.hasActiveLegacyZones && <Message>Bairros ativos têm prioridade. Desative-os antes de escolher distância ou mapa.</Message>}
+          <Link to="../orders">Configurar bairros e modalidade de entrega</Link>
           {modeError && <Message error>{modeError}</Message>}
         </DataState>
+        {distanceBandWarnings(allItems.map(item=>item.area)).map((w,i)=><Message key={i}>{w.kind === 'gap' ? 'Possível lacuna entre faixas' : 'Faixas sobrepostas'} de {w.from/1000} a {w.to/1000} km (mesmo centro, áreas desta lista). Teste um ponto no mapa.</Message>)}
       </Section>
 
       <Section
         title="Mapa interativo e teste de ponto"
         hint="Toque no mapa para posicionar o pino de teste; arraste para mover."
       >
+        <div className="two-col">
+          {([["zipCode","CEP"],["street","Rua"],["number","Número"],["neighborhood","Bairro"],["city","Cidade"],["state","UF"]] as const).map(([key,label])=>
+            <Field key={key} label={label}><input value={testAddress[key]} onChange={e=>{setTestAddress({...testAddress,[key]:e.target.value});setTestResult(null);}} /></Field>
+          )}
+        </div>
+        {testResult?.decision === "allowed" && testDistance !== null && <Message>{(testDistance/1000).toFixed(2).replace(".",",")} km do centro da área (em linha reta, aprox.)</Message>}
+        <button type="button" disabled={!online || addressPreview.isPending || !testAddress.zipCode || !testAddress.street || !testAddress.number || !testAddress.neighborhood || !testAddress.city} onClick={()=>void runAddressPreview()}>Testar endereço</button>
         <InteractiveSvgMap
           areas={allItems}
           testPin={testPin}

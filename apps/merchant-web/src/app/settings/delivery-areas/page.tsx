@@ -31,6 +31,9 @@ import {
   deliveryCoverageDecisionSchema,
   deliveryAreaShapeSchema,
   deliveryAreaDraftBundleSchema,
+  distanceBandWarnings,
+  deliveryCoveragePreviewSchema,
+  type DeliveryCheckoutSetup,
   type DeliveryAreaInput,
   type DeliveryAreaShape,
   type DeliveryAreaResponse,
@@ -182,9 +185,10 @@ function Editor({
   const [dirty, setDirty] = React.useState(false);
   const [saved, setSaved] = React.useState<DeliveryAreaResponse[]>([]);
   const [selected, setSelected] = React.useState<DeliveryAreaResponse | null>(null);
-  const [mode, setMode] = React.useState<'LEGACY' | 'SHADOW'>('LEGACY');
-  const [checkoutCoverage, setCheckoutCoverage] = React.useState<{ hasActiveLegacyZones?: boolean; hasActiveDeliveryAreas?: boolean }>({});
-  const geographicCheckout = mode === 'SHADOW' && checkoutCoverage.hasActiveLegacyZones === false && checkoutCoverage.hasActiveDeliveryAreas === true;
+  const [checkoutCoverage, setCheckoutCoverage] = React.useState<Partial<DeliveryCheckoutSetup>>({});
+  const geographicCheckout = checkoutCoverage.method === 'distance_map';
+  const [testDistance, setTestDistance] = React.useState<number|null>(null);
+  const [testAddress, setTestAddress] = React.useState({zipCode:'', street:'', number:'', neighborhood:'', city:'', state:''});
   const [offset, setOffset] = React.useState(0);
   const [total, setTotal] = React.useState(0);
   const [available, setAvailable] = React.useState(false);
@@ -279,7 +283,7 @@ function Editor({
         storeId,
         signal: c.signal,
       }),
-      apiClient<{ mode: 'LEGACY' | 'SHADOW'; hasActiveLegacyZones?: boolean; hasActiveDeliveryAreas?: boolean }>('/delivery-areas/mode', {
+      apiClient<DeliveryCheckoutSetup>('/delivery-areas/mode', {
         tenantId,
         storeId,
         signal: c.signal,
@@ -289,7 +293,6 @@ function Editor({
         if (c.signal.aborted) return;
         setSaved(list.items.map((item) => deliveryAreaResponseSchema.parse(item)));
         setTotal(list.total);
-        setMode(current.mode);
         setCheckoutCoverage(current);
         setAvailable(true);
         setError('');
@@ -830,29 +833,32 @@ function Editor({
     });
   }
 
-  async function switchCoverageSimulatorMode() {
-    const next = mode === 'LEGACY' ? 'SHADOW' : 'LEGACY';
-    if (next === 'LEGACY' && checkoutCoverage.hasActiveLegacyZones !== true &&
-      !window.confirm('Sem zonas nominais, desligar a cobertura geográfica pode impedir pedidos com entrega. Continuar?')) return;
+  async function activateMethod(method: 'distance_map' | 'neighborhood') {
+    if (!window.confirm(method === 'distance_map'
+      ? 'Usar as áreas ativas para calcular as próximas entregas do cardápio?'
+      : 'Usar os bairros e as taxas cadastradas para as próximas entregas?')) return;
     await action(async (signal) => {
-      const result = await apiClient<{ mode: 'LEGACY' | 'SHADOW' }>('/delivery-areas/mode', {
-        method: 'PUT',
-        tenantId,
-        storeId,
-        signal,
-        body: JSON.stringify({ mode: next, confirmed: true }),
+      const result = await apiClient<DeliveryCheckoutSetup>('/delivery-areas/checkout-method', {
+        method: 'PUT', tenantId, storeId, signal,
+        body: JSON.stringify({ method, confirmed: true }),
       });
       if (alive.current && !signal.aborted) {
-        setMode(result.mode);
+        setCheckoutCoverage(result);
         setRefresh((x) => x + 1);
-        setDecision(null);
-        setInteractionGoal('navigate');
-        setNotice(
-          result.mode === 'SHADOW'
-            ? 'Cobertura geográfica habilitada. Sem zonas nominais ativas, as áreas de entrega ativas serão usadas no checkout.'
-            : 'Cobertura geográfica desativada. O checkout depende de zonas nominais ativas.',
-        );
+        setNotice(result.deliveryEnabled ? 'Forma de entrega atualizada no cardápio.' : 'Forma de entrega configurada. Habilite a entrega em Atendimento e entrega.');
       }
+    });
+  }
+
+  async function previewAddress() {
+    setDecision(null);
+    await action(async (signal) => {
+      const {state, ...address} = testAddress;
+      const data = await apiClient<unknown>('/delivery-areas/preview-address', {
+        method:'POST', tenantId, storeId, signal,
+        body: JSON.stringify({...address, ...(state.trim() ? {state} : {})}),
+      });
+      if (alive.current && !signal.aborted) { const preview=deliveryCoveragePreviewSchema.parse(data); setDecision(preview.coverage); setTestDistance(preview.distanceFromAreaCenterMeters); }
     });
   }
 
@@ -863,7 +869,7 @@ function Editor({
       if (!lngValue.trim() || !latValue.trim()) {
         throw new Error('Clique em "Selecionar ponto no mapa" para escolher onde testar a entrega.');
       }
-      const data = await apiClient<unknown>('/delivery-areas/test-point', {
+      const data = await apiClient<unknown>('/delivery-areas/preview-point', {
         method: 'POST',
         tenantId,
         storeId,
@@ -871,7 +877,8 @@ function Editor({
         body: JSON.stringify({ longitude: Number(lngValue), latitude: Number(latValue) }),
       });
       if (alive.current && !signal.aborted) {
-        setDecision(deliveryCoverageDecisionSchema.parse(data));
+        const preview=deliveryCoveragePreviewSchema.parse(data);
+        setDecision(preview.coverage); setTestDistance(preview.distanceFromAreaCenterMeters);
       }
     });
   }
@@ -934,6 +941,39 @@ function Editor({
           </div>
         }
       />
+
+      <Card>
+        <CardContent className="space-y-4 p-4 sm:p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-lg font-semibold">Como você cobra a entrega?</h2>
+            {available && <Badge variant={checkoutCoverage.method && checkoutCoverage.deliveryEnabled ? 'default' : 'outline'}>
+              {checkoutCoverage.method && checkoutCoverage.deliveryEnabled ? 'Entrega configurada' : 'Configuração pendente'}
+            </Badge>}
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="space-y-3 rounded-xl border border-border p-4">
+              <p className="font-semibold">Por distância ou mapa {geographicCheckout && '· Em uso'}</p>
+              <p className="text-sm text-muted-foreground">Calcule a taxa pelo endereço do cliente. Cadastre as áreas abaixo e teste a cobertura.</p>
+              {checkoutCoverage.hasActiveLegacyZones && <p className="text-sm text-muted-foreground">Há bairros ativos. Desative-os em Atendimento e entrega antes de mudar a forma de cálculo.</p>}
+              <Button disabled={!available || busy || geographicCheckout || !checkoutCoverage.hasActiveDeliveryAreas || checkoutCoverage.hasActiveLegacyZones !== false} onClick={() => void activateMethod('distance_map')}>
+                {geographicCheckout ? 'Forma escolhida' : 'Usar distância ou mapa'}
+              </Button>
+            </div>
+            <div className="space-y-3 rounded-xl border border-border p-4">
+              <p className="font-semibold">Por bairros ou regiões {checkoutCoverage.method === 'neighborhood' && '· Em uso'}</p>
+              <p className="text-sm text-muted-foreground">O cliente escolhe um bairro com a taxa cadastrada.</p>
+              <Link className="block text-sm text-primary underline" href="/settings/orders">Configurar bairros e regiões</Link>
+              <Button variant="outline" disabled={!available || busy || !checkoutCoverage.hasActiveLegacyZones || checkoutCoverage.method === 'neighborhood'} onClick={() => void activateMethod('neighborhood')}>Usar bairros ou regiões</Button>
+            </div>
+          </div>
+          {available && checkoutCoverage.deliveryEnabled === false && <p className="text-sm">A modalidade entrega está desligada. <Link className="text-primary underline" href="/settings/orders">Habilitar em Atendimento e entrega</Link>.</p>}
+          {distanceBandWarnings(saved.map(item => item.area)).map((warning,index) => (
+            <p key={index} role="status" className="rounded-lg border border-amber-500/40 p-3 text-sm">
+              {warning.kind === 'gap' ? 'Possível intervalo sem faixa cadastrada' : 'Faixas sobrepostas'}: {warning.from / 1000} a {warning.to / 1000} km, considerando faixas ativas de mesmo centro nesta página. Outras áreas podem mudar a cobertura; teste um endereço.
+            </p>
+          ))}
+        </CardContent>
+      </Card>
 
       {/* Faixa de resumo rápido */}
       <div className="grid gap-3 sm:grid-cols-3">
@@ -1225,9 +1265,7 @@ function Editor({
                     setPointLat(String(lat));
                     setDecision(null);
                     setInteractionGoal('navigate');
-                    if (mode === 'SHADOW') {
-                      void testPoint(lng, lat);
-                    }
+                    void testPoint(lng, lat);
                   } else if (interactionGoal === 'pick-center') {
                     centerManuallySetRef.current = true;
                     setLongitude(String(lng));
@@ -1809,43 +1847,16 @@ function Editor({
           {/* Simulador de Cobertura */}
           <Card>
             <CardContent className="space-y-4 p-4 sm:p-5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h2 className="text-base font-semibold">Simular entrega em um ponto do mapa</h2>
-                  <p className="text-sm text-muted-foreground">
-                    Teste a cobertura e a taxa em um ponto. Sem zonas nominais ativas, habilitar a cobertura geográfica aplica as áreas ativas ao checkout real.
-                  </p>
-                </div>
-                <Badge variant={mode === 'SHADOW' ? 'default' : 'outline'}>
-                  {mode === 'SHADOW' ? 'Simulador ativo' : 'Simulador desligado'}
-                </Badge>
+              <div>
+                <h2 className="text-base font-semibold">Testar cobertura antes de ativar</h2>
+                <p className="text-sm text-muted-foreground">Simule um ponto ou endereço sem alterar pedidos nem taxas.</p>
               </div>
-
-              {available && checkoutCoverage.hasActiveLegacyZones === false && (
-                <p role="status" className="rounded-xl border border-border p-3 text-sm">
-                  {geographicCheckout ? 'Cardápio: entrega calculada pelas áreas geográficas ativas.' :
-                    checkoutCoverage.hasActiveDeliveryAreas ? 'Cardápio: áreas cadastradas, mas a cobertura geográfica está desativada. Habilite abaixo para receber pedidos com entrega.' :
-                    'Cardápio: nenhuma área de entrega ativa. Cadastre uma área que permita entregas e habilite a cobertura.'}
-                </p>
-              )}
-              {available && checkoutCoverage.hasActiveLegacyZones === true && (
-                <p className="text-sm text-muted-foreground">Cardápio: as zonas nominais ativas continuam determinando a taxa de entrega.</p>
-              )}
-              {mode === 'LEGACY' ? (
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-muted/30 p-4">
-                  <p className="max-w-xl text-sm text-muted-foreground">
-                    Habilite a cobertura geográfica para testar pontos e, quando não houver zonas nominais, receber pedidos pelas áreas ativas.
-                  </p>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    disabled={!available || busy}
-                    onClick={() => void switchCoverageSimulatorMode()}
-                  >
-                    Ativar cobertura geográfica
-                  </Button>
-                </div>
-              ) : (
+              <div className="grid gap-2 sm:grid-cols-2">
+                {([['zipCode','CEP'],['street','Rua'],['number','Número'],['neighborhood','Bairro'],['city','Cidade'],['state','UF']] as const).map(([key,label]) => (
+                  <label key={key} className="space-y-1 text-sm">{label}<Input value={testAddress[key]} onChange={e=>{setTestAddress({...testAddress,[key]:e.target.value});setDecision(null);}} /></label>
+                ))}
+              </div>
+              <Button variant="outline" disabled={!available || busy || !testAddress.zipCode || !testAddress.street || !testAddress.number || !testAddress.neighborhood || !testAddress.city} onClick={()=>void previewAddress()}>Testar endereço</Button>
                 <div className="space-y-3">
                   <div className="flex flex-wrap items-center gap-2">
                     <Button
@@ -1874,16 +1885,6 @@ function Editor({
                       </Button>
                     )}
 
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      className="ml-auto text-xs text-muted-foreground"
-                      disabled={!available || busy}
-                      onClick={() => void switchCoverageSimulatorMode()}
-                    >
-                      Desativar cobertura geográfica
-                    </Button>
                   </div>
 
                   {interactionGoal === 'pick-test' && (
@@ -1941,7 +1942,7 @@ function Editor({
                         {decision.decision === 'allowed' && (
                           <p>
                             <strong>Entrega disponível</strong> pela área <strong>{decision.areaName}</strong> · Taxa de{' '}
-                            <strong>{formatCurrencyBR(decision.feeCents)}</strong>
+                            <strong>{formatCurrencyBR(decision.feeCents)}</strong>{testDistance !== null && ' · ' + (testDistance/1000).toFixed(2).replace('.',',') + ' km do centro da área (em linha reta, aprox.)'}
                           </p>
                         )}
                         {decision.decision === 'excluded' && (
@@ -1955,7 +1956,7 @@ function Editor({
                           </p>
                         )}
                         {decision.decision === 'disabled' && (
-                          <p>Ative o simulador acima para testar pontos no mapa.</p>
+                          <p>Teste de cobertura indisponível.</p>
                         )}
                         {decision.decision === 'unavailable' && (
                           <p>Simulação temporariamente indisponível.</p>
@@ -1964,7 +1965,6 @@ function Editor({
                     </div>
                   )}
                 </div>
-              )}
             </CardContent>
           </Card>
         </div>

@@ -70,3 +70,13 @@ test('import accepts an unconfirmed exclusion safely and rejects malformed bundl
   assert.equal(bundle.parse({format:'03c4-local-drafts-v1',drafts:[{...area,effect:'exclude',feeCents:0}]}).drafts[0]?.active,false);
   for(const payload of [null,{}, {format:'wrong',drafts:[]},{format:'03c4-local-drafts-v1',drafts:[area,{...area,feeCents:-1}]},{format:'03c4-local-drafts-v1',drafts:Array(51).fill(area)}])assert(!bundle.safeParse(payload).success);
 });
+
+test('distance band guidance identifies gaps and overlaps, ignoring inactive and excluded areas', async () => {
+  const { distanceBandWarnings } = await import('./delivery-areas.js');
+  const band = (minDistanceMeters: number, maxDistanceMeters: number, active = true, effect: 'allow'|'exclude' = 'allow') => ({
+    active, effect, shape: { kind: 'distance_band' as const, center: area.shape.center, minDistanceMeters, maxDistanceMeters },
+  });
+  assert.deepEqual(distanceBandWarnings([band(0,2000),band(3000,5000),band(2000,3000,false),band(2000,3000,true,'exclude')]), [{kind:'gap',from:2000,to:3000}]);
+  assert.deepEqual(distanceBandWarnings([band(0,2000),band(1500,3000)]), [{kind:'overlap',from:1500,to:2000}]);
+  assert.deepEqual(distanceBandWarnings([band(0,2000),band(2000,5000)]), []);
+});

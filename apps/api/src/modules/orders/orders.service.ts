@@ -1085,10 +1085,23 @@ export class OrdersService {
     if (error) throw new InternalServerErrorException('Não foi possível salvar as configurações');
     return this.checkoutConfigByIds(tenantId, storeId);
   }
+  private async requireZoneTransitionConfirmation(tenantId: string, storeId: string, wasActive: boolean, willBeActive: boolean, confirmed: unknown) {
+    if (wasActive === willBeActive || confirmed === true) return;
+    const [mode,zones] = await Promise.all([
+      this.db.from('delivery_area_modes').select('mode').eq('tenant_id',tenantId).eq('store_id',storeId).maybeSingle(),
+      this.db.from('delivery_zones').select('id').eq('tenant_id',tenantId).eq('store_id',storeId).eq('active',true).limit(2),
+    ]);
+    if (mode.error || zones.error) throw new InternalServerErrorException('Não foi possível verificar a forma de entrega.');
+    if (mode.data?.mode === 'SHADOW' && (willBeActive ? !zones.data?.length : zones.data?.length === 1)) {
+      throw new ConflictException('Esta alteração pode mudar a forma de cobrança da entrega. Confirme explicitamente antes de salvar.');
+    }
+  }
   async addZone(tenantId: string, storeId: string, input: Record<string, unknown>) {
     const name = typeof input.name === 'string' ? input.name.trim() : ''; const fee = input.feeCents;
     if (name.length < 2 || name.length > 100 || !Number.isInteger(fee) || (fee as number) < 0 || (fee as number) > 100000000) throw new BadRequestException('Zona de entrega inválida');
-    const { data, error } = await this.db.from('delivery_zones').insert({ tenant_id: tenantId, store_id: storeId, name, fee_cents: fee, position: Number.isInteger(input.position) ? input.position : 0 }).select('id,name,fee_cents,active,position').single();
+    const active = input.active !== false;
+    await this.requireZoneTransitionConfirmation(tenantId, storeId, false, active, input.confirmDeliveryMethodChange);
+    const { data, error } = await this.db.from('delivery_zones').insert({ tenant_id: tenantId, store_id: storeId, name, fee_cents: fee, active, position: Number.isInteger(input.position) ? input.position : 0 }).select('id,name,fee_cents,active,position').single();
     if (error?.code === '23505') throw new ConflictException('Já existe uma zona com este nome');
     if (error) throw new InternalServerErrorException('Não foi possível criar a zona'); return data;
   }
@@ -1101,6 +1114,7 @@ export class OrdersService {
     if (existing.error) throw new InternalServerErrorException('Não foi possível consultar a zona'); if (!existing.data) throw new NotFoundException('Zona não encontrada');
     const name = typeof input.name === 'string' ? input.name.trim() : existing.data.name; const fee = input.feeCents === undefined ? existing.data.fee_cents : input.feeCents; const active = input.active === undefined ? existing.data.active : input.active; const position = input.position === undefined ? existing.data.position : input.position;
     if (name.length < 2 || name.length > 100 || !Number.isInteger(fee) || (fee as number) < 0 || (fee as number) > 100000000 || typeof active !== 'boolean' || !Number.isInteger(position) || (position as number) < 0) throw new BadRequestException('Zona de entrega inválida');
+    await this.requireZoneTransitionConfirmation(tenantId, storeId, existing.data.active, active, input.confirmDeliveryMethodChange);
     const { data, error } = await this.db.from('delivery_zones').update({ name, fee_cents: fee, active, position, updated_at: new Date().toISOString() }).eq('tenant_id', tenantId).eq('store_id', storeId).eq('id', id).select('id,name,fee_cents,active,position').single();
     if (error?.code === '23505') throw new ConflictException('Já existe uma zona com este nome'); if (error) throw new InternalServerErrorException('Não foi possível atualizar a zona'); return data;
   }

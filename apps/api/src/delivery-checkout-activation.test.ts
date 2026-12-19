@@ -13,12 +13,15 @@ function fixture(mode: string | null, areas: Record<string, unknown>[], zones: R
     delivery_areas: areas,
     delivery_zones: zones,
   };
+  let writes = 0;
   const db = {
     from(table: string) {
       let filtered = rows[table] ?? [];
       let bounded = Infinity;
       const query = {
         select: () => query,
+        upsert: (row: Record<string,unknown>) => { writes++; rows[table] = [row]; filtered = [row]; return query; },
+        single: async () => ({data:filtered[0]??null,error:null}),
         eq: (key: string, val: unknown) => { filtered = filtered.filter(row => row[key] === val); return query; },
         order: () => query,
         limit: (n: number) => { bounded = n; return query; },
@@ -31,7 +34,7 @@ function fixture(mode: string | null, areas: Record<string, unknown>[], zones: R
   };
   const supabase = { getAdminClient: () => db } as any;
   const orders = new OrdersService(supabase, {} as any, { resolve: async () => ({ tenant: { id: scope.tenantId }, store: { id: scope.storeId } }) } as any);
-  return { checkout: () => orders.checkoutConfig('tenant-a', 'store-a'), admin: new DeliveryAreasService(supabase) };
+  return { checkout: () => orders.checkoutConfig('tenant-a', 'store-a'), admin: new DeliveryAreasService(supabase), writes: () => writes };
 }
 
 test('active distance bands need explicit SHADOW activation; public and admin agree', async () => {
@@ -39,10 +42,10 @@ test('active distance bands need explicit SHADOW activation; public and admin ag
   const legacy = fixture(null, bands);
   assert.equal((await legacy.checkout()).deliveryCheckoutMode, 'unavailable');
   assert.equal((await legacy.checkout()).deliveryUnavailableReason, 'geographic_not_enabled');
-  assert.deepEqual(await legacy.admin.getMode(scope), { mode: 'LEGACY', hasActiveLegacyZones: false, hasActiveDeliveryAreas: true });
+  assert.deepEqual(await legacy.admin.getMode(scope), { mode: 'LEGACY', hasActiveLegacyZones: false, hasActiveDeliveryAreas: true, method:null, deliveryEnabled:true });
   const shadow = fixture('SHADOW', bands);
   assert.equal((await shadow.checkout()).deliveryCheckoutMode, 'geographic');
-  assert.deepEqual(await shadow.admin.getMode(scope), { mode: 'SHADOW', hasActiveLegacyZones: false, hasActiveDeliveryAreas: true });
+  assert.deepEqual(await shadow.admin.getMode(scope), { mode: 'SHADOW', hasActiveLegacyZones: false, hasActiveDeliveryAreas: true, method:'distance_map', deliveryEnabled:true });
 });
 
 test('inactive, exclusion-only and foreign areas never enable a checkout', async () => {
@@ -63,4 +66,22 @@ test('SHADOW keeps nominal zones authoritative and does not change legacy zone p
   assert.equal(config.deliveryCheckoutMode, 'zone');
   assert.equal(config.zones[0]?.fee_cents, 725);
   assert.equal((await f.admin.getMode(scope)).hasActiveLegacyZones, true);
+});
+
+test('new store can explicitly choose distance without knowing technical modes', async () => {
+  const f = fixture(null, [{ ...own, active:true, effect:'allow' }]);
+  const result = await f.admin.activateCheckoutMethod(scope,'distance_map');
+  assert.equal(result.method,'distance_map');
+  assert.equal((await f.checkout()).deliveryCheckoutMode,'geographic');
+  assert.equal(f.writes(),1);
+});
+test('activation blocks missing areas and mixed active regions without changing prices or mode', async () => {
+  const noArea = fixture(null,[]);
+  await assert.rejects(noArea.admin.activateCheckoutMethod(scope,'distance_map'));
+  assert.equal(noArea.writes(),0);
+  const mixed = fixture('LEGACY',[{...own,active:true,effect:'allow'}],[{...own,active:true,fee_cents:900}]);
+  await assert.rejects(mixed.admin.activateCheckoutMethod(scope,'distance_map'));
+  assert.equal(mixed.writes(),0);
+  assert.equal((await mixed.checkout()).zones[0]?.fee_cents,900);
+  assert.equal((await mixed.admin.activateCheckoutMethod(scope,'neighborhood')).method,'neighborhood');
 });

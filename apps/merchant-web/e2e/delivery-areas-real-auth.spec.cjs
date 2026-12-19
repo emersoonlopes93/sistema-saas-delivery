@@ -183,8 +183,6 @@ test('login real local, editor, PostGIS, conflito e troca de unidade', async ({ 
   await page.getByRole('button', { name: 'Salvar área', exact: true }).click();
   expect((await excluded).status()).toBe(201);
 
-  await page.getByRole('button', { name: 'Ativar cobertura geográfica' }).click();
-  await expect(page.getByText('Simulador ativo')).toBeVisible();
   await ensureAdvancedOpen(page);
   await page.getByLabel('Longitude do ponto de teste').fill(String(longitude));
   await page.getByLabel('Latitude do ponto de teste').fill('0');

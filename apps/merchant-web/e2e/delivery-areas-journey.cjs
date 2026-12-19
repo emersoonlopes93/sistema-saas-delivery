@@ -20,7 +20,7 @@ module.exports = async function deliveryAreasJourney(page, { firstStoreId, secon
 
   await page.goto('http://localhost:3000/settings/delivery-areas');
   await expect(page.getByRole('heading', { name: 'Áreas de entrega', exact: true })).toBeVisible();
-  await expect(page.getByText('Simulador desligado', { exact: true })).toBeVisible();
+  await expect(page.getByText('Configuração pendente', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Salvar área', exact: true })).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Desenhar área', exact: true })).toBeEnabled();
 

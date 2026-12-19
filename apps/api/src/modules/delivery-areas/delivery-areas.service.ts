@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, Inject, Injectable, InternalServerErrorException, NotFoundException, Optional, ServiceUnavailableException } from '@nestjs/common';
-import { createDeliveryAreaInputSchema, deliveryAreaResponseSchema, deliveryCoverageDecisionSchema, type DeliveryAreaInput } from '@saas/contracts';
+import { createDeliveryAreaInputSchema, deliveryAreaResponseSchema, deliveryCoverageDecisionSchema, type DeliveryAreaInput, type StructuredDeliveryAddress } from '@saas/contracts';
 import { Geometry, Point } from 'wkx';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { createHash } from 'node:crypto';
@@ -124,14 +124,55 @@ export class DeliveryAreasService {
     throw new ConflictException('A área foi alterada por outro operador. Recarregue a versão salva.');
   }
   async getMode(scope: Scope) {
-    const [modeResult, zones, areas] = await Promise.all([
+    const [modeResult, zones, areas, settings] = await Promise.all([
       this.db.from('delivery_area_modes').select('mode').eq('tenant_id', scope.tenantId).eq('store_id', scope.storeId).maybeSingle(),
       this.db.from('delivery_zones').select('id').eq('tenant_id', scope.tenantId).eq('store_id', scope.storeId).eq('active', true).limit(1),
       this.db.from('delivery_areas').select('id').eq('tenant_id', scope.tenantId).eq('store_id', scope.storeId).eq('active', true).eq('effect', 'allow').limit(1),
+      this.db.from('store_order_settings').select('delivery_enabled').eq('tenant_id', scope.tenantId).eq('store_id', scope.storeId).maybeSingle(),
     ]);
-    if (modeResult.error || zones.error || areas.error) this.fail(modeResult.error ?? zones.error ?? areas.error);
+    if (modeResult.error || zones.error || areas.error || settings.error) this.fail(modeResult.error ?? zones.error ?? areas.error ?? settings.error);
     if (modeResult.data && modeResult.data.mode !== 'LEGACY' && modeResult.data.mode !== 'SHADOW') throw new ServiceUnavailableException('Modo de entrega indisponível.');
-    return { mode: modeResult.data?.mode ?? 'LEGACY', hasActiveLegacyZones: Boolean(zones.data?.length), hasActiveDeliveryAreas: Boolean(areas.data?.length) };
+    const mode = modeResult.data?.mode ?? 'LEGACY';
+    const hasActiveLegacyZones = Boolean(zones.data?.length);
+    const hasActiveDeliveryAreas = Boolean(areas.data?.length);
+    const method = hasActiveLegacyZones ? 'neighborhood' : mode === 'SHADOW' && hasActiveDeliveryAreas ? 'distance_map' : null;
+    return { mode, hasActiveLegacyZones, hasActiveDeliveryAreas, method, deliveryEnabled: settings.data?.delivery_enabled === true };
+  }
+  async activateCheckoutMethod(scope: Scope, method: 'neighborhood' | 'distance_map') {
+    const current = await this.getMode(scope);
+    if (method === 'distance_map') {
+      if (current.hasActiveLegacyZones) throw new ConflictException('Desative as regiões por bairro antes de ativar entrega por distância ou mapa. Nenhuma taxa foi alterada.');
+      if (!current.hasActiveDeliveryAreas) throw new BadRequestException('Cadastre uma área ativa que permita entregas.');
+    } else if (!current.hasActiveLegacyZones) {
+      throw new BadRequestException('Cadastre pelo menos um bairro ou região ativa antes de escolher esta modalidade.');
+    }
+    await this.setMode(scope, method === 'distance_map' ? 'SHADOW' : 'LEGACY');
+    return this.getMode(scope);
+  }
+  async previewPoint(scope: Scope, point: { longitude: number; latitude: number }) {
+    const {data,error}=await this.db.rpc('evaluate_delivery_coverage_point',{p_tenant_id:scope.tenantId,p_store_id:scope.storeId,p_longitude:point.longitude,p_latitude:point.latitude});
+    if(error) throw new ServiceUnavailableException('Não foi possível testar a cobertura.');
+    const parsed=deliveryCoverageDecisionSchema.safeParse(data);
+    if(!parsed.success) throw new ServiceUnavailableException('Resposta de cobertura inválida.');
+    let distanceFromAreaCenterMeters: number | null = null;
+    if (parsed.data.decision === 'allowed') {
+      const area = await this.get(scope, parsed.data.areaId);
+      const shape = area.area.shape;
+      if (shape.kind === 'distance_band' || shape.kind === 'radius') {
+        const rad = (degrees: number) => degrees * Math.PI / 180;
+        const dLat = rad(point.latitude - shape.center.latitude);
+        const dLon = rad(point.longitude - shape.center.longitude);
+        const a = Math.sin(dLat/2)**2 + Math.cos(rad(shape.center.latitude))*Math.cos(rad(point.latitude))*Math.sin(dLon/2)**2;
+        distanceFromAreaCenterMeters = Math.round(6371000 * 2 * Math.asin(Math.sqrt(Math.min(1,a))));
+      }
+    }
+    return {coverage: parsed.data, distanceFromAreaCenterMeters};
+  }
+  async previewAddress(scope: Scope, address: StructuredDeliveryAddress) {
+    if (!this.geocoding?.isAvailable()) throw new ServiceUnavailableException('Busca de endereço indisponível. Teste pelo mapa.');
+    const result = await this.geocoding.resolveAddress(address, {tenantId: scope.tenantId, storeId: scope.storeId});
+    if (result.status !== 'resolved') throw new BadRequestException('Não foi possível confirmar o endereço. Revise os dados ou teste pelo mapa.');
+    return this.previewPoint(scope, result.coordinates);
   }
   async setMode(scope: Scope,mode: 'LEGACY'|'SHADOW') {
     const {data,error}=await this.db.from('delivery_area_modes').upsert({tenant_id:scope.tenantId,store_id:scope.storeId,mode},{onConflict:'store_id'}).select('mode').single();

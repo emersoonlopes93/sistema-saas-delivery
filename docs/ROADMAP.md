@@ -288,3 +288,5 @@ Regressão física do APK Firebase informada pelo proprietário: 6/6 aprovada. M
 Remediação cliente ACL, inventário classificado e compatibilidade HTTP concluídos localmente; ver [evidências](MVP21A_REMEDIACAO_ACL.md). CI final e revisão antecedem qualquer gate independente de promoção. Roadmap Mobile First preservado.
 
 **Hotfix checkout geográfico (19/12/2026):** explicitar ativação SHADOW para unidades sem zona nominal, validar presença de área de entrega ativa e orientar retirada quando indisponível. Sem promoção automática de modo ou alteração de preço; homologação DEV após os gates.
+
+**PR #105 — UX de configuração de entrega:** escolhas comerciais por bairro ou distância/mapa, teste de cobertura antes da ativação, avisos de faixas, confirmação explícita para mudanças de autoridade. Preservar regiões e taxas existentes, inclusive de tenants legados; não exigir conhecimento de flags internas. Homologar checkout e editor geográfico após CI.

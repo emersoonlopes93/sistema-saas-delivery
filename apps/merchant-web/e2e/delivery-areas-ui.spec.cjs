@@ -184,7 +184,7 @@ test('03C.4 UI isolada: pino automático da loja, desenho sem sobreposição, ba
   }
 
   await expect(page.getByRole('button', { name: 'Salvar área', exact: true })).toBeEnabled();
-  await expect(page.getByRole('button', { name: 'Ativar cobertura geográfica', exact: true })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Usar distância ou mapa', exact: true })).toBeDisabled();
 
   page.once('dialog', (dialog) => dialog.accept());
   await page.getByLabel('Loja ativa', { exact: true }).selectOption(stores[1].storeId);
@@ -342,8 +342,8 @@ test('salvamento atrasado preserva edição, recarga cancelada e simulação de 
         },
       });
     }
-    if (u.pathname === '/api/delivery-areas/test-point') {
-      return route.fulfill({ json: { decision: 'outside', covered: false } });
+    if (u.pathname === '/api/delivery-areas/preview-point') {
+      return route.fulfill({ json: { coverage: { decision: 'outside', covered: false }, distanceFromAreaCenterMeters: null } });
     }
     if (u.pathname === '/api/delivery-areas' && route.request().method() === 'GET') {
       return route.fulfill({ json: { items: [record], total: 1 } });
