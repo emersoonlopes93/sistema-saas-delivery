@@ -1,6 +1,6 @@
 # MVP-20B + MVP-22B — Experiência Operacional e Gestão Profissional de Entregadores
 
-> **Estado:** Implementado localmente em `feat/mvp20b-22b-delivery-ux-driver-management` (sobre `main@3dccec1`), com migration `#73` candidata (`20261218120000_mvp20b_22b_driver_management_remuneration.sql`). Merge na `main`, aplicação da migration `#73` no Self-Hosted DEV (hoje `72/72`), deploy, ajuste pendente de `CORS_ORIGINS` (se aplicável) e homologação física/Web são gates separados.
+> **Estado (18/12/2026):** **Integrado na `main@a465728480cf013491bc9ac157ceba11a1860906` (PR #97 · CI pós-merge `50397383944` SUCCESS), aplicado no Self-Hosted DEV (`73/73` migrations), publicado no DEV e com aprovação dos testes funcionais da logística e do PedeHub Entregador confirmada pelo proprietário** (incluindo o acesso às páginas Web após correção da associação do domínio `pedehub.vercel.app` para `dpl_BfbUEXoB4coEZyGhDhSdSfZXJEQh`). **Pendência explícita de segurança aberta:** rotação definitiva da chave privada `GEOAPIFY_API_KEY` no backend Dokploy (`sha8=77054B0C`, anteriormente exposta nos bundles Web antes da rotação).
 
 ---
 
@@ -23,30 +23,36 @@
 
 ## 2. Provedor de Rota, Mapa-base, CORS DEV e Coordenação MVP-15
 
-- Adaptador `DeliveryRoutingProvider` (`apps/api/src/modules/deliveries/routing.provider.ts`) implementado para **Geoapify Routing (`v1/routing`)**, ativo somente quando `GEOAPIFY_API_KEY` e `GEOAPIFY_ROUTING_ENABLED=true` estiverem configurados no backend.
+- Adaptador `DeliveryRoutingProvider` (`apps/api/src/modules/deliveries/routing.provider.ts`) ativo no DEV com **Geoapify Routing (`v1/routing`)** (`GEOAPIFY_ROUTING_ENABLED=true`, validado com `HTTP 200` no container da API).
   - A distância utilizada na remuneração por faixas (`order_delivery_runs.route_distance_meters`) vem **exclusivamente** da rota viária `loja -> cliente` (sem fallback para posição GPS do entregador, rota restante ou linha reta; se indisponível, preserva valor canônico já validado ou mantém `missing_road_distance`).
   - A rota dinâmica `posição atual -> destino` alimenta apenas navegação e ETA exibidos ao entregador.
-- **Requisitos Geoapify (roteamento e mapa-base):**
-  - **Backend (`apps/api` no Dokploy):** configurar `GEOAPIFY_API_KEY` (chave privada dedicada ao servidor; nunca usar `NEXT_PUBLIC_*` ou `VITE_*`) e `GEOAPIFY_ROUTING_ENABLED=true` (com `GEOAPIFY_BASE_URL=https://api.geoapify.com` padrão, cache TTL `300000ms` e rate limit por loja padrão `30 req/min` ajustáveis). Sem essa configuração (`GEOAPIFY_CONFIGURED=false` atualmente no container DEV), o sistema não usa instâncias públicas de demonstração, exibe `"Rota viária e tempo estimado indisponíveis neste ambiente"`, mantém Google Maps/Waze e sinaliza `missing_road_distance` quando tabela por distância exige resolução manual.
-  - **Mapa-base Web/Android (`MapLibre`):** configurar `VITE_DELIVERY_MAP_PROVIDER_APPROVED=true` e `VITE_DELIVERY_MAP_STYLE_URL` (`apps/driver-mobile` na Vercel e build APK), e `NEXT_PUBLIC_DELIVERY_MAP_PROVIDER_APPROVED=true` / `NEXT_PUBLIC_DELIVERY_MAP_STYLE_URL` (`apps/merchant-web`), apontando para URL de `style.json` HTTPS aprovada (ex.: Geoapify Maps API `https://maps.geoapify.com/v1/styles/<estilo>/style.json?apiKey=<CHAVE_PUBLICA_RESTRITA>`, com chave distinta restrita por HTTP referrer/domínio no painel do provedor e atribuição OpenStreetMap/Geoapify visível no mapa). Enquanto `false`/vazio, apenas marcadores/atalhos Maps/Waze são exibidos.
-- **Causa raiz do CORS DEV observada:** verificado ao vivo que `OPTIONS https://api2.kigula.dpdns.org/api/driver-app/state` retorna `204` com `access-control-allow-origin: https://pedehub.vercel.app`, mas retorna `404` (`GET /api/health` também omite o cabeçalho) para `Origin: https://pedehub-entregador.vercel.app`. Inspeção somente leitura no host Dokploy identificou que o container em execução da API PedeHub (`projeto-saas-delivery-dev-backend-api-oihlpm.1.*`) possui `CORS_ORIGINS=https://pedehub.vercel.app,https://cardapio-pedehub.vercel.app,https://pedehub-admin.vercel.app,https://platform-admin-one-kappa.vercel.app,https://pedehub-pv.vercel.app,https://localhost` (**sem `https://pedehub-entregador.vercel.app`**), enquanto `gestordelivery-apigestor` é outro serviço legado no mesmo host. Requer adicionar `https://pedehub-entregador.vercel.app` em `CORS_ORIGINS` no projeto `backend-api` do Dokploy e reimplantar/recarregar o container.
-- **Coordenação com `feat/mvp15-mvp13d-commercial-billing`:** as migrations candidatas desse incremento paralelo (`20261218203000_mvp15_mvp13d_plan_publication.sql` e `20261218203100_mvp15_mvp13d_billing_reconciliation.sql`) usam timestamps posteriores à migration `#73` deste incremento (`20261218120000_mvp20b_22b_driver_management_remuneration.sql`), sem colisão de tabelas, RPCs ou documentos (`MVP15_MVP13D_COMERCIALIZACAO_SAAS.md`). A ordem oficial permanece: `#73` (MVP-20B+22B) → rebase/merge do MVP-15+13D (`#74`/`#75`).
+- **Rotação e separação das chaves Geoapify DEV:**
+  - **Chave Web (`pedehub-dev-maps-web`):** configurada nas URLs de estilo `osm-carto` de `NEXT_PUBLIC_DELIVERY_MAP_STYLE_URL` (`sistema-saas-delivery`) e `VITE_DELIVERY_MAP_STYLE_URL` (`pedehub-entregador`). Estilo, TileJSON e tiles validados com `HTTP 200` para `https://pedehub.vercel.app/` e `https://pedehub-entregador.vercel.app/`.
+  - **Chave Android (`pedehub-dev-maps-android`):** configurada exclusivamente no `.env` local de build de `apps/driver-mobile` (`VITE_DELIVERY_MAP_PROVIDER_APPROVED=true` + `VITE_DELIVERY_MAP_STYLE_URL`), validada com `Referer: https://localhost/` (`HTTP 200`).
+  - **Sistema legado (`gestordelivery-apigestor` e projetos legados na Vercel):** verificado sem nenhuma variável `GEOAPIFY_*` ou `MAP_STYLE`.
+  - **Pendência explícita de segurança (backend):** a chave privada `GEOAPIFY_API_KEY` no container `backend API` do Dokploy (`sha8=77054B0C`, com IP público de saída `163.176.157.205`) ainda é a mesma chave anteriormente exposta nos bundles Web antes da rotação; embora já removida dos bundles Web e do novo APK, sua substituição definitiva por uma chave exclusiva de backend restrita ao IP `163.176.157.205` e subsequente revogação da `sha8=77054B0C` permanecem pendentes.
+- **CORS DEV:** `CORS_ORIGINS` corrigida na API DEV (`projeto-saas-delivery-dev-backend-api`) incluindo `https://pedehub-entregador.vercel.app`, com preflight `OPTIONS /api/driver-app/state` retornando `204` e `access-control-allow-origin`. Serviço legado `gestordelivery-apigestor` preservado intacto.
+- **Coordenação com `feat/mvp15-mvp13d-commercial-billing`:** worktree existente em `C:/Projetos/Sistema-SaaS-Billing` (`bf00714`) validada sem conflitos de merge contra `main@a465728` (`git merge-tree` limpo); migrations candidatas (`20261218203000_mvp15_mvp13d_plan_publication.sql` e `20261218203100_mvp15_mvp13d_billing_reconciliation.sql`) mantêm ordem sequencial (`#74`/`#75`) posterior à `#73`.
 
 ---
 
 ## 3. Variáveis de Ambiente Envolvidas
 
-- `apps/api`: `GEOAPIFY_API_KEY` (privada, servidor), `GEOAPIFY_ROUTING_ENABLED=false` (`true` após configurar chave), `GEOAPIFY_BASE_URL`, `GEOAPIFY_CACHE_TTL_MS`, `GEOAPIFY_STORE_RATE_LIMIT_PER_MINUTE`, `CORS_ORIGINS` (incluir `https://pedehub-entregador.vercel.app` no projeto DEV `projeto-saas-delivery-dev-backend-api`).
-- `apps/driver-mobile`: `VITE_DELIVERY_MAP_PROVIDER_APPROVED=false`, `VITE_DELIVERY_MAP_STYLE_URL` (públicas, com chave cliente restrita se provedor exigir).
-- `apps/merchant-web`: `NEXT_PUBLIC_DRIVER_APP_URL` (ex.: `https://pedehub-entregador.vercel.app`), `NEXT_PUBLIC_DELIVERY_MAP_PROVIDER_APPROVED`, `NEXT_PUBLIC_DELIVERY_MAP_STYLE_URL`.
+- `apps/api` (Dokploy DEV): `GEOAPIFY_API_KEY` (privada, servidor; rotação definitiva pendente), `GEOAPIFY_ROUTING_ENABLED=true`, `GEOAPIFY_BASE_URL`, `GEOAPIFY_CACHE_TTL_MS`, `GEOAPIFY_STORE_RATE_LIMIT_PER_MINUTE`, `CORS_ORIGINS` (inclui `https://pedehub-entregador.vercel.app` e `https://localhost`).
+- `apps/driver-mobile` (Vercel `pedehub-entregador` + build local APK): `VITE_DELIVERY_MAP_PROVIDER_APPROVED=true`, `VITE_DELIVERY_MAP_STYLE_URL` (chave Web na Vercel; chave Android no `.env` local do APK).
+- `apps/merchant-web` (Vercel `sistema-saas-delivery`): `NEXT_PUBLIC_DRIVER_APP_URL=https://pedehub-entregador.vercel.app`, `NEXT_PUBLIC_DELIVERY_MAP_PROVIDER_APPROVED=true`, `NEXT_PUBLIC_DELIVERY_MAP_STYLE_URL` (chave Web).
 
 ---
 
-## 4. Ordem de Publicação DEV e Roteiro de Homologação
+## 4. Registro de Publicação DEV e Homologação Aprovada
 
-1. CI verde na Draft PR #97 + revisão e merge da PR #97 em `main`.
-2. Backup lógico + validação de restauração no Self-Hosted DEV → `migration-gate.cjs --target=self-hosted-dev` → aplicar migration `#73` (`20261218120000_mvp20b_22b_driver_management_remuneration.sql`) como `supabase_admin`.
-3. No projeto `projeto-saas-delivery-dev-backend-api` do Dokploy: atualizar `CORS_ORIGINS` para incluir `https://pedehub-entregador.vercel.app` (e opcionalmente `GEOAPIFY_API_KEY` + `GEOAPIFY_ROUTING_ENABLED=true`) e publicar a nova `backend API` após a migration `#73`.
-4. Confirmar deploy do `merchant-web` (`pedehub.vercel.app`) e `driver-mobile` Web (`pedehub-entregador.vercel.app`), além das variáveis públicas de estilo MapLibre caso provedor de mapa aprovado esteja habilitado, e gerar APK DEV atualizado a partir da `main` com `google-services.json` de `com.pedehub.entregador.dev`.
-5. **Homologação física/Web pelo proprietário:** cadastro/convite/edição/desativação em `/deliveries/drivers`; regra de remuneração + turno + 1 entrega paga em `/deliveries/remuneration`; jornada no navegador (`https://pedehub-entregador.vercel.app`) e no Android (permissões contextuais, FCM, GPS background em rota, retorno, Ganhos e Perfil > Privacidade), mantendo Gestor R3 intacto.
-6. Somente após o merge e aplicação da `#73`, prosseguir com o incremento paralelo `MVP-15 + MVP-13D` (`#74`/`#75`).
+1. **Integração:** PR #97 retirada de Draft e integrada na `main` em `a465728480cf013491bc9ac157ceba11a1860906` (CI pós-merge `50397383944` SUCCESS).
+2. **Banco Self-Hosted DEV:** backup lógico (`dev_pre_m73_20261218T215939Z.dump`, `8.544.196` bytes, SHA-256 `4b36ce0fc0cc691eb4f3955aa2bec2a3026777af4f360f0943d052229d857fcb`) restaurado e validado em `restore_check_m73`; migration `#73` aplicada como `supabase_admin` (`73/73` sincronizadas via `migration-gate.cjs --target=self-hosted-dev`).
+3. **Publicação DEV:**
+   - `backend API` (Dokploy): deploy `OG7YxVh6BnbrjBY84yg7W` (`done`, `main@a465728`).
+   - Merchant Web (`https://pedehub.vercel.app`): deployment `dpl_BfbUEXoB4coEZyGhDhSdSfZXJEQh` (`READY`, com correção da associação do domínio `pedehub.vercel.app` para esse deployment).
+   - Entregador Web (`https://pedehub-entregador.vercel.app`): deployment `dpl_7y8sBoVQtaJdoT1iGvTWBR4LG9Fv` (`READY`, `DRIVER_WEB_HAS_WEB_KEY=True`, `DRIVER_WEB_HAS_OLD_KEY=False`).
+   - Storefront (`https://cardapio-pedehub.vercel.app`): deployment `dpl_497x1PmQnj7uCvuroHbZzZWrYTRQ` (`READY`).
+4. **APK DEV homologado:** `C:\Projetos\PedeHub-Artefatos\Android\MVP-22\pedehub-entregador-dev-main-a4657284-fcm-map-rotated.apk` (`com.pedehub.entregador.dev`, `7.894.422` bytes, SHA-256 `A462E71A72252697D0695AE4C58002C3AE7FFC2DED8AE60B1D3547E010DE665B`, com FCM e chave Geoapify Android).
+5. **Homologação:** proprietário confirmou a aprovação dos testes funcionais da logística e do PedeHub Entregador no ambiente DEV, incluindo o acesso às páginas Web após a correção do domínio `pedehub.vercel.app`. Gestor Android R3, PR #20, flags financeiras e worktrees preservados.
+6. **Próximo passo:** dar continuidade ao incremento `MVP-15 + MVP-13D` na branch/worktree existente `feat/mvp15-mvp13d-commercial-billing` (`C:/Projetos/Sistema-SaaS-Billing`).
