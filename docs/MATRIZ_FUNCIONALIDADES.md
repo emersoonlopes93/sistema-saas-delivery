@@ -184,3 +184,5 @@ APK Firebase DEV compilado e inspecionado localmente; envio FCM ainda não confi
 O proprietário informou regressão física 6/6 aprovada no APK Firebase; credencial preparada no host, sem mount ou ativação. O gate de envio FCM segue pendente de montagem segura persistente e homologação real.
 
 Migrations 62+63 ensaiadas em PostgreSQL 17.11 e na restauração 17.6, com retry e reimpressão por HTTP real. Comparação de aplicação sem privilégios cliente adicionais; residuais de serviço e infraestrutura classificados. [Evidências e pareceres](MVP21A_REMEDIACAO_ACL.md). Promoção remota e homologação externa permanecem gates independentes.
+
+**Nota de correção 19/12/2026 — checkout geográfico:** LEGACY sem zonas nominais não recebe pedidos com entrega; SHADOW sem zonas nominais usa cotação geográfica quando há área ativa de permissão. SHADOW com zonas mantém autoridade nominal. Correção de comunicação e validação em preparação para CI; sem ativação GEOGRAPHIC.

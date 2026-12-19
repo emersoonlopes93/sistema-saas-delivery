@@ -135,7 +135,7 @@ test('editor em Edge com API e PostGIS isolados; identidade simulada', async ({ 
   expect((await excludedResponse).status()).toBe(201);
   await expect(page.getByText(new RegExp(`Área "${exclude}" salva na unidade`))).toBeVisible();
 
-  await page.getByRole('button', { name: 'Ativar simulador de cobertura' }).click();
+  await page.getByRole('button', { name: 'Ativar cobertura geográfica' }).click();
   await expect(page.getByText('Simulador ativo')).toBeVisible();
   await ensureAdvancedOpen(page);
   await page.getByLabel('Longitude do ponto de teste').fill(String(longitude));

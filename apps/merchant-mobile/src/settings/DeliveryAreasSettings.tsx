@@ -357,6 +357,7 @@ export function DeliveryAreasSettings() {
   const currentMode = modeQuery.data?.mode ?? "LEGACY";
 
   async function switchMode(next: "LEGACY" | "SHADOW") {
+    if (next === "LEGACY" && !window.confirm("Sem zonas nominais, desativar a cobertura geográfica pode impedir pedidos com entrega. Continuar?")) return;
     setModeError("");
     try {
       await modeMutation.mutateAsync(next === "SHADOW" ? { mode: "SHADOW", confirmed: true } : { mode: "LEGACY" });
@@ -427,9 +428,7 @@ export function DeliveryAreasSettings() {
       <OfflineBanner />
 
       <Message>
-        <strong>Aviso operacional:</strong> o checkout público continua usando{" "}
-        <strong>zonas nominais</strong>. Apenas os modos <code>LEGACY</code> e{" "}
-        <code>SHADOW</code> (simulação) estão disponíveis.
+        <strong>Aviso operacional:</strong> zonas nominais ativas continuam prioritárias. Sem elas, habilitar a cobertura geográfica usa as áreas ativas no checkout real.
       </Message>
 
       <Section title="Modo de avaliação geográfica">
@@ -441,7 +440,7 @@ export function DeliveryAreasSettings() {
               disabled={!online || modeMutation.isPending}
               onClick={() => void switchMode("LEGACY")}
             >
-              LEGACY (desligado)
+              Desativar cobertura geográfica
             </button>
             <button
               type="button"
@@ -449,7 +448,7 @@ export function DeliveryAreasSettings() {
               disabled={!online || modeMutation.isPending}
               onClick={() => void switchMode("SHADOW")}
             >
-              SHADOW (simulação)
+              Ativar cobertura geográfica
             </button>
           </div>
           {modeError && <Message error>{modeError}</Message>}

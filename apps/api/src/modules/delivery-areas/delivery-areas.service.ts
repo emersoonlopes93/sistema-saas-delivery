@@ -124,8 +124,14 @@ export class DeliveryAreasService {
     throw new ConflictException('A área foi alterada por outro operador. Recarregue a versão salva.');
   }
   async getMode(scope: Scope) {
-    const {data,error}=await this.db.from('delivery_area_modes').select('mode').eq('tenant_id',scope.tenantId).eq('store_id',scope.storeId).maybeSingle();
-    if(error)this.fail(error);if(data && data.mode!=='LEGACY' && data.mode!=='SHADOW')throw new ServiceUnavailableException('Modo de entrega indisponível.');return {mode:data?.mode??'LEGACY'};
+    const [modeResult, zones, areas] = await Promise.all([
+      this.db.from('delivery_area_modes').select('mode').eq('tenant_id', scope.tenantId).eq('store_id', scope.storeId).maybeSingle(),
+      this.db.from('delivery_zones').select('id').eq('tenant_id', scope.tenantId).eq('store_id', scope.storeId).eq('active', true).limit(1),
+      this.db.from('delivery_areas').select('id').eq('tenant_id', scope.tenantId).eq('store_id', scope.storeId).eq('active', true).eq('effect', 'allow').limit(1),
+    ]);
+    if (modeResult.error || zones.error || areas.error) this.fail(modeResult.error ?? zones.error ?? areas.error);
+    if (modeResult.data && modeResult.data.mode !== 'LEGACY' && modeResult.data.mode !== 'SHADOW') throw new ServiceUnavailableException('Modo de entrega indisponível.');
+    return { mode: modeResult.data?.mode ?? 'LEGACY', hasActiveLegacyZones: Boolean(zones.data?.length), hasActiveDeliveryAreas: Boolean(areas.data?.length) };
   }
   async setMode(scope: Scope,mode: 'LEGACY'|'SHADOW') {
     const {data,error}=await this.db.from('delivery_area_modes').upsert({tenant_id:scope.tenantId,store_id:scope.storeId,mode},{onConflict:'store_id'}).select('mode').single();

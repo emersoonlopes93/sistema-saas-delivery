@@ -183,6 +183,8 @@ function Editor({
   const [saved, setSaved] = React.useState<DeliveryAreaResponse[]>([]);
   const [selected, setSelected] = React.useState<DeliveryAreaResponse | null>(null);
   const [mode, setMode] = React.useState<'LEGACY' | 'SHADOW'>('LEGACY');
+  const [checkoutCoverage, setCheckoutCoverage] = React.useState<{ hasActiveLegacyZones?: boolean; hasActiveDeliveryAreas?: boolean }>({});
+  const geographicCheckout = mode === 'SHADOW' && checkoutCoverage.hasActiveLegacyZones === false && checkoutCoverage.hasActiveDeliveryAreas === true;
   const [offset, setOffset] = React.useState(0);
   const [total, setTotal] = React.useState(0);
   const [available, setAvailable] = React.useState(false);
@@ -277,7 +279,7 @@ function Editor({
         storeId,
         signal: c.signal,
       }),
-      apiClient<{ mode: 'LEGACY' | 'SHADOW' }>('/delivery-areas/mode', {
+      apiClient<{ mode: 'LEGACY' | 'SHADOW'; hasActiveLegacyZones?: boolean; hasActiveDeliveryAreas?: boolean }>('/delivery-areas/mode', {
         tenantId,
         storeId,
         signal: c.signal,
@@ -288,6 +290,7 @@ function Editor({
         setSaved(list.items.map((item) => deliveryAreaResponseSchema.parse(item)));
         setTotal(list.total);
         setMode(current.mode);
+        setCheckoutCoverage(current);
         setAvailable(true);
         setError('');
       })
@@ -829,6 +832,8 @@ function Editor({
 
   async function switchCoverageSimulatorMode() {
     const next = mode === 'LEGACY' ? 'SHADOW' : 'LEGACY';
+    if (next === 'LEGACY' && checkoutCoverage.hasActiveLegacyZones !== true &&
+      !window.confirm('Sem zonas nominais, desligar a cobertura geográfica pode impedir pedidos com entrega. Continuar?')) return;
     await action(async (signal) => {
       const result = await apiClient<{ mode: 'LEGACY' | 'SHADOW' }>('/delivery-areas/mode', {
         method: 'PUT',
@@ -839,12 +844,13 @@ function Editor({
       });
       if (alive.current && !signal.aborted) {
         setMode(result.mode);
+        setRefresh((x) => x + 1);
         setDecision(null);
         setInteractionGoal('navigate');
         setNotice(
           result.mode === 'SHADOW'
-            ? 'Simulador de cobertura ativado. Selecione um ponto no mapa para testar.'
-            : 'Simulador pausado.',
+            ? 'Cobertura geográfica habilitada. Sem zonas nominais ativas, as áreas de entrega ativas serão usadas no checkout.'
+            : 'Cobertura geográfica desativada. O checkout depende de zonas nominais ativas.',
         );
       }
     });
@@ -1807,7 +1813,7 @@ function Editor({
                 <div>
                   <h2 className="text-base font-semibold">Simular entrega em um ponto do mapa</h2>
                   <p className="text-sm text-muted-foreground">
-                    Confira se um endereço receberia entrega e qual taxa seria calculada, sem afetar pedidos reais.
+                    Teste a cobertura e a taxa em um ponto. Sem zonas nominais ativas, habilitar a cobertura geográfica aplica as áreas ativas ao checkout real.
                   </p>
                 </div>
                 <Badge variant={mode === 'SHADOW' ? 'default' : 'outline'}>
@@ -1815,10 +1821,20 @@ function Editor({
                 </Badge>
               </div>
 
+              {available && checkoutCoverage.hasActiveLegacyZones === false && (
+                <p role="status" className="rounded-xl border border-border p-3 text-sm">
+                  {geographicCheckout ? 'Cardápio: entrega calculada pelas áreas geográficas ativas.' :
+                    checkoutCoverage.hasActiveDeliveryAreas ? 'Cardápio: áreas cadastradas, mas a cobertura geográfica está desativada. Habilite abaixo para receber pedidos com entrega.' :
+                    'Cardápio: nenhuma área de entrega ativa. Cadastre uma área que permita entregas e habilite a cobertura.'}
+                </p>
+              )}
+              {available && checkoutCoverage.hasActiveLegacyZones === true && (
+                <p className="text-sm text-muted-foreground">Cardápio: as zonas nominais ativas continuam determinando a taxa de entrega.</p>
+              )}
               {mode === 'LEGACY' ? (
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-muted/30 p-4">
                   <p className="max-w-xl text-sm text-muted-foreground">
-                    Ative o simulador para clicar em qualquer lugar do mapa e testar cobertura e taxas antes de publicar.
+                    Habilite a cobertura geográfica para testar pontos e, quando não houver zonas nominais, receber pedidos pelas áreas ativas.
                   </p>
                   <Button
                     type="button"
@@ -1826,7 +1842,7 @@ function Editor({
                     disabled={!available || busy}
                     onClick={() => void switchCoverageSimulatorMode()}
                   >
-                    Ativar simulador de cobertura
+                    Ativar cobertura geográfica
                   </Button>
                 </div>
               ) : (
@@ -1866,7 +1882,7 @@ function Editor({
                       disabled={!available || busy}
                       onClick={() => void switchCoverageSimulatorMode()}
                     >
-                      Desativar simulador
+                      Desativar cobertura geográfica
                     </Button>
                   </div>
 

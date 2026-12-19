@@ -61,7 +61,7 @@ import {
   GeocodingProvider,
 } from './geocoding.provider.js';
 
-import { resolveDeliveryCheckoutMode } from './delivery-checkout-mode.js';
+import { resolveDeliveryCheckoutMode, deliveryUnavailableReason } from './delivery-checkout-mode.js';
 
 const MANAGERIAL_ORDER_FINANCE_FIELDS = [
   'platform_fee_cents',
@@ -321,7 +321,7 @@ export class OrdersService {
   async checkoutConfig(tenantSlug: string, storeSlug: string) {
     const { tenant, store } = await this.publicCatalog.resolve(tenantSlug, storeSlug);
     const configuredPixEnv = resolveOnlinePixCheckoutEnvironment();
-    const [settings, zones, operating, mpAccount, deliveryMode] = await Promise.all([
+    const [settings, zones, operating, mpAccount, deliveryMode, activeAreas] = await Promise.all([
       this.db.from('store_order_settings').select('delivery_enabled,pickup_enabled,cash_enabled,card_enabled,pix_enabled').eq('tenant_id', tenant.id).eq('store_id', store.id).maybeSingle(),
       this.db.from('delivery_zones').select('id,name,fee_cents').eq('tenant_id', tenant.id).eq('store_id', store.id).eq('active', true).order('position').order('name'),
       this.db.rpc('evaluate_store_operating_state', { p_tenant_id: tenant.id, p_store_id: store.id }),
@@ -329,8 +329,11 @@ export class OrdersService {
         ? activeOnlinePixAccountQuery(this.db, tenant.id, store.id, configuredPixEnv, 'id').maybeSingle()
         : Promise.resolve({ data: null, error: null }),
       this.db.from('delivery_area_modes').select('mode').eq('tenant_id', tenant.id).eq('store_id', store.id).maybeSingle(),
+      this.db.from('delivery_areas').select('id').eq('tenant_id', tenant.id).eq('store_id', store.id).eq('active', true).eq('effect', 'allow').limit(1),
     ]);
-    if (settings.error || zones.error || operating.error || deliveryMode.error || !settings.data || !operating.data) throw new InternalServerErrorException('Checkout indisponível');
+    if (settings.error || zones.error || operating.error || deliveryMode.error || activeAreas.error || !settings.data || !operating.data) throw new InternalServerErrorException('Checkout indisponível');
+    const hasActiveArea = Boolean(activeAreas.data?.length);
+    const checkoutMode = resolveDeliveryCheckoutMode(deliveryMode.data?.mode, (zones.data ?? []).length, hasActiveArea);
     const operational = store as { minOrderAmount?: number; defaultPrepTimeMinutes?: number };
     const { localDateTime: _volatileLocalDateTime, ...publicOperating } = operating.data as Record<string, unknown>;
     return {
@@ -341,7 +344,8 @@ export class OrdersService {
       minOrderCents: Math.round(Number(operational?.minOrderAmount ?? 0) * 100),
       defaultPrepTimeMinutes: Number(operational?.defaultPrepTimeMinutes ?? 30),
       zones: zones.data ?? [],
-      deliveryCheckoutMode: resolveDeliveryCheckoutMode(deliveryMode.data?.mode, (zones.data ?? []).length),
+      deliveryCheckoutMode: checkoutMode,
+      ...(checkoutMode === 'unavailable' ? { deliveryUnavailableReason: deliveryUnavailableReason(deliveryMode.data?.mode, hasActiveArea) } : {}),
       operating: publicOperating,
     };
   }

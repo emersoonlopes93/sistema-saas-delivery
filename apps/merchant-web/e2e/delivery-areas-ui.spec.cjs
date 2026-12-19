@@ -184,7 +184,7 @@ test('03C.4 UI isolada: pino automático da loja, desenho sem sobreposição, ba
   }
 
   await expect(page.getByRole('button', { name: 'Salvar área', exact: true })).toBeEnabled();
-  await expect(page.getByRole('button', { name: 'Ativar simulador de cobertura', exact: true })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Ativar cobertura geográfica', exact: true })).toBeEnabled();
 
   page.once('dialog', (dialog) => dialog.accept());
   await page.getByLabel('Loja ativa', { exact: true }).selectOption(stores[1].storeId);
