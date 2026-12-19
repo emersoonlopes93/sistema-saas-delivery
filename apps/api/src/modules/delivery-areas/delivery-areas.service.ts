@@ -1,8 +1,50 @@
-import { BadRequestException, ConflictException, Injectable, InternalServerErrorException, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Inject, Injectable, InternalServerErrorException, NotFoundException, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { createDeliveryAreaInputSchema, deliveryAreaResponseSchema, deliveryCoverageDecisionSchema, type DeliveryAreaInput } from '@saas/contracts';
 import { Geometry, Point } from 'wkx';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { createHash } from 'node:crypto';
+import { GEOCODING_PROVIDER, type GeocodePrecision, type GeocodingProvider } from '../orders/geocoding.provider.js';
+
+export type StoreOriginResult = {
+  status: 'resolved' | 'missing_address' | 'not_found' | 'unavailable';
+  storeName: string | null;
+  addressLabel: string | null;
+  coordinates: { longitude: number; latitude: number } | null;
+  source: 'store_address' | 'geocoding' | 'unconfigured' | 'none';
+  precision: GeocodePrecision | null;
+};
+
+function parseFiniteNumber(v: unknown): number | null {
+  if (typeof v === 'number' && Number.isFinite(v)) return v;
+  if (typeof v === 'string' && v.trim() !== '') {
+    const n = Number(v);
+    if (Number.isFinite(n)) return n;
+  }
+  return null;
+}
+
+function extractDirectCoordinates(obj: unknown): { longitude: number; latitude: number } | null {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
+  const r = obj as Record<string, unknown>;
+  const lat = parseFiniteNumber(r.latitude ?? r.lat);
+  const lng = parseFiniteNumber(r.longitude ?? r.lng);
+  if (lat === null || lng === null) return null;
+  if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return null;
+  return { longitude: lng, latitude: lat };
+}
+
+function formatStoreAddressLabel(address: Record<string, unknown> | null): string | null {
+  if (!address) return null;
+  const street = typeof address.street === 'string' ? address.street.trim() : '';
+  const number = typeof address.number === 'string' ? address.number.trim() : '';
+  const neighborhood = typeof address.neighborhood === 'string' ? address.neighborhood.trim() : '';
+  const city = typeof address.city === 'string' ? address.city.trim() : '';
+  const state = typeof address.state === 'string' ? address.state.trim().toUpperCase() : '';
+  const line1 = street ? (number ? `${street}, ${number}` : street) : '';
+  const cityState = city ? (state ? `${city} - ${state}` : city) : '';
+  const label = [line1, neighborhood, cityState].filter(Boolean).join(' · ');
+  return label || null;
+}
 
 type Scope = { tenantId: string; storeId: string; actorId: string };
 type Filter = { limit: number; offset: number; effect?: string; kind?: string; active?: boolean };
@@ -43,7 +85,12 @@ export function fromDatabaseArea(row: any) {
 }
 @Injectable()
 export class DeliveryAreasService {
-  constructor(private readonly supabase: SupabaseService) {}
+  private readonly storeOriginCache = new Map<string, { addressHash: string; expiresAt: number; value: StoreOriginResult }>();
+
+  constructor(
+    private readonly supabase: SupabaseService,
+    @Optional() @Inject(GEOCODING_PROVIDER) private readonly geocoding?: GeocodingProvider,
+  ) {}
   private get db() { return this.supabase.getAdminClient(); }
   private convert(row: unknown) { try { return fromDatabaseArea(row); } catch { throw new ServiceUnavailableException('Não foi possível interpretar a área salva.'); } }
   private fail(error: any): never {
@@ -88,5 +135,130 @@ export class DeliveryAreasService {
     const {data,error}=await this.db.rpc('test_delivery_coverage',{p_tenant_id:scope.tenantId,p_store_id:scope.storeId,p_longitude:point.longitude,p_latitude:point.latitude});
     if(error)throw new ServiceUnavailableException('Teste de cobertura indisponível.');
     const parsed=deliveryCoverageDecisionSchema.safeParse(data);if(!parsed.success)throw new ServiceUnavailableException('Resposta de cobertura inválida.');return parsed.data;
+  }
+
+  async getStoreOrigin(scope: Scope): Promise<StoreOriginResult> {
+    const { data: store, error } = await this.db
+      .from('stores')
+      .select('name, address, settings')
+      .eq('tenant_id', scope.tenantId)
+      .eq('id', scope.storeId)
+      .maybeSingle();
+
+    if (error) this.fail(error);
+    if (!store) throw new NotFoundException('Unidade não encontrada.');
+
+    const storeName = typeof store.name === 'string' && store.name.trim() ? store.name.trim() : null;
+    const rawAddress = store.address && typeof store.address === 'object' && !Array.isArray(store.address)
+      ? (store.address as Record<string, unknown>)
+      : null;
+    const addressLabel = formatStoreAddressLabel(rawAddress);
+
+    const directCoords =
+      extractDirectCoordinates(rawAddress) ?? extractDirectCoordinates(store.settings);
+    if (directCoords) {
+      return {
+        status: 'resolved',
+        storeName,
+        addressLabel,
+        coordinates: directCoords,
+        source: 'store_address',
+        precision: 'rooftop',
+      };
+    }
+
+    const street = typeof rawAddress?.street === 'string' ? rawAddress.street.trim() : '';
+    const number = typeof rawAddress?.number === 'string' ? rawAddress.number.trim() : '';
+    const neighborhood = typeof rawAddress?.neighborhood === 'string' ? rawAddress.neighborhood.trim() : '';
+    const city = typeof rawAddress?.city === 'string' ? rawAddress.city.trim() : '';
+    const state = typeof rawAddress?.state === 'string' ? rawAddress.state.trim().toUpperCase() : '';
+    const zipCode = typeof rawAddress?.zipCode === 'string' ? rawAddress.zipCode.trim() : '';
+    const cleanCep = zipCode.replace(/\D/g, '');
+
+    if (!city && !street && cleanCep.length !== 8) {
+      return {
+        status: 'missing_address',
+        storeName,
+        addressLabel,
+        coordinates: null,
+        source: 'none',
+        precision: null,
+      };
+    }
+
+    const cacheKey = `${scope.tenantId}:${scope.storeId}`;
+    const addressHash = createHash('sha256')
+      .update(JSON.stringify({ street, number, neighborhood, city, state, cleanCep }))
+      .digest('hex');
+    const cached = this.storeOriginCache.get(cacheKey);
+    if (cached && cached.addressHash === addressHash && Date.now() < cached.expiresAt) {
+      return { ...cached.value, storeName, addressLabel };
+    }
+
+    if (!this.geocoding?.isAvailable()) {
+      return {
+        status: 'unavailable',
+        storeName,
+        addressLabel,
+        coordinates: null,
+        source: 'unconfigured',
+        precision: null,
+      };
+    }
+
+    let resolution = null;
+    if (street && number && cleanCep.length === 8 && city) {
+      const exact = await this.geocoding.resolveAddress(
+        {
+          street,
+          number,
+          neighborhood: neighborhood || 'Centro',
+          city,
+          ...(state ? { state } : {}),
+          zipCode: cleanCep,
+        },
+        { tenantId: scope.tenantId, storeId: scope.storeId },
+      );
+      if (exact.status === 'resolved' || exact.status === 'unavailable') {
+        resolution = exact;
+      }
+    }
+
+    if (!resolution && this.geocoding.resolveApproximateLocation) {
+      resolution = await this.geocoding.resolveApproximateLocation(
+        { street, number, neighborhood, city, state, zipCode },
+        { tenantId: scope.tenantId, storeId: scope.storeId },
+      );
+    }
+
+    if (resolution?.status === 'resolved') {
+      const result: StoreOriginResult = {
+        status: 'resolved',
+        storeName,
+        addressLabel,
+        coordinates: resolution.coordinates,
+        source: 'geocoding',
+        precision: resolution.precision,
+      };
+      if (this.storeOriginCache.size >= 500) {
+        const oldest = this.storeOriginCache.keys().next().value;
+        if (oldest) this.storeOriginCache.delete(oldest);
+      }
+      this.storeOriginCache.set(cacheKey, {
+        addressHash,
+        expiresAt: Date.now() + 900_000,
+        value: result,
+      });
+      return result;
+    }
+
+    return {
+      status: resolution?.status === 'unavailable' ? 'unavailable' : 'not_found',
+      storeName,
+      addressLabel,
+      coordinates: null,
+      source: 'geocoding',
+      precision: null,
+    };
   }
 }

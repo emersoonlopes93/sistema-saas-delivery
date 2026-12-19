@@ -59,10 +59,23 @@ export type GeocodingAutocompleteResult =
       reason?: GeocodingUnavailableReason;
     };
 
+export interface StoreAddressLookupInput {
+  street?: string | null;
+  number?: string | null;
+  neighborhood?: string | null;
+  city?: string | null;
+  state?: string | null;
+  zipCode?: string | null;
+}
+
 export interface GeocodingProvider {
   isAvailable(): boolean;
   resolveAddress(
     address: StructuredDeliveryAddress,
+    scope: { tenantId: string; storeId: string },
+  ): Promise<GeocodingResolution>;
+  resolveApproximateLocation?(
+    address: StoreAddressLookupInput,
     scope: { tenantId: string; storeId: string },
   ): Promise<GeocodingResolution>;
   autocompleteAddress?(
@@ -736,6 +749,106 @@ export class GeoapifyGeocodingProvider implements GeocodingProvider {
     };
     this.writeCache(cacheKey, resolved);
     return resolved;
+  }
+
+  /**
+   * Resolucao progressiva para localizacao operacional da loja (pino/centralizacao do mapa),
+   * tolerando enderecos sem numero de edificio ou sem CEP completo sem afetar a precisao do checkout.
+   */
+  async resolveApproximateLocation(
+    address: StoreAddressLookupInput,
+    scope: { tenantId: string; storeId: string },
+  ): Promise<GeocodingResolution> {
+    if (!this.isAvailable()) {
+      return { status: 'unavailable', reason: 'unconfigured' };
+    }
+
+    const street = typeof address.street === 'string' ? address.street.trim() : '';
+    const number = typeof address.number === 'string' ? address.number.trim() : '';
+    const neighborhood = typeof address.neighborhood === 'string' ? address.neighborhood.trim() : '';
+    const city = typeof address.city === 'string' ? address.city.trim() : '';
+    const state = typeof address.state === 'string' ? address.state.trim().toUpperCase() : '';
+    const cleanCep = typeof address.zipCode === 'string' ? address.zipCode.replace(/\D/g, '') : '';
+
+    if (!city && !street && cleanCep.length !== 8) {
+      return { status: 'not_found' };
+    }
+
+    const cacheKey = hashCacheKey('store_origin_approx', {
+      street: street.toLowerCase(),
+      number: number.toLowerCase(),
+      neighborhood: neighborhood.toLowerCase(),
+      city: city.toLowerCase(),
+      state,
+      zipCode: cleanCep,
+    });
+    const cached = this.readCache<GeocodingResolution>(cacheKey);
+    if (cached) {
+      return cached;
+    }
+
+    const queries: Array<Record<string, string>> = [];
+    if (street && (city || cleanCep.length === 8)) {
+      const q: Record<string, string> = { street, limit: '1' };
+      if (number && !/^s\/?n$/i.test(number)) q.housenumber = number;
+      if (neighborhood) q.suburb = neighborhood;
+      if (cleanCep.length === 8) q.postcode = `${cleanCep.slice(0, 5)}-${cleanCep.slice(5)}`;
+      if (city) q.city = city;
+      if (state) q.state = state;
+      queries.push(q);
+    }
+    if (neighborhood && city) {
+      queries.push({
+        text: [neighborhood, city, state, 'Brasil'].filter(Boolean).join(', '),
+        limit: '1',
+      });
+    }
+    if (city || cleanCep.length === 8) {
+      const q: Record<string, string> = { limit: '1' };
+      if (city) q.city = city;
+      if (state) q.state = state;
+      if (!city && cleanCep.length === 8) q.postcode = `${cleanCep.slice(0, 5)}-${cleanCep.slice(5)}`;
+      queries.push(q);
+    }
+
+    for (const params of queries) {
+      const upstream = await this.requestGeoapify('/v1/geocode/search', params, scope);
+      if (!upstream.ok) {
+        return { status: 'unavailable', reason: upstream.reason };
+      }
+      const top = upstream.candidates[0];
+      if (!top) continue;
+
+      const resolvedPrecision: GeocodePrecision =
+        top.precision === 'rooftop' || top.precision === 'range_interpolated'
+          ? top.precision
+          : 'geometric_center';
+
+      const resolved: GeocodingResolution = {
+        status: 'resolved',
+        coordinates: {
+          longitude: top.longitude,
+          latitude: top.latitude,
+        },
+        provider: 'geoapify',
+        precision: resolvedPrecision,
+        confidence: top.confidence,
+        normalizedAddress: {
+          zipCode: top.zipCode ?? (cleanCep.length === 8 ? cleanCep : undefined),
+          street: top.street ?? (street || undefined),
+          number: top.number ?? (number || undefined),
+          neighborhood: top.neighborhood ?? (neighborhood || undefined),
+          city: top.city ?? (city || undefined),
+          state: top.state ?? (state || undefined),
+        },
+      };
+      this.writeCache(cacheKey, resolved);
+      return resolved;
+    }
+
+    const notFound: GeocodingResolution = { status: 'not_found' };
+    this.writeCache(cacheKey, notFound);
+    return notFound;
   }
 }
 

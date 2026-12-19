@@ -28,6 +28,7 @@ export class DeliveryAreasController {
   private scope(req: any) { return {tenantId:req.tenant.id,storeId:req.store.id,actorId:req.user.id}; }
   @Get() list(@Req() req:any,@Query() query:unknown){const f=parse(filterSchema,query);return this.areas.list(this.scope(req),{...f,limit:f.limit??20,offset:f.offset??0,active:f.active===undefined?undefined:f.active==='true'});}
   @Get('mode') mode(@Req() req:any){return this.areas.getMode(this.scope(req));}
+  @Get('store-origin') storeOrigin(@Req() req:any){return this.areas.getStoreOrigin(this.scope(req));}
   @Put('mode') setMode(@Req() req:any,@Body() body:unknown){const value=parse(modeSchema,body);return this.areas.setMode(this.scope(req),value.mode);}
   @Post('test-point') @UseGuards(DeliveryPointRateGuard) testPoint(@Req() req:any,@Body() body:unknown){return this.areas.testPoint(this.scope(req),parse(testDeliveryPointInputSchema,body));}
   @Get(':id') get(@Req() req:any,@Param('id',ParseUUIDPipe) id:string){return this.areas.get(this.scope(req),id);}
