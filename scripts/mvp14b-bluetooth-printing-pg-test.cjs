@@ -106,6 +106,8 @@ async function main() {
       INSERT INTO public.plan_entitlements (plan_id, module_id)
       SELECT '99999999-9999-4999-8999-999999999991', id FROM public.modules WHERE key = 'orders'
       ON CONFLICT DO NOTHING;
+      INSERT INTO public.plan_versions (plan_id, plan_code, version, model, status, module_keys)
+      VALUES ('99999999-9999-4999-8999-999999999991', 'test_orders', 1, 'free', 'active', ARRAY['orders']);
       INSERT INTO public.subscriptions (id, tenant_id, plan_id, status)
       VALUES ('99999999-9999-4999-8999-999999999993', '${tenant1}', '99999999-9999-4999-8999-999999999991', 'active');
 
