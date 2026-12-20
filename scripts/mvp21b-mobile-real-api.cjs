@@ -67,9 +67,32 @@ module.exports = async function mobileRealApi({ browser, root, port, apiPort, pr
     await page.goto(fixtureOrigin, {waitUntil:'domcontentloaded'});
     await page.locator('input[type="email"]').fill('owner@e2e.local');
     await page.locator('input[type="password"]').fill('synthetic-password');
+    // First login selects an authorized unit automatically. Verify real API scope,
+    // then explicitly switch if the fixture's target unit was not first.
+    const validatedUnit = (expectedStoreId) => page.waitForResponse(r => {
+      const url = new URL(r.url());
+      const headers = r.request().headers();
+      const selected = headers['x-store-id'];
+      return url.hostname === apiHost &&
+        r.request().method() === 'GET' &&
+        url.pathname === `/api/stores/${selected}` &&
+        headers['x-tenant-id'] === tenantId &&
+        (expectedStoreId ? selected === expectedStoreId : [storeId, secondStoreId].includes(selected)) &&
+        r.ok();
+    });
+    const initialUnit = validatedUnit();
     await page.getByRole('button', {name:'Entrar na minha conta'}).click();
-    try { await page.getByRole('button', {name:'Loja Centro'}).click(); }
-    catch (error) { console.error('Mobile fixture context:', (await page.locator('body').innerText()).slice(0, 1000)); throw error; }
+    try {
+      const initialResponse = await initialUnit;
+      await page.getByRole('heading', {name:'Visão da operação'}).waitFor();
+      if (initialResponse.request().headers()['x-store-id'] !== storeId) {
+        await page.getByRole('button', {name:'Selecionar unidade',exact:true}).click();
+        const targetUnit = validatedUnit(storeId);
+        await page.getByRole('button', {name:'Loja Centro',exact:true}).click();
+        await targetUnit;
+      }
+      await page.locator('.unit-pill').getByText('Loja Centro', {exact:true}).waitFor();
+    } catch (error) { console.error('Mobile fixture context:', (await page.locator('body').innerText()).slice(0, 1000)); throw error; }
     await page.locator('.bottom-nav a[href="#/catalog"]').click();
     await page.getByRole('button', {name:'Categorias',exact:true}).click();
     await page.locator('.section-card', {hasText:'Burgers'}).getByRole('button', {name:'Editar',exact:true}).click();
@@ -78,6 +101,8 @@ module.exports = async function mobileRealApi({ browser, root, port, apiPort, pr
     await page.getByRole('dialog').getByRole('button', {name:'Salvar',exact:true}).click();
     const response = await write;
     assert.equal(response.status(), 200, `real API category update HTTP ${response.status()}`);
+    assert.equal(response.request().headers()['x-tenant-id'], tenantId);
+    assert.equal(response.request().headers()['x-store-id'], storeId);
     assert.equal(psql(`SELECT name FROM public.catalog_categories WHERE tenant_id='${tenantId}' AND id='${categoryId}'`), 'Burgers Mobile');
     psql(`UPDATE public.catalog_categories SET name='Burgers' WHERE tenant_id='${tenantId}' AND id='${categoryId}'`);
     const categoryPayload = JSON.parse(response.request().postData());
