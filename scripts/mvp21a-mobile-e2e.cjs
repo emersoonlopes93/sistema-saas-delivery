@@ -57,6 +57,21 @@ async function main() {
     const page = await browser.newPage({
       viewport: { width: 390, height: 844 },
     });
+    // Count real calls to the browser sound path rather than the removed visual banner.
+    await page.addInitScript(() => {
+      window.__testAlertSoundStarts = 0;
+      const start = OscillatorNode.prototype.start;
+      OscillatorNode.prototype.start = function (...args) {
+        window.__testAlertSoundStarts++;
+        return start.apply(this, args);
+      };
+    });
+    const soundStarts = () => page.evaluate(() => window.__testAlertSoundStarts);
+    const waitForAlertPoll = () => page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return url.pathname.endsWith("/notifications") &&
+        url.searchParams.get("limit") === "100" && response.ok();
+    }, { timeout: 15000 });
     const errors = [];
     page.on("pageerror", (e) => errors.push(e.message));
     let remoteLogouts = 0;
@@ -432,32 +447,39 @@ async function main() {
     await page
       .getByText("Preferências salvas neste aparelho.", { exact: true })
       .waitFor();
+    assert.equal(await soundStarts(), 0, "historical feed must not play sound when enabling");
     await page.getByRole("button", { name: "Testar som", exact: true }).click();
-    assert.equal(
-      await page.locator(".live-alert").count(),
-      0,
-      "historical feed must not alert when enabling",
-    );
+    await page.waitForFunction(() => window.__testAlertSoundStarts === 1);
+    assert.equal(await page.locator(".live-alert").count(), 0, "no redundant visual banner");
     await page
       .getByRole("button", { name: "Trocar empresa ou unidade" })
       .click();
     await page.getByRole("button", { name: "Unidade Centro" }).click();
     await page.getByRole("heading", { name: "Visão da operação" }).waitFor();
+    assert.equal(
+      await page.getByRole("button", { name: "Atualizar operação", exact: true }).count(),
+      0, "automatic updates do not require a manual refresh",
+    );
+    // Wait for the scoped feed to initialize, then simulate a new order.
+    await waitForAlertPoll();
+    const soundsBeforeOrder = await soundStarts();
+    assert.equal(soundsBeforeOrder, 1, "only the explicit sound test should have played");
     notifications.unshift({
       ...notifications[0],
       id: uuid(21),
+      isRead: false,
       createdAt: new Date().toISOString(),
     });
-    await page.getByRole("button", { name: "Atualizar operação" }).click();
-    await page.locator(".live-alert").waitFor();
-    await page.getByRole("button", { name: "Dispensar" }).click();
-    await page.getByRole("button", { name: "Atualizar operação" }).click();
-    await page.waitForTimeout(200);
-    assert.equal(
-      await page.locator(".live-alert").count(),
-      0,
-      "same event does not alert on repeated polling",
+    await page.waitForFunction(
+      (before) => window.__testAlertSoundStarts === before + 1,
+      soundsBeforeOrder,
+      { timeout: 15000 },
     );
+    // The same unread event is returned in subsequent polls; it must not play again.
+    await waitForAlertPoll();
+    await waitForAlertPoll();
+    assert.equal(await soundStarts(), soundsBeforeOrder + 1, "same event plays once across repeated polling");
+    assert.equal(await page.locator(".live-alert").count(), 0, "new order does not create a redundant visual banner");
     await page.getByRole("navigation").getByRole("link", { name: "Mais", exact: true }).click();
     await page.getByRole("link", { name: /Conta, tema e prefer/ }).click();
     await page.getByLabel("Som de novos pedidos", { exact: true }).waitFor({ state: "visible" });
