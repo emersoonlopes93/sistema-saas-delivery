@@ -1,12 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
-import { Crosshair, MapPin, Navigation } from "lucide-react";
 import {
   DRIVER_PRESENCE_LABELS,
   type DeliveryOrderItem,
   type FleetDriverItem,
   type FleetRunItem,
+  type FleetStoreOrigin,
+  type DeliveryRouteSnapshot,
 } from "@saas/contracts";
 
 export function resolveMerchantMapStyle(): {
@@ -22,388 +23,140 @@ export function resolveMerchantMapStyle(): {
   };
 }
 
-function hasWebGL(): boolean {
-  if (typeof document === "undefined") return false;
-  try {
-    const c = document.createElement("canvas");
-    return Boolean(c.getContext("webgl2") || c.getContext("webgl"));
-  } catch {
-    return false;
-  }
+type Point = [number, number];
+function coords(value: Record<string, unknown> | null | undefined): Point | null {
+  if (!value) return null;
+  const lat = value.latitude ?? value.lat;
+  const lng = value.longitude ?? value.lng ?? value.lon;
+  if (lat == null || lng == null || lat === '' || lng === '') return null;
+  const a = Number(lat), b = Number(lng);
+  return Number.isFinite(a) && Number.isFinite(b) && Math.abs(a)<=90 && Math.abs(b)<=180 && (a!==0 || b!==0) ? [b,a] : null;
 }
-
-function extractAddressLatLng(
-  address: Record<string, unknown> | null | undefined,
-): { lat: number; lng: number } | null {
-  if (!address || typeof address !== "object") return null;
-  const lat = Number(address.latitude ?? address.lat);
-  const lng = Number(address.longitude ?? address.lng);
-  if (
-    !Number.isFinite(lat) ||
-    !Number.isFinite(lng) ||
-    lat < -90 ||
-    lat > 90 ||
-    lng < -180 ||
-    lng > 180
-  ) {
-    return null;
-  }
-  return { lat, lng };
-}
-
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
-
-export type RadarFilter = "all" | "en_route" | "available";
-
-export function FleetRadarMap({
-  drivers,
-  runs,
-  ordersById,
-  storeCoords,
-}: {
+type MarkerPoint = { id:string; point:Point; text:string; title:string; color:string; driverId?:string };
+export function FleetRadarMap({ drivers, runs, ordersById, storeOrigin, loadRoute }: {
   drivers: FleetDriverItem[];
   runs: FleetRunItem[];
   ordersById: Map<string, DeliveryOrderItem>;
-  storeCoords?: { lat: number; lng: number; name?: string } | null;
+  storeOrigin?: FleetStoreOrigin | null;
+  loadRoute?: (id:string, signal:AbortSignal)=>Promise<DeliveryRouteSnapshot>;
 }) {
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const mapRef = useRef<maplibregl.Map | null>(null);
-  const markersRef = useRef<maplibregl.Marker[]>([]);
-  const hasFittedRef = useRef(false);
-  const [mapReady, setMapReady] = useState(false);
-  const [mapError, setMapError] = useState<string | null>(null);
-  const [filter, setFilter] = useState<RadarFilter>("all");
-
-  const trackedDrivers = useMemo(() => {
-    const withLoc = drivers.filter((d) => d.location !== null);
-    if (filter === "en_route") {
-      return withLoc.filter((d) => d.inRouteRuns > 0 || d.location?.trackingMode === "en_route");
-    }
-    if (filter === "available") {
-      return withLoc.filter((d) => d.inRouteRuns === 0 && d.location?.trackingMode !== "en_route");
-    }
-    return withLoc;
-  }, [drivers, filter]);
-
-  const stopPoints = useMemo(() => {
-    if (filter === "available") return [];
-    const pts: Array<{
-      orderId: string;
-      orderNumber: number;
-      stopSequence: number;
-      isCurrentStop: boolean;
-      driverName: string;
-      lat: number;
-      lng: number;
-    }> = [];
-    const driverNames = new Map(drivers.map((d) => [d.userId, d.fullName]));
-    for (const run of runs) {
-      const order = ordersById.get(run.orderId);
-      const coords = extractAddressLatLng(order?.deliveryAddress ?? null);
-      if (!coords) continue;
-      pts.push({
-        orderId: run.orderId,
-        orderNumber: run.orderNumber,
-        stopSequence: run.stopSequence,
-        isCurrentStop: run.isCurrentStop,
-        driverName: driverNames.get(run.driverId) || "Entregador",
-        lat: coords.lat,
-        lng: coords.lng,
-      });
-    }
-    return pts;
-  }, [runs, ordersById, drivers, filter]);
-
-  const fitAll = () => {
-    const map = mapRef.current;
-    if (!map) return;
-    const bounds = new maplibregl.LngLatBounds();
-    let count = 0;
-    if (storeCoords) {
-      bounds.extend([storeCoords.lng, storeCoords.lat]);
-      count++;
-    }
-    for (const d of trackedDrivers) {
-      if (!d.location) continue;
-      bounds.extend([d.location.longitude, d.location.latitude]);
-      count++;
-    }
-    for (const s of stopPoints) {
-      bounds.extend([s.lng, s.lat]);
-      count++;
-    }
-    if (count > 0) {
-      map.fitBounds(bounds, { padding: 48, maxZoom: 15, duration: 500 });
-    }
-  };
-
-  useEffect(() => {
-    const cfg = resolveMerchantMapStyle();
-    if (!cfg.providerApproved || !cfg.styleUrl) {
-      setMapError("Mapa interativo aguardando provedor aprovado no ambiente.");
-      return;
-    }
-    if (!hasWebGL()) {
-      setMapError("WebGL indisponível neste dispositivo; exibindo lista de posições em tempo real.");
-      return;
-    }
-    if (!containerRef.current) return;
-
-    let cancelled = false;
-    let map: maplibregl.Map | undefined;
+  const element = useRef<HTMLDivElement>(null);
+  const map = useRef<maplibregl.Map|null>(null);
+  const markers = useRef(new Map<string,{marker:maplibregl.Marker; el:HTMLButtonElement; popup:maplibregl.Popup}>());
+  const [ready,setReady] = useState(false);
+  const [error,setError] = useState('');
+  const [filter,setFilter] = useState('all');
+  const [selected,setSelected] = useState<string|null>(null);
+  const [route,setRoute] = useState<DeliveryRouteSnapshot|null>(null);
+  const [routeLoading,setRouteLoading] = useState(false);
+  const [now,setNow] = useState(Date.now());
+  useEffect(()=>{const timer=setInterval(()=>setNow(Date.now()),5000);return()=>clearInterval(timer)},[]);
+  const origin = storeOrigin ? coords(storeOrigin as unknown as Record<string,unknown>) : null;
+  const validDrivers=drivers.filter(d=>d.location && Date.parse(d.location.expiresAt)>now && coords(d.location as unknown as Record<string,unknown>));
+  const visibleDrivers=validDrivers.filter(d=>filter==='all'||(filter==='en_route'?d.inRouteRuns>0:d.presence==='available'));
+  const driver=validDrivers.find(d=>d.userId===selected);
+  const current=runs.find(r=>r.driverId===selected&&r.isCurrentStop);
+  const points:MarkerPoint[]=[];
+  if(origin && storeOrigin) points.push({id:'store',point:origin,text:'🏪 '+storeOrigin.storeName,title:storeOrigin.source==='delivery_area'?'Referência aproximada da área de entrega':storeOrigin.storeName,color:'#334155'});
+  for(const d of visibleDrivers) {
+    const loc=d.location!;
+    const point=coords(loc as unknown as Record<string,unknown>);
+    if(point) points.push({id:'driver:'+d.userId,point,text:'🏍 '+d.fullName.split(' ')[0],title:d.fullName+' · '+DRIVER_PRESENCE_LABELS[d.presence]+(loc.stale?' · Sinal atrasado':''),color:loc.stale?'#b45309':d.inRouteRuns?'#2563eb':'#15803d',driverId:d.userId});
+  }
+  const activeRuns=new Map(runs.map(r=>[r.orderId,r]));
+  if(filter!=='available') for(const order of ordersById.values()) {
+    const run=activeRuns.get(order.id);
+    if(!run && (order.operationalStatus!=='ready' || order.assignedDriverId || order.deliveryOwnership!=='merchant')) continue;
+    if(filter==='en_route'&&!run) continue;
+    const point=coords(order.deliveryAddress);
+    if(point) points.push({id:'order:'+order.id,point,text:'⌂ '+(run?run.stopSequence+' · ':'')+'#'+order.orderNumber,title:run?'Pedido #'+order.orderNumber+' · Parada '+run.stopSequence:'Pedido #'+order.orderNumber+' · Aguardando atribuição',color:run?.isCurrentStop?'#2563eb':'#475569'});
+  }
+  const initial=origin??points[0]?.point;
+  const initialRef=useRef<Point|null>(null);
+  const havePoint=Boolean(initial);
+  const style=resolveMerchantMapStyle().styleUrl;
+  useEffect(()=>{
+    if(!style||!havePoint||!element.current)return;
+    let active=true;
+    let instance:maplibregl.Map|undefined;
+    setError('');setReady(false);
     try {
-      map = new maplibregl.Map({
-        container: containerRef.current,
-        style: cfg.styleUrl,
-        center: storeCoords ? [storeCoords.lng, storeCoords.lat] : [-46.6333, -23.5505],
-        zoom: 13,
-        attributionControl: false,
-      });
-      map.on("load", () => {
-        if (cancelled) return;
-        setMapReady(true);
-        setMapError(null);
-      });
-      map.on("error", () => {
-        if (!cancelled) setMapError("Estilo de mapa indisponível no momento.");
-      });
-      mapRef.current = map;
-    } catch {
-      setMapError("Não foi possível inicializar o mapa do radar.");
+      instance=new maplibregl.Map({container:element.current,style,center:initial!,zoom:14,attributionControl:{compact:true}});
+      map.current=instance;
+      initialRef.current=initial!;
+      instance.addControl(new maplibregl.NavigationControl({showCompass:false}),'top-right');
+      instance.on('load',()=>{if(active)setReady(true)});
+      instance.on('error',()=>{if(active&&!instance?.loaded()&&!map.current?.isStyleLoaded())setError('Não foi possível carregar o mapa. A lista continua disponível.')});
+    }catch{setError('Mapa indisponível neste dispositivo.')}
+    return()=>{active=false;for(const m of markers.current.values())m.marker.remove();markers.current.clear();instance?.remove();map.current=null;setReady(false);initialRef.current=null};
+  // The initial point is intentionally not a dependency: GPS polling must not change the viewport.
+  },[style,havePoint]);
+  useEffect(()=>{
+    if(!ready||!origin||!map.current)return;
+    if(initialRef.current?.[0]!==origin[0]||initialRef.current?.[1]!==origin[1]){
+      map.current.jumpTo({center:origin,zoom:14});initialRef.current=origin;
     }
-
-    return () => {
-      cancelled = true;
-      for (const m of markersRef.current) m.remove();
-      markersRef.current = [];
-      map?.remove();
-      mapRef.current = null;
-      hasFittedRef.current = false;
-      setMapReady(false);
-    };
-  }, [storeCoords?.lat, storeCoords?.lng]);
-
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map || !mapReady) return;
-    for (const m of markersRef.current) m.remove();
-    markersRef.current = [];
-
-    const bounds = new maplibregl.LngLatBounds();
-    let count = 0;
-
-    if (storeCoords) {
-      const el = document.createElement("div");
-      el.style.cssText =
-        "background:#111827;color:#fff;padding:4px 8px;border-radius:999px;font-size:11px;font-weight:700;border:2px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,.3);";
-      el.textContent = "Loja";
-      const marker = new maplibregl.Marker({ element: el })
-        .setLngLat([storeCoords.lng, storeCoords.lat])
-        .setPopup(
-          new maplibregl.Popup({ offset: 14 }).setHTML(
-            `<strong>${escapeHtml(storeCoords.name || "Loja")}</strong>`,
-          ),
-        )
-        .addTo(map);
-      markersRef.current.push(marker);
-      bounds.extend([storeCoords.lng, storeCoords.lat]);
-      count++;
+  },[ready,origin?.[0],origin?.[1]]);
+  useEffect(()=>{
+    const instance=map.current;
+    if(!instance||!ready)return;
+    const keys=new Set(points.map(p=>p.id));
+    for(const [id,m] of markers.current)if(!keys.has(id)){m.marker.remove();markers.current.delete(id)}
+    for(const p of points) {
+      let m=markers.current.get(p.id);
+      if(!m){
+        const el=document.createElement('button');el.type='button';
+        el.style.cssText='border:2px solid white;color:white;border-radius:12px;padding:6px 9px;font-weight:700;font-size:12px;box-shadow:0 2px 6px #0005;white-space:nowrap;cursor:pointer;min-height:30px';
+        const popup=new maplibregl.Popup({offset:18});
+        const marker=new maplibregl.Marker({element:el}).setLngLat(p.point).setPopup(popup).addTo(instance);
+        if(p.driverId){const id=p.driverId;el.addEventListener('mouseenter',()=>setSelected(id));el.addEventListener('focus',()=>setSelected(id));el.addEventListener('click',()=>setSelected(id))}
+        m={el,popup,marker};markers.current.set(p.id,m);
+      }
+      m.el.textContent=p.text;m.el.setAttribute('aria-label',p.title);m.el.style.background=p.color;
+      m.el.style.opacity=selected&&p.driverId&&p.driverId!==selected?'0.65':'1';
+      m.popup.setText(p.title);m.marker.setLngLat(p.point);
     }
-
-    for (const d of trackedDrivers) {
-      const loc = d.location;
-      if (!loc) continue;
-      const isEnRoute = d.inRouteRuns > 0 || loc.trackingMode === "en_route";
-      const bg = loc.stale ? "#d97706" : isEnRoute ? "#059669" : "#0284c7";
-      const firstName = d.fullName.split(" ")[0] || "Entregador";
-      const el = document.createElement("div");
-      el.style.cssText = `background:${bg};color:#fff;padding:5px 10px;border-radius:999px;font-size:11px;font-weight:700;border:2px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,.35);white-space:nowrap;`;
-      el.textContent = firstName;
-
-      const modeLabel = isEnRoute ? "Em entrega" : "Disponível / Retornando";
-      const captured = new Date(loc.capturedAt).toLocaleTimeString("pt-BR", {
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit",
-      });
-      const popupHtml = `
-        <div style="font-size:12px;line-height:1.4">
-          <strong>${escapeHtml(d.fullName)}</strong><br/>
-          <span>${escapeHtml(DRIVER_PRESENCE_LABELS[d.presence] ?? d.presence)} · ${modeLabel}</span><br/>
-          <span>Corridas ativas: ${d.activeRuns}</span><br/>
-          <span>GPS: ${captured} (±${Math.round(loc.accuracyM)}m)</span>
-          ${loc.stale ? '<br/><span style="color:#b45309;font-weight:600">Sinal atrasado</span>' : ""}
-        </div>
-      `;
-      const marker = new maplibregl.Marker({ element: el })
-        .setLngLat([loc.longitude, loc.latitude])
-        .setPopup(new maplibregl.Popup({ offset: 16 }).setHTML(popupHtml))
-        .addTo(map);
-      markersRef.current.push(marker);
-      bounds.extend([loc.longitude, loc.latitude]);
-      count++;
-    }
-
-    for (const s of stopPoints) {
-      const el = document.createElement("div");
-      const bg = s.isCurrentStop ? "#2563eb" : "#52525b";
-      el.style.cssText = `background:${bg};color:#fff;padding:3px 7px;border-radius:8px;font-size:11px;font-weight:700;border:2px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,.3);`;
-      el.textContent = `#${s.orderNumber}`;
-      const popupHtml = `
-        <div style="font-size:12px;line-height:1.4">
-          <strong>Pedido #${s.orderNumber}</strong><br/>
-          <span>Parada ${s.stopSequence}${s.isCurrentStop ? " (atual)" : ""}</span><br/>
-          <span>Entregador: ${escapeHtml(s.driverName)}</span>
-        </div>
-      `;
-      const marker = new maplibregl.Marker({ element: el })
-        .setLngLat([s.lng, s.lat])
-        .setPopup(new maplibregl.Popup({ offset: 14 }).setHTML(popupHtml))
-        .addTo(map);
-      markersRef.current.push(marker);
-      bounds.extend([s.lng, s.lat]);
-      count++;
-    }
-
-    if (count > 0 && !hasFittedRef.current) {
-      hasFittedRef.current = true;
-      map.fitBounds(bounds, { padding: 48, maxZoom: 15, duration: 400 });
-    }
-  }, [mapReady, trackedDrivers, stopPoints, storeCoords]);
-
-  return (
-    <section className="panel" style={{ padding: 12 }}>
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 8,
-          marginBottom: 10,
-          flexWrap: "wrap",
-        }}
-      >
-        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-          {(
-            [
-              ["all", "Todos"],
-              ["en_route", "Em rota"],
-              ["available", "Disponíveis"],
-            ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setFilter(id)}
-              style={{
-                padding: "6px 10px",
-                borderRadius: 999,
-                fontSize: 12,
-                fontWeight: 600,
-                border: "1px solid var(--border, #e5e7eb)",
-                background: filter === id ? "var(--accent, #ea580c)" : "transparent",
-                color: filter === id ? "#fff" : "inherit",
-              }}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-        {mapReady && (
-          <button
-            type="button"
-            onClick={fitAll}
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 4,
-              padding: "6px 10px",
-              borderRadius: 999,
-              fontSize: 12,
-              fontWeight: 600,
-            }}
-          >
-            <Crosshair size={14} />
-            Centralizar
-          </button>
-        )}
-      </div>
-
-      {mapError ? (
-        <div
-          style={{
-            borderRadius: 12,
-            border: "1px dashed var(--border, #d1d5db)",
-            padding: 14,
-            fontSize: 13,
-          }}
-        >
-          <p style={{ margin: 0, fontWeight: 600 }}>
-            <MapPin size={15} style={{ verticalAlign: "text-bottom", marginRight: 4 }} />
-            {mapError}
-          </p>
-          {trackedDrivers.length > 0 && (
-            <div style={{ marginTop: 10, display: "grid", gap: 6 }}>
-              {trackedDrivers.map((d) => (
-                <div
-                  key={d.userId}
-                  style={{
-                    display: "flex",
-                    justifyContent: "space-between",
-                    fontSize: 12,
-                    padding: "6px 8px",
-                    borderRadius: 8,
-                    background: "rgba(128,128,128,0.08)",
-                  }}
-                >
-                  <span>
-                    <Navigation size={12} style={{ marginRight: 4 }} />
-                    <strong>{d.fullName}</strong> ({d.inRouteRuns > 0 ? "Em rota" : "Disponível"})
-                  </span>
-                  <span>
-                    {d.location
-                      ? `${d.location.latitude.toFixed(4)}, ${d.location.longitude.toFixed(4)}`
-                      : "Sem GPS"}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      ) : (
-        <div
-          ref={containerRef}
-          style={{
-            width: "100%",
-            height: 320,
-            borderRadius: 12,
-            overflow: "hidden",
-            border: "1px solid var(--border, #e5e7eb)",
-          }}
-        />
-      )}
-
-      <div
-        style={{
-          display: "flex",
-          flexWrap: "wrap",
-          gap: 10,
-          marginTop: 10,
-          fontSize: 11,
-          opacity: 0.85,
-        }}
-      >
-        <span>● Verde: em entrega</span>
-        <span>● Azul claro: disponível / retornando</span>
-        <span>● Âmbar: sinal atrasado</span>
-        <span>■ Azul: parada atual</span>
-      </div>
-    </section>
-  );
+  },[ready,points,selected]);
+  const routeKey=driver && !driver.location?.stale && current && driver.location?.orderId===current.orderId ? current.orderId+':'+current.assignmentVersion : null;
+  useEffect(()=>{
+    setRoute(null);
+    if(!selected||!routeKey||!loadRoute){setRouteLoading(false);return}
+    const controller=new AbortController();
+    let pending=false;
+    const refresh=()=>{if(pending)return;pending=true;setRouteLoading(true);void loadRoute(selected,controller.signal).then(r=>{if(!controller.signal.aborted)setRoute(r)}).catch(()=>{if(!controller.signal.aborted)setRoute(null)}).finally(()=>{pending=false;if(!controller.signal.aborted)setRouteLoading(false)})};
+    const delay=setTimeout(refresh,300);const timer=setInterval(refresh,60000);
+    return()=>{controller.abort();clearTimeout(delay);clearInterval(timer)};
+  },[selected,routeKey,loadRoute]);
+  const destination=current?coords(ordersById.get(current.orderId)?.deliveryAddress):null;
+  const driverPoint=driver?.location?coords(driver.location as unknown as Record<string,unknown>):null;
+  const roadAvailable=Boolean(routeKey&&route?.available&&route.quality==='road'&&route.geometry.length>1);
+  const straightAvailable=Boolean(routeKey&&!roadAvailable&&driverPoint&&destination);
+  useEffect(()=>{
+    const instance=map.current;
+    if(!ready||!instance)return;
+    const geometry=roadAvailable?route!.geometry.map(p=>[p.longitude,p.latitude]):straightAvailable?[driverPoint!,destination!]:[];
+    const data:Parameters<maplibregl.GeoJSONSource['setData']>[0]={type:'FeatureCollection',features:geometry.length>1?[{type:'Feature',properties:{},geometry:{type:'LineString',coordinates:geometry}}]:[]};
+    const source=instance.getSource('pedehub-selected-route') as maplibregl.GeoJSONSource|undefined;
+    if(source)source.setData(data);
+    else {instance.addSource('pedehub-selected-route',{type:'geojson',data});instance.addLayer({id:'pedehub-selected-route',type:'line',source:'pedehub-selected-route',paint:{'line-color':'#2563eb','line-width':5,'line-opacity':0.85}})}
+    instance.setPaintProperty('pedehub-selected-route','line-dasharray',roadAvailable?[1,0]:[2,2]);
+  },[ready,route,routeKey,roadAvailable,straightAvailable,driverPoint?.[0],driverPoint?.[1],destination?.[0],destination?.[1]]);
+  const fitAll=()=>{if(!map.current||!points.length)return;const bounds=new maplibregl.LngLatBounds();for(const p of points)bounds.extend(p.point);map.current.fitBounds(bounds,{padding:48,maxZoom:15,duration:400})};
+  return <section data-testid="fleet-map-container" style={{display:'grid',gap:12}}>
+    <div style={{display:'flex',flexWrap:'wrap',gap:8,alignItems:'center'}}>
+      {([['all','Todos'],['en_route','Em entrega'],['available','Disponíveis']] as const).map(([id,label])=><button key={id} type="button" aria-pressed={filter===id} onClick={()=>setFilter(id)} style={{padding:'8px 12px',borderRadius:10,border:'1px solid #94a3b8',background:filter===id?'#1d4ed8':'transparent',color:filter===id?'white':'inherit'}}>{label}</button>)}
+      {ready&&origin&&<button type="button" onClick={()=>map.current?.flyTo({center:origin,zoom:14})}>Centralizar na loja</button>}
+      {ready&&<button type="button" onClick={fitAll}>Ver toda a frota</button>}
+    </div>
+    {!style||!havePoint||error?<div role="status" data-testid="fleet-map-fallback">{error||(!style?'Mapa aguardando provedor aprovado.':'Nenhuma localização disponível. Configure o endereço da loja.')}</div>:null}
+    {style&&havePoint&&<div ref={element} aria-label="Mapa operacional da frota" style={{height:400,borderRadius:12,overflow:'hidden',display:error?'none':'block'}}/>}
+    {storeOrigin?.source==='delivery_area'&&<p style={{fontSize:12}}>Marcador da loja aproximado: referência da área de entrega.</p>}
+    <div style={{display:'flex',flexWrap:'wrap',gap:10,fontSize:12}}>🏪 Loja · 🏍 Entregador · ⌂ Cliente · Laranja: sinal atrasado</div>
+    <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>{drivers.map(d=><button key={d.userId} type="button" aria-pressed={selected===d.userId} style={{padding:8,borderRadius:8,border:'1px solid #94a3b8'}} onClick={()=>setSelected(d.userId)}>{d.fullName} · {DRIVER_PRESENCE_LABELS[d.presence]}{!validDrivers.some(v=>v.userId===d.userId)?' · Sem posição recente':''}</button>)}</div>
+    {selected&&<div role="status" style={{border:'1px solid #94a3b8',padding:12,borderRadius:12,display:'grid',gap:6}}><strong>{drivers.find(d=>d.userId===selected)?.fullName??'Entregador'}</strong>
+      {runs.filter(r=>r.driverId===selected).sort((a,b)=>a.stopSequence-b.stopSequence).map(r=><p key={r.orderId}>Parada {r.stopSequence} · Pedido #{r.orderNumber}{r.isCurrentStop?' · destino atual':''}</p>)}
+      <p>{routeLoading?'Calculando trajeto…':routeKey&&route?.available&&route.quality==='road'?'Rota viária · '+(route.distanceMeters!=null?(route.distanceMeters/1000).toFixed(1)+' km':'')+(route.durationSeconds!=null?' · '+Math.ceil(route.durationSeconds/60)+' min':''):straightAvailable?'Linha reta de referência · não representa rota viária.':'Trajeto viário indisponível.'}</p>
+      <button type="button" onClick={()=>setSelected(null)}>Limpar seleção</button>
+    </div>}
+  </section>;
 }

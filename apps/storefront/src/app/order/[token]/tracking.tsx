@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { PublicDeliveryMap } from './public-delivery-map';
 import {
   buildTrackingTimeline,
   classifyTrackingHttpError,
@@ -407,11 +408,10 @@ export default function Tracking({ token }: { token: string }) {
                         }}
                       >
                         <strong>
-                          Posição aproximada da entrega (há {pubLoc.ageSeconds}s)
+                          Última posição aproximada da entrega
                         </strong>
-                        <span>
-                          Coordenadas aproximadas: {pubLoc.latitude.toFixed(3)}, {pubLoc.longitude.toFixed(3)} · ETA indisponível
-                        </span>
+                        <PublicDeliveryMap location={pubLoc} store={data.deliveryMap?.store} destination={data.deliveryMap?.destination} />
+                        <span>Previsão de chegada indisponível no momento.</span>
                       </div>
                     ) : (
                       <p data-testid="tracking-delivery-location-unavailable" style={{ marginTop: 6, fontSize: '0.85rem', opacity: 0.85 }}>

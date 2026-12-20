@@ -1,5 +1,7 @@
 # Matriz de Funcionalidades e Estado Real — PedeHub
 
+> **20/12/2026 — MVP-20C / MVP-22C candidato:** Radar com origem da loja, destinos e entregadores, rota selecionada, montagem de rota nos pedidos, mapa público restrito e correção da coleta Android em segundo plano. Sem nova migration; CI e homologação física Android pendentes. [Relatório e gates](MVP20C_MVP22C_LOGISTICA.md).
+
 > **20/12/2026 — Alinhamento Mobile + Rastreamento Contínuo + Radar no App Gestor (Migration #78 aplicada no Self-Hosted DEV `78/78` · APKs DEV gerados):** `apps/driver-mobile` (correção de crash nativo Android, entrada direta sem seleção manual de loja, onboarding automático de permissões, painel exibindo apenas permissões pendentes, rastreamento contínuo pós-entrega); `apps/merchant-mobile` (entrada direta sem seleção manual de loja, onboarding automático de permissões no primeiro login, atribuição/reatribuição alinhada em `OrderDetail`, Central de Entregas + Radar `maplibre-gl` em `/deliveries`); `apps/api` + `packages/contracts` + migration `#78` aplicada no Self-Hosted DEV (`78/78` sincronizado). Pendentes: PR/merge, deploy da API no Dokploy e homologação física com os novos APKs.
 
 > **19/12/2026 — Storefront (candidata local):** Storefront — refinamento local candidato: cabeçalho compacto, capa opcional, vitrine auto/carrossel/grade/lista, checkout por modo da loja e relevância de endereço; não publicado/homologado. Banners promocionais independentes e integração Google Places pendentes. [Relatório](STOREFRONT_UX_ESTABILIZACAO.md).

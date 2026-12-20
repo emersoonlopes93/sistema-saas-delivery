@@ -16,6 +16,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.PowerManager;
 import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
 import java.io.OutputStream;
@@ -41,6 +42,9 @@ public class DriverLocationForegroundService extends Service implements Location
     static volatile String lastSentAtIso = null;
 
     private LocationManager locationManager;
+    private volatile String authBase, authStorageKey, authPublishableKey;
+    private final java.util.concurrent.atomic.AtomicBoolean inFlight = new java.util.concurrent.atomic.AtomicBoolean(false);
+    static volatile String notificationRevokedSession = null;
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
 
     @Override
@@ -53,6 +57,7 @@ public class DriverLocationForegroundService extends Service implements Location
         if (intent == null || ACTION_STOP.equals(intent.getAction())) {
             boolean revokeConsent = intent != null && intent.getBooleanExtra("revokeConsent", false);
             DriverLocationCoordinator.Context activeCtx = COORDINATOR.getActiveContext();
+            if(activeCtx != null && intent != null && intent.getBooleanExtra("notificationStop", false)) notificationRevokedSession = activeCtx.sessionId+":"+activeCtx.generation;
             stopCollectionAndSelf();
             if (activeCtx != null && revokeConsent) {
                 // Thread dedicada não é interrompida pelo executor.shutdownNow() em onDestroy().
@@ -89,7 +94,7 @@ public class DriverLocationForegroundService extends Service implements Location
             return START_NOT_STICKY;
         }
 
-        if (!COORDINATOR.start(ctx)) {
+        if ((ctx.sessionId+":"+ctx.generation).equals(notificationRevokedSession) || !COORDINATOR.start(ctx)) {
             lastError = "Contexto inválido para coleta.";
             stopCollectionAndSelf();
             return START_NOT_STICKY;
@@ -101,6 +106,9 @@ public class DriverLocationForegroundService extends Service implements Location
             return START_NOT_STICKY;
         }
 
+        authBase = intent.getStringExtra("authBase");
+        authStorageKey = intent.getStringExtra("authStorageKey");
+        authPublishableKey = intent.getStringExtra("authPublishableKey");
         startLocationUpdates(ctx.intervalSeconds);
         return START_NOT_STICKY;
     }
@@ -135,11 +143,11 @@ public class DriverLocationForegroundService extends Service implements Location
             }
             locationManager.removeUpdates(this);
             long minTimeMs = Math.max(10_000L, intervalSeconds * 1000L);
-            if (locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, minTimeMs, 10f, this, Looper.getMainLooper());
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED && locationManager.getAllProviders().contains(LocationManager.GPS_PROVIDER)) {
+                locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, minTimeMs, 0f, this, Looper.getMainLooper());
             }
-            if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
-                locationManager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, minTimeMs, 20f, this, Looper.getMainLooper());
+            if (locationManager.getAllProviders().contains(LocationManager.NETWORK_PROVIDER)) {
+                locationManager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, minTimeMs, 0f, this, Looper.getMainLooper());
             }
             lastError = null;
         } catch (SecurityException se) {
@@ -152,7 +160,8 @@ public class DriverLocationForegroundService extends Service implements Location
     public void onLocationChanged(Location location) {
         if (location == null) return;
         long nowMs = System.currentTimeMillis();
-        long capturedMs = location.getTime() > 0 ? location.getTime() : nowMs;
+        long capturedMs = location.getTime();
+        if (capturedMs <= 0L || capturedMs < nowMs - 90000L || capturedMs > nowMs + 30000L) return;
         float acc = location.hasAccuracy() ? location.getAccuracy() : 25f;
         DriverLocationCoordinator.DispatchDecision eval =
                 COORDINATOR.evaluateSample(location.getLatitude(), location.getLongitude(), acc, capturedMs, nowMs);
@@ -168,10 +177,22 @@ public class DriverLocationForegroundService extends Service implements Location
             stopCollectionAndSelf();
             return;
         }
+        if (!inFlight.compareAndSet(false, true)) return;
         COORDINATOR.markSent(capturedMs, nowMs);
         double lat = location.getLatitude();
         double lng = location.getLongitude();
-        executor.execute(() -> postLocation(ctx, lat, lng, acc, capturedMs));
+        PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+        PowerManager.WakeLock wake = pm == null ? null : pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PedeHub:DriverLocationSend");
+        if (wake != null) wake.acquire(35000L);
+        try {
+            executor.execute(() -> {
+                try { postLocation(ctx, lat, lng, acc, capturedMs); }
+                finally { inFlight.set(false); if (wake != null && wake.isHeld()) wake.release(); }
+            });
+        } catch (java.util.concurrent.RejectedExecutionException e) {
+            inFlight.set(false);
+            if (wake != null && wake.isHeld()) wake.release();
+        }
     }
 
     private void postLocation(
@@ -182,6 +203,10 @@ public class DriverLocationForegroundService extends Service implements Location
             long capturedMs) {
         HttpURLConnection conn = null;
         try {
+            if (COORDINATOR.getActiveContext() != ctx) return;
+            // Native refresh is serialized with the auth-js storage lock and never extends a revoked backend session.
+            String token = DriverNativeSession.token(this, ctx.accessToken, authStorageKey, authBase, authPublishableKey);
+            if (COORDINATOR.getActiveContext() != ctx) return;
             URL url = new URL(ctx.apiUrl + "/driver-app/location");
             conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod("POST");
@@ -190,7 +215,7 @@ public class DriverLocationForegroundService extends Service implements Location
             conn.setInstanceFollowRedirects(false);
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json");
-            conn.setRequestProperty("Authorization", "Bearer " + ctx.accessToken);
+            conn.setRequestProperty("Authorization", "Bearer " + token);
             conn.setRequestProperty("x-pedehub-client", "driver-mobile");
             conn.setRequestProperty("x-tenant-id", ctx.tenantId);
             conn.setRequestProperty("x-store-id", ctx.storeId);
@@ -221,12 +246,18 @@ public class DriverLocationForegroundService extends Service implements Location
                 lastError = null;
                 return;
             }
+            if (COORDINATOR.getActiveContext() != ctx) return;
             boolean shouldStop = COORDINATOR.handleHttpResponse(code, code == 409);
             if (shouldStop) {
                 lastError = "Coleta encerrada pelo servidor (" + code + ").";
                 stopCollectionAndSelf();
             } else {
                 lastError = "Envio adiado (" + code + ").";
+            }
+        } catch (DriverNativeSession.Ended e) {
+            if (COORDINATOR.getActiveContext() == ctx) {
+                lastError = "Sessão encerrada. Entre novamente.";
+                stopCollectionAndSelf();
             }
         } catch (Exception e) {
             // Sem rede: não enfileira pontos antigos; aguarda próximo ciclo.
@@ -239,6 +270,7 @@ public class DriverLocationForegroundService extends Service implements Location
     private void postStopLocation(DriverLocationCoordinator.Context ctx, boolean revokeConsent) {
         HttpURLConnection conn = null;
         try {
+            String token = DriverNativeSession.token(this, ctx.accessToken, authStorageKey, authBase, authPublishableKey);
             URL url = new URL(ctx.apiUrl + "/driver-app/location/stop");
             conn = (HttpURLConnection) url.openConnection();
             conn.setRequestMethod("POST");
@@ -247,7 +279,7 @@ public class DriverLocationForegroundService extends Service implements Location
             conn.setInstanceFollowRedirects(false);
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json");
-            conn.setRequestProperty("Authorization", "Bearer " + ctx.accessToken);
+            conn.setRequestProperty("Authorization", "Bearer " + token);
             conn.setRequestProperty("x-pedehub-client", "driver-mobile");
             conn.setRequestProperty("x-tenant-id", ctx.tenantId);
             conn.setRequestProperty("x-store-id", ctx.storeId);
@@ -320,6 +352,7 @@ public class DriverLocationForegroundService extends Service implements Location
         Intent stopIntent = new Intent(this, DriverLocationForegroundService.class);
         stopIntent.setAction(ACTION_STOP);
         stopIntent.putExtra("revokeConsent", true);
+        stopIntent.putExtra("notificationStop", true);
         PendingIntent stopPending = PendingIntent.getService(
                 this, 1, stopIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
 

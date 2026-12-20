@@ -1,5 +1,5 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import { nativeSecureGet, nativeSecureRemove, nativeSecureSet, isNativeAndroid } from './native.ts';
+import { nativeSecureGet, nativeSecureRemove, nativeSecureSet, isNativeAndroid, nativeAuthLock } from './native.ts';
 
 const viteEnv = ((import.meta as any).env ?? {}) as Record<string, string | undefined>;
 const RAW_API_URL =
@@ -10,6 +10,9 @@ const API_URL = RAW_API_URL.replace(/\/+$/, '');
 const SUPABASE_URL = viteEnv.VITE_SUPABASE_URL?.trim() || '';
 const SUPABASE_KEY = viteEnv.VITE_SUPABASE_PUBLISHABLE_KEY?.trim() || '';
 
+export function getNativeAuthConfiguration() {
+  return {authBase:SUPABASE_URL.replace(/\/+$/,''), authPublishableKey:SUPABASE_KEY, authStorageKey:'sb_sb-'+new URL(SUPABASE_URL).hostname.split('.')[0]+'-auth-token'};
+}
 export const isConfigured = Boolean(SUPABASE_URL && SUPABASE_KEY);
 
 const secureStorageAdapter = {
@@ -26,6 +29,7 @@ export function getSupabase(): SupabaseClient {
       SUPABASE_KEY || 'invalid',
       {
         auth: {
+          lock: isNativeAndroid() ? nativeAuthLock : undefined,
           storage: isNativeAndroid() ? secureStorageAdapter : undefined,
           autoRefreshToken: true,
           persistSession: true,

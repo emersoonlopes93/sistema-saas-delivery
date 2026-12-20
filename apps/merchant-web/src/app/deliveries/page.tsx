@@ -37,6 +37,7 @@ import {
   type DeliveriesOverviewResponse,
   type DeliveryOrderItem,
   type FleetOverviewResponse,
+  type DeliveryRouteSnapshot,
   type OrderOperationalStatus,
 } from '@saas/contracts';
 import { useMerchantAdmin } from '@/components/merchant-admin-shell';
@@ -78,7 +79,7 @@ export default function DeliveriesPage() {
   const [overview, setOverview] = React.useState<DeliveriesOverviewResponse | null>(null);
   const [fleet, setFleet] = React.useState<FleetOverviewResponse | null>(null);
   const [fleetUnavailableReason, setFleetUnavailableReason] = React.useState<string | null>(null);
-  const [showMap, setShowMap] = React.useState(false);
+  const [showMap, setShowMap] = React.useState(true);
   const [selectedBatchIds, setSelectedBatchIds] = React.useState<string[]>([]);
   const [batchModalOpen, setBatchModalOpen] = React.useState(false);
   const [batchBusy, setBatchBusy] = React.useState(false);
@@ -404,6 +405,7 @@ export default function DeliveriesPage() {
     }
   };
 
+  const loadRoute = React.useCallback((id:string, signal:AbortSignal)=>apiClient<DeliveryRouteSnapshot>("/deliveries/fleet/drivers/"+encodeURIComponent(id)+"/route",{tenantId,storeId,signal}),[tenantId,storeId]);
   if (contextLoading) {
     return <LoadingState message="Carregando contexto da loja..." />;
   }
@@ -435,17 +437,14 @@ export default function DeliveriesPage() {
   const completedDeliveries = overview?.completedDeliveries ?? [];
   const assignmentHistory = overview?.assignmentHistory ?? [];
   const selfDriverSummary = drivers.find((d) => d.userId === userId) ?? drivers[0];
-  const ordersById = React.useMemo(() => {
+  const ordersById = (() => {
     const m = new Map<string, DeliveryOrderItem>();
     for (const o of awaitingAssignment) m.set(o.id, o);
     for (const o of activeDeliveries) m.set(o.id, o);
     for (const o of completedDeliveries) m.set(o.id, o);
     return m;
-  }, [awaitingAssignment, activeDeliveries, completedDeliveries]);
-  const selectedBatchOrders = React.useMemo(
-    () => awaitingAssignment.filter((o) => selectedBatchIds.includes(o.id)),
-    [awaitingAssignment, selectedBatchIds],
-  );
+  })();
+  const selectedBatchOrders = awaitingAssignment.filter((o) => selectedBatchIds.includes(o.id));
 
   return (
     <div className="space-y-6">
@@ -708,7 +707,7 @@ export default function DeliveriesPage() {
                 </CardDescription>
               </CardHeader>
               <CardContent>
-                <FleetMap drivers={fleet.drivers} runs={fleet.runs} ordersById={ordersById} />
+                <FleetMap key={storeId} drivers={fleet.drivers} runs={fleet.runs} ordersById={ordersById} storeOrigin={fleet.storeOrigin} loadRoute={loadRoute} />
               </CardContent>
             </Card>
           ) : null}

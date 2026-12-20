@@ -22,10 +22,13 @@ import {
   type FleetDriverItem,
   type FleetOverviewResponse,
   type FleetRunItem,
+  type DeliveryRouteSnapshot,
+  type FleetStoreOrigin,
 } from '@saas/contracts';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { DeliveriesService } from './deliveries.service.js';
+import { DeliveryRoutingProvider, extractLatLngFromObject, parseEwktPoint } from './routing.provider.js';
 
 const ACTIVE_RUN_STATES = ['offered', 'accepted', 'picked_up', 'en_route', 'at_destination', 'exception'];
 const LOCATION_STALE_AFTER_SECONDS = 60;
@@ -48,6 +51,7 @@ export class FleetService {
     private readonly supabaseService: SupabaseService,
     private readonly deliveries: DeliveriesService,
     @Optional() private readonly notifications?: NotificationsService,
+    @Optional() private readonly routing?: DeliveryRoutingProvider,
   ) {}
 
   private get db() {
@@ -82,9 +86,33 @@ export class FleetService {
     if (error) this.logger.error(`auditoria ${action} falhou: ${error.code}`);
   }
 
+  private async storeOrigin(tenantId: string, storeId: string): Promise<FleetStoreOrigin | null> {
+    const [store, areas] = await Promise.all([
+      this.db.from('stores').select('name,address').eq('tenant_id', tenantId).eq('id', storeId).maybeSingle(),
+      this.db.from('delivery_areas').select('center::text').eq('tenant_id', tenantId).eq('store_id', storeId).eq('active', true).limit(10),
+    ]);
+    if (!store.data || store.error) return null;
+    const actual = extractLatLngFromObject(store.data.address);
+    const approximate = (areas.data ?? []).map((a: any) => parseEwktPoint(a.center)).find(Boolean);
+    const point = actual ?? approximate;
+    return point ? { ...point, storeName: String(store.data.name), source: actual ? 'store_address' : 'delivery_area' } : null;
+  }
+
+  async route(tenantId: string, storeId: string, driverId: string): Promise<DeliveryRouteSnapshot> {
+    const unavailable: DeliveryRouteSnapshot = { available: false, quality: 'unavailable', provider: null, distanceMeters: null, durationSeconds: null, geometry: [] };
+    const fleet = await this.overview(tenantId, storeId);
+    const driver = fleet.drivers.find(d => d.userId === driverId);
+    if (!driver) throw new NotFoundException('Entregador não encontrado nesta loja.');
+    const run = fleet.runs.find(r => r.driverId === driverId && r.isCurrentStop);
+    if (!run || !driver.location || driver.location.stale || driver.location.orderId !== run.orderId || !this.routing) return unavailable;
+    const { data, error } = await this.db.from('orders').select('delivery_address,assigned_driver_id,assignment_version,operational_status').eq('tenant_id', tenantId).eq('store_id', storeId).eq('id', run.orderId).maybeSingle();
+    if (error || !data || data.assigned_driver_id !== driverId || data.assignment_version !== run.assignmentVersion || data.operational_status !== 'dispatched') return unavailable;
+    return this.routing.getRoadRoute(storeId, driver.location, extractLatLngFromObject(data.delivery_address));
+  }
+
   async overview(tenantId: string, storeId: string): Promise<FleetOverviewResponse> {
     const now = Date.now();
-    const [drivers, sessionsRes, runsRes, locRes, rejRes] = await Promise.all([
+    const [drivers, sessionsRes, runsRes, locRes, rejRes, storeOrigin] = await Promise.all([
       this.deliveries.listAuthorizedDrivers(tenantId, storeId),
       this.db
         .from('driver_operational_sessions')
@@ -117,6 +145,7 @@ export class FleetService {
         .gte('created_at', new Date(now - 24 * 3600 * 1000).toISOString())
         .order('created_at', { ascending: false })
         .limit(20),
+      this.storeOrigin(tenantId, storeId),
     ]);
     if (sessionsRes.error || runsRes.error || locRes.error || rejRes.error) {
       throw new InternalServerErrorException('Não foi possível carregar a frota.');
@@ -144,7 +173,7 @@ export class FleetService {
       let presence: DriverPresenceStatus = 'offline';
       if (session?.status === 'paused') presence = 'paused';
       else if (session?.status === 'online') presence = !fresh ? 'no_signal' : inRoute > 0 ? 'on_route' : 'available';
-      const loc = fresh && session?.gps_consent_at ? locByDriver.get(d.userId) : undefined;
+      const loc = fresh && session?.status === 'online' && session?.gps_consent_at ? locByDriver.get(d.userId) : undefined;
       const hasActive = own.length > 0;
       return {
         userId: d.userId,
@@ -209,6 +238,7 @@ export class FleetService {
     for (const r of runItems) r.orderNumber = numbers.get(r.orderId) ?? 0;
 
     return {
+      storeOrigin,
       drivers: items,
       runs: runItems,
       rejections: rejections.map((r) => ({

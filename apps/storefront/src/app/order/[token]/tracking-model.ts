@@ -66,9 +66,14 @@ export interface PublicOrderTrackingData {
     ageSeconds: number;
     approximate: true;
   } | null;
+  deliveryMap?: { store:{latitude:number;longitude:number}|null; destination:{latitude:number;longitude:number}|null } | null;
   etaAvailable?: false;
 }
 
+export function isPublicLocationFresh(capturedAt:string, now=Date.now()):boolean {
+  const captured=Date.parse(capturedAt);
+  return Number.isFinite(captured)&&captured<=now+30000&&now-captured<120000;
+}
 export function getPublicDeliveryLocationDisplay(data: PublicOrderTrackingData): {
   latitude: number;
   longitude: number;

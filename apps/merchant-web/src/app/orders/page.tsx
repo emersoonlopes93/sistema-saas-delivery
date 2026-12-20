@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import {
   Badge,
+  DispatchDialog,
   Button,
   Card,
   CardContent,
@@ -24,7 +25,7 @@ import {
   cn,
 } from '@saas/ui';
 import { Permissions } from '@saas/permissions';
-import type { DeliveryDriverSummary, OrderOperationalStatus } from '@saas/contracts';
+import type { DeliveriesOverviewResponse, FleetOverviewResponse, DeliveryDriverSummary, OrderOperationalStatus } from '@saas/contracts';
 import { useMerchantAdmin } from '@/components/merchant-admin-shell';
 import { apiClient } from '@/lib/api-client';
 import { useMerchantFetch } from '@/components/merchant-query-provider';
@@ -45,6 +46,7 @@ import {
   type OrderAudioState,
 } from './order-alerts';
 import { OrderCard } from './order-card';
+import { FleetMap } from '../deliveries/fleet-map';
 import {
   canMoveOrderToStage,
   detectNewPendingOrderIds,
@@ -83,6 +85,13 @@ export default function OrdersPage() {
   const canResolveUnmapped = integrationsEnabled && can(Permissions.INTEGRATIONS_MANAGE);
   const canViewFinance = can(Permissions.FINANCE_VIEW);
 
+  const [dispatchOpen,setDispatchOpen]=React.useState(false);
+  React.useEffect(()=>setDispatchOpen(false),[tenantId,storeId]);
+  const loadDispatch=React.useCallback(async(signal:AbortSignal)=>{
+    const [overview,fleet]=await Promise.all([apiClient<DeliveriesOverviewResponse>('/deliveries/overview',{tenantId,storeId,signal}),apiClient<FleetOverviewResponse>('/deliveries/fleet/overview',{tenantId,storeId,signal})]);
+    return {orders:overview.awaitingAssignment,drivers:fleet.drivers,storeOrigin:fleet.storeOrigin};
+  },[tenantId,storeId]);
+  const submitDispatch=React.useCallback((payload:unknown)=>apiClient('/deliveries/fleet/batch-assign',{method:'POST',tenantId,storeId,body:JSON.stringify(payload)}),[tenantId,storeId]);
   const [viewMode, setViewMode] = React.useState<ViewMode>(DEFAULT_ORDER_CENTER_PREFERENCES.viewMode);
   const [showClosed, setShowClosed] = React.useState(DEFAULT_ORDER_CENTER_PREFERENCES.showClosed);
   const [autoRefresh, setAutoRefresh] = React.useState(DEFAULT_ORDER_CENTER_PREFERENCES.autoRefresh);
@@ -769,6 +778,7 @@ export default function OrdersPage() {
         }
         action={
           <div className="flex w-full min-w-0 flex-wrap items-center gap-2 sm:w-auto sm:justify-end">
+            {canDispatchDeliveries&&<Button type="button" onClick={()=>setDispatchOpen(true)}>Montar rota</Button>}
             <div className="flex max-w-full flex-wrap items-center gap-2 rounded-md border border-border bg-card px-2.5 py-1.5">
               <Button
                 type="button"
@@ -1238,6 +1248,7 @@ export default function OrdersPage() {
         onConfirm={(target, reason) => void transitionOrder(target, 'canceled', reason)}
       />
 
+      {canDispatchDeliveries&&<DispatchDialog open={dispatchOpen} onClose={()=>setDispatchOpen(false)} load={loadDispatch} submit={submitDispatch} onDone={()=>void loadOrders(true)} renderPreview={(snapshot,orders)=><FleetMap drivers={[]} runs={[]} storeOrigin={snapshot.storeOrigin} ordersById={new Map(orders.map(o=>[o.id,o]))}/>}/> }
       <OrderAssignDriverModal
         target={assignTarget}
         drivers={storeDrivers}

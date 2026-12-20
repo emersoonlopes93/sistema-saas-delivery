@@ -120,6 +120,16 @@ public class PedeHubDriverLocationPlugin extends Plugin {
         requestPermissionForAlias("backgroundLocation", call, "onLocationPermResult");
     }
 
+    @PluginMethod
+    public void openAppLocationSettings(PluginCall call) {
+        try {
+            Intent settings = new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                android.net.Uri.fromParts("package", getContext().getPackageName(), null));
+            getActivity().startActivity(settings);
+            call.resolve();
+        } catch (RuntimeException e) { call.reject("Não foi possível abrir as configurações do aplicativo."); }
+    }
+
     @PermissionCallback
     private void onLocationPermResult(PluginCall call) {
         getPermissionState(call);
@@ -160,6 +170,10 @@ public class PedeHubDriverLocationPlugin extends Plugin {
                 assignmentVersion,
                 intervalSeconds
         );
+        if ((sessionId+":"+generation).equals(DriverLocationForegroundService.notificationRevokedSession)) {
+            call.reject("Localização interrompida pelo entregador.");
+            return;
+        }
         if (!previewCtx.isValid()) {
             call.reject("Contexto inválido para iniciar rastreamento.");
             return;
@@ -169,6 +183,9 @@ public class PedeHubDriverLocationPlugin extends Plugin {
         intent.setAction(DriverLocationForegroundService.ACTION_START);
         intent.putExtra("apiUrl", apiUrl);
         intent.putExtra("accessToken", accessToken);
+        intent.putExtra("authBase", call.getString("authBase"));
+        intent.putExtra("authStorageKey", call.getString("authStorageKey"));
+        intent.putExtra("authPublishableKey", call.getString("authPublishableKey"));
         intent.putExtra("tenantId", tenantId);
         intent.putExtra("storeId", storeId);
         intent.putExtra("sessionId", sessionId);
@@ -215,10 +232,21 @@ public class PedeHubDriverLocationPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void allowTrackingAgain(PluginCall call) {
+        String session = call.getString("sessionId");
+        long generation = getLongCompat(call, "generation", 0L);
+        if ((session+":"+generation).equals(DriverLocationForegroundService.notificationRevokedSession)) {
+            DriverLocationForegroundService.notificationRevokedSession = null;
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
     public void getTrackingStatus(PluginCall call) {
         JSObject ret = new JSObject();
         ret.put("running", DriverLocationForegroundService.COORDINATOR.isRunning());
         ret.put("lastError", DriverLocationForegroundService.lastError);
+        ret.put("notificationRevokedSession", DriverLocationForegroundService.notificationRevokedSession);
         ret.put("lastSentAt", DriverLocationForegroundService.lastSentAtIso);
         call.resolve(ret);
     }

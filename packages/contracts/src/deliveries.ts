@@ -520,7 +520,15 @@ export interface FleetRunItem {
   exception: { kind: DeliveryExceptionKind; reason: string | null; at: string } | null;
 }
 
+export interface FleetStoreOrigin {
+  storeName: string;
+  latitude: number;
+  longitude: number;
+  source: 'store_address' | 'delivery_area';
+}
+
 export interface FleetOverviewResponse {
+  storeOrigin?: FleetStoreOrigin | null;
   drivers: FleetDriverItem[];
   runs: FleetRunItem[];
   rejections: Array<{ orderId: string; orderNumber: number | null; driverId: string; reason: string | null; at: string }>;
