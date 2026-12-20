@@ -1179,7 +1179,8 @@ function OrderDetail() {
                     onClick={() =>
                       void mutate(
                         `/printing/orders/${id}/enqueue`,
-                        { idempotencyKey: `mobile-order-${id}-${Date.now().toString(36)}` },
+                        // Retry the same logical print; intentional copies use the queue's reprint action.
+                        { idempotencyKey: `mobile-order-${id}` },
                         "POST",
                       )
                     }
