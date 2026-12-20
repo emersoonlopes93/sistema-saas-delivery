@@ -340,8 +340,15 @@ async function main() {
       .getByLabel("E-mail", { exact: true })
       .fill("gestor@example.test");
     await page.getByLabel("Senha", { exact: true }).fill("demo-password");
+    const initialScopeValidation = page.waitForResponse(
+      (r) =>
+        new URL(r.url()).pathname === `/api/stores/${uuid(4)}` &&
+        r.request().headers()["x-store-id"] === uuid(4) &&
+        r.ok(),
+    );
     await page.getByRole("button", { name: "Entrar na minha conta" }).click();
-    await page.getByRole("button", { name: "Unidade Centro" }).click();
+    await initialScopeValidation;
+    // Fresh login automatically opens the first authorized active unit.
     await page.getByRole("heading", { name: "Visão da operação" }).waitFor();
     const evidence = path.join(root, "docs/evidence/mvp21a");
     fs.mkdirSync(evidence, { recursive: true });
@@ -590,8 +597,19 @@ async function main() {
     user.email = "outra-conta@example.test";
     await page.getByLabel("E-mail", { exact: true }).fill(user.email);
     await page.getByLabel("Senha", { exact: true }).fill("demo-password");
+    const newAccountScopeValidation = page.waitForResponse((r) => {
+      const url = new URL(r.url());
+      return (
+        url.pathname === "/api/orders" &&
+        url.searchParams.get("limit") === "1" &&
+        url.searchParams.get("active") === "true" &&
+        r.request().headers()["x-store-id"] === uuid(4) &&
+        r.ok()
+      );
+    });
     await page.getByRole("button", { name: "Entrar na minha conta" }).click();
-    await page.getByRole("button", { name: "Unidade Centro" }).click();
+    await newAccountScopeValidation;
+    await page.getByRole("heading", { name: "Visão da operação" }).waitFor();
     await page.getByRole("navigation").getByRole("link", { name: "Mais", exact: true }).click();
     await page.getByRole("link", { name: /Conta, tema e prefer/ }).click();
     assert.equal(
