@@ -5,6 +5,9 @@ import androidx.activity.EdgeToEdge;
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
+    static volatile boolean resumed;
+    @Override public void onResume() { super.onResume(); resumed=true; }
+    @Override public void onPause() { resumed=false; super.onPause(); }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {

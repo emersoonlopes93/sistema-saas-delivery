@@ -1,3 +1,4 @@
+import { normalizeBrazilianWhatsappPhone } from './policy.js';
 import { sendConfig } from './activation.js';
 import { BadRequestException, Body, Controller, Get, Header, Injectable, Param, ParseUUIDPipe, Post, Put, Req, ServiceUnavailableException, UseGuards } from '@nestjs/common';
 import { defaultWhatsappPreferences, whatsappPreferencesSchema, type WhatsappSettingsView } from '@saas/contracts';
@@ -37,6 +38,7 @@ export class TransactionalWhatsappService {
   }
   connection(tenantId:string, storeId:string) { return this.connections.read({tenantId,storeId}); }
   connect(tenantId:string, storeId:string) { return this.connections.perform({tenantId,storeId},'connect'); }
+  pair(tenantId:string,storeId:string,phone:string) { return this.connections.perform({tenantId,storeId},'connect',phone); }
   qr(tenantId:string, storeId:string) { return this.connections.perform({tenantId,storeId},'qr'); }
   logout(tenantId:string, storeId:string) { return this.connections.perform({tenantId,storeId},'logout'); }
 
@@ -96,6 +98,13 @@ export class TransactionalWhatsappController {
   connection(@Req() req:any) { return this.whatsapp.connection(req.tenant.id,req.store.id); }
   @Post('connection/start') @Header('Cache-Control', 'no-store')
   connect(@Req() req:any) { return this.whatsapp.connect(req.tenant.id,req.store.id); }
+  @Post('connection/pair') @Header('Cache-Control', 'no-store')
+  pair(@Req() req:any,@Body() body:unknown) {
+    const raw=(body as {phone?:unknown}|null)?.phone;
+    const phone=typeof raw==='string' && raw.length<=40 ? normalizeBrazilianWhatsappPhone(raw) : null;
+    if(!phone) throw new BadRequestException('Informe um número de WhatsApp válido com DDD.');
+    return this.whatsapp.pair(req.tenant.id,req.store.id,phone);
+  }
   @Post('connection/qr') @Header('Cache-Control', 'no-store')
   qr(@Req() req:any) { return this.whatsapp.qr(req.tenant.id,req.store.id); }
   @Post('connection/logout') @Header('Cache-Control', 'no-store')

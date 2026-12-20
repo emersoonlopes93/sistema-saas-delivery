@@ -1,5 +1,7 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
+> **20/12/2026 — MVP-24A.1 e Gestor (candidata):** proprietário confirmou recebimento dos avisos transacionais no piloto Xeque Mate após a PR #111. Candidata acrescenta pareamento por código/QR em modal, contato iniciado pelo consumidor, correção da inicialização de alertas Android, áudio/voz em foreground, atualização automática da operação e ações rápidas do catálogo. Sem migration nova; CI, revisão, APK físico e homologação do pareamento pendentes.
+
 > **20/12/2026 — MVP-24A (piloto DEV):** PR #110 integrada; migration #79 aplicada no Self-Hosted DEV (79/79, conforme relatório de aplicação do responsável). API, Merchant e Storefront publicados; conexão da Xeque Mate confirmada e avisos habilitados. Homologação de envio ainda pendente: histórico vazio; corrigida em candidata a perda da autorização ao alterar endereço/cotação no checkout. Sem nova migration, sem reenvio retroativo e sem deploy desta correção até os gates.
 
 

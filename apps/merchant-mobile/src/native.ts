@@ -8,8 +8,10 @@ export const Native = registerPlugin<{
   configureAlerts(options: {
     contextKey: string;
     enabled: boolean;
+    foregroundEnabled?: boolean;
     revision: number;
   }): Promise<void>;
+  playOperationalAlert(options: {contextKey:string; revision:number; sound:boolean; soundVolume:number; phrase:string; voiceVolume:number; preview?:boolean}): Promise<void>;
   claimEvent(options: {
     contextKey: string;
     eventId: string;

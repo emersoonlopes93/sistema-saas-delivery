@@ -4,6 +4,7 @@ import { Haptics } from "@capacitor/haptics";
 import { App } from "@capacitor/app";
 import {
   DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES,
+  getOperationalVoiceAnnouncement,
   type OperationalNotificationsFeedResponse,
 } from "@saas/contracts";
 import { api, epoch } from "./client";
@@ -34,12 +35,18 @@ export function testAlertSound(volume = 0.8) {
   oscillator.start();
   oscillator.stop(audio!.currentTime + 0.5);
 }
+export function testAlertVoice(phrase = "Novo pedido recebido.", volume = 0.9) {
+  if (!("speechSynthesis" in window) || typeof SpeechSynthesisUtterance === "undefined") return;
+  const utterance = new SpeechSynthesisUtterance(phrase);
+  utterance.lang = "pt-BR";
+  utterance.volume = Math.max(0, Math.min(1, volume));
+  window.speechSynthesis.speak(utterance);
+}
 export function OperationalAlerts() {
   const { scope, session } = useSession();
   const contextKey = `${session!.user.id}:${scope!.tenantId}:${scope!.storeId}`;
   const windowState = useMemo(() => new AlertWindow(), [contextKey]);
   const [prefs, setPrefs] = useState<DevicePreferences>(),
-    [notice, setNotice] = useState(""),
     [foreground, setForeground] = useState(true);
   useEffect(() => {
     let active = true;
@@ -49,12 +56,7 @@ export function OperationalAlerts() {
         .then((p) => {
           if (active && captured === epoch.generation) setPrefs(p);
         })
-        .catch(() => {
-          if (active)
-            setNotice(
-              "Alertas indisponíveis: armazenamento seguro não pôde ser acessado.",
-            );
-        });
+        .catch(() => { if (active) setPrefs(undefined); });
     load();
     window.addEventListener("device-preferences-changed", load);
     const lifecycle = browserTest
@@ -87,6 +89,7 @@ export function OperationalAlerts() {
       : Native.configureAlerts({
           contextKey,
           enabled: prefs.alertsEnabled || prefs.consent,
+          foregroundEnabled: prefs.alertsEnabled,
           revision: captured,
         });
     void configure
@@ -107,27 +110,24 @@ export function OperationalAlerts() {
             ? true
             : (await Native.claimEvent({ contextKey, eventId: n.id })).claimed;
           if (!claimed || captured !== epoch.generation) continue;
-          setNotice("Há uma atualização na operação. Confira os Alertas.");
-          if (prefs.sound && serverPrefs.soundEnabled)
-            testAlertSound(serverPrefs.soundVolume);
+          const sound = prefs.sound && serverPrefs.soundEnabled;
+          const phrase = serverPrefs.voiceEnabled ? getOperationalVoiceAnnouncement(n.eventType, n.origin) : null;
+          if (browserTest) {
+            if (sound) testAlertSound(serverPrefs.soundVolume);
+            if (phrase) testAlertVoice(phrase, serverPrefs.voiceVolume);
+          } else if (sound || phrase) {
+            await Native.playOperationalAlert({contextKey, revision: captured, sound,
+              soundVolume: serverPrefs.soundVolume, phrase: phrase ?? "", voiceVolume: serverPrefs.voiceVolume}).catch(() => undefined);
+            // The native chime is ~450ms; avoid replacing it when several orders arrive together.
+            if (sound) await new Promise(resolve => setTimeout(resolve, 550));
+          }
           if (prefs.vibration) {
             if (browserTest) navigator.vibrate?.(180);
             else void Haptics.vibrate({ duration: 180 });
           }
         }
       })
-      .catch(() => {
-        if (captured === epoch.generation)
-          setNotice(
-            "Alertas indisponíveis: armazenamento seguro não pôde ser acessado.",
-          );
-      });
+      .catch(() => undefined);
   }, [feed.data, prefs, foreground, contextKey, windowState]);
-  if (!notice) return null;
-  return (
-    <div className="message live-alert" role="status">
-      {notice}
-      <button onClick={() => setNotice("")}>Dispensar</button>
-    </div>
-  );
+  return null;
 }

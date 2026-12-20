@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { orderWhatsappUrl } from "@/lib/order-whatsapp";
 import Script from "next/script";
 import { DeliveryLocationPicker, type Point } from "./delivery-location-picker";
 import {
@@ -88,7 +89,9 @@ export function CheckoutPanel({
   preselectedCoupon,
   onOpenPortal,
   conversionSupported = false,
+  storePhone,
 }: {
+  storePhone?: string | null;
   open: boolean;
   onClose: () => void;
   path: string;
@@ -1135,6 +1138,7 @@ export function CheckoutPanel({
               {pixCharge?.status === "confirmed" ? "confirmado" : "pendente"}.
             </p>
             <Link className="primary full" href={`/order/${confirmed.publicToken}`}>Acompanhar pedido</Link>
+            {orderWhatsappUrl(storePhone,confirmed.orderNumber,confirmed.totalCents)&&<a className="secondary full" target="_blank" rel="noopener noreferrer" href={orderWhatsappUrl(storePhone,confirmed.orderNumber,confirmed.totalCents)!}>Enviar pedido pelo WhatsApp</a>}
             <button type="button" className="link" onClick={onClose}>Voltar ao cardápio</button>
           </section>
         ) : (

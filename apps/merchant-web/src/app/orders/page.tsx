@@ -6,9 +6,6 @@ import {
   Columns3,
   List,
   MessageSquare,
-  Pause,
-  Play,
-  RefreshCw,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -94,13 +91,11 @@ export default function OrdersPage() {
   const submitDispatch=React.useCallback((payload:unknown)=>apiClient('/deliveries/fleet/batch-assign',{method:'POST',tenantId,storeId,body:JSON.stringify(payload)}),[tenantId,storeId]);
   const [viewMode, setViewMode] = React.useState<ViewMode>(DEFAULT_ORDER_CENTER_PREFERENCES.viewMode);
   const [showClosed, setShowClosed] = React.useState(DEFAULT_ORDER_CENTER_PREFERENCES.showClosed);
-  const [autoRefresh, setAutoRefresh] = React.useState(DEFAULT_ORDER_CENTER_PREFERENCES.autoRefresh);
   const [hydratedPrefsScope, setHydratedPrefsScope] = React.useState('');
 
   const [items, setItems] = React.useState<OrderRecord[]>([]);
   const [total, setTotal] = React.useState(0);
   const [loading, setLoading] = React.useState(true);
-  const [refreshing, setRefreshing] = React.useState(false);
   const [error, setError] = React.useState('');
   const [notice, setNotice] = React.useState('');
   const [lastUpdatedAt, setLastUpdatedAt] = React.useState<string | null>(null);
@@ -170,7 +165,6 @@ export default function OrdersPage() {
     const cachedOp = loadCachedOperationalAlertPreferences({ userId, tenantId, storeId });
     setViewMode(loaded.viewMode);
     setShowClosed(loaded.showClosed);
-    setAutoRefresh(loaded.autoRefresh);
     setSoundEnabled(loaded.soundEnabled);
     setSoundVolume(loaded.soundVolume);
     alertControllerRef.current!.syncOperationalPreferences({
@@ -204,11 +198,11 @@ export default function OrdersPage() {
     if (!prefsScopeKey || hydratedPrefsScope !== prefsScopeKey) return;
     saveOrderCenterPreferences(
       { userId, tenantId, storeId },
-      { viewMode, showClosed, autoRefresh, soundEnabled, soundVolume },
+      { viewMode, showClosed, autoRefresh: true, soundEnabled, soundVolume },
     );
     const nextAudioState = alertControllerRef.current!.syncPreference(soundEnabled, soundVolume);
     setAudioState(nextAudioState);
-  }, [prefsScopeKey, hydratedPrefsScope, userId, tenantId, storeId, viewMode, showClosed, autoRefresh, soundEnabled, soundVolume]);
+  }, [prefsScopeKey, hydratedPrefsScope, userId, tenantId, storeId, viewMode, showClosed, soundEnabled, soundVolume]);
 
   React.useEffect(() => {
     const controller = alertControllerRef.current;
@@ -280,8 +274,6 @@ export default function OrdersPage() {
       if (!silent) {
         abortControllerRef.current?.abort();
         setLoading(true);
-      } else {
-        setRefreshing(true);
       }
 
       const controller = new AbortController();
@@ -396,7 +388,6 @@ export default function OrdersPage() {
           inFlightRef.current = false;
         }
         if (gen === generationRef.current && activeScopeRef.current === capturedScope) {
-          setRefreshing(false);
           if (!silent) setLoading(false);
         }
       }
@@ -421,7 +412,7 @@ export default function OrdersPage() {
   }, [loadOrders]);
 
   React.useEffect(() => {
-    if (!autoRefresh || !canViewOrders || !storeId) return;
+    if (!canViewOrders || !storeId) return;
     const interval = setInterval(() => {
       if (!document.hidden) void loadOrders(true);
     }, POLL_INTERVAL_MS);
@@ -438,7 +429,7 @@ export default function OrdersPage() {
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('online', onOnline);
     };
-  }, [autoRefresh, canViewOrders, storeId, loadOrders]);
+  }, [canViewOrders, storeId, loadOrders]);
 
   const dismissHighlight = React.useCallback((orderId: string) => {
     setHighlightedIds((prev) => {
@@ -845,41 +836,13 @@ export default function OrdersPage() {
             </div>
             <Button
               type="button"
-              variant={autoRefresh ? 'outline' : 'secondary'}
-              data-testid="orders-auto-refresh-toggle"
-              className={cn(
-                !autoRefresh && 'border-amber-500/60 bg-amber-500/15 text-amber-800 dark:text-amber-300',
-              )}
-              onClick={() => setAutoRefresh((v) => !v)}
-              title="Alternar atualização automática a cada 5 segundos"
-            >
-              {autoRefresh ? (
-                <Pause className="mr-2 h-4 w-4" aria-hidden="true" />
-              ) : (
-                <Play className="mr-2 h-4 w-4" aria-hidden="true" />
-              )}
-              {autoRefresh ? 'Auto 5s' : 'Auto pausado'}
-            </Button>
-            <Button
-              type="button"
               variant="outline"
               onClick={() => setAfterSalesOpen(true)}
             >
               <MessageSquare className="mr-2 h-4 w-4" aria-hidden="true" />
               Pós-venda
             </Button>
-            <Button
-              type="button"
-              variant="outline"
-              disabled={loading || refreshing}
-              onClick={() => void loadOrders(false)}
-            >
-              <RefreshCw
-                className={cn('mr-2 h-4 w-4', refreshing && 'animate-spin')}
-                aria-hidden="true"
-              />
-              Atualizar
-            </Button>
+
           </div>
         }
       />

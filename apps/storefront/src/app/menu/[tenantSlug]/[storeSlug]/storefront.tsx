@@ -1924,6 +1924,7 @@ export default function Menu({
       </dialog>
 
       <CheckoutPanel
+        storePhone={data?.store.phone}
         open={checkoutOpen}
         onClose={() => setCheckoutOpen(false)}
         path={path}

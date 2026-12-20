@@ -424,8 +424,7 @@ test('P2 Regressão Multiloja e RBAC: isolamento, troca sem vazamento, abort de 
       await route.continue();
     });
 
-    await ownerPage.getByRole('button', { name: 'Atualizar' }).click();
-    await expect.poll(() => delayedRequestCaptured).toBe(true);
+    await expect.poll(() => delayedRequestCaptured,{timeout:15000}).toBe(true);
     await ownerPage.locator('#shell-store').selectOption(storeA2.id);
 
     await expect(ownerPage.getByText('ClienteA2 · Retirada', { exact: true })).toBeVisible();

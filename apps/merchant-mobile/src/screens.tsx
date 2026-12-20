@@ -14,7 +14,6 @@ import {
   Bell,
   UserRound,
   ArrowLeft,
-  RefreshCw,
   Printer,
   Store,
   LogOut,
@@ -28,7 +27,6 @@ import {
   Eye,
   EyeOff,
   Truck,
-  MapPin,
 } from "lucide-react";
 import { CatalogRoutes } from "./catalog";
 import { SettingsRoutes } from "./settings";
@@ -78,7 +76,7 @@ import {
   getDevicePreferences,
   updateDevicePreferences,
 } from "./push";
-import { OperationalAlerts, testAlertSound } from "./alerts";
+import { OperationalAlerts, testAlertSound, testAlertVoice } from "./alerts";
 import { randomId } from "./runtime";
 import { applyTheme } from "./theme";
 import type { Order } from "./order-types";
@@ -208,8 +206,10 @@ export function MobileApp() {
     const foreground = browserTest
       ? null
       : App.addListener("appStateChange", ({ isActive }) => {
-          if (isActive && scope)
+          if (isActive && scope) {
+            void queries.invalidateQueries();
             void reconcilePush(scope).catch(() => undefined);
+          }
         });
     const push = browserTest
       ? null
@@ -546,23 +546,14 @@ function Dashboard() {
     "dashboard",
     "/orders/dashboard?period=today",
     can(Permissions.ORDERS_VIEW) && can(Permissions.STORE_SETTINGS_MANAGE),
+    true,
   );
   const pendingCount =
     orders.data?.items.filter((o) => o.operational_status === "pending").length ?? 0;
 
   return (
     <>
-      <PageTitle title="Visão da operação" subtitle={`${scope?.tenantName ?? ""} · ${scope?.storeName ?? ""}`}>
-        <button
-          type="button"
-          className="orders-refresh-btn"
-          aria-label="Atualizar operação"
-          onClick={() => void queries.invalidateQueries()}
-        >
-          <RefreshCw size={17} />
-          <span>Atualizar</span>
-        </button>
-      </PageTitle>
+      <PageTitle title="Visão da operação" subtitle={`${scope?.tenantName ?? ""} · ${scope?.storeName ?? ""}`} />
 
       {can(Permissions.ORDERS_VIEW) ? (
         <DataState query={orders}>
@@ -840,6 +831,7 @@ function Orders() {
     "orders-history",
     `/orders?${historyParams}`,
     can(Permissions.ORDERS_VIEW) && isHistory,
+    true,
   );
   const activeKey = new URLSearchParams(filters).toString();
   const activeQuery = useQuery({
@@ -877,24 +869,10 @@ function Orders() {
     <>
       {can(Permissions.DELIVERIES_DISPATCH)&&<DispatchDialog open={dispatchOpen} onClose={()=>setDispatchOpen(false)} load={loadDispatch} submit={submitDispatch} onDone={()=>void activeQuery.refetch()} renderPreview={(snapshot,orders)=><FleetRadarMap drivers={[]} runs={[]} storeOrigin={snapshot.storeOrigin} ordersById={new Map(orders.map(o=>[o.id,o]))}/>}/>}
       <div className="orders-header-row">
-        <PageTitle title="Pedidos" subtitle="GESTOR DE PEDIDOS" />
+        <PageTitle title="Pedidos" />
         <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
           {can(Permissions.DELIVERIES_DISPATCH)&&<button type="button" className="ghost-btn" onClick={()=>setDispatchOpen(true)}>Montar rota</button>}
-          {can(Permissions.DELIVERIES_VIEW) && (
-            <NavLink to="/deliveries" className="ghost-btn orders-refresh-btn">
-              <MapPin size={16} />
-              Radar
-            </NavLink>
-          )}
-          <button
-            type="button"
-            className="ghost-btn orders-refresh-btn"
-            aria-label="Atualizar pedidos"
-            onClick={() => void q.refetch()}
-          >
-            <RefreshCw size={16} />
-            Atualizar
-          </button>
+
         </div>
       </div>
 
@@ -1654,7 +1632,10 @@ function Account() {
           <button disabled={busy || !online} onClick={() => void saveAlerts()}>
             Salvar alertas
           </button>
-          <button onClick={() => testAlertSound(prefs.data?.soundVolume)}>
+          <button onClick={() => {
+            if(browserTest) testAlertSound(prefs.data?.soundVolume);
+            else void Native.playOperationalAlert({contextKey:`${session!.user.id}:${scope!.tenantId}:${scope!.storeId}`,revision:epoch.generation,preview:true,sound:true,soundVolume:prefs.data?.soundVolume??0.8,phrase:"",voiceVolume:0.9}).catch(()=>setMessage("Não foi possível tocar o alerta."));
+          }}>
             Testar som
           </button>
           <button disabled={busy || !online} onClick={() => void push(true)}>
@@ -1664,6 +1645,15 @@ function Account() {
             Desativar notificações
           </button>
         </div>
+        <label className="checkbox">
+          <input type="checkbox" checked={prefs.data?.voiceEnabled ?? false} disabled={!online || !prefs.data}
+            onChange={(e) => void saveServerPreference({voiceEnabled:e.target.checked})} />
+          Avisos por voz
+        </label>
+        <button type="button" className="ghost-btn" onClick={() => {
+          if(browserTest) testAlertVoice("Novo pedido recebido.",prefs.data?.voiceVolume);
+          else void Native.playOperationalAlert({contextKey:`${session!.user.id}:${scope!.tenantId}:${scope!.storeId}`,revision:epoch.generation,preview:true,sound:false,soundVolume:0,phrase:"Novo pedido recebido.",voiceVolume:prefs.data?.voiceVolume??0.9}).catch(()=>setMessage("Não foi possível reproduzir a voz."));
+        }}>Testar voz</button>
         <label>
           Volume do alerta
           <input

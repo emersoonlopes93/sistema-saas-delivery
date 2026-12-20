@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { Bell, CheckCircle2, MessageCircle, ShieldCheck } from "lucide-react";
-import { Button, Card, CardContent } from "@saas/ui";
+import { Button, Card, CardContent, ModalForm } from "@saas/ui";
 import { Permissions } from "@saas/permissions";
 import { defaultWhatsappPreferences, whatsappEvents, whatsappEventLabels, type WhatsappEvent, type WhatsappSettingsView, type WhatsappConnectionView, type WhatsappConnectionState } from "@saas/contracts";
 import { useMerchantAdmin } from "@/components/merchant-admin-shell";
@@ -29,6 +29,10 @@ const connectionLabels: Record<WhatsappConnectionState,string> = {
 
 function WhatsappConnectionCard({storeId,storeName,initial,onRefresh}:{storeId:string;storeName?:string;initial:WhatsappConnectionState;onRefresh:()=>void}) {
   const [connection,setConnection]=React.useState<WhatsappConnectionState>(initial);
+  const [modal,setModal]=React.useState(false);
+  const [method,setMethod]=React.useState<"qr"|"pair">("qr");
+  const [phone,setPhone]=React.useState("");
+  const [pairingCode,setPairingCode]=React.useState("");
   const [qr,setQr]=React.useState<string|null>(null);
   const [busy,setBusy]=React.useState(false);
   const [error,setError]=React.useState("");
@@ -37,9 +41,9 @@ function WhatsappConnectionCard({storeId,storeName,initial,onRefresh}:{storeId:s
   const pollVersion=React.useRef(0);
   const active=React.useRef(true);
   React.useEffect(()=>{active.current=true;return()=>{active.current=false;pollVersion.current++;};},[]);
-  React.useEffect(()=>{ if (!operation.current&&initial==="connected"){setConnection("connected");setQr(null);} },[initial]);
+  React.useEffect(()=>{ if (!operation.current&&initial==="connected"){setConnection("connected");setQr(null);setPairingCode("");setModal(false);} },[initial]);
   React.useEffect(()=>{
-    if(connection!=="connecting"||busy) return;
+    if(!modal||connection!=="connecting"||busy) return;
     // Poll status only; never automatically request a new QR or start an instance.
     let cancelled=false, timer:ReturnType<typeof setTimeout>, count=0;
     const version=pollVersion.current;
@@ -47,26 +51,28 @@ function WhatsappConnectionCard({storeId,storeName,initial,onRefresh}:{storeId:s
       try {
         const result=await apiClient<WhatsappConnectionView>("/whatsapp/connection",{storeId});
         if(cancelled||version!==pollVersion.current||operation.current) return;
-        if(result.connection==="connected"){setConnection("connected");setQr(null);onRefresh();return;}
+        if(result.connection==="connected"){setConnection("connected");setQr(null);setPairingCode("");setModal(false);onRefresh();return;}
         if(result.connection==="unavailable"||result.connection==="needs_attention"){
-          setConnection(result.connection);setQr(null);return;
+          setConnection(result.connection);setQr(null);setPairingCode("");return;
         }
-      } catch { if(!cancelled&&version===pollVersion.current){setQr(null);setConnection("needs_attention");} return; }
+      } catch { if(!cancelled&&version===pollVersion.current){setQr(null);setPairingCode("");setConnection("needs_attention");} return; }
       count++;
       if(count<15&&!cancelled) timer=setTimeout(check,4000);
-      else if(!cancelled) {setQr(null);setConnection("disconnected");}
+      else if(!cancelled) {setQr(null);setPairingCode("");setConnection("disconnected");}
     }
     timer=setTimeout(check,4000);
     return()=>{cancelled=true;clearTimeout(timer);};
-  },[connection,busy,storeId]);
-  async function act(action:"start"|"qr"|"logout"|"status"){
+  },[connection,busy,storeId,modal]);
+  async function act(action:"start"|"qr"|"pair"|"logout"|"status"){
     if(operation.current)return;
     operation.current=true;pollVersion.current++;
-    setBusy(true);setError("");setQr(null);setConfirmLogout(false);
+    setBusy(true);setError("");setQr(null);setPairingCode("");setConfirmLogout(false);
     try{
-      const result=await apiClient<WhatsappConnectionView>(action==="status"?"/whatsapp/connection":"/whatsapp/connection/"+action,{storeId,method:action==="status"?"GET":"POST"});
+      const result=await apiClient<WhatsappConnectionView>(action==="status"?"/whatsapp/connection":"/whatsapp/connection/"+action,{storeId,method:action==="status"?"GET":"POST",...(action==="pair"?{body:JSON.stringify({phone})}:{})});
       if(!active.current)return;
       setConnection(result.connection);
+      if(result.connection==="connected")setModal(false);
+      if(result.connection==="connecting"&&result.pairingCode)setPairingCode(result.pairingCode);
       if(action==="logout"||result.connection==="connected"||action==="status")onRefresh();
       if(result.connection==="connecting"&&result.qrDataUrl?.startsWith("data:image/png;base64,"))setQr(result.qrDataUrl);
     }catch{if(active.current){setConnection("needs_attention");setError("Não conseguimos confirmar a conexão. Confira o estado antes de tentar novamente.");}}
@@ -85,6 +91,19 @@ function WhatsappConnectionCard({storeId,storeName,initial,onRefresh}:{storeId:s
     connection==="connected"?<p className="text-sm text-muted-foreground">Seu WhatsApp está conectado. Escolha os avisos automáticos abaixo e ative quando estiver pronto.</p>:
     connection==="passkey_required"?<p className="rounded-xl border p-4 text-sm">O WhatsApp solicitou uma confirmação adicional de segurança. Entre em contato com o suporte para concluir a conexão com segurança.</p>:
     <p className="text-sm text-muted-foreground">Conecte o WhatsApp comercial da sua loja para preparar os avisos dos pedidos.</p>}
+    {error&&!modal&&<p role="alert" className="text-sm text-destructive">{error}</p>}
+    <div className="flex flex-wrap gap-2">
+      {["disconnected","needs_attention","connecting"].includes(connection)&&<Button disabled={busy} onClick={()=>{setError("");setMethod("qr");setModal(true);}}>Conectar WhatsApp</Button>}
+      {connection==="connected"&&!confirmLogout&&<Button variant="outline" disabled={busy} onClick={()=>setConfirmLogout(true)}>Desconectar</Button>}
+      <Button variant="outline" disabled={busy} onClick={()=>void act("status")}>Verificar conexão</Button>
+    </div>
+    <ModalForm open={modal} onOpenChange={open=>{setModal(open);if(!open){setQr(null);setPairingCode("");setPhone("");setError("");}}} title="Conectar WhatsApp" description="Escolha a forma mais fácil de conectar o número comercial desta loja." hideFooter disableDirtyGuard isLoading={busy}>
+      <div className="grid grid-cols-2 gap-2">
+        <Button type="button" variant={method==="qr"?"primary":"outline"} disabled={busy} onClick={()=>{setMethod("qr");setPairingCode("");setQr(null);}}>QR Code</Button>
+        <Button type="button" variant={method==="pair"?"primary":"outline"} disabled={busy} onClick={()=>{setMethod("pair");setQr(null);setPairingCode("");}}>Código pelo celular</Button>
+      </div>
+      {method==="qr"?<div className="space-y-3">
+        <Button type="button" className="w-full" disabled={busy} onClick={()=>void act(connection==="connecting"?"qr":"start")}>{qr?"Gerar novo QR Code":"Gerar QR Code"}</Button>
     {qr&&<div className="mx-auto max-w-sm space-y-3 rounded-xl border bg-background p-4 text-center">
       <h3 className="font-semibold">Escaneie com seu celular</h3>
       <ol className="list-decimal space-y-1 pl-5 text-left text-sm text-muted-foreground"><li>Abra o WhatsApp no celular.</li><li>Vá em Aparelhos conectados.</li><li>Toque em Conectar um aparelho.</li></ol>
@@ -93,17 +112,17 @@ function WhatsappConnectionCard({storeId,storeName,initial,onRefresh}:{storeId:s
       <img src={qr} alt="QR Code para conectar o WhatsApp desta unidade" className="mx-auto aspect-square w-full max-w-[224px] rounded bg-white p-2" />
       <p className="text-xs text-muted-foreground">Se o código expirar, solicite outro. A conexão será verificada automaticamente.</p>
     </div>}
-    {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
-    {busy&&<p role="status" className="text-sm">Verificando a conexão…</p>}
-    <div className="flex flex-wrap gap-2">
-      {(connection==="disconnected"||connection==="needs_attention")&&<Button disabled={busy} onClick={()=>void act("start")}>{connection==="disconnected"?"Conectar WhatsApp":"Retomar conexão"}</Button>}
-      {connection==="connecting"&&<Button disabled={busy} onClick={()=>void act("qr")}>{qr?"Gerar novo código":"Exibir QR Code"}</Button>}
-      {connection!=="connected"&&<Button variant="outline" disabled={busy} onClick={()=>void act("status")}>Atualizar estado</Button>}
-      {connection==="connected"&&!confirmLogout&&<Button variant="outline" disabled={busy} onClick={()=>setConfirmLogout(true)}>Desconectar</Button>}
-      {connection==="connected"&&<Button variant="outline" disabled={busy} onClick={()=>void act("status")}>Atualizar estado</Button>}
-    </div>
+      </div>:<div className="space-y-3">
+        <label className="block text-sm font-medium">Número do WhatsApp com DDD<input type="tel" autoComplete="tel" className="mt-2 w-full rounded-md border bg-background p-3" placeholder="(11) 99999-9999" value={phone} disabled={busy} onChange={e=>setPhone(e.target.value)} /></label>
+        <Button type="button" className="w-full" disabled={busy||phone.replace(/\D/g,"").length<10} onClick={()=>void act("pair")}>{pairingCode?"Gerar novo código":"Gerar código"}</Button>
+        {pairingCode&&<div className="rounded-xl border p-4 text-center"><p className="text-sm">Código de conexão</p><p className="my-3 text-2xl font-bold tracking-widest">{pairingCode}</p><p className="text-sm text-muted-foreground">No WhatsApp, abra Aparelhos conectados, toque em Conectar um aparelho e escolha conectar com número de telefone. Digite este código. Não compartilhe com ninguém.</p></div>}
+      </div>}
+      {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
+      {connection==="needs_attention"&&<p role="status" className="text-sm">Não foi possível gerar a conexão. Confira o número ou tente novamente.</p>}
+      {busy&&<p role="status" className="text-sm">Preparando conexão…</p>}
+    </ModalForm>
     {confirmLogout&&<div className="space-y-3 rounded-xl border border-destructive/40 p-4">
-      <p className="text-sm font-medium">Desconectar o WhatsApp desta unidade?</p><p className="text-xs text-muted-foreground">Os avisos automáticos serão desativados. Você precisará escanear um novo código para conectar novamente.</p>
+      <p className="text-sm font-medium">Desconectar o WhatsApp desta unidade?</p><p className="text-xs text-muted-foreground">Os avisos automáticos serão desativados. Você precisará gerar um novo código para conectar novamente.</p>
       <div className="flex flex-wrap gap-2"><Button variant="destructive" disabled={busy} onClick={()=>void act("logout")}>Confirmar desconexão</Button><Button variant="outline" onClick={()=>setConfirmLogout(false)}>Manter conectado</Button></div>
     </div>}
   </CardContent></Card>;
@@ -154,7 +173,7 @@ function WhatsappSettingsContent() {
   return <div className="mx-auto max-w-5xl space-y-6">
     <PageHeader eyebrow="Configurações" title="WhatsApp" description="Avise seus clientes sobre cada etapa do pedido, automaticamente." />
     {!allowed ? <Card><CardContent className="p-6">Você não tem acesso a estas configurações.</CardContent></Card> : <>
-      {view && storeId && <WhatsappConnectionCard storeId={storeId} storeName={storeName} initial={view.connection} onRefresh={refreshConnection}/>}
+      {view && storeId && <WhatsappConnectionCard key={storeId} storeId={storeId} storeName={storeName} initial={view.connection} onRefresh={refreshConnection}/>}
       {error && <div role="alert" className="rounded-xl border border-destructive/40 p-4 text-sm text-destructive">{error} {!view && <Button variant="outline" onClick={() => setAttempt(a => a + 1)}>Tentar novamente</Button>}</div>}
       {!view && !error && <p role="status" className="text-sm text-muted-foreground">Carregando preferências...</p>}
       {view && <div className="grid gap-5 lg:grid-cols-[1.25fr_1fr]">

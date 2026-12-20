@@ -8,7 +8,6 @@ import {
   CheckCircle2,
   MapPin,
   Navigation,
-  RefreshCw,
   Truck,
   Users,
 } from "lucide-react";
@@ -229,18 +228,7 @@ export function DeliveriesScreen() {
           <p className="eyebrow">LOGÍSTICA EM TEMPO REAL</p>
           <h1>Entregas e Radar</h1>
         </div>
-        <button
-          type="button"
-          className="ghost-btn orders-refresh-btn"
-          disabled={busy}
-          onClick={() => {
-            void overviewQuery.refetch();
-            if (canDispatch) void fleetQuery.refetch();
-          }}
-        >
-          <RefreshCw size={16} />
-          Atualizar
-        </button>
+
       </div>
 
       {error && <Message error>{error}</Message>}
