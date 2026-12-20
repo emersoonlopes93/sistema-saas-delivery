@@ -1,6 +1,6 @@
 # ROADMAP OFICIAL — PEDEHUB | SaaS Multi-Tenant para Delivery
 
-> **20/12/2026 — MVP-24A:** candidata local inclui preferências, consentimento, fila, worker e conexão Evolution Go 0.7.3 por loja; validação SQL em PostgreSQL descartável, CI e homologação pendentes. [Plano](MVP24A_PLANO_IMPLEMENTACAO.md).
+> **20/12/2026 — MVP-24A:** base integrada e publicada no DEV; piloto restrito à Xeque Mate, conexão confirmada. Corrigir e homologar opt-in no checkout e entrega real dos avisos antes de ampliar o piloto. [Plano](MVP24A_PLANO_IMPLEMENTACAO.md).
 
 
 > **20/12/2026 — MVP-20C / MVP-22C candidato:** Radar com origem da loja, destinos e entregadores, rota selecionada, montagem de rota nos pedidos, mapa público restrito e correção da coleta Android em segundo plano. Sem nova migration; CI e homologação física Android pendentes. [Relatório e gates](MVP20C_MVP22C_LOGISTICA.md).
