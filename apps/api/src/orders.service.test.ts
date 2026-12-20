@@ -1830,3 +1830,24 @@ test('MVP-10.2B RBAC: sanitizes order_driver_assignments and payment_records for
     await app.close();
   }
 });
+
+test('MVP-20C public map only projects rounded own store/destination when the restricted GPS RPC allows the active leg', async()=>{
+  let status='dispatched', allowed=true;
+  const orderId='40000000-0000-4000-8000-000000000001', token='80000000-0000-4000-8000-000000000001';
+  const filters:Array<[string,unknown]>=[];
+  let calls=0;
+  const db={
+    from:(table:string)=>{
+      const q:any={select:()=>q,eq:(k:string,v:unknown)=>{filters.push([k,v]);return q},maybeSingle:async()=>({data:table==='profiles'?{full_name:'João Teste'}:{id:orderId,public_token:token,order_number:1,fulfillment_type:'delivery',operational_status:status,assigned_driver_id:USERS.driver.id,stores:{name:'Loja',address:{latitude:-24.12345,longitude:-46.61234,street:'Internal street'}},delivery_address:{latitude:-24.23456,longitude:-46.72345,street:'Private address'},order_items:[],order_status_history:[],created_at:'2026-12-20T00:00:00Z'},error:null})};return q;
+    },
+    rpc:async(name:string,args:any)=>{calls++;assert.equal(name,'delivery_public_position');assert.equal(args.p_order_id,orderId);return {data:allowed?{available:true,latitude:-24.2,longitude:-46.7,capturedAt:'2026-12-20T00:01:00Z',ageSeconds:10}:{available:false}}}
+  };
+  const service=new OrdersService({getAdminClient:()=>db} as any,{} as any,{} as any);
+  const result=await service.publicTracking(token);
+  assert.deepEqual(result.deliveryMap,{store:{latitude:-24.123,longitude:-46.612},destination:{latitude:-24.235,longitude:-46.723}});
+  assert.equal(JSON.stringify(result).includes('Private address'),false);
+  assert.deepEqual(filters[0],['public_token',token]);
+  allowed=false;assert.equal((await service.publicTracking(token)).deliveryMap,null);
+  status='delivered';assert.equal((await service.publicTracking(token)).deliveryMap,null);
+  assert.equal(calls,2);
+});

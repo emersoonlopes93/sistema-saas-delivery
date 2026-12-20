@@ -97,7 +97,7 @@ test('MVP-20/22 RBAC HTTP: driver recebe 403 em /orders, /orders/:id, /orders/af
       },
       {
         provide: FleetService,
-        useValue: { overview: async () => ({ drivers: [], runs: [], rejections: [], etaAvailable: false, serverTime: new Date().toISOString() }) },
+        useValue: { overview: async () => ({ drivers: [], runs: [], rejections: [], etaAvailable: false, serverTime: new Date().toISOString() }), route: async () => ({available:false,geometry:[]}) },
       },
       { provide: SupabaseService, useValue: { getAdminClient: () => ({}) } },
     ],
@@ -150,6 +150,7 @@ test('MVP-20/22 RBAC HTTP: driver recebe 403 em /orders, /orders/:id, /orders/af
       '/orders/reviews',
       '/orders/dashboard',
       '/deliveries/fleet/overview',
+      '/deliveries/fleet/drivers/'+DRIVER_ID+'/route',
       '/deliveries/drivers/managed',
       '/deliveries/remuneration',
     ]) {
@@ -176,6 +177,7 @@ test('MVP-20/22 RBAC HTTP: driver recebe 403 em /orders, /orders/:id, /orders/af
     // Manager acessa /orders e /deliveries/fleet/overview, mas não /driver-app/state
     assert.equal((await req('/orders', 'manager')).status, 200);
     assert.equal((await req('/deliveries/fleet/overview', 'manager')).status, 200);
+    assert.equal((await req('/deliveries/fleet/drivers/'+DRIVER_ID+'/route', 'manager')).status, 200);
     assert.equal((await req('/driver-app/state', 'manager')).status, 403);
   } finally {
     await app.close();
@@ -863,4 +865,38 @@ test('MVP-20B/22B DriverAppService: distância remunerada usa exclusivamente loj
   const resPreserve = await svcPreserve.getState(T1, S1, DRIVER_ID, SESSION_ID);
   assert.equal(resPreserve.active[0].routeDistanceMeters, 5200);
   assert.equal(casePreserve.updateCalls.length, 0);
+});
+
+test('MVP-20C fleet route verifies scope, active destination, assignment version and fresh GPS', async () => {
+  const filters: Array<[string,unknown]> = [];
+  let order={delivery_address:{latitude:-24.1,longitude:-46.61},assigned_driver_id:DRIVER_ID,assignment_version:2,operational_status:'dispatched'};
+  const chain:any={select:()=>chain,eq:(k:string,v:unknown)=>{filters.push([k,v]);return chain},maybeSingle:async()=>({data:order,error:null})};
+  let called=0;
+  const route={available:true,quality:'road',geometry:[],provider:'test',distanceMeters:100,durationSeconds:60};
+  const fleet=new FleetService({getAdminClient:()=>({from:()=>chain})} as any,{} as any,undefined,{getRoadRoute:async()=>{called++;return route}} as any);
+  const driver:any={userId:DRIVER_ID,location:{latitude:-24.11,longitude:-46.62,stale:false,orderId:ORDER_1}};
+  fleet.overview=async()=>({drivers:[driver],runs:[{orderId:ORDER_1,driverId:DRIVER_ID,isCurrentStop:true,assignmentVersion:2}],serverTime:new Date().toISOString(),rejections:[],etaAvailable:false} as any);
+  assert.equal((await fleet.route(T1,S1,DRIVER_ID)).available,true);
+  assert.deepEqual(filters,[['tenant_id',T1],['store_id',S1],['id',ORDER_1]]);
+  driver.location.stale=true;
+  assert.equal((await fleet.route(T1,S1,DRIVER_ID)).available,false);
+  driver.location.stale=false;order={...order,assignment_version:3};
+  assert.equal((await fleet.route(T1,S1,DRIVER_ID)).available,false);
+  await assert.rejects(()=>fleet.route(T1,S1,MANAGER_ID),(e:any)=>e.getStatus()===404);
+  assert.equal(called,1);
+});
+test('MVP-20C fleet response returns scoped store coordinates even without any tracked driver', async()=>{
+  const rows:Record<string,any>={stores:{name:'Loja',address:{latitude:-24.1,longitude:-46.61}},delivery_areas:[],driver_operational_sessions:[],order_delivery_runs:[],driver_last_locations:[],delivery_run_events:[]};
+  const scopes:Record<string,Array<[string,unknown]>>={};
+  const db={from:(table:string)=>{
+    const q:any={select:()=>q,eq:(k:string,v:unknown)=>{(scopes[table]??=[]).push([k,v]);return q},neq:()=>q,in:()=>q,order:()=>q,limit:()=>q,gt:()=>q,gte:()=>q,maybeSingle:async()=>({data:rows[table],error:null}),then:(resolve:any)=>resolve({data:rows[table],error:null})};return q;
+  }};
+  const fleet=new FleetService({getAdminClient:()=>db} as any,{listAuthorizedDrivers:async()=>[]} as any);
+  const response=await fleet.overview(T1,S1);
+  assert.deepEqual(response.storeOrigin,{latitude:-24.1,longitude:-46.61,storeName:'Loja',source:'store_address'});
+  assert.deepEqual(scopes.stores,[['tenant_id',T1],['id',S1]]);
+  assert.deepEqual(response.drivers,[]);
+  rows.stores={name:'Loja',address:{latitude:null,longitude:null}};
+  rows.delivery_areas=[{center:'SRID=4326;POINT(-46.62 -24.12)'}];
+  assert.equal((await fleet.overview(T1,S1)).storeOrigin?.source,'delivery_area');
 });

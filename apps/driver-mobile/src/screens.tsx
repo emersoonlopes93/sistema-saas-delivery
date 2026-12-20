@@ -34,7 +34,7 @@ import {
   type DriverRunCommand,
 } from '@saas/contracts';
 import { DriverRouteMap } from './components/DriverRouteMap';
-import { apiFetch, getApiBaseUrl, getSupabase } from './lib/client';
+import { apiFetch, getApiBaseUrl, getNativeAuthConfiguration, getSupabase } from './lib/client';
 import {
   ensureNativePushPermission,
   getDriverLocationPlugin,
@@ -433,6 +433,24 @@ export function DriverShell({ dark, onToggleTheme }: { dark: boolean; onToggleTh
     [state],
   );
   const lastGpsKeyRef = useRef<string | null>(null);
+  const [gpsRetry,setGpsRetry]=useState(0);
+  const [gpsStatus,setGpsStatus]=useState<{running:boolean;lastSentAt:string|null;lastError:string|null}|null>(null);
+  useEffect(()=>{
+    const plugin=getDriverLocationPlugin();
+    if(!plugin)return;
+    const check=()=>{
+      if(document.hidden||presence?.status!=='online'||!presence.gpsConsent)return;
+      void plugin.getTrackingStatus().then(status=>{
+        setGpsStatus(status);
+        if(status.notificationRevokedSession===presence.sessionId+':'+presence.generation){
+          voluntaryGpsRevokedRef.current=true;lastGpsKeyRef.current=null;return;
+        }
+        if(!status.running&&!voluntaryGpsRevokedRef.current){lastGpsKeyRef.current=null;setGpsRetry(r=>r+1)}
+      }).catch(()=>undefined)
+    };
+    check();const timer=setInterval(check,15000);document.addEventListener('visibilitychange',check);
+    return()=>{clearInterval(timer);document.removeEventListener('visibilitychange',check)};
+  },[presence?.sessionId,presence?.generation,presence?.status,presence?.gpsConsent]);
 
   // Quando online com permissão de localização concedida, sincroniza o consentimento GPS
   // automaticamente para que o entregador permaneça rastreável mesmo sem entrega ativa.
@@ -513,6 +531,7 @@ export function DriverShell({ dark, onToggleTheme }: { dark: boolean; onToggleTh
     void plugin
       .startTracking({
         apiUrl: getApiBaseUrl(),
+        ...getNativeAuthConfiguration(),
         accessToken: token,
         tenantId,
         storeId,
@@ -533,6 +552,7 @@ export function DriverShell({ dark, onToggleTheme }: { dark: boolean; onToggleTh
     permState.coarse,
     currentEnRouteRun?.orderId,
     currentEnRouteRun?.assignmentVersion,
+    gpsRetry,
     token,
     tenantId,
     storeId,
@@ -812,6 +832,12 @@ export function DriverShell({ dark, onToggleTheme }: { dark: boolean; onToggleTh
               </div>
             )}
 
+            {isNativeAndroid() && presence?.status==='online' && presence.gpsConsent && <div role="status" className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3 text-xs">
+              <strong>{gpsStatus?.running && gpsStatus.lastSentAt && Date.now()-Date.parse(gpsStatus.lastSentAt)<120000?'Localização compartilhada':'Aguardando sinal de localização'}</strong>
+              {gpsStatus?.lastSentAt&&<p>Último envio: {new Date(gpsStatus.lastSentAt).toLocaleTimeString('pt-BR')}</p>}
+              {gpsStatus?.lastError&&<p>{gpsStatus.lastError}</p>}
+              <p>O compartilhamento continua enquanto estiver online, inclusive com a tela bloqueada, se o Android mantiver o serviço e a rede disponíveis.</p>
+            </div>}
             {isNativeAndroid() && showNotifPrompt && (
               <div className="space-y-2 rounded-2xl border border-orange-500/40 bg-orange-500/10 p-4">
                 <div className="flex items-start gap-2.5">
@@ -1373,10 +1399,10 @@ export function DriverShell({ dark, onToggleTheme }: { dark: boolean; onToggleTh
                 } else if (!permState.background) {
                   pendingItems.push({
                     id: 'background_location',
-                    label: 'Localização em segundo plano',
-                    actionLabel: 'Permitir',
+                    label: 'Localização em segundo plano (Permitir o tempo todo)',
+                    actionLabel: 'Configurar',
                     onRequest: async () => {
-                      await getDriverLocationPlugin()?.requestBackgroundLocationPermission();
+                      await getDriverLocationPlugin()?.openAppLocationSettings();
                       await refreshPermissions();
                     },
                   });
@@ -1400,6 +1426,8 @@ export function DriverShell({ dark, onToggleTheme }: { dark: boolean; onToggleTh
                         }),
                         onUnauthorized: onUnauth,
                       });
+                      await getDriverLocationPlugin()?.allowTrackingAgain({sessionId:presence.sessionId!,generation:presence.generation!});
+                      setGpsRetry(r=>r+1);
                       await loadState(true);
                     },
                   });

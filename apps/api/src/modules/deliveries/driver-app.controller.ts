@@ -98,6 +98,12 @@ export class FleetController {
     return this.fleet.overview(req.tenant.id, req.store.id);
   }
 
+  @Get('drivers/:driverId/route')
+  @Header('Cache-Control', 'no-store')
+  route(@Req() req: any, @Param('driverId', ParseUUIDPipe) driverId: string) {
+    return this.fleet.route(req.tenant.id, req.store.id, driverId);
+  }
+
   @Post('batch-assign')
   batchAssign(@Req() req: any, @Body() body: unknown) {
     return this.fleet.batchAssign(req.tenant.id, req.store.id, req.user.id, body);

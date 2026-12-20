@@ -6,6 +6,7 @@ import {
   getPublicStatusLabel,
   getPublicStatusPresentation,
   isTerminalTrackingStatus,
+  isPublicLocationFresh,
   shouldPollTracking,
 } from '../src/app/order/[token]/tracking-model.ts';
 
@@ -128,3 +129,11 @@ test('buildTrackingTimeline and getPublicStatusPresentation handle delivery, pic
   assert.equal(canceledPres.description.includes('Produto esgotado'), true);
 });
 
+
+test('public map expires old, invalid and future GPS without showing stale movement',()=>{
+ const now=Date.parse('2026-12-20T12:00:00Z');
+ assert.equal(isPublicLocationFresh('2026-12-20T11:59:30Z',now),true);
+ assert.equal(isPublicLocationFresh('2026-12-20T11:58:00Z',now),false);
+ assert.equal(isPublicLocationFresh('invalid',now),false);
+ assert.equal(isPublicLocationFresh('2026-12-20T12:01:00Z',now),false);
+});

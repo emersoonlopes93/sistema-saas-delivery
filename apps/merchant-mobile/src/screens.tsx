@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   NavLink,
   Route,
@@ -33,9 +33,10 @@ import {
 import { CatalogRoutes } from "./catalog";
 import { SettingsRoutes } from "./settings";
 import { DeliveriesScreen } from "./deliveries/DeliveriesScreen";
+import { FleetRadarMap } from "./deliveries/FleetRadarMap";
 import { runFirstLoginPermissionsOnboarding } from "./permissions-onboarding";
 import { StoreStatusControls, ThemeQuickToggle, AlertBell, More, Sales, UnitSwitcher } from "./shell-screens";
-import { Button } from "@saas/ui";
+import { Button, DispatchDialog } from "@saas/ui";
 import {
   canAssignDriverToOrder,
   DELIVERY_AVAILABILITY_LABELS,
@@ -50,6 +51,8 @@ import {
   type StoreOperatingState,
   type OrderOperationalStatus,
   type DeliveryDriverSummary,
+  type DeliveriesOverviewResponse,
+  type FleetOverviewResponse,
   type PrintJobSummary,
   type UserOperationalAlertPreferences,
 } from "@saas/contracts";
@@ -817,6 +820,10 @@ function Orders() {
     [offset, setOffset] = useState(0);
   const can = useCan();
   const { scope } = useSession();
+  const [dispatchOpen,setDispatchOpen]=useState(false);
+  useEffect(()=>setDispatchOpen(false),[scope?.tenantId,scope?.storeId]);
+  const loadDispatch=useCallback(async(signal:AbortSignal)=>{const [overview,fleet]=await Promise.all([api<DeliveriesOverviewResponse>('/deliveries/overview',{signal}),api<FleetOverviewResponse>('/deliveries/fleet/overview',{signal})]);return {orders:overview.awaitingAssignment,drivers:fleet.drivers,storeOrigin:fleet.storeOrigin}},[scope?.tenantId,scope?.storeId]);
+  const submitDispatch=useCallback((payload:unknown)=>api('/deliveries/fleet/batch-assign',{method:'POST',body:payload}),[scope?.tenantId,scope?.storeId]);
   const filters = {
     ...(fulfillment ? { fulfillment } : {}),
     ...(source ? { source } : {}),
@@ -868,9 +875,11 @@ function Orders() {
 
   return (
     <>
+      {can(Permissions.DELIVERIES_DISPATCH)&&<DispatchDialog open={dispatchOpen} onClose={()=>setDispatchOpen(false)} load={loadDispatch} submit={submitDispatch} onDone={()=>void activeQuery.refetch()} renderPreview={(snapshot,orders)=><FleetRadarMap drivers={[]} runs={[]} storeOrigin={snapshot.storeOrigin} ordersById={new Map(orders.map(o=>[o.id,o]))}/>}/>}
       <div className="orders-header-row">
         <PageTitle title="Pedidos" subtitle="GESTOR DE PEDIDOS" />
         <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+          {can(Permissions.DELIVERIES_DISPATCH)&&<button type="button" className="ghost-btn" onClick={()=>setDispatchOpen(true)}>Montar rota</button>}
           {can(Permissions.DELIVERIES_VIEW) && (
             <NavLink to="/deliveries" className="ghost-btn orders-refresh-btn">
               <MapPin size={16} />

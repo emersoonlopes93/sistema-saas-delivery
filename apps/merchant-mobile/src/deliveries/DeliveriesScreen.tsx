@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { NavLink } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -21,6 +21,7 @@ import {
   type DeliveriesOverviewResponse,
   type DeliveryOrderItem,
   type FleetOverviewResponse,
+  type DeliveryRouteSnapshot,
 } from "@saas/contracts";
 import { Permissions } from "@saas/permissions";
 import { api, epoch, queries } from "../client";
@@ -64,6 +65,7 @@ export function DeliveriesScreen() {
 
   const overview = overviewQuery.data;
   const fleet = fleetQuery.data;
+  const loadRoute = useCallback((id:string, signal:AbortSignal)=>api<DeliveryRouteSnapshot>("/deliveries/fleet/drivers/"+encodeURIComponent(id)+"/route",{signal}),[scope?.tenantId,scope?.storeId]);
 
   const ordersById = useMemo(() => {
     const map = new Map<string, DeliveryOrderItem>();
@@ -333,9 +335,12 @@ export function DeliveriesScreen() {
               <>
                 {canDispatch ? (
                   <FleetRadarMap
+                    key={scope?.tenantId+':'+scope?.storeId}
                     drivers={driversList}
                     runs={fleet?.runs ?? []}
                     ordersById={ordersById}
+                    storeOrigin={fleet?.storeOrigin}
+                    loadRoute={loadRoute}
                   />
                 ) : (
                   <Message>

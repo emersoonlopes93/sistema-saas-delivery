@@ -1,201 +1,151 @@
 'use client';
+import { useEffect, useRef, useState } from "react";
+import * as maplibregl from "maplibre-gl";
+import "maplibre-gl/dist/maplibre-gl.css";
+import {
+  DRIVER_PRESENCE_LABELS,
+  type DeliveryOrderItem,
+  type FleetDriverItem,
+  type FleetRunItem,
+  type FleetStoreOrigin,
+  type DeliveryRouteSnapshot,
+} from "@saas/contracts";
 
-import * as React from 'react';
-import * as maplibregl from 'maplibre-gl';
-import 'maplibre-gl/dist/maplibre-gl.css';
-import { AlertTriangle, MapPin } from 'lucide-react';
-import { DRIVER_PRESENCE_LABELS, type DeliveryOrderItem, type FleetDriverItem, type FleetRunItem } from '@saas/contracts';
-import { loadMapStyle, resolveMapStyle } from '../settings/delivery-areas/area-map';
-
-function checkWebGLSupport(): { supported: boolean; reason?: string } {
-  if (typeof document === 'undefined') return { supported: false, reason: 'Ambiente sem navegador.' };
-  try {
-    const canvas = document.createElement('canvas');
-    const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
-    if (!gl) return { supported: false, reason: 'WebGL indisponível neste navegador.' };
-    return { supported: true };
-  } catch {
-    return { supported: false, reason: 'Falha ao verificar suporte WebGL.' };
-  }
+import { resolveMapStyle as resolveMerchantMapStyle } from "../settings/delivery-areas/area-map";
+type Point = [number, number];
+function coords(value: Record<string, unknown> | null | undefined): Point | null {
+  if (!value) return null;
+  const lat = value.latitude ?? value.lat;
+  const lng = value.longitude ?? value.lng ?? value.lon;
+  if (lat == null || lng == null || lat === '' || lng === '') return null;
+  const a = Number(lat), b = Number(lng);
+  return Number.isFinite(a) && Number.isFinite(b) && Math.abs(a)<=90 && Math.abs(b)<=180 && (a!==0 || b!==0) ? [b,a] : null;
 }
-
-function extractCoords(address: Record<string, unknown> | null): [number, number] | null {
-  if (!address) return null;
-  const lat = Number(address.latitude);
-  const lng = Number(address.longitude);
-  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
-  if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return null;
-  return [lng, lat];
-}
-
-export function FleetMap({
-  drivers,
-  runs,
-  ordersById,
-}: {
+type MarkerPoint = { id:string; point:Point; text:string; title:string; color:string; driverId?:string };
+export function FleetMap({ drivers, runs, ordersById, storeOrigin, loadRoute }: {
   drivers: FleetDriverItem[];
   runs: FleetRunItem[];
   ordersById: Map<string, DeliveryOrderItem>;
+  storeOrigin?: FleetStoreOrigin | null;
+  loadRoute?: (id:string, signal:AbortSignal)=>Promise<DeliveryRouteSnapshot>;
 }) {
-  const containerRef = React.useRef<HTMLDivElement | null>(null);
-  const mapRef = React.useRef<maplibregl.Map | null>(null);
-  const markersRef = React.useRef<maplibregl.Marker[]>([]);
-  const [fallbackReason, setFallbackReason] = React.useState<string | null>(null);
-  const [mapReady, setMapReady] = React.useState(false);
-
-  const driverPoints = React.useMemo(
-    () =>
-      drivers
-        .filter((d) => d.location !== null)
-        .map((d) => ({
-          driver: d,
-          coords: [d.location!.longitude, d.location!.latitude] as [number, number],
-        })),
-    [drivers],
-  );
-
-  const stopPoints = React.useMemo(
-    () =>
-      runs
-        .map((r) => {
-          const order = ordersById.get(r.orderId);
-          const coords = order ? extractCoords(order.deliveryAddress) : null;
-          return coords ? { run: r, order: order!, coords } : null;
-        })
-        .filter((x): x is { run: FleetRunItem; order: DeliveryOrderItem; coords: [number, number] } => x !== null),
-    [runs, ordersById],
-  );
-
-  React.useEffect(() => {
-    const webgl = checkWebGLSupport();
-    if (!webgl.supported) {
-      setFallbackReason(webgl.reason || 'WebGL indisponível neste dispositivo. Use a lista operacional.');
-      return;
-    }
-
-    let cancelled = false;
-    let map: maplibregl.Map | undefined;
-
-    void loadMapStyle().then((styleRes) => {
-      if (cancelled || !containerRef.current) return;
-      if (!resolveMapStyle().providerApproved || !styleRes.usingCustomStyle) {
-        setFallbackReason('Provedor de mapas não aprovado no ambiente; operando no modo lista.');
-        return;
-      }
-      try {
-        map = new maplibregl.Map({
-          container: containerRef.current,
-          style: styleRes.style,
-          center: [-46.6333, -23.5505],
-          zoom: 12,
-        });
-        map.addControl(new maplibregl.NavigationControl(), 'top-right');
-        map.on('load', () => {
-          if (!cancelled) setMapReady(true);
-        });
-        map.on('error', () => {
-          if (!cancelled) {
-            setFallbackReason('Falha ao carregar o mapa operacional. A lista continua funcionando.');
-          }
-        });
-        mapRef.current = map;
-      } catch {
-        setFallbackReason('Não foi possível inicializar o mapa. A lista continua funcionando.');
-      }
-    });
-
-    return () => {
-      cancelled = true;
-      for (const m of markersRef.current) m.remove();
-      markersRef.current = [];
-      map?.remove();
-      mapRef.current = null;
-      setMapReady(false);
-    };
-  }, []);
-
-  React.useEffect(() => {
-    const map = mapRef.current;
-    if (!map || !mapReady) return;
-    for (const m of markersRef.current) m.remove();
-    markersRef.current = [];
-
-    const bounds = new maplibregl.LngLatBounds();
-    let hasBounds = false;
-
-    for (const { driver, coords } of driverPoints) {
-      const el = document.createElement('div');
-      el.className = 'rounded-full border-2 border-white px-2 py-0.5 text-[11px] font-bold text-white shadow';
-      el.style.backgroundColor = driver.location!.stale ? '#d97706' : '#059669';
-      el.textContent = driver.fullName.split(' ')[0] || 'Entregador';
-      const captured = new Date(driver.location!.capturedAt).toLocaleTimeString('pt-BR', {
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-      });
-      const marker = new maplibregl.Marker({ element: el })
-        .setLngLat(coords)
-        .setPopup(
-          new maplibregl.Popup({ offset: 14 }).setText(
-            `${driver.fullName} · ${DRIVER_PRESENCE_LABELS[driver.presence]} · ${captured} (±${Math.round(driver.location!.accuracyM)}m)${driver.location!.stale ? ' · Sinal expirando' : ''}`,
-          ),
-        )
-        .addTo(map);
-      markersRef.current.push(marker);
-      bounds.extend(coords);
-      hasBounds = true;
-    }
-
-    for (const { run, order, coords } of stopPoints) {
-      const el = document.createElement('div');
-      el.className = 'rounded-full border border-white px-1.5 py-0.5 text-[11px] font-semibold text-white shadow';
-      el.style.backgroundColor = run.isCurrentStop ? '#2563eb' : '#52525b';
-      el.textContent = `#${order.orderNumber}`;
-      const marker = new maplibregl.Marker({ element: el })
-        .setLngLat(coords)
-        .setPopup(
-          new maplibregl.Popup({ offset: 14 }).setText(
-            `Pedido #${order.orderNumber} (Parada ${run.stopSequence})${run.isCurrentStop ? ' · Destino atual' : ''}`,
-          ),
-        )
-        .addTo(map);
-      markersRef.current.push(marker);
-      bounds.extend(coords);
-      hasBounds = true;
-    }
-
-    if (hasBounds) {
-      map.fitBounds(bounds, { padding: 48, maxZoom: 15, duration: 300 });
-    }
-  }, [mapReady, driverPoints, stopPoints]);
-
-  if (fallbackReason) {
-    return (
-      <div
-        data-testid="fleet-map-fallback"
-        className="flex items-start gap-2 rounded-lg border border-border bg-muted/40 p-4 text-sm text-muted-foreground"
-      >
-        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
-        <div>
-          <p className="font-medium text-foreground">Mapa indisponível no momento</p>
-          <p>{fallbackReason}</p>
-        </div>
-      </div>
-    );
+  const element = useRef<HTMLDivElement>(null);
+  const map = useRef<maplibregl.Map|null>(null);
+  const markers = useRef(new Map<string,{marker:maplibregl.Marker; el:HTMLButtonElement; popup:maplibregl.Popup}>());
+  const [ready,setReady] = useState(false);
+  const [error,setError] = useState('');
+  const [filter,setFilter] = useState('all');
+  const [selected,setSelected] = useState<string|null>(null);
+  const [route,setRoute] = useState<DeliveryRouteSnapshot|null>(null);
+  const [routeLoading,setRouteLoading] = useState(false);
+  const [now,setNow] = useState(Date.now());
+  useEffect(()=>{const timer=setInterval(()=>setNow(Date.now()),5000);return()=>clearInterval(timer)},[]);
+  const origin = storeOrigin ? coords(storeOrigin as unknown as Record<string,unknown>) : null;
+  const validDrivers=drivers.filter(d=>d.location && Date.parse(d.location.expiresAt)>now && coords(d.location as unknown as Record<string,unknown>));
+  const visibleDrivers=validDrivers.filter(d=>filter==='all'||(filter==='en_route'?d.inRouteRuns>0:d.presence==='available'));
+  const driver=validDrivers.find(d=>d.userId===selected);
+  const current=runs.find(r=>r.driverId===selected&&r.isCurrentStop);
+  const points:MarkerPoint[]=[];
+  if(origin && storeOrigin) points.push({id:'store',point:origin,text:'🏪 '+storeOrigin.storeName,title:storeOrigin.source==='delivery_area'?'Referência aproximada da área de entrega':storeOrigin.storeName,color:'#334155'});
+  for(const d of visibleDrivers) {
+    const loc=d.location!;
+    const point=coords(loc as unknown as Record<string,unknown>);
+    if(point) points.push({id:'driver:'+d.userId,point,text:'🏍 '+d.fullName.split(' ')[0],title:d.fullName+' · '+DRIVER_PRESENCE_LABELS[d.presence]+(loc.stale?' · Sinal atrasado':''),color:loc.stale?'#b45309':d.inRouteRuns?'#2563eb':'#15803d',driverId:d.userId});
   }
-
-  return (
-    <div className="space-y-2" data-testid="fleet-map-container">
-      <div className="relative h-72 w-full overflow-hidden rounded-lg border border-border">
-        <div ref={containerRef} className="h-full w-full" />
-      </div>
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-        <span className="inline-flex items-center gap-1">
-          <MapPin className="h-3.5 w-3.5" />
-          {driverPoints.length} entregador(es) com GPS ativo · {stopPoints.length} parada(s) com coordenadas
-        </span>
-        <span>ETA indisponível (roteamento viário não contratado)</span>
-      </div>
+  const activeRuns=new Map(runs.map(r=>[r.orderId,r]));
+  if(filter!=='available') for(const order of ordersById.values()) {
+    const run=activeRuns.get(order.id);
+    if(!run && (order.operationalStatus!=='ready' || order.assignedDriverId || order.deliveryOwnership!=='merchant')) continue;
+    if(filter==='en_route'&&!run) continue;
+    const point=coords(order.deliveryAddress);
+    if(point) points.push({id:'order:'+order.id,point,text:'⌂ '+(run?run.stopSequence+' · ':'')+'#'+order.orderNumber,title:run?'Pedido #'+order.orderNumber+' · Parada '+run.stopSequence:'Pedido #'+order.orderNumber+' · Aguardando atribuição',color:run?.isCurrentStop?'#2563eb':'#475569'});
+  }
+  const initial=origin??points[0]?.point;
+  const initialRef=useRef<Point|null>(null);
+  const havePoint=Boolean(initial);
+  const style=resolveMerchantMapStyle().styleUrl;
+  useEffect(()=>{
+    if(!style||!havePoint||!element.current)return;
+    let active=true;
+    let instance:maplibregl.Map|undefined;
+    setError('');setReady(false);
+    try {
+      instance=new maplibregl.Map({container:element.current,style,center:initial!,zoom:14,attributionControl:{compact:true}});
+      map.current=instance;
+      initialRef.current=initial!;
+      instance.addControl(new maplibregl.NavigationControl({showCompass:false}),'top-right');
+      instance.on('load',()=>{if(active)setReady(true)});
+      instance.on('error',()=>{if(active&&!instance?.loaded()&&!map.current?.isStyleLoaded())setError('Não foi possível carregar o mapa. A lista continua disponível.')});
+    }catch{setError('Mapa indisponível neste dispositivo.')}
+    return()=>{active=false;for(const m of markers.current.values())m.marker.remove();markers.current.clear();instance?.remove();map.current=null;setReady(false);initialRef.current=null};
+  // The initial point is intentionally not a dependency: GPS polling must not change the viewport.
+  },[style,havePoint]);
+  useEffect(()=>{
+    if(!ready||!origin||!map.current)return;
+    if(initialRef.current?.[0]!==origin[0]||initialRef.current?.[1]!==origin[1]){
+      map.current.jumpTo({center:origin,zoom:14});initialRef.current=origin;
+    }
+  },[ready,origin?.[0],origin?.[1]]);
+  useEffect(()=>{
+    const instance=map.current;
+    if(!instance||!ready)return;
+    const keys=new Set(points.map(p=>p.id));
+    for(const [id,m] of markers.current)if(!keys.has(id)){m.marker.remove();markers.current.delete(id)}
+    for(const p of points) {
+      let m=markers.current.get(p.id);
+      if(!m){
+        const el=document.createElement('button');el.type='button';
+        el.style.cssText='border:2px solid white;color:white;border-radius:12px;padding:6px 9px;font-weight:700;font-size:12px;box-shadow:0 2px 6px #0005;white-space:nowrap;cursor:pointer;min-height:30px';
+        const popup=new maplibregl.Popup({offset:18});
+        const marker=new maplibregl.Marker({element:el}).setLngLat(p.point).setPopup(popup).addTo(instance);
+        if(p.driverId){const id=p.driverId;el.addEventListener('mouseenter',()=>setSelected(id));el.addEventListener('focus',()=>setSelected(id));el.addEventListener('click',()=>setSelected(id))}
+        m={el,popup,marker};markers.current.set(p.id,m);
+      }
+      m.el.textContent=p.text;m.el.setAttribute('aria-label',p.title);m.el.style.background=p.color;
+      m.el.style.opacity=selected&&p.driverId&&p.driverId!==selected?'0.65':'1';
+      m.popup.setText(p.title);m.marker.setLngLat(p.point);
+    }
+  },[ready,points,selected]);
+  const routeKey=driver && !driver.location?.stale && current && driver.location?.orderId===current.orderId ? current.orderId+':'+current.assignmentVersion : null;
+  useEffect(()=>{
+    setRoute(null);
+    if(!selected||!routeKey||!loadRoute){setRouteLoading(false);return}
+    const controller=new AbortController();
+    let pending=false;
+    const refresh=()=>{if(pending)return;pending=true;setRouteLoading(true);void loadRoute(selected,controller.signal).then(r=>{if(!controller.signal.aborted)setRoute(r)}).catch(()=>{if(!controller.signal.aborted)setRoute(null)}).finally(()=>{pending=false;if(!controller.signal.aborted)setRouteLoading(false)})};
+    const delay=setTimeout(refresh,300);const timer=setInterval(refresh,60000);
+    return()=>{controller.abort();clearTimeout(delay);clearInterval(timer)};
+  },[selected,routeKey,loadRoute]);
+  const destination=current?coords(ordersById.get(current.orderId)?.deliveryAddress):null;
+  const driverPoint=driver?.location?coords(driver.location as unknown as Record<string,unknown>):null;
+  const roadAvailable=Boolean(routeKey&&route?.available&&route.quality==='road'&&route.geometry.length>1);
+  const straightAvailable=Boolean(routeKey&&!roadAvailable&&driverPoint&&destination);
+  useEffect(()=>{
+    const instance=map.current;
+    if(!ready||!instance)return;
+    const geometry=roadAvailable?route!.geometry.map(p=>[p.longitude,p.latitude]):straightAvailable?[driverPoint!,destination!]:[];
+    const data:Parameters<maplibregl.GeoJSONSource['setData']>[0]={type:'FeatureCollection',features:geometry.length>1?[{type:'Feature',properties:{},geometry:{type:'LineString',coordinates:geometry}}]:[]};
+    const source=instance.getSource('pedehub-selected-route') as maplibregl.GeoJSONSource|undefined;
+    if(source)source.setData(data);
+    else {instance.addSource('pedehub-selected-route',{type:'geojson',data});instance.addLayer({id:'pedehub-selected-route',type:'line',source:'pedehub-selected-route',paint:{'line-color':'#2563eb','line-width':5,'line-opacity':0.85}})}
+    instance.setPaintProperty('pedehub-selected-route','line-dasharray',roadAvailable?[1,0]:[2,2]);
+  },[ready,route,routeKey,roadAvailable,straightAvailable,driverPoint?.[0],driverPoint?.[1],destination?.[0],destination?.[1]]);
+  const fitAll=()=>{if(!map.current||!points.length)return;const bounds=new maplibregl.LngLatBounds();for(const p of points)bounds.extend(p.point);map.current.fitBounds(bounds,{padding:48,maxZoom:15,duration:400})};
+  return <section data-testid="fleet-map-container" style={{display:'grid',gap:12}}>
+    <div style={{display:'flex',flexWrap:'wrap',gap:8,alignItems:'center'}}>
+      {([['all','Todos'],['en_route','Em entrega'],['available','Disponíveis']] as const).map(([id,label])=><button key={id} type="button" aria-pressed={filter===id} onClick={()=>setFilter(id)} style={{padding:'8px 12px',borderRadius:10,border:'1px solid #94a3b8',background:filter===id?'#1d4ed8':'transparent',color:filter===id?'white':'inherit'}}>{label}</button>)}
+      {ready&&origin&&<button type="button" onClick={()=>map.current?.flyTo({center:origin,zoom:14})}>Centralizar na loja</button>}
+      {ready&&<button type="button" onClick={fitAll}>Ver toda a frota</button>}
     </div>
-  );
+    {!style||!havePoint||error?<div role="status" data-testid="fleet-map-fallback">{error||(!style?'Mapa aguardando provedor aprovado.':'Nenhuma localização disponível. Configure o endereço da loja.')}</div>:null}
+    {style&&havePoint&&<div ref={element} aria-label="Mapa operacional da frota" style={{height:400,borderRadius:12,overflow:'hidden',display:error?'none':'block'}}/>}
+    {storeOrigin?.source==='delivery_area'&&<p style={{fontSize:12}}>Marcador da loja aproximado: referência da área de entrega.</p>}
+    <div style={{display:'flex',flexWrap:'wrap',gap:10,fontSize:12}}>🏪 Loja · 🏍 Entregador · ⌂ Cliente · Laranja: sinal atrasado</div>
+    <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>{drivers.map(d=><button key={d.userId} type="button" aria-pressed={selected===d.userId} style={{padding:8,borderRadius:8,border:'1px solid #94a3b8'}} onClick={()=>setSelected(d.userId)}>{d.fullName} · {DRIVER_PRESENCE_LABELS[d.presence]}{!validDrivers.some(v=>v.userId===d.userId)?' · Sem posição recente':''}</button>)}</div>
+    {selected&&<div role="status" style={{border:'1px solid #94a3b8',padding:12,borderRadius:12,display:'grid',gap:6}}><strong>{drivers.find(d=>d.userId===selected)?.fullName??'Entregador'}</strong>
+      {runs.filter(r=>r.driverId===selected).sort((a,b)=>a.stopSequence-b.stopSequence).map(r=><p key={r.orderId}>Parada {r.stopSequence} · Pedido #{r.orderNumber}{r.isCurrentStop?' · destino atual':''}</p>)}
+      <p>{routeLoading?'Calculando trajeto…':routeKey&&route?.available&&route.quality==='road'?'Rota viária · '+(route.distanceMeters!=null?(route.distanceMeters/1000).toFixed(1)+' km':'')+(route.durationSeconds!=null?' · '+Math.ceil(route.durationSeconds/60)+' min':''):straightAvailable?'Linha reta de referência · não representa rota viária.':'Trajeto viário indisponível.'}</p>
+      <button type="button" onClick={()=>setSelected(null)}>Limpar seleção</button>
+    </div>}
+  </section>;
 }

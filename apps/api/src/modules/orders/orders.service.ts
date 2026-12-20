@@ -919,7 +919,7 @@ export class OrdersService {
     const { data, error } = await this.db
       .from('orders')
       .select(
-        'id,public_token,order_number,fulfillment_type,delivery_zone_name,subtotal_cents,delivery_fee_cents,total_cents,payment_method,payment_status,operational_status,assigned_driver_id,assigned_at,created_at,updated_at,stores!inner(name),order_items(product_name,variant_name,quantity,total_cents,item_kind,combo_version,composition_snapshot,order_item_modifiers(option_name,quantity)),order_status_history(previous_status,new_status,created_at,reason)',
+        'id,public_token,order_number,fulfillment_type,delivery_zone_name,subtotal_cents,delivery_fee_cents,total_cents,payment_method,payment_status,operational_status,assigned_driver_id,assigned_at,created_at,updated_at,delivery_address,stores!inner(name,address),order_items(product_name,variant_name,quantity,total_cents,item_kind,combo_version,composition_snapshot,order_item_modifiers(option_name,quantity)),order_status_history(previous_status,new_status,created_at,reason)',
       )
       .eq('public_token', token)
       .maybeSingle();
@@ -1019,6 +1019,19 @@ export class OrdersService {
       }
     }
 
+    const approximatePoint = (raw: unknown) => {
+      if (!raw || typeof raw !== 'object') return null;
+      const a = raw as Record<string, unknown>;
+      const lat = a.latitude ?? a.lat, lng = a.longitude ?? a.lng ?? a.lon;
+      if (lat == null || lng == null || lat === '' || lng === '') return null;
+      const latitude = Number(lat), longitude = Number(lng);
+      if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || Math.abs(latitude)>90 || Math.abs(longitude)>180 || (!latitude&&!longitude)) return null;
+      return { latitude: Number(latitude.toFixed(3)), longitude: Number(longitude.toFixed(3)) };
+    };
+    const deliveryMap = deliveryLocation ? {
+      store: approximatePoint((data.stores as any).address),
+      destination: approximatePoint((data as any).delivery_address),
+    } : null;
     return {
       publicToken: String(data.public_token),
       orderNumber: Number(data.order_number),
@@ -1046,6 +1059,7 @@ export class OrdersService {
           : null,
       statusHistory,
       deliveryLocation,
+      deliveryMap,
       etaAvailable: false,
     };
   }

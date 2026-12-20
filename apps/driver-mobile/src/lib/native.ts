@@ -1,6 +1,8 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
 
 interface SecurePlugin {
+  acquireAuthLock(options: { timeoutMs: number }): Promise<{ owner: string | null }>;
+  releaseAuthLock(options: { owner: string }): Promise<void>;
   getItem(options: { key: string }): Promise<{ value: string | null }>;
   setItem(options: { key: string; value: string }): Promise<void>;
   removeItem(options: { key: string }): Promise<void>;
@@ -16,6 +18,9 @@ export interface DriverLocationPlugin {
   startTracking(options: {
     apiUrl: string;
     accessToken: string;
+    authBase: string;
+    authStorageKey: string;
+    authPublishableKey: string;
     tenantId: string;
     storeId: string;
     sessionId: string;
@@ -25,7 +30,9 @@ export interface DriverLocationPlugin {
     intervalSeconds: number;
   }): Promise<{ started: boolean }>;
   stopTracking(options?: { revokeConsent?: boolean }): Promise<{ stopped: boolean }>;
-  getTrackingStatus(): Promise<{ running: boolean; lastError: string | null; lastSentAt: string | null }>;
+  openAppLocationSettings():Promise<void>;
+  allowTrackingAgain(options:{sessionId:string;generation:number}):Promise<void>;
+  getTrackingStatus(): Promise<{ running: boolean; lastError: string | null; lastSentAt: string | null; notificationRevokedSession?: string | null }>;
 }
 
 const SecurePluginNative = registerPlugin<SecurePlugin>('PedeHubDriverSecure');
@@ -87,4 +94,10 @@ export async function consumePendingPushRoute(): Promise<string | null> {
 
 export function getDriverLocationPlugin(): DriverLocationPlugin | null {
   return isNativeAndroid() ? LocationPluginNative : null;
+}
+
+export async function nativeAuthLock<R>(_name: string, acquireTimeout: number, fn:()=>Promise<R>): Promise<R> {
+  const {owner}=await SecurePluginNative.acquireAuthLock({timeoutMs:acquireTimeout});
+  if(!owner) throw Object.assign(new Error('Sessão ocupada'),{isAcquireTimeout:true});
+  try{return await fn()}finally{await SecurePluginNative.releaseAuthLock({owner})}
 }

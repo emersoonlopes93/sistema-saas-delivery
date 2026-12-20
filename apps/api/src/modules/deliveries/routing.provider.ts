@@ -12,6 +12,7 @@ export function extractLatLngFromObject(obj: unknown): GeoPoint | null {
   const r = obj as Record<string, unknown>;
   const latRaw = r.latitude ?? r.lat;
   const lngRaw = r.longitude ?? r.lng ?? r.lon;
+  if (latRaw == null || lngRaw == null || latRaw === '' || lngRaw === '') return null;
   const lat = typeof latRaw === 'number' ? latRaw : Number(latRaw);
   const lng = typeof lngRaw === 'number' ? lngRaw : Number(lngRaw);
   if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;

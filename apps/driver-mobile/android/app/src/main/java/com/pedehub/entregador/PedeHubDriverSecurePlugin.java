@@ -28,6 +28,31 @@ public class PedeHubDriverSecurePlugin extends Plugin {
         pendingRoute = route;
     }
 
+    // The async worker avoids blocking the Capacitor bridge while another call owns the lock.
+    private static final java.util.concurrent.atomic.AtomicReference<String> authOwner = new java.util.concurrent.atomic.AtomicReference<>();
+    @PluginMethod
+    public void acquireAuthLock(PluginCall call) {
+        int timeout = call.getInt("timeoutMs", 10000);
+        new Thread(() -> {
+            try {
+                if (!DriverAuthSessionLock.acquire(timeout < 0 ? 30000 : timeout)) {
+                    JSObject result = new JSObject(); result.put("owner", (String) null); call.resolve(result); return;
+                }
+                String owner = java.util.UUID.randomUUID().toString();
+                authOwner.set(owner);
+                JSObject result = new JSObject(); result.put("owner", owner); call.resolve(result);
+            } catch (InterruptedException e) { Thread.currentThread().interrupt(); call.reject("Auth lock interrupted"); }
+        }, "pedehub-auth-lock").start();
+    }
+
+    @PluginMethod
+    public void releaseAuthLock(PluginCall call) {
+        String owner = call.getString("owner");
+        String current = authOwner.get();
+        if (owner != null && owner.equals(current) && authOwner.compareAndSet(current, null)) DriverAuthSessionLock.release();
+        call.resolve();
+    }
+
     @PluginMethod
     public void getItem(PluginCall call) {
         String key = call.getString("key");

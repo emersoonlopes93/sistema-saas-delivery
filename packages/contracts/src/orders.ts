@@ -506,6 +506,8 @@ export interface PublicOrderTrackingResponse {
     ageSeconds: number;
     approximate: true;
   } | null;
+  /** Pontos aproximados da loja e do próprio pedido, exclusivos ao trecho público ativo. */
+  deliveryMap?: { store: {latitude:number;longitude:number} | null; destination: {latitude:number;longitude:number} | null } | null;
   /** ETA só com estimativa defensável de provedor de rotas autorizado; hoje sempre indisponível. */
   etaAvailable?: false;
 }
