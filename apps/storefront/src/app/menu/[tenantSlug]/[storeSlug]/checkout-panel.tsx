@@ -115,6 +115,7 @@ export function CheckoutPanel({
   onOperatingUpdateRef.current = onOperatingUpdate;
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  const [whatsappConsent, setWhatsappConsent] = useState(false);
   const [confirmed, setConfirmed] = useState<any>(null);
   const [pixCharge, setPixCharge] = useState<{
     chargeId: string;
@@ -211,6 +212,7 @@ export function CheckoutPanel({
           return;
         }
         setConfig(value);
+        if (!value.whatsappUpdatesAvailable) setWhatsappConsent(false);
         setAvailabilityStatus("ready");
         onOperatingUpdateRef.current?.(value.operating);
         if (!preserveSelection) {
@@ -258,6 +260,7 @@ export function CheckoutPanel({
     setAvailabilityStatus("loading");
     setError("");
     setConfirmed(null);
+    setWhatsappConsent(false);
     quoteAbortRef.current?.abort();
     addressRevisionRef.current += 1;
     quotedAddressKeyRef.current = "";
@@ -839,7 +842,7 @@ export function CheckoutPanel({
     const payload: any = {
       idempotencyKey: key.current,
       expectedSubtotalCents: subtotal,
-      ...(config.whatsappUpdatesAvailable && values.get("whatsappConsent") === "yes" ? { whatsappConsent: "order-updates-v1" } : {}),
+      ...(config.whatsappUpdatesAvailable && whatsappConsent ? { whatsappConsent: "order-updates-v1" } : {}),
       customer: {
         name: String(values.get("name") || "").trim(),
         phone: String(values.get("phone") || "").trim(),
@@ -1267,8 +1270,8 @@ export function CheckoutPanel({
                             placeholder="(00) 00000-0000"
                           />
                         </label>
-                        {config.whatsappUpdatesAvailable && <label key={key.current} style={{ display: "flex", flexDirection: "row", alignItems: "flex-start", gap: "10px", padding: "12px", border: "1px solid var(--border, #ddd)", borderRadius: "12px" }}>
-                          <input type="checkbox" name="whatsappConsent" value="yes" style={{ width: "20px", height: "20px", flexShrink: 0 }} />
+                        {config.whatsappUpdatesAvailable && <label style={{ display: "flex", flexDirection: "row", alignItems: "flex-start", gap: "10px", padding: "12px", border: "1px solid var(--border, #ddd)", borderRadius: "12px" }}>
+                          <input type="checkbox" name="whatsappConsent" value="yes" checked={whatsappConsent} onChange={(event) => setWhatsappConsent(event.target.checked)} style={{ width: "20px", height: "20px", flexShrink: 0 }} />
                           <span><strong>Receber atualizações pelo WhatsApp</strong><br /><small>Opcional. Apenas sobre este pedido, no telefone informado acima. Você pode cancelar os avisos no acompanhamento.</small></span>
                         </label>}
                         <h3>2. Como receber?</h3>

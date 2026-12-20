@@ -1,6 +1,6 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
-> **20/12/2026 — MVP-24A:** candidata local inclui conexão Evolution Go 0.7.3, ativação por loja, consentimento no checkout e worker de avisos com lease, revalidação e histórico. Builds contratos/API/Merchant/Storefront e 24/24 regressões direcionadas aprovados. PostgreSQL descartável e homologação real pendentes; sem migration, publicação ou ativação remota. [Plano](docs/MVP24A_PLANO_IMPLEMENTACAO.md).
+> **20/12/2026 — MVP-24A (piloto DEV):** PR #110 integrada; migration #79 aplicada no Self-Hosted DEV (79/79, conforme relatório de aplicação do responsável). API, Merchant e Storefront publicados; conexão da Xeque Mate confirmada e avisos habilitados. Homologação de envio ainda pendente: histórico vazio; corrigida em candidata a perda da autorização ao alterar endereço/cotação no checkout. Sem nova migration, sem reenvio retroativo e sem deploy desta correção até os gates.
 
 
 > **20/12/2026 — MVP-20C / MVP-22C candidato:** Radar com origem da loja, destinos e entregadores, rota selecionada, montagem de rota nos pedidos, mapa público restrito e correção da coleta Android em segundo plano. Sem nova migration; CI e homologação física Android pendentes. [Relatório e gates](docs/MVP20C_MVP22C_LOGISTICA.md).

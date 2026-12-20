@@ -1,6 +1,6 @@
 # Matriz de Funcionalidades e Estado Real — PedeHub
 
-> **MVP-24A:** candidata local de mensagens transacionais, conexão e ativação por loja, consentimento do consumidor, worker e histórico; envios reais bloqueados até validação SQL e homologação.
+> **MVP-24A:** base integrada, migration #79 aplicada no Self-Hosted DEV e piloto Xeque Mate conectado com avisos habilitados. Envio real ainda não homologado; candidata corrige perda do consentimento ao selecionar/alterar endereço de entrega. Nenhum reenvio retroativo.
 
 
 > **20/12/2026 — MVP-20C / MVP-22C candidato:** Radar com origem da loja, destinos e entregadores, rota selecionada, montagem de rota nos pedidos, mapa público restrito e correção da coleta Android em segundo plano. Sem nova migration; CI e homologação física Android pendentes. [Relatório e gates](MVP20C_MVP22C_LOGISTICA.md).
