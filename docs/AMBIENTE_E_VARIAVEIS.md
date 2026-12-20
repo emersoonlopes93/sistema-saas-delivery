@@ -288,3 +288,12 @@ Todas as variáveis abaixo são opcionais e mantêm o envio remoto de Web Push d
 Configurar o tópico Orders (orders_v2) no painel Mercado Pago para a URL da API `/api/public/saas-billing/webhooks/mercado-pago`. Não reutilizar credenciais OAuth das lojas, não expor segredos no frontend. Manter flag desligada até autorização. Desabilitar criação não desabilita conciliação; preservar credenciais de cobranças em andamento.
 
 **Storefront — recuperação de localização (P0):** `NEXT_PUBLIC_DELIVERY_MAP_PROVIDER_APPROVED=false` (padrão) e `NEXT_PUBLIC_DELIVERY_MAP_STYLE_URL` (URL HTTPS de estilo MapLibre). Para mapa real, autorizar provedor e chave pública restrita ao domínio do cardápio; nunca reutilizar a chave privada da API. Sem mapa aprovado ou âncora disponível, GPS explícito permanece disponível apenas para o cliente no destino. Nenhuma variável remota alterada.
+
+### MVP-24A — piloto de conexão Evolution Go 0.7.3 (candidata local)
+- `WHATSAPP_CONNECTIONS_ENABLED` (padrão `false`) — flag backend; conexão só em APP_ENV=dev e com allowlist explícita; manutenção bloqueia. Não habilita envios automáticos.
+- `WHATSAPP_DEV_PILOT_STORE_IDS` — UUIDs das lojas piloto separados por vírgula, vazio bloqueia.
+- `WHATSAPP_EVOLUTION_GO_URL` — origem HTTPS configurada exclusivamente no servidor (sem credenciais, caminho ou query).
+- `WHATSAPP_EVOLUTION_GO_GLOBAL_KEY` — segredo global da instalação, somente no backend/Dokploy, utilizado apenas para provisionar instâncias.
+- Reutiliza `INTEGRATIONS_ENCRYPTION_KEY` e o ring de rotação existente; contexto AES-GCM dedicado ao tenant, loja, instância Evolution e campo de token. Não alterar a chave existente. Nenhum segredo no frontend.
+- `WHATSAPP_SEND_ENABLED` (padrão `false`) — autorização independente para envio transacional; manter desligada até homologação controlada.
+- `WHATSAPP_WORKER_ENABLED` (padrão `false`) — processamento periódico backend; requer também as flags de envio/conexão, DEV, allowlist e `STOREFRONT_URL` como origem HTTPS canônica. Nenhuma flag remota alterada.

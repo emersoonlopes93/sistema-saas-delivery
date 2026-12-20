@@ -41,6 +41,7 @@ const PAGE_BREADCRUMBS: { href: string; label: string }[] = [
   { href: '/settings/printing', label: 'Impressão térmica' },
   { href: '/settings/company', label: 'Empresa' },
   { href: '/settings/store', label: 'Unidade' },
+  { href: '/settings/whatsapp', label: 'WhatsApp' },
   { href: '/settings/orders', label: 'Atendimento e entrega' },
   { href: '/settings', label: 'Configurações' },
   { href: '/deliveries', label: 'Entregas e entregadores' },

@@ -1,3 +1,5 @@
+import { WhatsappOutboxWorker } from '../transactional-whatsapp/outbox.worker.js';
+import { PublicWhatsappController, TransactionalWhatsappController, TransactionalWhatsappService } from '../transactional-whatsapp/whatsapp.controller.js';
 import { Module } from '@nestjs/common';
 import { CatalogModule } from '../catalog/catalog.module.js';
 import { ConversionModule } from '../conversion/conversion.module.js';
@@ -12,9 +14,11 @@ import { OrdersController, PublicOrderTrackingController, PublicOrdersController
 import { OrdersService } from './orders.service.js';
 @Module({
   imports: [CatalogModule, ConversionModule, EntitlementsModule, MarketingModule, IntegrationsModule, NotificationsModule, PrintingModule, PaymentsModule],
-  controllers: [OrdersController, PublicOrdersController, PublicOrderTrackingController],
+  controllers: [OrdersController, PublicOrdersController, PublicOrderTrackingController, TransactionalWhatsappController, PublicWhatsappController],
   providers: [
     OrdersService,
+    TransactionalWhatsappService,
+    WhatsappOutboxWorker,
     { provide: GEOCODING_PROVIDER, useFactory: () => createDefaultGeocodingProvider() },
   ],
   exports: [OrdersService],

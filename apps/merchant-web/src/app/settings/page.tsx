@@ -4,6 +4,7 @@ import * as React from 'react';
 import Link from 'next/link';
 import {
   ArrowRight,
+  MessageCircle,
   Building2,
   Clock,
   CreditCard,
@@ -81,6 +82,16 @@ export default function SettingsHubPage() {
             </Card>
           </Link>
         )}
+        {can(Permissions.STORE_SETTINGS_MANAGE) && <Link href="/settings/whatsapp" className="group rounded-2xl focus-visible:ring-2 focus-visible:ring-primary">
+          <Card className="h-full border border-border/80 transition-all hover:border-primary/50 hover:shadow-md">
+            <CardContent className="flex h-full flex-col justify-between p-6">
+              <div><span className="grid h-12 w-12 place-items-center rounded-xl bg-emerald-500/10 text-emerald-600"><MessageCircle className="h-6 w-6" aria-hidden /></span>
+                <h2 className="mt-4 text-lg font-semibold">WhatsApp</h2>
+                <p className="mt-1.5 text-sm text-muted-foreground">Configure os avisos automáticos sobre pedidos para seus clientes.</p></div>
+              <span className="mt-6 flex items-center gap-2 text-sm font-medium text-primary">Configurar <ArrowRight className="h-4 w-4" /></span>
+            </CardContent>
+          </Card>
+        </Link>}
         {/* Card: Empresa (Tenant) */}
         <Link
           href="/settings/company"

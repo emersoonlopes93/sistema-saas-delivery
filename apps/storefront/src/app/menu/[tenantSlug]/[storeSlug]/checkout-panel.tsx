@@ -40,6 +40,7 @@ type Config = {
   pickupEnabled: boolean;
   payments: { cash: boolean; card: boolean; pix: boolean };
   onlinePixEnabled?: boolean;
+  whatsappUpdatesAvailable?: boolean;
   minOrderCents?: number;
   defaultPrepTimeMinutes?: number;
   zones: { id: string; name: string; fee_cents: number }[];
@@ -838,6 +839,7 @@ export function CheckoutPanel({
     const payload: any = {
       idempotencyKey: key.current,
       expectedSubtotalCents: subtotal,
+      ...(config.whatsappUpdatesAvailable && values.get("whatsappConsent") === "yes" ? { whatsappConsent: "order-updates-v1" } : {}),
       customer: {
         name: String(values.get("name") || "").trim(),
         phone: String(values.get("phone") || "").trim(),
@@ -1265,6 +1267,10 @@ export function CheckoutPanel({
                             placeholder="(00) 00000-0000"
                           />
                         </label>
+                        {config.whatsappUpdatesAvailable && <label key={key.current} style={{ display: "flex", flexDirection: "row", alignItems: "flex-start", gap: "10px", padding: "12px", border: "1px solid var(--border, #ddd)", borderRadius: "12px" }}>
+                          <input type="checkbox" name="whatsappConsent" value="yes" style={{ width: "20px", height: "20px", flexShrink: 0 }} />
+                          <span><strong>Receber atualizações pelo WhatsApp</strong><br /><small>Opcional. Apenas sobre este pedido, no telefone informado acima. Você pode cancelar os avisos no acompanhamento.</small></span>
+                        </label>}
                         <h3>2. Como receber?</h3>
                         <div className="choice-row">
                           {config.pickupEnabled && (

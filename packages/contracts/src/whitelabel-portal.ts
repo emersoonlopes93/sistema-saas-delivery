@@ -1,3 +1,4 @@
+import { whatsappConsentSchema } from './transactional-whatsapp.js';
 import type { StorefrontPresentation } from './store.js';
 import { z } from 'zod';
 import { BRAZILIAN_UFS, normalizeBrazilianPhone, normalizeCEP } from './br-validators.js';
@@ -289,6 +290,7 @@ export type ClaimGuestOrderInput = z.infer<typeof claimGuestOrderSchema>;
 export const authenticatedCheckoutInputSchema = z
   .object({
     idempotencyKey: uuidSchema,
+    whatsappConsent: whatsappConsentSchema,
     expectedSubtotalCents: centsSchema,
     expectedDeliveryFeeCents: centsSchema.optional(),
     customer: z

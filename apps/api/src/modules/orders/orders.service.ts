@@ -1,3 +1,5 @@
+import { whatsappCheckoutAvailable } from '../transactional-whatsapp/activation.js';
+import { normalizeBrazilianWhatsappPhone } from '../transactional-whatsapp/policy.js';
 import { pizzaHistoricalDescription } from '@saas/contracts';
 import {
   BadRequestException,
@@ -339,6 +341,7 @@ export class OrdersService {
     const operational = store as { minOrderAmount?: number; defaultPrepTimeMinutes?: number };
     const { localDateTime: _volatileLocalDateTime, ...publicOperating } = operating.data as Record<string, unknown>;
     return {
+      whatsappUpdatesAvailable: await whatsappCheckoutAvailable(this.supabase, tenant.id, store.id),
       deliveryEnabled: settings.data.delivery_enabled,
       pickupEnabled: settings.data.pickup_enabled,
       payments: { cash: settings.data.cash_enabled, card: settings.data.card_enabled, pix: settings.data.pix_enabled },
@@ -713,6 +716,8 @@ export class OrdersService {
     }
 
     const payload = {
+      ...(input.whatsappConsent==='order-updates-v1' && normalizeBrazilianWhatsappPhone(input.customer.phone) &&
+        await whatsappCheckoutAvailable(this.supabase, tenant.id, store.id) ? {whatsappConsent:input.whatsappConsent} : {}),
       consumerAccountId: authenticatedConsumer?.consumerAccountId,
       customerName: input.customer.name,
       customerPhone: input.customer.phone.replace(/\D/g, ''),

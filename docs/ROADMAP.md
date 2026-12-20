@@ -1,5 +1,8 @@
 # ROADMAP OFICIAL — PEDEHUB | SaaS Multi-Tenant para Delivery
 
+> **20/12/2026 — MVP-24A:** candidata local inclui preferências, consentimento, fila, worker e conexão Evolution Go 0.7.3 por loja; validação SQL em PostgreSQL descartável, CI e homologação pendentes. [Plano](MVP24A_PLANO_IMPLEMENTACAO.md).
+
+
 > **20/12/2026 — MVP-20C / MVP-22C candidato:** Radar com origem da loja, destinos e entregadores, rota selecionada, montagem de rota nos pedidos, mapa público restrito e correção da coleta Android em segundo plano. Sem nova migration; CI e homologação física Android pendentes. [Relatório e gates](MVP20C_MVP22C_LOGISTICA.md).
 
 > **20/12/2026 — Estabilização e Alinhamento Mobile + Radar da Frota (Migration #78 aplicada no Self-Hosted DEV `78/78` · branch `fix/mobile-alignment-radar-continuous-tracking`):** Correção do crash nativo Android no `apps/driver-mobile` ao iniciar entrega, rastreamento contínuo pós-entrega no backend/app (`20261220120000_mvp20_23_continuous_driver_tracking.sql`), entrada direta sem seleção manual de loja e onboarding automático de permissões no primeiro login em ambos os apps mobile, limpeza de permissões já concedidas no painel do entregador e adição da Central de Entregas + Radar em tempo real (`maplibre-gl`) no `apps/merchant-mobile`. Validado em PostgreSQL 17.11 descartável (`78/78` migrations), builds, `550/550` testes API, `68/68` testes `merchant-mobile`, JUnit Android, APKs DEV gerados e migration `#78` aplicada no Self-Hosted DEV (`78/78` sincronizado após backup e restauração isolada). Aguarda PR/merge, deploy da API no Dokploy e homologação física.
