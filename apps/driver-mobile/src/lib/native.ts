@@ -11,7 +11,8 @@ interface SecurePlugin {
 
 export interface DriverLocationPlugin {
   getPermissionState(): Promise<{ fine: boolean; coarse: boolean; background: boolean; notifications: boolean }>;
-  requestLocationPermission(): Promise<{ fine: boolean; coarse: boolean; notifications: boolean }>;
+  requestLocationPermission(): Promise<{ fine: boolean; coarse: boolean; background: boolean; notifications: boolean }>;
+  requestBackgroundLocationPermission(): Promise<{ fine: boolean; coarse: boolean; background: boolean; notifications: boolean }>;
   startTracking(options: {
     apiUrl: string;
     accessToken: string;
@@ -19,11 +20,11 @@ export interface DriverLocationPlugin {
     storeId: string;
     sessionId: string;
     generation: number;
-    orderId: string;
-    assignmentVersion: number;
+    orderId?: string | null;
+    assignmentVersion?: number | null;
     intervalSeconds: number;
   }): Promise<{ started: boolean }>;
-  stopTracking(): Promise<{ stopped: boolean }>;
+  stopTracking(options?: { revokeConsent?: boolean }): Promise<{ stopped: boolean }>;
   getTrackingStatus(): Promise<{ running: boolean; lastError: string | null; lastSentAt: string | null }>;
 }
 

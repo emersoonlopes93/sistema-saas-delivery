@@ -2,7 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useRef, useSt
 import type { Session } from '@supabase/supabase-js';
 import { App as CapApp } from '@capacitor/app';
 import { apiFetch, getSupabase, isConfigured } from './client';
-import { getDriverLocationPlugin, isNativeAndroid } from './native';
+import { getDriverLocationPlugin, isNativeAndroid, nativeSecureGet, nativeSecureSet } from './native';
 import { registerDriverPush, revokeDriverPush } from './push';
 
 export interface DriverMembership {
@@ -100,6 +100,85 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     }
   }, [stopNativeGps, endBackendShiftBestEffort]);
 
+const LAST_SCOPE_KEY = 'driver_last_scope_v1';
+
+async function loadSavedScope(userId: string): Promise<{ tenantId: string; storeId: string } | null> {
+  try {
+    const raw = isNativeAndroid()
+      ? await nativeSecureGet(LAST_SCOPE_KEY)
+      : typeof localStorage !== 'undefined'
+        ? localStorage.getItem(LAST_SCOPE_KEY)
+        : null;
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { userId?: string; tenantId?: string; storeId?: string };
+    if (parsed.userId !== userId || !parsed.tenantId || !parsed.storeId) return null;
+    return { tenantId: parsed.tenantId, storeId: parsed.storeId };
+  } catch {
+    return null;
+  }
+}
+
+async function persistSavedScope(userId: string, tenantId: string, storeId: string): Promise<void> {
+  const payload = JSON.stringify({ userId, tenantId, storeId });
+  try {
+    if (isNativeAndroid()) {
+      await nativeSecureSet(LAST_SCOPE_KEY, payload);
+    } else if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(LAST_SCOPE_KEY, payload);
+    }
+  } catch {
+    /* noop */
+  }
+}
+
+function pickAutoScope(
+  allowed: DriverMembership[],
+  saved: { tenantId: string; storeId: string } | null,
+): { membership: DriverMembership; storeId: string } | null {
+  if (saved) {
+    const found = allowed.find(
+      (m) => m.tenantId === saved.tenantId && m.stores.some((st) => st.storeId === saved.storeId),
+    );
+    if (found) return { membership: found, storeId: saved.storeId };
+  }
+  const first = allowed.find((m) => m.stores.length > 0);
+  if (!first || !first.stores[0]) return null;
+  return { membership: first, storeId: first.stores[0].storeId };
+}
+
+  const selectScope = useCallback(async (m: DriverMembership, storeId: string, tokenOverride?: string, userIdOverride?: string) => {
+    const token = tokenOverride ?? sessionRef.current?.access_token;
+    const userId = userIdOverride ?? sessionRef.current?.user?.id;
+    const store = m.stores.find((s) => s.storeId === storeId);
+    if (!token || !store) return;
+
+    setError('');
+    if (scopeRef.current && (scopeRef.current.tenantId !== m.tenantId || scopeRef.current.storeId !== storeId)) {
+      await stopNativeGps();
+      await endBackendShiftBestEffort('context_switch', token, scopeRef.current);
+      await revokeDriverPush(token);
+    }
+
+    // Valida autorização real na API antes de fixar o contexto
+    await apiFetch('/driver-app/state', {
+      token,
+      tenantId: m.tenantId,
+      storeId,
+    });
+
+    setScope({
+      tenantId: m.tenantId,
+      tenantName: m.tenantName,
+      storeId,
+      storeName: store.storeName,
+    });
+    if (userId) {
+      void persistSavedScope(userId, m.tenantId, storeId);
+    }
+
+    void registerDriverPush({ token, tenantId: m.tenantId, storeId });
+  }, [stopNativeGps, endBackendShiftBestEffort]);
+
   const revalidate = useCallback(async () => {
     if (!isConfigured) {
       setLoading(false);
@@ -126,7 +205,18 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
           await stopNativeGps();
           await revokeDriverPush(s.access_token);
           setScope(null);
-          setError('Seu vínculo com a unidade foi alterado ou revogado.');
+          const fallback = pickAutoScope(allowed, null);
+          if (fallback) {
+            await selectScope(fallback.membership, fallback.storeId, s.access_token, s.user.id);
+          } else {
+            setError('Seu vínculo com a unidade foi alterado ou revogado.');
+          }
+        }
+      } else if (allowed.length > 0) {
+        const saved = await loadSavedScope(s.user.id);
+        const auto = pickAutoScope(allowed, saved);
+        if (auto) {
+          await selectScope(auto.membership, auto.storeId, s.access_token, s.user.id);
         }
       }
     } catch (err: any) {
@@ -137,7 +227,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setLoading(false);
     }
-  }, [loadDriverMemberships, logout, stopNativeGps]);
+  }, [loadDriverMemberships, logout, selectScope, stopNativeGps]);
 
   useEffect(() => {
     void revalidate();
@@ -180,38 +270,11 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     }
     setSession(data.session);
     setMemberships(allowed);
-    if (allowed.length === 1 && allowed[0]!.stores.length === 1) {
-      await selectScope(allowed[0]!, allowed[0]!.stores[0]!.storeId, data.session.access_token);
+    const saved = await loadSavedScope(data.session.user.id);
+    const auto = pickAutoScope(allowed, saved);
+    if (auto) {
+      await selectScope(auto.membership, auto.storeId, data.session.access_token, data.session.user.id);
     }
-  };
-
-  const selectScope = async (m: DriverMembership, storeId: string, tokenOverride?: string) => {
-    const token = tokenOverride ?? sessionRef.current?.access_token;
-    const store = m.stores.find((s) => s.storeId === storeId);
-    if (!token || !store) return;
-
-    setError('');
-    if (scopeRef.current && (scopeRef.current.tenantId !== m.tenantId || scopeRef.current.storeId !== storeId)) {
-      await stopNativeGps();
-      await endBackendShiftBestEffort('context_switch', token, scopeRef.current);
-      await revokeDriverPush(token);
-    }
-
-    // Valida autorização real na API antes de fixar o contexto
-    await apiFetch('/driver-app/state', {
-      token,
-      tenantId: m.tenantId,
-      storeId,
-    });
-
-    setScope({
-      tenantId: m.tenantId,
-      tenantName: m.tenantName,
-      storeId,
-      storeName: store.storeName,
-    });
-
-    void registerDriverPush({ token, tenantId: m.tenantId, storeId });
   };
 
   const clearScope = async () => {

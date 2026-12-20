@@ -335,15 +335,27 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       epoch.assert(captured);
       const raw = await secureStorage.getItem("last-context");
       epoch.assert(captured);
-      if (!active || !raw || current.current.scope) return;
-      const saved = JSON.parse(raw);
-      const m = rows.find(
-        (m) =>
-          m.tenantId === saved.tenantId &&
-          m.stores.some((s) => s.storeId === saved.storeId),
-      );
-      if (saved.userId === user && m)
-        await handlers.current.select(m, saved.storeId);
+      if (!active || current.current.scope) return;
+      if (raw) {
+        try {
+          const saved = JSON.parse(raw);
+          const m = rows.find(
+            (item) =>
+              item.tenantId === saved.tenantId &&
+              item.stores.some((s) => s.storeId === saved.storeId),
+          );
+          if (saved.userId === user && m) {
+            await handlers.current.select(m, saved.storeId);
+            return;
+          }
+        } catch {
+          // fallback para auto-seleção da primeira unidade ativa
+        }
+      }
+      const firstActive = rows.find((item) => item.stores.length > 0);
+      if (firstActive && firstActive.stores[0]) {
+        await handlers.current.select(firstActive, firstActive.stores[0].storeId);
+      }
     })().catch((e) => {
       if (active && captured === epoch.generation) setError(e.message);
     });

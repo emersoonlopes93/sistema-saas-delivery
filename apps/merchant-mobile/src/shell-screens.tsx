@@ -584,6 +584,14 @@ export function More() {
       title: "Operação",
       items: [
         {
+          key: "sales",
+          to: "/sales",
+          label: "Vendas e resumo",
+          hint: "Faturamento, ticket médio e canais de venda",
+          icon: BarChart3,
+          show: can(Permissions.ORDERS_VIEW),
+        },
+        {
           key: "printing",
           to: "/printing",
           label: "Central de impressão",

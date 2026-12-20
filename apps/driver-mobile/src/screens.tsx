@@ -266,8 +266,15 @@ export function DriverShell({ dark, onToggleTheme }: { dark: boolean; onToggleTh
   const [notice, setNotice] = useState('');
   const [onlineNet, setOnlineNet] = useState(typeof navigator === 'undefined' ? true : navigator.onLine);
 
-  const [permState, setPermState] = useState({ fine: false, coarse: false, notifications: false });
+  const [permState, setPermState] = useState({
+    fine: false,
+    coarse: false,
+    background: false,
+    notifications: false,
+  });
   const [showNotifPrompt, setShowNotifPrompt] = useState(false);
+  const permsOnboardedRef = useRef(false);
+  const autoConsentRequestedRef = useRef<string | null>(null);
   const [pendingLocationPrompt, setPendingLocationPrompt] = useState<{
     run: DriverAppRun;
     command: DriverRunCommand;
@@ -296,7 +303,12 @@ export function DriverShell({ dark, onToggleTheme }: { dark: boolean; onToggleTh
     if (!plugin) return;
     try {
       const p = await plugin.getPermissionState();
-      setPermState({ fine: Boolean(p.fine), coarse: Boolean(p.coarse), notifications: Boolean(p.notifications) });
+      setPermState({
+        fine: Boolean(p.fine),
+        coarse: Boolean(p.coarse),
+        background: Boolean(p.background),
+        notifications: Boolean(p.notifications),
+      });
       const alreadyPrompted =
         typeof localStorage !== 'undefined' && localStorage.getItem(NOTIF_PROMPTED_KEY) === '1';
       if (!p.notifications && !alreadyPrompted) {
@@ -308,6 +320,41 @@ export function DriverShell({ dark, onToggleTheme }: { dark: boolean; onToggleTh
       /* noop */
     }
   }, []);
+
+  // Solicitação automática de todas as permissões necessárias no primeiro login
+  useEffect(() => {
+    if (!isNativeAndroid() || !session?.user?.id || permsOnboardedRef.current) return;
+    const onboardKey = `pedehub_driver_perms_onboarded_v1:${session.user.id}`;
+    const alreadyDone = typeof localStorage !== 'undefined' && localStorage.getItem(onboardKey) === '1';
+    if (alreadyDone) {
+      permsOnboardedRef.current = true;
+      return;
+    }
+    permsOnboardedRef.current = true;
+    void (async () => {
+      try {
+        const plugin = getDriverLocationPlugin();
+        if (!plugin) return;
+        const current = await plugin.getPermissionState();
+        if (!current.notifications) {
+          await ensureNativePushPermission();
+        }
+        let locState = current;
+        if (!current.fine && !current.coarse) {
+          locState = await plugin.requestLocationPermission();
+        }
+        if ((locState.fine || locState.coarse) && !locState.background) {
+          await plugin.requestBackgroundLocationPermission().catch(() => undefined);
+        }
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem(onboardKey, '1');
+          localStorage.setItem(NOTIF_PROMPTED_KEY, '1');
+        }
+      } finally {
+        await refreshPermissions();
+      }
+    })();
+  }, [session?.user?.id, refreshPermissions]);
 
   useEffect(() => {
     void refreshPermissions();
@@ -387,26 +434,77 @@ export function DriverShell({ dark, onToggleTheme }: { dark: boolean; onToggleTh
   );
   const lastGpsKeyRef = useRef<string | null>(null);
 
+  // Quando online com permissão de localização concedida, sincroniza o consentimento GPS
+  // automaticamente para que o entregador permaneça rastreável mesmo sem entrega ativa.
+  useEffect(() => {
+    const hasOsPerm = permState.fine || permState.coarse;
+    if (
+      !isNativeAndroid() ||
+      !hasOsPerm ||
+      voluntaryGpsRevokedRef.current ||
+      !presence?.sessionId ||
+      !presence?.generation ||
+      presence.status !== 'online' ||
+      presence.gpsConsent
+    ) {
+      return;
+    }
+    const consentKey = `${presence.sessionId}:${presence.generation}`;
+    if (autoConsentRequestedRef.current === consentKey) return;
+    autoConsentRequestedRef.current = consentKey;
+    void apiFetch('/driver-app/session/gps-consent', {
+      method: 'POST',
+      token,
+      tenantId,
+      storeId,
+      body: JSON.stringify({
+        sessionId: presence.sessionId,
+        generation: presence.generation,
+        granted: true,
+      }),
+      onUnauthorized: onUnauth,
+    })
+      .then(() => loadState(true))
+      .catch(() => {
+        autoConsentRequestedRef.current = null;
+      });
+  }, [
+    permState.fine,
+    permState.coarse,
+    presence?.sessionId,
+    presence?.generation,
+    presence?.status,
+    presence?.gpsConsent,
+    token,
+    tenantId,
+    storeId,
+    onUnauth,
+    loadState,
+  ]);
+
   useEffect(() => {
     const plugin = getDriverLocationPlugin();
     if (!plugin) return;
     const hasOsPerm = permState.fine || permState.coarse;
+    // Rastreamento contínuo enquanto online com consentimento GPS, com ou sem entrega ativa.
     const shouldTrack =
       Boolean(presence?.sessionId && presence?.generation) &&
       presence?.status === 'online' &&
       Boolean(presence?.gpsConsent) &&
       !voluntaryGpsRevokedRef.current &&
-      hasOsPerm &&
-      Boolean(currentEnRouteRun);
+      hasOsPerm;
+
+    const activeOrderId = currentEnRouteRun?.orderId ?? null;
+    const activeAssignmentVersion = currentEnRouteRun?.assignmentVersion ?? null;
 
     const key = shouldTrack
-      ? `${presence!.sessionId}:${presence!.generation}:${currentEnRouteRun!.orderId}:${currentEnRouteRun!.assignmentVersion}`
+      ? `${presence!.sessionId}:${presence!.generation}:${activeOrderId ?? 'idle'}:${activeAssignmentVersion ?? 0}`
       : null;
 
     if (!key) {
       if (lastGpsKeyRef.current !== null) {
         lastGpsKeyRef.current = null;
-        void plugin.stopTracking().catch(() => undefined);
+        void plugin.stopTracking({ revokeConsent: false }).catch(() => undefined);
       }
       return;
     }
@@ -420,8 +518,7 @@ export function DriverShell({ dark, onToggleTheme }: { dark: boolean; onToggleTh
         storeId,
         sessionId: presence!.sessionId!,
         generation: presence!.generation!,
-        orderId: currentEnRouteRun!.orderId,
-        assignmentVersion: currentEnRouteRun!.assignmentVersion,
+        ...(activeOrderId ? { orderId: activeOrderId, assignmentVersion: activeAssignmentVersion! } : {}),
         intervalSeconds: DRIVER_LOCATION_INTERVAL_SECONDS,
       })
       .catch(() => {
@@ -471,7 +568,7 @@ export function DriverShell({ dark, onToggleTheme }: { dark: boolean; onToggleTh
     try {
       if (next === 'paused' || next === 'ended') {
         lastGpsKeyRef.current = null;
-        await getDriverLocationPlugin()?.stopTracking().catch(() => undefined);
+        await getDriverLocationPlugin()?.stopTracking({ revokeConsent: true }).catch(() => undefined);
       }
       await apiFetch('/driver-app/session/state', {
         method: 'POST',
@@ -505,7 +602,7 @@ export function DriverShell({ dark, onToggleTheme }: { dark: boolean; onToggleTh
     voluntaryGpsRevokedRef.current = true;
     lastGpsKeyRef.current = null;
     try {
-      await getDriverLocationPlugin()?.stopTracking().catch(() => undefined);
+      await getDriverLocationPlugin()?.stopTracking({ revokeConsent: true }).catch(() => undefined);
       await apiFetch('/driver-app/location/stop', {
         method: 'POST',
         token,
@@ -1248,46 +1345,117 @@ export function DriverShell({ dark, onToggleTheme }: { dark: boolean; onToggleTh
               </button>
             </div>
 
-            <div className="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-4 space-y-3">
-              <div className="flex items-center gap-2">
-                <Shield className="h-4 w-4 text-[var(--accent)]" />
-                <p className="text-xs font-semibold uppercase tracking-wide text-[var(--muted)]">
-                  Privacidade e permissões
-                </p>
-              </div>
-              {isNativeAndroid() ? (
-                <div className="space-y-2 text-xs">
-                  <div className="flex items-center justify-between rounded-xl border border-[var(--border)] px-3 py-2.5">
-                    <span>Notificações</span>
-                    <span className="font-semibold">
-                      {permState.notifications ? 'Ativadas' : 'Desativadas'}
-                    </span>
+            {(() => {
+              const hasLocPerm = permState.fine || permState.coarse;
+              const pendingItems: Array<{ id: string; label: string; actionLabel: string; onRequest: () => Promise<void> }> = [];
+              if (isNativeAndroid()) {
+                if (!permState.notifications) {
+                  pendingItems.push({
+                    id: 'notifications',
+                    label: 'Notificações de novas corridas',
+                    actionLabel: 'Permitir',
+                    onRequest: async () => {
+                      await ensureNativePushPermission();
+                      await refreshPermissions();
+                    },
+                  });
+                }
+                if (!hasLocPerm) {
+                  pendingItems.push({
+                    id: 'location',
+                    label: 'Localização (GPS)',
+                    actionLabel: 'Permitir',
+                    onRequest: async () => {
+                      await getDriverLocationPlugin()?.requestLocationPermission();
+                      await refreshPermissions();
+                    },
+                  });
+                } else if (!permState.background) {
+                  pendingItems.push({
+                    id: 'background_location',
+                    label: 'Localização em segundo plano',
+                    actionLabel: 'Permitir',
+                    onRequest: async () => {
+                      await getDriverLocationPlugin()?.requestBackgroundLocationPermission();
+                      await refreshPermissions();
+                    },
+                  });
+                }
+                if (hasLocPerm && presence?.sessionId && presence?.status === 'online' && !presence?.gpsConsent) {
+                  pendingItems.push({
+                    id: 'gps_consent',
+                    label: 'Compartilhamento de localização na operação',
+                    actionLabel: 'Ativar',
+                    onRequest: async () => {
+                      voluntaryGpsRevokedRef.current = false;
+                      await apiFetch('/driver-app/session/gps-consent', {
+                        method: 'POST',
+                        token,
+                        tenantId,
+                        storeId,
+                        body: JSON.stringify({
+                          sessionId: presence.sessionId,
+                          generation: presence.generation,
+                          granted: true,
+                        }),
+                        onUnauthorized: onUnauth,
+                      });
+                      await loadState(true);
+                    },
+                  });
+                }
+              }
+
+              // No Android, oculta permissões já concedidas: só exibe o card quando houver pendências ou controle de revogação ativo.
+              if (isNativeAndroid() && pendingItems.length === 0 && !presence?.gpsConsent) {
+                return null;
+              }
+
+              return (
+                <div className="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-4 space-y-3">
+                  <div className="flex items-center gap-2">
+                    <Shield className="h-4 w-4 text-[var(--accent)]" />
+                    <p className="text-xs font-semibold uppercase tracking-wide text-[var(--muted)]">
+                      {pendingItems.length > 0 ? 'Permissões pendentes' : 'Privacidade'}
+                    </p>
                   </div>
-                  <div className="flex items-center justify-between rounded-xl border border-[var(--border)] px-3 py-2.5">
-                    <span>Localização durante entregas</span>
-                    <span className="font-semibold">
-                      {presence?.gpsConsent && (permState.fine || permState.coarse)
-                        ? 'Autorizada em rota'
-                        : 'Desligada'}
-                    </span>
-                  </div>
-                  {presence?.gpsConsent && (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void revokeLocationSharing()}
-                      className="w-full rounded-xl border border-amber-500/40 py-2.5 text-xs font-semibold text-amber-600"
-                    >
-                      Interromper compartilhamento de localização
-                    </button>
+                  {isNativeAndroid() ? (
+                    <div className="space-y-2 text-xs">
+                      {pendingItems.map((item) => (
+                        <div
+                          key={item.id}
+                          className="flex items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/5 px-3 py-2.5"
+                        >
+                          <span className="font-medium">{item.label}</span>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void item.onRequest()}
+                            className="shrink-0 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-white"
+                          >
+                            {item.actionLabel}
+                          </button>
+                        </div>
+                      ))}
+                      {presence?.gpsConsent && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void revokeLocationSharing()}
+                          className="w-full rounded-xl border border-amber-500/40 py-2.5 text-xs font-semibold text-amber-600"
+                        >
+                          Interromper compartilhamento de localização
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-[var(--muted)]">
+                      No navegador, o compartilhamento automático de localização em segundo plano e as notificações nativas ficam desativados. Para esses recursos, use o aplicativo Android PedeHub Entregador.
+                    </p>
                   )}
                 </div>
-              ) : (
-                <p className="text-xs text-[var(--muted)]">
-                  No navegador, o compartilhamento automático de localização em segundo plano e as notificações nativas ficam desativados. Para esses recursos, use o aplicativo Android PedeHub Entregador.
-                </p>
-              )}
-            </div>
+              );
+            })()}
 
             <div className="rounded-2xl border border-[var(--border)] bg-[var(--card)] p-4 space-y-1.5 text-xs text-[var(--muted)]">
               <p className="flex items-center gap-1.5 font-semibold text-[var(--fg)]">

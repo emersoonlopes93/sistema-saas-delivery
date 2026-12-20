@@ -23,6 +23,31 @@ public class DriverLocationCoordinatorTest {
         assertFalse(c.start(new DriverLocationCoordinator.Context(
                 "http://insecure.local", "t", "a", "b", "s", 1L, "o", 1, 20)));
         assertFalse(c.isRunning());
+        // Par inconsistente: orderId informado com assignmentVersion = 0
+        assertFalse(c.start(new DriverLocationCoordinator.Context(
+                "https://api2.kigula.dpdns.org/api", "t", "a", "b", "s", 1L, "o", 0, 20)));
+        assertFalse(c.isRunning());
+    }
+
+    @Test
+    public void supportsContinuousTrackingWithoutActiveOrder() {
+        DriverLocationCoordinator c = new DriverLocationCoordinator();
+        DriverLocationCoordinator.Context idleCtx = new DriverLocationCoordinator.Context(
+                "https://api2.kigula.dpdns.org/api",
+                "jwt-token",
+                "11111111-1111-4111-8111-111111111111",
+                "22222222-2222-4222-8222-222222222222",
+                "33333333-3333-4333-8333-333333333333",
+                1L,
+                null,
+                0,
+                20);
+        assertFalse(idleCtx.hasOrder());
+        assertTrue(c.start(idleCtx));
+        assertTrue(c.isRunning());
+        assertEquals(
+                DriverLocationCoordinator.DispatchDecision.SEND,
+                c.evaluateSample(-23.55, -46.63, 15f, 1000L, 1000L));
     }
 
     @Test

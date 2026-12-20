@@ -185,19 +185,19 @@ export function PrintingScreen() {
   }, []);
 
   const printersQ = useQuery({
-    queryKey: ["printing-printers", scope?.storeId],
+    queryKey: [scope?.tenantId, scope?.storeId, "printing-printers"],
     queryFn: () => api<{ items: StorePrinterSummary[] }>("/printing/printers"),
     enabled: can(Permissions.PRINTING_VIEW) && Boolean(scope?.storeId),
   });
 
   const agentsQ = useQuery({
-    queryKey: ["printing-agents", scope?.storeId],
+    queryKey: [scope?.tenantId, scope?.storeId, "printing-agents"],
     queryFn: () => api<{ items: PrintAgentSummary[] }>("/printing/agents"),
     enabled: can(Permissions.PRINTING_VIEW) && Boolean(scope?.storeId),
   });
 
   const jobsQ = useQuery({
-    queryKey: ["printing-jobs", scope?.storeId],
+    queryKey: [scope?.tenantId, scope?.storeId, "printing-jobs"],
     queryFn: () => api<{ items: PrintJobSummary[] }>("/printing/jobs?limit=40"),
     enabled: can(Permissions.PRINTING_VIEW) && Boolean(scope?.storeId),
     refetchInterval: tab === "queue" ? 5000 : false,

@@ -39,15 +39,19 @@ final class DriverLocationCoordinator {
             this.intervalSeconds = Math.max(10, Math.min(120, intervalSeconds));
         }
 
+        boolean hasOrder() {
+            return orderId != null && !orderId.trim().isEmpty();
+        }
+
         boolean isValid() {
+            boolean orderPairValid = hasOrder() ? assignmentVersion > 0 : assignmentVersion == 0;
             return apiUrl != null && apiUrl.startsWith("https://")
                     && accessToken != null && !accessToken.isEmpty()
                     && tenantId != null && !tenantId.isEmpty()
                     && storeId != null && !storeId.isEmpty()
                     && sessionId != null && !sessionId.isEmpty()
                     && generation > 0
-                    && orderId != null && !orderId.isEmpty()
-                    && assignmentVersion > 0;
+                    && orderPairValid;
         }
     }
 
