@@ -62,7 +62,7 @@ export class WhatsappConnectionCoordinator {
     } catch { return {connection:'unavailable'}; }
   }
 
-  async perform(scope:ConnectionScope,operation:ConnectionOperation):Promise<WhatsappConnectionView> {
+  async perform(scope:ConnectionScope,operation:ConnectionOperation, phone?:string):Promise<WhatsappConnectionView> {
     const config=this.config(scope.storeId);
     if (!config) return {connection:'unavailable'};
     const lease=randomUUID(), instanceId=randomUUID();
@@ -89,6 +89,7 @@ export class WhatsappConnectionCoordinator {
           await adapter.connect(scope.storeId);
           const current=await adapter.status(scope.storeId);
           if (current==='connected' || current==='unavailable') result={connection:current};
+          else if (phone) result={connection:"connecting",pairingCode:await adapter.pair(scope.storeId,phone)};
           else {
             const qr=await adapter.qr(scope.storeId);
             result={connection:'connecting',...(qr?{qrDataUrl:qr}:{})};

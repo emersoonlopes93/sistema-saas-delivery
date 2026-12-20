@@ -307,3 +307,23 @@ test('envio depende de gates independentes, origem segura e loja piloto',async()
     process.env.WHATSAPP_WORKER_ENABLED='true';process.env.STOREFRONT_URL='https://menu.example.test/path';assert.equal(sendConfig('store-a'),null);
   }finally{for(const [k,v] of Object.entries(saved)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 }));
+
+test('Evolution Go pairing code uses scoped credential and validates provider response', async () => {
+  let pairCalls=0;
+  let code:unknown='ABCD1234';
+  const adapter=new EvolutionGoAdapter('https://evo.example.test/',async store=>store==='a'?'fake-a':null,async(input,options)=>{
+    if(String(input).endsWith('/instance/status')) return Response.json({message:'success',data:{Connected:true,LoggedIn:false}});
+    assert.equal(String(input),'https://evo.example.test/instance/pair');
+    assert.equal(new Headers(options?.headers).get('apikey'),'fake-a');
+    assert.equal(options?.method,'POST');
+    assert.deepEqual(JSON.parse(String(options?.body)),{phone:'5513999990000'});
+    pairCalls++;
+    return Response.json({message:'success',data:{PairingCode:code}});
+  });
+  assert.equal(await adapter.pair('a','(13) 99999-0000'),'ABCD1234');
+  await assert.rejects(adapter.pair('b','13999990000'));
+  await assert.rejects(adapter.pair('a','123'));
+  assert.equal(pairCalls,1);
+  code='https://malicious.example';
+  await assert.rejects(adapter.pair('a','13999990000'));
+});

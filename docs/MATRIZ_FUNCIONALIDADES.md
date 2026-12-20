@@ -1,5 +1,7 @@
 # Matriz de Funcionalidades e Estado Real — PedeHub
 
+> **MVP-24A.1 / Gestor:** candidata com pareamento QR/código, contato voluntário no checkout/rastreio, alertas Android e ações rápidas do catálogo; validação física e CI pendentes. Piloto de notificações transacionais confirmado pelo proprietário; sem ativação ampliada.
+
 > **MVP-24A:** base integrada, migration #79 aplicada no Self-Hosted DEV e piloto Xeque Mate conectado com avisos habilitados. Envio real ainda não homologado; candidata corrige perda do consentimento ao selecionar/alterar endereço de entrega. Nenhum reenvio retroativo.
 
 

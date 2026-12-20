@@ -924,7 +924,7 @@ export class OrdersService {
     const { data, error } = await this.db
       .from('orders')
       .select(
-        'id,public_token,order_number,fulfillment_type,delivery_zone_name,subtotal_cents,delivery_fee_cents,total_cents,payment_method,payment_status,operational_status,assigned_driver_id,assigned_at,created_at,updated_at,delivery_address,stores!inner(name,address),order_items(product_name,variant_name,quantity,total_cents,item_kind,combo_version,composition_snapshot,order_item_modifiers(option_name,quantity)),order_status_history(previous_status,new_status,created_at,reason)',
+        'id,public_token,order_number,fulfillment_type,delivery_zone_name,subtotal_cents,delivery_fee_cents,total_cents,payment_method,payment_status,operational_status,assigned_driver_id,assigned_at,created_at,updated_at,delivery_address,stores!inner(name,address,phone),order_items(product_name,variant_name,quantity,total_cents,item_kind,combo_version,composition_snapshot,order_item_modifiers(option_name,quantity)),order_status_history(previous_status,new_status,created_at,reason)',
       )
       .eq('public_token', token)
       .maybeSingle();
@@ -1050,6 +1050,7 @@ export class OrdersService {
       createdAt: String(data.created_at),
       updatedAt: String((data as any).updated_at ?? data.created_at),
       storeName: String((data.stores as any).name),
+      storePhone: (data.stores as any).phone ?? null,
       items,
       delivery:
         data.fulfillment_type === 'delivery'

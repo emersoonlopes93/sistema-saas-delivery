@@ -320,10 +320,10 @@ test('03C.6 Dashboard comercial com indicadores reais, filtros, isolamento multi
     }
     await route.continue();
   });
-  await page.getByRole('button', { name: 'Atualizar' }).click();
+  await expect(page.getByRole('button', { name: 'Atualizar', exact:true })).toHaveCount(0);
   await expect(
     page.getByRole('alert').filter({ hasText: 'Falha simulada no servidor' }),
-  ).toBeVisible();
+  ).toBeVisible({ timeout: 30000 });
   await page.getByRole('button', { name: 'Tentar novamente' }).click();
   await expect(page.getByTestId('kpi-total-orders')).toHaveText('4');
   await page.unroute('**/api/orders/dashboard*');

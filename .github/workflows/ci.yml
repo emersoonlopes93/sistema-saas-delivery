@@ -119,7 +119,7 @@ jobs:
             node --experimental-strip-types --test apps/merchant-web/src/components/pwa/pwa-update-policy.test.ts
           fi
           if [ "${{ needs.classify.outputs.run_storefront }}" = "true" ] || [ "${{ needs.classify.outputs.full_ci }}" = "true" ]; then
-            node --experimental-strip-types --test apps/storefront/src/lib/pwa-branding.test.ts apps/storefront/src/lib/pwa-icon-route.test.ts "apps/storefront/src/app/menu/[tenantSlug]/[storeSlug]/operating-status.test.ts"
+            node --experimental-strip-types --test apps/storefront/src/lib/order-whatsapp.test.ts apps/storefront/src/lib/pwa-branding.test.ts apps/storefront/src/lib/pwa-icon-route.test.ts "apps/storefront/src/app/menu/[tenantSlug]/[storeSlug]/operating-status.test.ts"
           fi
 
       - name: Validate SaaS billing and Mercado Pago checkout on disposable PostgreSQL 17.11

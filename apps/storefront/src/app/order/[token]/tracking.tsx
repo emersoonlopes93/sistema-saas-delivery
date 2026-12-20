@@ -1,4 +1,5 @@
 'use client';
+import { orderWhatsappUrl } from '@/lib/order-whatsapp';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { PublicDeliveryMap } from './public-delivery-map';
@@ -411,6 +412,8 @@ export default function Tracking({ token }: { token: string }) {
                 <h2 data-testid="tracking-headline">{presentation.headline}</h2>
                 <p data-testid="tracking-description">{presentation.description}</p>
               </div>
+
+              {orderWhatsappUrl(data.storePhone,data.orderNumber,data.totalCents)&&<a className="secondary full" target="_blank" rel="noopener noreferrer" href={orderWhatsappUrl(data.storePhone,data.orderNumber,data.totalCents)!}>Enviar pedido pelo WhatsApp</a>}
 
               {presentation.deliveryNote && data.fulfillmentType === 'delivery' ? (
                 <div

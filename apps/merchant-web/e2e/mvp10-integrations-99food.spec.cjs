@@ -541,22 +541,21 @@ test('MVP-10 E2E: Hub de Integrações 99Food -> Webhook HMAC -> Idempotência -
 
   await page.getByRole('button', { name: 'Lista' }).click();
   await page.getByRole('button', { name: 'Ocultar finalizados' }).click();
-  await page.getByTestId('orders-auto-refresh-toggle').click();
-  await expect(page.getByTestId('orders-auto-refresh-toggle')).toHaveText(/Auto pausado/);
+  await expect(page.getByTestId('orders-auto-refresh-toggle')).toHaveCount(0);
   await page.getByTestId('orders-sound-volume').fill('0.45');
   await page.getByTestId('orders-sound-test').click();
   await page.getByTestId('orders-sound-toggle').click();
 
   await page.reload();
   await expect(page.getByRole('button', { name: 'Mostrar finalizados' })).toBeVisible({ timeout: 60000 });
-  await expect(page.getByTestId('orders-auto-refresh-toggle')).toHaveText(/Auto pausado/);
+  await expect(page.getByTestId('orders-auto-refresh-toggle')).toHaveCount(0);
   await expect(page.getByTestId('orders-sound-volume')).toHaveValue('0.45');
   await expect(page.getByTestId('orders-sound-toggle')).not.toHaveText(/Ativar som/);
 
   // Trocar para Filial não vaza preferências da Matriz
   await page.locator('#shell-store').selectOption(secondStore.id);
   await expect(page.getByRole('button', { name: 'Ocultar finalizados' })).toBeVisible({ timeout: 60000 });
-  await expect(page.getByTestId('orders-auto-refresh-toggle')).toHaveText(/Auto 5s/);
+  await expect(page.getByTestId('orders-auto-refresh-toggle')).toHaveCount(0);
   await expect(page.getByTestId('orders-sound-volume')).toHaveValue('0.8');
   await expect(page.getByTestId('orders-sound-toggle')).toHaveText(/Ativar som/);
 
@@ -637,7 +636,6 @@ test('MVP-10 E2E: Hub de Integrações 99Food -> Webhook HMAC -> Idempotência -
   });
   expect(deliveredJump.status).toBe('processed');
 
-  await page.getByRole('button', { name: 'Atualizar' }).click();
   const deliveredColumn = page.getByRole('region', { name: 'Coluna Concluídos' });
   await expect(deliveredColumn.getByTestId(`order-card-${jumpOrderNumber}`)).toBeVisible({
     timeout: 60000,

@@ -14,7 +14,6 @@ import {
   PauseCircle,
   Plus,
   Receipt,
-  RefreshCw,
   ShoppingBag,
   Store,
   Truck,
@@ -78,7 +77,6 @@ export default function DashboardPage() {
     catalogEnabled,
     operatingState,
     operatingStatusState,
-    refreshOperatingStatus,
     can,
     changeStore,
     reload,
@@ -103,7 +101,7 @@ export default function DashboardPage() {
       ? `${storefrontOrigin.replace(/\/$/, '')}/menu/${encodeURIComponent(tenantSlug)}/${encodeURIComponent(selected.slug)}`
       : '';
 
-  const metricsQuery = useMerchantQuery<CommercialDashboardResponse>(`/orders/dashboard?period=${encodeURIComponent(period)}`, !loading && !error && !!tenantId && !!storeId && canViewOrders);
+  const metricsQuery = useMerchantQuery<CommercialDashboardResponse>(`/orders/dashboard?period=${encodeURIComponent(period)}`, !loading && !error && !!tenantId && !!storeId && canViewOrders, 15000);
   const metrics = metricsQuery.data ?? null;
   const metricsLoading = metricsQuery.isLoading;
   const metricsError = metricsQuery.error?.message ?? '';
@@ -215,16 +213,7 @@ export default function DashboardPage() {
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => void refreshOperatingStatus()}
-                  className="gap-1.5"
-                >
-                  <RefreshCw className="h-3.5 w-3.5" />
-                  Atualizar
-                </Button>
+
                 {can(Permissions.STORE_SETTINGS_MANAGE) && (
                   <Link href="/settings/hours">
                     <Button type="button" size="sm" className="gap-1.5">
@@ -292,17 +281,7 @@ export default function DashboardPage() {
                     })}
                   </div>
 
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    disabled={metricsLoading}
-                    onClick={() => void loadMetrics(tenantId, storeId, period)}
-                    className="gap-1.5"
-                  >
-                    <RefreshCw className={`h-3.5 w-3.5 ${metricsLoading ? 'animate-spin' : ''}`} />
-                    Atualizar
-                  </Button>
+
                 </div>
               </div>
 

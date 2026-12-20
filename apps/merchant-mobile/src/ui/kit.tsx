@@ -117,7 +117,7 @@ export function DataState({
       {query.isError && hasData && (
         <Message error>
           Não foi possível atualizar agora. Exibindo os últimos dados.
-          <button onClick={() => query.refetch()}>Atualizar</button>
+          <button onClick={() => query.refetch()}>Tentar novamente</button>
         </Message>
       )}
       {children}

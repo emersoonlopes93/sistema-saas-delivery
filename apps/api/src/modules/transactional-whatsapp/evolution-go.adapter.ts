@@ -112,6 +112,18 @@ export class EvolutionGoAdapter implements TransactionalWhatsappTransport {
     return 'data:image/png;base64,' + base64;
   }
 
+  async pair(storeId: string, phone: string): Promise<string> {
+    const number=normalizeBrazilianWhatsappPhone(phone);
+    if(!number) throw new EvolutionGoError('rejected');
+    const key=await this.key(storeId);
+    const flags=await this.flags(key);
+    if(!flags || flags.loggedIn) throw new EvolutionGoError('rejected');
+    const data=await this.call('/instance/pair',key,'POST',{phone:number});
+    const code=data.PairingCode ?? data.pairingCode;
+    if(typeof code!=='string' || !/^[A-Z0-9]{4}-?[A-Z0-9]{4}$/i.test(code)) throw new EvolutionGoError('invalid_response');
+    return code.toUpperCase();
+  }
+
   async disconnect(storeId: string): Promise<void> {
     await this.call('/instance/disconnect', await this.key(storeId), 'POST', undefined, true);
   }

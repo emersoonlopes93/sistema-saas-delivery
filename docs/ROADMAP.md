@@ -1,5 +1,7 @@
 # ROADMAP OFICIAL — PEDEHUB | SaaS Multi-Tenant para Delivery
 
+> **20/12/2026 — MVP-24A.1 e Gestor:** avisos transacionais homologados pelo proprietário no piloto Xeque Mate. Incremento candidato melhora conexão, contato voluntário e operação Android/Web. Manter promoção DEV restrita ao piloto e validar APK físico antes de encerrar.
+
 > **20/12/2026 — MVP-24A:** base integrada e publicada no DEV; piloto restrito à Xeque Mate, conexão confirmada. Corrigir e homologar opt-in no checkout e entrega real dos avisos antes de ampliar o piloto. [Plano](MVP24A_PLANO_IMPLEMENTACAO.md).
 
 

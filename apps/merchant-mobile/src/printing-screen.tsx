@@ -12,7 +12,6 @@ import {
   ListChecks,
   Plus,
   Printer,
-  RefreshCw,
   RotateCcw,
   Search,
   Smartphone,
@@ -188,19 +187,23 @@ export function PrintingScreen() {
     queryKey: [scope?.tenantId, scope?.storeId, "printing-printers"],
     queryFn: () => api<{ items: StorePrinterSummary[] }>("/printing/printers"),
     enabled: can(Permissions.PRINTING_VIEW) && Boolean(scope?.storeId),
+    refetchInterval: 15000,
+    refetchIntervalInBackground: false,
   });
 
   const agentsQ = useQuery({
     queryKey: [scope?.tenantId, scope?.storeId, "printing-agents"],
     queryFn: () => api<{ items: PrintAgentSummary[] }>("/printing/agents"),
     enabled: can(Permissions.PRINTING_VIEW) && Boolean(scope?.storeId),
+    refetchInterval: 15000,
+    refetchIntervalInBackground: false,
   });
 
   const jobsQ = useQuery({
     queryKey: [scope?.tenantId, scope?.storeId, "printing-jobs"],
     queryFn: () => api<{ items: PrintJobSummary[] }>("/printing/jobs?limit=40"),
     enabled: can(Permissions.PRINTING_VIEW) && Boolean(scope?.storeId),
-    refetchInterval: tab === "queue" ? 5000 : false,
+    refetchInterval: 5000,
   });
 
   const refreshNativeStatus = async () => {
@@ -580,18 +583,7 @@ export function PrintingScreen() {
           <p className="eyebrow">IMPRESSÃO TÉRMICA · {scope?.storeName ?? "UNIDADE"}</p>
           <h1>Central de impressão</h1>
         </div>
-        <button
-          type="button"
-          className="orders-refresh-btn"
-          onClick={() => {
-            void printersQ.refetch();
-            void jobsQ.refetch();
-            void refreshNativeStatus();
-          }}
-        >
-          <RefreshCw size={16} />
-          <span>Atualizar</span>
-        </button>
+
       </header>
 
       {/* Compact operational summary strip with real counts and explicit scope */}

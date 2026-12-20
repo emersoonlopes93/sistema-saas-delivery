@@ -31,7 +31,14 @@ public class PedeHubMessagingService extends FirebaseMessagingService {
                 if(!binding.optBoolean("enabled")||!installation.equals(binding.optString("installationId"))||!generation.equals(String.valueOf(binding.getLong("generation"))))return;
                 String identity=installation+":"+generation+":"+event;
                 String alertRaw=vault.get("alert_binding");if(alertRaw==null)return;
-                String context=new JSONObject(alertRaw).optString("contextKey");
+                JSONObject alertBinding=new JSONObject(alertRaw);
+                String context=alertBinding.optString("contextKey");
+                // Foreground feed owns audible alerts when the authenticated client is ready.
+                // Otherwise keep the existing Android notification as the background fallback.
+                if(MainActivity.resumed && PedeHubSecurePlugin.foregroundAlertsReady && alertBinding.optBoolean("foregroundEnabled") && PedeHubSecurePlugin.instance!=null){
+                    PedeHubSecurePlugin.instance.emit(event,generation,installation,false);
+                    return;
+                }
                 String channelId=data.get("channel");
                 if(channelId==null||!channelId.matches("orders_(sound|silent)_(vibrate|quiet)"))channelId="orders_silent_quiet";
                 boolean sound=channelId.startsWith("orders_sound_"),vibrate=channelId.endsWith("_vibrate");

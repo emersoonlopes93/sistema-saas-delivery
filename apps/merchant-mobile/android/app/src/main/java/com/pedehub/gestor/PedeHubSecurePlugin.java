@@ -4,6 +4,9 @@ import android.Manifest;
 import android.app.NotificationManager;
 import android.content.Intent;
 import android.os.Build;
+import android.media.MediaPlayer;
+import android.speech.tts.TextToSpeech;
+import java.util.Locale;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
@@ -23,8 +26,53 @@ public class PedeHubSecurePlugin extends Plugin {
     static volatile boolean displayBlocked;
     private int bindingRevision;
     private SecureVault vault;
-    @Override public void load() { vault = new SecureVault(getContext()); instance=this; handleTap(getActivity().getIntent()); }
-    @Override protected void handleOnDestroy() { if(instance==this) instance=null; }
+    private MediaPlayer alertPlayer;
+    private TextToSpeech speech;
+    private boolean speechReady;
+    static volatile boolean foregroundAlertsReady;
+    private void stopOperationalAudio() {
+        if(alertPlayer!=null){alertPlayer.release();alertPlayer=null;}
+        if(speech!=null)speech.stop();
+    }
+    private void speakAlert(String phrase, float volume, boolean preview) {
+        if(!speechReady || phrase.isEmpty() || speech==null || !MainActivity.resumed || (!preview && !foregroundAlertsReady))return;
+        android.os.Bundle params=new android.os.Bundle();
+        params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME,volume);
+        speech.speak(phrase,TextToSpeech.QUEUE_ADD,params,java.util.UUID.randomUUID().toString());
+    }
+    private static float volume(Double value) {return value==null?0.8f:(float)Math.max(0,Math.min(1,value));}
+    @PluginMethod public void playOperationalAlert(PluginCall call) {
+        getActivity().runOnUiThread(()->{
+            synchronized(DISPLAY_LOCK){
+                try {
+                    JSONObject binding=new JSONObject(vault.get("alert_binding"));
+                    boolean preview=call.getBoolean("preview",false);
+                    if((!preview && (displayBlocked || !binding.optBoolean("foregroundEnabled"))) || !MainActivity.resumed
+                       || call.getInt("revision",-1)!=bindingRevision || !binding.optString("contextKey").equals(call.getString("contextKey"))) {if(preview)call.reject("Alert context unavailable");else call.resolve();return;}
+                    String phrase=call.getString("phrase","");
+                    if(phrase.length()>160){call.reject("Invalid alert");return;}
+                    if(preview && !phrase.isEmpty() && !speechReady){call.reject("Voice unavailable");return;}
+                    final int revision=bindingRevision;
+                    float voiceVolume=volume(call.getDouble("voiceVolume"));
+                    if(call.getBoolean("sound",false)) {
+                        if(alertPlayer!=null){alertPlayer.release();alertPlayer=null;}
+                        alertPlayer=MediaPlayer.create(getContext(),R.raw.new_order);
+                        if(alertPlayer!=null){
+                            float soundVolume=volume(call.getDouble("soundVolume"));alertPlayer.setVolume(soundVolume,soundVolume);
+                            alertPlayer.setOnCompletionListener(player->{if(alertPlayer==player){player.release();alertPlayer=null;if(revision==bindingRevision)speakAlert(phrase,voiceVolume,preview);}});
+                            alertPlayer.start();
+                        } else if(revision==bindingRevision)speakAlert(phrase,voiceVolume,preview);
+                    } else if(revision==bindingRevision)speakAlert(phrase,voiceVolume,preview);
+                    call.resolve();
+                }catch(Exception ignored){call.reject("Operational audio unavailable");}
+            }
+        });
+    }
+    @Override public void load() { vault = new SecureVault(getContext()); instance=this; foregroundAlertsReady=false;
+        speech=new TextToSpeech(getContext(),status->{if(status==TextToSpeech.SUCCESS && speech!=null){speechReady=speech.setLanguage(new Locale("pt","BR"))>=TextToSpeech.LANG_AVAILABLE;}});
+        handleTap(getActivity().getIntent()); }
+    @Override protected void handleOnPause(){stopOperationalAudio();}
+    @Override protected void handleOnDestroy() { if(instance==this){instance=null;foregroundAlertsReady=false;}stopOperationalAudio();if(speech!=null){speech.shutdown();speech=null;} }
     @PluginMethod public void get(PluginCall call) {
         try { JSObject result=new JSObject();String value=vault.get(call.getString("key"));result.put("value",value==null?JSONObject.NULL:value);call.resolve(result); }
         catch(Exception e) { call.reject("Secure storage unavailable"); }
@@ -43,12 +91,13 @@ public class PedeHubSecurePlugin extends Plugin {
                 if(!enabled) displayBlocked=true;
                 String context=call.getString("contextKey","");
                 String previous=vault.get("alert_binding");
-                JSONObject next=new JSONObject().put("contextKey",context).put("enabled",enabled);
+                boolean foregroundEnabled=enabled && call.getBoolean("foregroundEnabled",false);
+                JSONObject next=new JSONObject().put("contextKey",context).put("enabled",enabled).put("foregroundEnabled",foregroundEnabled);
                 vault.put("alert_binding",next.toString());
                 if(previous==null || !new JSONObject(previous).optString("contextKey").equals(context) || !enabled)
-                    cancelOrderNotificationsOnly();
-                displayBlocked=!enabled;call.resolve();
-            }catch(Exception e){displayBlocked=true;call.reject("Alert binding unavailable");}
+                    { cancelOrderNotificationsOnly(); getActivity().runOnUiThread(this::stopOperationalAudio); }
+                foregroundAlertsReady=foregroundEnabled;displayBlocked=!enabled;call.resolve();
+            }catch(Exception e){displayBlocked=true;foregroundAlertsReady=false;call.reject("Alert binding unavailable");}
         }
     }
     @PluginMethod public void claimEvent(PluginCall call) {

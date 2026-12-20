@@ -30,7 +30,7 @@ export type WhatsappHistoryItem = {
   createdAt: string;
 };
 export type WhatsappConnectionState = 'unavailable' | 'disconnected' | 'connecting' | 'connected' | 'needs_attention' | 'passkey_required';
-export type WhatsappConnectionView = { connection: WhatsappConnectionState; qrDataUrl?: string };
+export type WhatsappConnectionView = { connection: WhatsappConnectionState; qrDataUrl?: string; pairingCode?: string };
 export type WhatsappSettingsView = WhatsappPreferences & {
   activationAvailable: boolean;
   connection: WhatsappConnectionState;

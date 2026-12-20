@@ -497,6 +497,7 @@ export interface PublicOrderTrackingResponse {
   createdAt: string;
   updatedAt: string;
   storeName: string;
+  storePhone?: string | null;
   items: PublicOrderTrackingItem[];
   delivery: PublicOrderDeliveryInfo | null;
   statusHistory: PublicOrderStatusHistoryItem[];

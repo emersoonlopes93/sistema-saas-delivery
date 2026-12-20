@@ -10,7 +10,8 @@ import {
   X,
 } from "lucide-react";
 import { Permissions } from "@saas/permissions";
-import { api, queries } from "../client";
+import { api, epoch, queries } from "../client";
+import { randomId } from "../runtime";
 import { useSession } from "../session";
 import {
   DataState,
@@ -41,6 +42,7 @@ import type {
   ModifierGroupOverviewItem,
   ModifierOptionSummaryItem,
   ProductComplementsResponse,
+  ProductRecord,
   UnifiedCatalogItem,
   UnifiedCatalogResponse,
 } from "./types";
@@ -59,6 +61,8 @@ export function UnifiedCatalogScreen() {
   const can = useCan();
   const online = useOnline();
   const { scope } = useSession();
+  const canUpdate = can(Permissions.CATALOG_UPDATE);
+  const canCommercial = can(Permissions.CATALOG_COMMERCIAL_MANAGE);
   const canCreate = can(Permissions.CATALOG_CREATE);
   const canManageModifiers = can(Permissions.CATALOG_MANAGE_MODIFIERS);
   const scopeKey = scope ? `${scope.tenantId}:${scope.storeId}` : "default";
@@ -77,6 +81,10 @@ export function UnifiedCatalogScreen() {
   const [optionsByGroupId, setOptionsByGroupId] = useState<
     Record<string, ModifierOptionSummaryItem[]>
   >({});
+  const [actionError, setActionError] = useState("");
+  const [actionBusy, setActionBusy] = useState(false);
+  const actionLock = useRef(false);
+  const duplicateIds = useRef(new Map<string, string>());
   const restoredScrollRef = useRef(false);
 
   const path = useMemo(() => buildUnifiedCatalogPath(filters), [filters]);
@@ -168,6 +176,53 @@ export function UnifiedCatalogScreen() {
     navigate(resolveCatalogItemRoute(item), {
       state: { from: "/catalog/unified" },
     });
+  }
+
+  async function quickAction(item: UnifiedCatalogItem, action: "status" | "duplicate") {
+    if (actionLock.current || !online) return;
+    const generation = epoch.generation;
+    const pause = item.commercial_status === "active";
+    if (!window.confirm(action === "duplicate" ? `Duplicar “${item.name}” como novo rascunho?` : `${pause ? "Pausar" : "Retomar"} “${item.name}”?`)) return;
+    actionLock.current = true;
+    setActionBusy(true);
+    setActionError("");
+    try {
+      const base = `/catalog/${item.product_kind === "simple" ? "products" : item.product_kind === "pizza" ? "pizzas" : "combos"}/${item.id}`;
+      if (action === "duplicate") {
+        let id: string;
+        if (item.product_kind === "simple") {
+          const key = `${scopeKey}:${item.id}`;
+          const requestId = duplicateIds.current.get(key) ?? randomId();
+          duplicateIds.current.set(key, requestId);
+          id = (await api<{id: string}>(base + "/duplicate", {method:"POST",body:{requestId}})).id;
+          duplicateIds.current.delete(key);
+        } else {
+          // Combo duplication is not idempotent: never automatically retry.
+          id = (await api<{productId:string}>(base + "/duplicate", {method:"POST",body:{name:(item.name.slice(0,110)+" (cópia)")}})).productId;
+        }
+        epoch.assert(generation);
+        void queries.invalidateQueries();
+        openItem({...item,id});
+      } else {
+        if (item.product_kind === "simple") {
+          const current = await api<ProductRecord>(base);
+          if (current.status !== (pause ? "active" : "inactive") || !current.updated_at) throw new Error("O produto foi alterado. Confira a situação atual antes de continuar.");
+          await api(base,{method:"PUT",body:{name:current.name,category_id:current.category_id,description:current.description,internal_code:current.internal_code,position:current.position,status:pause?"inactive":"active",expectedUpdatedAt:current.updated_at}});
+        } else {
+          await api(base+"/status",{method:"PUT",body:{status:pause?"paused":"published",...(item.product_kind==="pizza"?{expectedRevision:item.revision}:{})}});
+        }
+        epoch.assert(generation);
+        void queries.invalidateQueries();
+      }
+    } catch(e) {
+      if(epoch.generation===generation) {
+        setActionError(e instanceof Error ? e.message : "Não foi possível concluir a ação. Confira o catálogo antes de tentar novamente.");
+        void unified.refetch();
+      }
+    } finally {
+      actionLock.current=false;
+      if(epoch.generation===generation)setActionBusy(false);
+    }
   }
 
   const counts = overview.data?.counts;
@@ -354,6 +409,7 @@ export function UnifiedCatalogScreen() {
         </div>
       )}
 
+      {actionError && <p role="alert" className="message error">{actionError}</p>}
       <DataState
         query={unified}
         empty={Boolean(unified.data && sortedItems.length === 0)}
@@ -406,6 +462,11 @@ export function UnifiedCatalogScreen() {
                   {item.has_unpublished_changes && (
                     <span className="badge warn">Alterações não publicadas</span>
                   )}
+                </div>
+                <div className="catalog-item-badges" style={{gap:".4rem"}}>
+                  {(item.product_kind==="simple"?canUpdate:canCommercial)&&<button className="ghost-btn" onClick={()=>openItem(item)}>Editar</button>}
+                  {(item.product_kind==="simple"?canUpdate:canCommercial)&&["active","paused"].includes(item.commercial_status)&&<button className="ghost-btn" disabled={!online||actionBusy} onClick={()=>void quickAction(item,"status")}>{item.commercial_status==="active"?"Pausar":"Retomar"}</button>}
+                  {((item.product_kind==="simple"&&canCreate&&canManageModifiers&&canCommercial)||(item.product_kind==="combo"&&canCommercial))&&<button className="ghost-btn" disabled={!online||actionBusy} onClick={()=>void quickAction(item,"duplicate")}>Duplicar</button>}
                 </div>
               </div>
             ))}

@@ -1,5 +1,5 @@
 import { BluetoothPrintNative, browserTest, secureStorage } from "./native";
-import { enablePush, updateDevicePreferences } from "./push";
+import { enablePush, getDevicePreferences, updateDevicePreferences } from "./push";
 import type { Scope } from "./client";
 
 const ONBOARDING_KEY_PREFIX = "merchant_permissions_onboarded_v1:";
@@ -24,6 +24,8 @@ export async function runFirstLoginPermissionsOnboarding(
 
   // 1. Notificações + ativação de alertas/som em foreground
   try {
+    // Initialize ownership before changing installation preferences.
+    await getDevicePreferences(userId);
     await updateDevicePreferences(userId, {
       alertsEnabled: true,
       sound: true,

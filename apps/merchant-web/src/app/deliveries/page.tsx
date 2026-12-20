@@ -12,7 +12,6 @@ import {
   Map as MapIcon,
   MapPin,
   Package,
-  RefreshCw,
   Truck,
   UserCheck,
   Users,
@@ -87,7 +86,6 @@ export default function DeliveriesPage() {
   const [batchFailures, setBatchFailures] = React.useState<Array<{ orderId: string; message: string }>>([]);
   const [fleetBusyKey, setFleetBusyKey] = React.useState<string | null>(null);
   const [loading, setLoading] = React.useState(true);
-  const [refreshing, setRefreshing] = React.useState(false);
   const [error, setError] = React.useState('');
   const [notice, setNotice] = React.useState('');
   const [busyOrderId, setBusyOrderId] = React.useState<string | null>(null);
@@ -132,8 +130,6 @@ export default function DeliveriesPage() {
         abortControllerRef.current?.abort();
         setLoading(true);
         setError('');
-      } else {
-        setRefreshing(true);
       }
 
       const controller = new AbortController();
@@ -178,7 +174,6 @@ export default function DeliveriesPage() {
       } finally {
         if (!controller.signal.aborted && activeScopeRef.current === capturedScope) {
           setLoading(false);
-          setRefreshing(false);
         }
       }
     },
@@ -194,7 +189,10 @@ export default function DeliveriesPage() {
     const interval = setInterval(() => {
       if (!document.hidden) void loadOverview(true);
     }, POLL_INTERVAL_MS);
-    return () => clearInterval(interval);
+    const refresh = () => { if (!document.hidden) void loadOverview(true); };
+    document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("online", refresh);
+    return () => { clearInterval(interval); document.removeEventListener("visibilitychange", refresh); window.removeEventListener("online", refresh); };
   }, [canViewDeliveries, storeId, loadOverview]);
 
   const openAssignModal = (order: DeliveryOrderItem) => {
@@ -476,15 +474,7 @@ export default function DeliveriesPage() {
                 {showMap ? 'Ocultar mapa' : 'Mapa da frota'}
               </Button>
             ) : null}
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => void loadOverview(false)}
-              disabled={loading || refreshing}
-            >
-              <RefreshCw className={`mr-2 h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} />
-              Atualizar
-            </Button>
+
           </div>
         }
       />
