@@ -307,6 +307,10 @@ jobs:
         if: needs.classify.outputs.run_pg == 'true' || needs.classify.outputs.full_ci == 'true'
         run: node scripts/mvp20-22-delivery-pg-test.cjs
 
+      - name: Verify MVP-24A WhatsApp consent, outbox and tenant scope on PostgreSQL 17.11
+        if: needs.classify.outputs.run_pg == 'true' || needs.classify.outputs.full_ci == 'true'
+        run: node scripts/mvp24a-whatsapp-pg-test.cjs
+
       - name: Verify MVP-18A backward compatibility and cross-version idempotency
         if: needs.classify.outputs.run_pg == 'true' || needs.classify.outputs.full_ci == 'true'
         env:

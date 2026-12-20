@@ -1,3 +1,4 @@
+import { whatsappConsentSchema } from './transactional-whatsapp.js';
 import { z } from 'zod';
 import { checkoutComboItemSchema } from './combos.js';
 import { checkoutPizzaItemSchema } from './pizzas.js';
@@ -215,6 +216,7 @@ export type CheckoutItemInput = z.infer<typeof checkoutItemInputSchema>;
 
 export const checkoutInputSchema = z.object({
   idempotencyKey: uuid,
+  whatsappConsent: whatsappConsentSchema,
   expectedSubtotalCents: cents,
   expectedDeliveryFeeCents: cents.optional(),
   customer: z.object({ name: z.string().trim().min(2).max(160), phone }).strict(),

@@ -33,6 +33,40 @@ const formatTime = (iso?: string | null) => {
   return date.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
 };
 
+function WhatsappPreference({ token }: { token: string }) {
+  const [active, setActive] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const endpoint = `${base}/public/orders/${encodeURIComponent(token)}/whatsapp`;
+  useEffect(() => {
+    const controller = new AbortController();
+    setActive(false);
+    setMessage("");
+    void fetch(endpoint, { cache: "no-store", signal: controller.signal }).then(async response => {
+      if (!response.ok) return;
+      const result = await response.json();
+      if (!controller.signal.aborted) setActive(result.active === true);
+    }).catch(() => { /* Tracking remains available even when preferences are unavailable. */ });
+    return () => controller.abort();
+  }, [endpoint]);
+  async function stop() {
+    setBusy(true); setMessage("");
+    try {
+      const response = await fetch(endpoint + "/stop", { method: "POST", cache: "no-store" });
+      if (!response.ok || (await response.json()).revoked !== true) throw new Error();
+      setActive(false);
+      setMessage("Você não receberá novos avisos deste pedido pelo WhatsApp.");
+    } catch { setMessage("Não conseguimos alterar sua preferência. Tente novamente."); }
+    finally { setBusy(false); }
+  }
+  if (!active && !message) return null;
+  return <div className="state tracking-card">
+    <h2>Atualizações pelo WhatsApp</h2>
+    {active && <><p>Você autorizou avisos sobre este pedido.</p><button type="button" className="link" onClick={stop} disabled={busy}>{busy ? "Salvando..." : "Parar de receber avisos"}</button></>}
+    {message && <p role="status">{message}</p>}
+  </div>;
+}
+
 export default function Tracking({ token }: { token: string }) {
   const [data, setData] = useState<PublicOrderTrackingData | null>(null);
   const [loading, setLoading] = useState(true);
@@ -355,6 +389,8 @@ export default function Tracking({ token }: { token: string }) {
                 </button>
               </div>
             )}
+
+            <WhatsappPreference key={token} token={token} />
 
             {/* Main Order Status Card */}
             <div className="state tracking-card">
