@@ -1167,7 +1167,7 @@ test('03C.5B Geoapify Integration: autocomplete, building-level precision vs app
     assert.equal(autoRes.suggestions.length, 2);
     assert.equal(autoRes.suggestions[0]?.isConfirmableBuildingLevel, true);
     assert.equal(autoRes.suggestions[0]?.precision, 'rooftop');
-    assert.equal(autoRes.suggestions[0]?.zipCode, '01310100');
+    assert.equal(autoRes.suggestions[0]?.zipCode, null); // unverified geographic postcode
     assert.equal(autoRes.suggestions[1]?.isConfirmableBuildingLevel, false);
     assert.equal(autoRes.suggestions[1]?.precision, 'geometric_center');
     assert.equal(JSON.stringify(autoRes).includes(FAKE_KEY), false);

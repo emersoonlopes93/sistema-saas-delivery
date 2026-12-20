@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import Script from "next/script";
+import { DeliveryLocationPicker, type Point } from "./delivery-location-picker";
 import {
   evaluateStorefrontCheckoutAvailability,
   type PublicStoreOperatingState,
@@ -146,6 +147,8 @@ export function CheckoutPanel({
     "idle" | "loading" | "found" | "not_found" | "unavailable"
   >("idle");
   const [precisionWarning, setPrecisionWarning] = useState("");
+  const [locationRecovery,setLocationRecovery] = useState<{addressKey:string;anchor?:Point}|null>(null);
+  const [searchError,setSearchError] = useState("");
   const [attributionText, setAttributionText] = useState(
     "Powered by Geoapify · © OpenStreetMap contributors",
   );
@@ -172,7 +175,6 @@ export function CheckoutPanel({
   const addressRevisionRef = useRef(0);
   const quotedAddressKeyRef = useRef("");
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const fieldLookupTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastCepQueriedRef = useRef("");
   const cepAutoFilledRef = useRef(false);
   const key = useRef("");
@@ -249,7 +251,6 @@ export function CheckoutPanel({
       quoteAbortRef.current?.abort();
       addressRevisionRef.current += 1;
       if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
-      if (fieldLookupTimerRef.current) clearTimeout(fieldLookupTimerRef.current);
       return;
     }
     setConfig(null);
@@ -264,6 +265,8 @@ export function CheckoutPanel({
     setGeoQuote(null);
     setQuoteNotice("");
     setSearchQuery("");
+    setSearchError("");
+    setLocationRecovery(null);
     setSuggestions([]);
     setSelectedSuggestion(null);
     setHasSearchedAddress(false);
@@ -322,6 +325,7 @@ export function CheckoutPanel({
   }, [open, config, consumerSession]);
 
   function invalidateAddressQuote() {
+    setLocationRecovery(null);
     addressRevisionRef.current += 1;
     quotedAddressKeyRef.current = "";
     quoteAbortRef.current?.abort();
@@ -334,7 +338,6 @@ export function CheckoutPanel({
     autocompleteAbortRef.current?.abort();
     cepAbortRef.current?.abort();
     if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
-    if (fieldLookupTimerRef.current) clearTimeout(fieldLookupTimerRef.current);
     lastCepQueriedRef.current = "";
     setSearchingAddress(false);
     setCepStatus("idle");
@@ -502,6 +505,7 @@ export function CheckoutPanel({
     const controller = new AbortController();
     autocompleteAbortRef.current = controller;
     setSearchingAddress(true);
+    setSearchError("");
 
     // A livre busca não herda o endereço anterior. Os campos estruturados
     // fornecem seu contexto explicitamente.
@@ -527,10 +531,7 @@ export function CheckoutPanel({
       if (!response.ok) {
         setSuggestions([]);
         setHasSearchedAddress(true);
-        setError(
-          data?.message ||
-          "Não foi possível buscar sugestões de endereço no momento.",
-        );
+        setSearchError(data?.message || "Não foi possível buscar sugestões. Você pode preencher o CEP normalmente.");
         return;
       }
       setSuggestions(Array.isArray(data?.suggestions) ? data.suggestions : []);
@@ -543,6 +544,7 @@ export function CheckoutPanel({
         return;
       }
       setSuggestions([]);
+      setSearchError("Busca de sugestões indisponível. Preencha pelo CEP.");
     } finally {
       if (!controller.signal.aborted) {
         setSearchingAddress(false);
@@ -563,7 +565,6 @@ export function CheckoutPanel({
 
     cepAbortRef.current?.abort();
     const controller = new AbortController();
-    const revision = addressRevisionRef.current;
     cepAbortRef.current = controller;
     setCepStatus("loading");
 
@@ -578,7 +579,7 @@ export function CheckoutPanel({
         return;
       }
       const data = await response.json().catch(() => null);
-      if (controller.signal.aborted || revision !== addressRevisionRef.current || !data) return;
+      if (controller.signal.aborted || !data) return;
       if (data.status === "not_found") {
         setCepStatus("not_found");
         return;
@@ -613,15 +614,7 @@ export function CheckoutPanel({
         if (data.street && !currentNumber && numberEl) {
           numberEl.focus();
         }
-        if (isGeoQuoteFlow && data.street && currentNumber) {
-          const queryText = `${data.street}, ${currentNumber}`;
-          setSearchQuery(queryText);
-          void fetchAddressSuggestions(queryText, {
-            zipCode: data.zipCode,
-            city: data.city,
-            state: data.state,
-          });
-        }
+
       }
       setCepStatus("found");
       setGeoQuote(null);
@@ -633,33 +626,9 @@ export function CheckoutPanel({
     }
   }
 
-  function scheduleSuggestionsFromAddressFields() {
-    if (!isGeoQuoteFlow) return;
-    if (fieldLookupTimerRef.current) clearTimeout(fieldLookupTimerRef.current);
-    fieldLookupTimerRef.current = setTimeout(() => {
-      const form = formRef.current;
-      if (!form) return;
-      const values = new FormData(form);
-      const streetVal = String(values.get("street") || "").trim();
-      const numberVal = String(values.get("number") || "").trim();
-      const cityVal = String(values.get("city") || "").trim();
-      const zipVal = String(values.get("zipCode") || "").trim();
-      if (streetVal.length < 3) return;
-      if (!numberVal && cityVal.length < 2 && !/^\d{5}-?\d{3}$/.test(zipVal)) return;
-      const queryText = numberVal ? `${streetVal}, ${numberVal}` : streetVal;
-      setSearchQuery(queryText);
-      void fetchAddressSuggestions(queryText, {
-        zipCode: zipVal,
-        city: cityVal,
-        state: String(values.get("state") || "").trim(),
-      });
-    }, 350);
-  }
-
   function handleSearchInputChange(nextValue: string) {
     setSearchQuery(nextValue);
     autocompleteAbortRef.current?.abort();
-    if (fieldLookupTimerRef.current) clearTimeout(fieldLookupTimerRef.current);
     setSearchingAddress(false);
     setSuggestions([]);
     setHasSearchedAddress(false);
@@ -681,8 +650,6 @@ export function CheckoutPanel({
   function applySuggestion(suggestion: AddressSuggestion) {
     const form = formRef.current;
     if (!form) return;
-    cancelAddressLookups();
-    invalidateAddressQuote();
     const previous = new FormData(form);
     const previousCep = String(previous.get("zipCode") || "").trim();
     const normalize = (value: unknown) => String(value ?? "").normalize("NFD")
@@ -691,6 +658,12 @@ export function CheckoutPanel({
       normalize(previous.get("street")) === normalize(suggestion.street) &&
       normalize(previous.get("city")) === normalize(suggestion.city) &&
       normalize(previous.get("state")) === normalize(suggestion.state));
+    if (cepStatus === "found" && !sameAddress) {
+      setSearchError("O CEP já identificado corresponde a outro endereço. Altere o CEP antes de escolher uma nova sugestão.");
+      return;
+    }
+    cancelAddressLookups();
+    invalidateAddressQuote();
     const preservedCep = sameAddress ? previousCep : "";
     const setField = (fieldName: string, value: string | null) => {
       const input = form.elements.namedItem(fieldName) as HTMLInputElement | null;
@@ -702,11 +675,13 @@ export function CheckoutPanel({
       const cep = suggestion.zipCode ?? "";
       setField("zipCode", cep.length === 8 ? `${cep.slice(0, 5)}-${cep.slice(5)}` : cep);
     }
-    setField("street", suggestion.street);
-    setField("number", suggestion.number);
-    setField("neighborhood", suggestion.neighborhood);
-    setField("city", suggestion.city);
-    setField("state", suggestion.state);
+    if (!preservedCep) {
+      setField("street", suggestion.street);
+      setField("neighborhood", suggestion.neighborhood);
+      setField("city", suggestion.city);
+      setField("state", suggestion.state);
+    }
+    if (!sameAddress || suggestion.number) setField("number", suggestion.number);
 
     cepAutoFilledRef.current = false;
     setSelectedSuggestion(suggestion);
@@ -733,7 +708,7 @@ export function CheckoutPanel({
     }
   }
 
-  async function requestDeliveryQuote() {
+  async function requestDeliveryQuote(confirmedLocation?: Point) {
     const form = formRef.current;
     if (!form || quoting || deliveryModeUnavailable || cepStatus === "loading") return;
     const values = new FormData(form);
@@ -757,6 +732,7 @@ export function CheckoutPanel({
     quoteAbortRef.current = controller;
     const revision = addressRevisionRef.current;
     const addressKey = deliveryAddressKey(values);
+    if (confirmedLocation && locationRecovery?.addressKey !== addressKey) return;
     quotedAddressKeyRef.current = "";
     setQuoting(true);
     setError("");
@@ -766,18 +742,24 @@ export function CheckoutPanel({
       const response = await fetch(`${path}/delivery-quote`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ address }),
+        body: JSON.stringify({ address, ...(confirmedLocation ? {confirmedLocation} : {}) }),
         signal: controller.signal,
       });
       const data = await response.json().catch(() => null);
       if (controller.signal.aborted || revision !== addressRevisionRef.current || !formRef.current || deliveryAddressKey(new FormData(formRef.current)) !== addressKey) return;
       if (!response.ok || !data) {
+        if(data?.code === "location_confirmation_required") {
+          setLocationRecovery({addressKey, anchor:data.anchor});
+          setQuoteNotice("Confirme o local da entrega para continuar.");
+          return;
+        }
         throw Error(
           data?.message ||
           "Não foi possível validar o endereço para entrega.",
         );
       }
       quotedAddressKeyRef.current = addressKey;
+      setLocationRecovery(null);
       setGeoQuote(data);
       setPrecisionWarning("");
       if (data.decision === "excluded") {
@@ -1347,7 +1329,7 @@ export function CheckoutPanel({
                             {isGeoQuoteFlow && (
                               <div className="address-autocomplete-box">
                                 <label htmlFor="checkout-address-search">
-                                  Buscar sugestões de endereço
+                                  Não sabe o CEP? Buscar sugestões de endereço
                                 </label>
                                 <div className="address-search-row">
                                   <input
@@ -1376,6 +1358,7 @@ export function CheckoutPanel({
                                       : "Buscar sugestões"}
                                   </button>
                                 </div>
+                                {searchError && <p role="status" className="field-error">{searchError}</p>}
                                 {suggestions.length > 0 && (
                                   <ul
                                     data-testid="address-suggestions-list"
@@ -1397,7 +1380,7 @@ export function CheckoutPanel({
                                             }`}
                                           >
                                             {item.isConfirmableBuildingLevel
-                                              ? "Imóvel confirmado"
+                                              ? "Imóvel encontrado — confira os dados"
                                               : "Localização aproximada (informe o número)"}
                                           </small>
                                         </button>
@@ -1436,11 +1419,15 @@ export function CheckoutPanel({
                                 if (!target?.name) return;
                                 if (["street", "neighborhood", "city", "state"].includes(target.name)) {
                                   cepAutoFilledRef.current = false;
+                                  setCepStatus("idle");
                                 }
                                 const hadQuote = Boolean(geoQuote);
-                                cancelAddressLookups();
+                                if (target.name === "zipCode" || ["street", "neighborhood", "city", "state"].includes(target.name)) cancelAddressLookups();
+                                else { autocompleteAbortRef.current?.abort(); if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current); setSearchingAddress(false); }
                                 invalidateAddressQuote();
                                 setSelectedSuggestion(null);
+                                setSearchQuery("");
+                                setSearchError("");
                                 setSuggestions([]);
                                 setHasSearchedAddress(false);
                                 setPrecisionWarning("");
@@ -1492,7 +1479,6 @@ export function CheckoutPanel({
                                   name="number"
                                   required
                                   placeholder="Ex.: 150"
-                                  onChange={() => scheduleSuggestionsFromAddressFields()}
                                 />
                               </label>
                               <label className="wide">
@@ -1501,7 +1487,6 @@ export function CheckoutPanel({
                                   name="street"
                                   required
                                   placeholder="Nome da rua ou avenida"
-                                  onChange={() => scheduleSuggestionsFromAddressFields()}
                                 />
                               </label>
                               <label>
@@ -1531,6 +1516,7 @@ export function CheckoutPanel({
                                 <input name="reference" placeholder="Próximo a..." />
                               </label>
                             </div>
+                            {isGeoQuoteFlow && locationRecovery && <DeliveryLocationPicker key={locationRecovery.addressKey} anchor={locationRecovery.anchor} busy={quoting} onConfirm={point=>void requestDeliveryQuote(point)} />}
                             {isGeoQuoteFlow && (
                               <div className="quote-box">
                                 <button

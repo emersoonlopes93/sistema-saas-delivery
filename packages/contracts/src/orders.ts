@@ -131,6 +131,7 @@ export type DeliveryAddressAutocompleteResponse = z.infer<
 export const deliveryQuoteInputSchema = z
   .object({
     address: structuredDeliveryAddressSchema,
+    confirmedLocation: confirmedCoordinatesSchema.optional(),
   })
   .strict();
 export type DeliveryQuoteInput = z.infer<typeof deliveryQuoteInputSchema>;

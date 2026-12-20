@@ -188,3 +188,7 @@ Migrations 62+63 ensaiadas em PostgreSQL 17.11 e na restauração 17.6, com retr
 **Nota de correção 19/12/2026 — checkout geográfico:** LEGACY sem zonas nominais não recebe pedidos com entrega; SHADOW sem zonas nominais usa cotação geográfica quando há área ativa de permissão. SHADOW com zonas mantém autoridade nominal. Correção de comunicação e validação em preparação para CI; sem ativação GEOGRAPHIC.
 
 **PR #105 — painel de entrega:** escolha comercial, estado efetivo do checkout, simulação administrativa independente da ativação e alertas indicativos das faixas. Novas lojas mantêm início seguro até configuração e confirmação; unidades existentes não são migradas automaticamente. Implementação em revisão; sem alteração do banco ou ativação de flags remotas.
+
+**PR #105 — atualização pós-merge:** interface e configuração comercial integradas à main; Merchant Web/Storefront READY, API Dokploy done, smoke pós-deploy confirmado. Xeque Mate: SHADOW já vigente, entrega/retirada habilitadas, preço de frete e total exibidos no checkout; sem alteração comercial, sem pedido gerado. Divergências no CEP do provedor e falta de coordenadas exatas continuam pendentes de remediação.
+
+**P0 checkout — localização:** busca de rua em índice postal, cotação direta sem autocomplete obrigatório e recuperação explícita por mapa/GPS com validação postal e reversa; localização confirmada tem proveniência própria e nunca altera faixas/taxas. Implementação em validação; migration #77 não aplicada.

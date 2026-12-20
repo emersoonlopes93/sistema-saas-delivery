@@ -29,6 +29,22 @@ const {IntegrationsController}=file('modules/integrations/integrations.controlle
 const {OperatingHoursController}=file('modules/operating-hours/operating-hours.controller.js'),{OperatingHoursService}=file('modules/operating-hours/operating-hours.service.js');
 const {NotificationsController}=file('modules/notifications/notifications.controller.js'),{NotificationsService}=file('modules/notifications/notifications.service.js');
 if(process.env.GEO_HARNESS!=='1')throw Error('Standalone isolated harness only');
+// Keep postal lookups deterministic and offline in the geographic checkout fixture.
+if(process.env.GEO_HARNESS_DETERMINISTIC_GEOCODER==='1'){
+  const originalFetch=global.fetch;
+  global.fetch=async(input,init)=>{
+    const url=new URL(typeof input==='string'?input:input instanceof URL?input.href:input.url);
+    if(url.hostname==='viacep.com.br'){
+      const cep=url.pathname.match(/^\/ws\/(\d{8})\/json\/$/)?.[1];
+      if(cep==='01310999')return Response.json({cep:'01310-999',logradouro:'Rua Apenas-CEP',bairro:'Bela Vista',localidade:'São Paulo',uf:'SP'});
+      if(cep==='01310100')return Response.json({cep:'01310-100',logradouro:'Avenida Paulista',bairro:'Bela Vista',localidade:'São Paulo',uf:'SP'});
+      return Response.json(cep?{erro:true}:[]);
+    }
+    if(url.hostname==='brasilapi.com.br')return Response.json({message:'fixture not found'},{status:404});
+    return originalFetch(input,init);
+  };
+}
+
 function handleSimulatedGeoapify(req,res){
   const u=new URL(req.url,'http://127.0.0.1:55443');
   const key=u.searchParams.get('apiKey')||'';
@@ -55,6 +71,10 @@ function handleSimulatedGeoapify(req,res){
   if(q.includes('indisponivel')||q.includes('falha-geocoder')||q.includes('http-500')){
     res.writeHead(503,{'content-type':'application/json'});
     return res.end(JSON.stringify({message:'Upstream Geoapify Unavailable'}));
+  }
+  if(u.pathname==='/v1/geocode/reverse'){
+    res.writeHead(200,{'content-type':'application/json'});
+    return res.end(JSON.stringify({results:[{place_id:'fixture-confirmed-street',country_code:'br',state_code:'SP',city:'São Paulo',suburb:'Bela Vista',street:'Rua Apenas-CEP',lat:-23.55,lon:-46.64,result_type:'street',rank:{confidence:.95}}]}));
   }
   if(u.pathname==='/v1/geocode/autocomplete'){
     if(q.includes('inexistente')||q.includes('nao-encontrada')){

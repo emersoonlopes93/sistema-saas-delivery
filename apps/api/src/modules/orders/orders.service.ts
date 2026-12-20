@@ -59,8 +59,10 @@ import {
   createDefaultGeocodingProvider,
   GEOCODING_PROVIDER,
   GeocodingProvider,
+  haversineMeters,
 } from './geocoding.provider.js';
 
+import { normalizeAddressText } from './address-relevance.js';
 import { resolveDeliveryCheckoutMode, deliveryUnavailableReason } from './delivery-checkout-mode.js';
 
 const MANAGERIAL_ORDER_FINANCE_FIELDS = [
@@ -432,10 +434,41 @@ export class OrdersService {
       );
     }
 
-    const resolution = await this.geocoding.resolveAddress(input.address, {
-      tenantId: tenant.id,
-      storeId: store.id,
-    });
+    const scope = { tenantId: tenant.id, storeId: store.id };
+    let resolution;
+    if (input.confirmedLocation) {
+      const postal = await this.lookupPublicCep(tenantSlug, storeSlug, input.address.zipCode);
+      const eq = (a: string | undefined, b: string | undefined) => Boolean(normalizeAddressText(a) && normalizeAddressText(a) === normalizeAddressText(b));
+      if (postal.status !== 'found' || !postal.street || !eq(postal.street, input.address.street)
+        || !eq(postal.city, input.address.city) || !eq(postal.state, input.address.state)
+        || !eq(postal.neighborhood, input.address.neighborhood)) {
+        throw new UnprocessableEntityException({ code:'postal_address_mismatch', message:'Confirme o CEP e os dados do logradouro antes de selecionar a localização.' });
+      }
+      if (!this.geocoding.validateConfirmedLocation) throw new ServiceUnavailableException('Confirmação de localização indisponível.');
+      // Never accept a raw client point, nor reuse its suggested fee. Reverse
+      // geocode the selected destination and confirm locality and nearby street.
+      const exact = await this.geocoding.resolveAddress(input.address, scope);
+      if (exact.status === 'resolved') {
+        // Exact building resolution remains authoritative; a pin cannot override its fee.
+        if (haversineMeters(exact.coordinates.longitude, exact.coordinates.latitude, input.confirmedLocation.longitude, input.confirmedLocation.latitude) > 50) {
+          throw new UnprocessableEntityException({ code:'location_mismatch', message:'O ponto diverge da localização do imóvel. Revise o endereço ou recalcule sem o mapa.' });
+        }
+        resolution = exact;
+      } else if (exact.status === 'unavailable') {
+        resolution = exact;
+      } else {
+        resolution = await this.geocoding.validateConfirmedLocation(input.address, input.confirmedLocation, scope);
+        if (resolution.status === 'resolved' && (resolution.provider !== 'geoapify_user_confirmed' || resolution.precision !== 'user_confirmed' ||
+          resolution.coordinates.longitude !== input.confirmedLocation.longitude || resolution.coordinates.latitude !== input.confirmedLocation.latitude)) {
+          throw new ServiceUnavailableException('Confirmação de localização indisponível.');
+        }
+      }
+      if (resolution.status !== 'resolved' && resolution.status !== 'unavailable') {
+        throw new UnprocessableEntityException({ code:'location_mismatch', message:'O ponto não corresponde à rua e ao bairro informados. Ajuste a localização ou revise o CEP.' });
+      }
+    } else {
+      resolution = await this.geocoding.resolveAddress(input.address, scope);
+    }
     if (resolution.status === 'unavailable') {
       if (resolution.reason === 'timeout') {
         throw new ServiceUnavailableException(
@@ -451,20 +484,20 @@ export class OrdersService {
         'Serviço de geocodificação temporariamente indisponível.',
       );
     }
-    if (resolution.status === 'not_found') {
-      throw new UnprocessableEntityException(
-        'Endereço não encontrado. Confira o CEP, rua, número e cidade ou selecione uma sugestão válida.',
-      );
-    }
     if (resolution.status !== 'resolved') {
-      if (resolution.reason === 'ambiguous_results') {
-        throw new UnprocessableEntityException(
-          'Encontramos mais de um endereço compatível. Informe o CEP, bairro e UF ou selecione a sugestão exata da lista.',
-        );
-      }
-      throw new UnprocessableEntityException(
-        'Não foi possível confirmar as coordenadas exatas do imóvel (apenas CEP, rua ou região aproximada). Revise rua, número e CEP.',
-      );
+      // A map starting point is only a visual aid, not a quote or a confirmed address.
+      const approx = await this.geocoding.resolveApproximateLocation?.(input.address, scope);
+      const anchor = approx?.status === 'resolved' &&
+        normalizeAddressText(approx.normalizedAddress?.city) === normalizeAddressText(input.address.city) &&
+        normalizeAddressText(approx.normalizedAddress?.state) === normalizeAddressText(input.address.state)
+        ? confirmedCoordinatesSchema.safeParse(approx.coordinates) : null;
+      throw new UnprocessableEntityException({
+        code:'location_confirmation_required',
+        message: resolution.status === 'not_found' ? 'Endereço não encontrado. Confira os dados ou confirme o local da entrega.' :
+          resolution.reason === 'ambiguous_results' ? 'Encontramos mais de uma localização compatível. Confira os dados ou confirme o ponto no mapa.' :
+          'Não foi possível confirmar as coordenadas exatas do imóvel. Confirme o local da entrega.',
+        ...(anchor?.success ? {anchor:anchor.data} : {}),
+      });
     }
 
     const validCoords = confirmedCoordinatesSchema.safeParse(resolution.coordinates);

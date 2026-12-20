@@ -6,11 +6,11 @@ import {
   type StructuredDeliveryAddress,
 } from '@saas/contracts';
 import { createHash } from 'node:crypto';
-import { matchesBuildingAddress, rankAddressSuggestions } from './address-relevance.js';
+import { matchesBuildingAddress, rankAddressSuggestions, postalStreetMatches, samePostalLocality, normalizeAddressText } from './address-relevance.js';
 
 export const GEOCODING_PROVIDER = 'GEOCODING_PROVIDER';
 
-export type GeocodePrecision = 'rooftop' | 'range_interpolated' | 'geometric_center';
+export type GeocodePrecision = 'rooftop' | 'range_interpolated' | 'geometric_center' | 'user_confirmed';
 
 export type GeocodingUnavailableReason =
   | 'unconfigured'
@@ -75,6 +75,7 @@ export interface GeocodingProvider {
     address: StructuredDeliveryAddress,
     scope: { tenantId: string; storeId: string },
   ): Promise<GeocodingResolution>;
+  validateConfirmedLocation?(address: StructuredDeliveryAddress, point: { longitude:number; latitude:number }, scope: {tenantId:string;storeId:string}): Promise<GeocodingResolution>;
   resolveApproximateLocation?(
     address: StoreAddressLookupInput,
     scope: { tenantId: string; storeId: string },
@@ -146,7 +147,7 @@ function normalizeBrazilCep(raw?: unknown): string | null {
   return digits.length === 8 ? digits : null;
 }
 
-function haversineMeters(
+export function haversineMeters(
   lon1: number,
   lat1: number,
   lon2: number,
@@ -488,7 +489,7 @@ export class GeoapifyGeocodingProvider implements GeocodingProvider {
   }
 
   private async requestGeoapify(
-    endpointPath: '/v1/geocode/search' | '/v1/geocode/autocomplete',
+    endpointPath: '/v1/geocode/search' | '/v1/geocode/autocomplete' | '/v1/geocode/reverse',
     params: Record<string, string>,
     scope: { tenantId: string; storeId: string },
   ): Promise<
@@ -558,6 +559,45 @@ export class GeoapifyGeocodingProvider implements GeocodingProvider {
     }
   }
 
+  private async searchPostalStreet(query: DeliveryAddressAutocompleteQuery, city?: string, state?: string): Promise<DeliveryAddressSuggestion[]> {
+    if (!city || !state || !/^[A-Z]{2}$/i.test(state)) return [];
+    // Strip locality and house number before calling the postal street index.
+    let street = normalizeAddressText(query.text).replace(/\s+brasil$/, '').trim();
+    for (const suffix of [state, city]) {
+      const normalized = normalizeAddressText(suffix);
+      if (street.endsWith(' ' + normalized)) street = street.slice(0, -normalized.length).trim();
+    }
+    street = street.replace(/\s+\d{1,6}[a-z]?$/i, '').trim();
+    if (street.length < 3 || street.length > 100 || /^\d/.test(street)) return [];
+    const controller = new AbortController();
+    const timer = setTimeout(()=>controller.abort(),2500);
+    try {
+      const response=await this.fetchImpl(`https://viacep.com.br/ws/${encodeURIComponent(state.toUpperCase())}/${encodeURIComponent(city)}/${encodeURIComponent(street)}/json/`,{signal:controller.signal,headers:{Accept:'application/json'}});
+      if(!response.ok)return [];
+      const rows=await response.json();
+      if(!Array.isArray(rows))return [];
+      const candidates: DeliveryAddressSuggestion[]=rows.slice(0,50).flatMap((row:any)=>{
+        const cep=normalizeBrazilCep(row.cep);
+        if(!cep || typeof row.logradouro!=='string'||!row.logradouro.trim()||typeof row.bairro!=='string'||!row.bairro.trim()||normalizeAddressText(row.localidade)!==normalizeAddressText(city)||row.uf!==state.toUpperCase())return [];
+        return [{suggestionId:`postal-${cep}`,label:`${row.logradouro} · ${row.bairro} · ${row.localidade}/${row.uf} · ${cep.slice(0,5)}-${cep.slice(5)}`.slice(0,300),zipCode:cep,street:row.logradouro.slice(0,160),number:null,neighborhood:row.bairro.slice(0,100),city:row.localidade.slice(0,100),state:row.uf,resultType:'street',confidence:1,precision:'approximate',isConfirmableBuildingLevel:false}];
+      });
+      return rankAddressSuggestions(candidates,{...query,text:street,city,state}).slice(0,5);
+    } catch { return []; } finally { clearTimeout(timer); }
+  }
+
+  async validateConfirmedLocation(address: StructuredDeliveryAddress, point: {longitude:number;latitude:number}, scope:{tenantId:string;storeId:string}): Promise<GeocodingResolution> {
+    // The service separately requires the submitted postal data to match ViaCEP/BrasilAPI.
+    // A pin is not a building-level geocode: we validate a nearby street and locality,
+    // and store the explicitly selected destination with its own precision classification.
+    const upstream=await this.requestGeoapify('/v1/geocode/reverse',{lat:String(point.latitude),lon:String(point.longitude),limit:'5'},scope);
+    if(!upstream.ok)return {status:'unavailable',reason:upstream.reason};
+    const match=upstream.candidates.find(c=>c.countryCode==='br' && samePostalLocality(c,address) && postalStreetMatches(c.street,address.street)
+      && ['street','building','amenity'].includes(c.resultType)
+      && haversineMeters(point.longitude,point.latitude,c.longitude,c.latitude)<=100);
+    if(!match)return {status:'insufficient_precision',reason:'approximate_location'};
+    return {status:'resolved',coordinates:point,provider:'geoapify_user_confirmed',precision:'user_confirmed',normalizedAddress:{...address}};
+  }
+
   async autocompleteAddress(
     query: DeliveryAddressAutocompleteQuery,
     scope: { tenantId: string; storeId: string; cityHint?: string; stateHint?: string },
@@ -584,11 +624,11 @@ export class GeoapifyGeocodingProvider implements GeocodingProvider {
       query.text.trim(),
       query.city?.trim(),
       query.state?.trim(),
-      query.zipCode ? `${query.zipCode.slice(0, 5)}-${query.zipCode.slice(5)}` : undefined,
+      query.zipCode ? query.zipCode : undefined,
       'Brasil',
     ].filter(Boolean);
 
-    const upstream = await this.requestGeoapify(
+    let upstream = await this.requestGeoapify(
       '/v1/geocode/autocomplete',
       {
         text: parts.join(', '),
@@ -598,10 +638,18 @@ export class GeoapifyGeocodingProvider implements GeocodingProvider {
     );
 
     if (!upstream.ok) {
+      if (upstream.reason !== 'rate_limited' && upstream.reason !== 'quota_exceeded') {
+        const postal = await this.searchPostalStreet(query,query.city || scope.cityHint,query.state || scope.stateHint);
+        if (postal.length) return { status: 'ok', suggestions: postal, attribution: GEOAPIFY_ATTRIBUTION_TEXT };
+      }
       return { status: 'unavailable', reason: upstream.reason };
     }
 
-    const suggestions: DeliveryAddressSuggestion[] = rankAddressSuggestions(upstream.candidates, query, {
+    if(query.zipCode && !rankAddressSuggestions(upstream.candidates,query).length){
+      const retry=await this.requestGeoapify('/v1/geocode/autocomplete',{text:[query.text,query.city,query.state,'Brasil'].filter(Boolean).join(', '),limit:'10'},scope);
+      if(retry.ok)upstream=retry;
+    }
+    const geographic: DeliveryAddressSuggestion[] = rankAddressSuggestions(upstream.candidates, query, {
       city: scope.cityHint, state: scope.stateHint,
     })
       .slice(0, 5)
@@ -620,6 +668,18 @@ export class GeoapifyGeocodingProvider implements GeocodingProvider {
         isConfirmableBuildingLevel: candidate.isConfirmableBuildingLevel,
       }));
 
+    const postal=await this.searchPostalStreet(query,query.city || scope.cityHint,query.state || scope.stateHint);
+    const confirmedPostal=postal.map(p=>{
+      const requestedNumber = /(?:,\s*|\s)(\d{1,6}[a-z]?)\s*$/i.exec(query.text.trim())?.[1];
+      const building=geographic.find(g=>requestedNumber && g.number===requestedNumber && g.isConfirmableBuildingLevel && samePostalLocality(g,{city:p.city!,state:p.state!,neighborhood:p.neighborhood!}) && postalStreetMatches(g.street,p.street!));
+      return building ? {...p,number:building.number,resultType:building.resultType,confidence:building.confidence,precision:building.precision,isConfirmableBuildingLevel:true,label:`${p.street}, ${building.number} · ${p.neighborhood} · ${p.city}/${p.state} · ${p.zipCode}`} : p;
+    });
+    // Postal data outranks stale provider postcodes. If a postal result is absent,
+    // still permit a geographic suggestion, but do not silently assert its CEP.
+    const suggestions=confirmedPostal.length ? confirmedPostal : geographic.map(g => ({
+      ...g, zipCode: null,
+      label: [ [g.street, g.number].filter(Boolean).join(', '), g.neighborhood, [g.city,g.state].filter(Boolean).join('/') ].filter(Boolean).join(' · ').slice(0,300) || g.label,
+    }));
     const result: GeocodingAutocompleteResult = {
       status: 'ok',
       suggestions,
