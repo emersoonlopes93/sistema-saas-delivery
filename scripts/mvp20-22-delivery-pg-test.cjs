@@ -15,6 +15,7 @@ const root = path.resolve(__dirname, '..');
 const container = `pedehub-mvp2022-pg-${process.pid}`;
 const MIGRATION_72 = '20261217120000_mvp20_22_own_delivery_driver_app.sql';
 const MIGRATION_73 = '20261218120000_mvp20b_22b_driver_management_remuneration.sql';
+const MIGRATION_78 = '20261220120000_mvp20_23_continuous_driver_tracking.sql';
 
 const run = (args, input) =>
   execFileSync('docker', args, {
@@ -79,6 +80,8 @@ async function main() {
     sql(fs.readFileSync(path.join(dir, MIGRATION_73), 'utf8'));
     sql(fs.readFileSync(path.join(dir, MIGRATION_73), 'utf8'));
     for (const f of files.slice(73)) sql(fs.readFileSync(path.join(dir, f), 'utf8'));
+    // Reaplicação idempotente da migration #78 (rastreamento contínuo pós-entrega)
+    sql(fs.readFileSync(path.join(dir, MIGRATION_78), 'utf8'));
 
     // ---------- seed ----------
     sql(`
@@ -231,10 +234,10 @@ async function main() {
     assert.equal(pub1.longitude, -46.635);
     assert.equal(j(`public.delivery_public_position('${o(3)}')`).available, false, 'outro destinatário não vê posição');
     assert.equal(j(`public.delivery_public_position('${o(6)}')`).available, false);
-    // chegada ao destino encerra a coleta/exposição do trecho
+    // chegada ao destino encerra exposição pública do pedido, mas preserva rastreamento operacional (order_id=NULL)
     assert.equal(cmd(1, 1, 'arrive_destination').runState, 'at_destination');
     assert.equal(j(`public.delivery_public_position('${o(1)}')`).available, false);
-    assert.equal(sql(`SELECT count(*) FROM public.driver_last_locations`), '0');
+    assert.equal(sql(`SELECT count(*) FROM public.driver_last_locations WHERE driver_id='${D1}' AND order_id IS NULL AND assignment_version IS NULL`), '1');
     // ocorrência mantém pedido não concluído; gestor resolve
     assert.equal(cmd(1, 1, 'exception', { kind: 'other' }).reason, 'reason_required');
     assert.equal(cmd(1, 1, 'exception', { kind: 'customer_absent' }).runState, 'exception');
@@ -252,6 +255,32 @@ async function main() {
     assert.equal(cmd(3, 1, 'complete', {}, kc).replayed, true);
     assert.equal(sql(`SELECT count(*) FROM public.order_status_history WHERE order_id='${o(3)}' AND new_status='delivered'`), '1');
     assert.equal(sql(`SELECT state FROM public.order_delivery_runs WHERE order_id='${o(3)}'`), 'delivered');
+
+    // ---------- MVP-20.23: rastreamento contínuo pós-entrega (sem pedido ativo) ----------
+    // Par inconsistente (order_id sem version ou version sem order_id) é rejeitado
+    assert.equal(
+      j(`public.driver_location_report('${T1}','${S1}','${D1}','${s1b.sessionId}',${s1b.generation},NULL,1,-23.56,-46.64,10,now(),'${AS1B}')`).reason,
+      'invalid_order_context',
+    );
+    // Simula passagem de 10s desde o último ping em rota (rate limit mínimo é 5s)
+    sql(`UPDATE public.driver_last_locations SET received_at = now() - interval '10 seconds', captured_at = now() - interval '10 seconds' WHERE driver_id='${D1}'`);
+    // Ping contínuo pós-entrega (p_order_id=NULL, p_assignment_version=NULL) é aceito
+    assert.equal(
+      j(`public.driver_location_report('${T1}','${S1}','${D1}','${s1b.sessionId}',${s1b.generation},NULL,NULL,-23.561,-46.642,11,now(),'${AS1B}')`).ok,
+      true,
+    );
+    assert.equal(
+      sql(`SELECT count(*) FROM public.driver_last_locations WHERE driver_id='${D1}' AND order_id IS NULL AND assignment_version IS NULL`),
+      '1',
+    );
+    // Privacidade do consumidor preservada após conclusão
+    assert.equal(j(`public.delivery_public_position('${o(3)}')`).available, false);
+    // cleanup_driver_last_locations preserva posição online sem pedido ativo
+    assert.equal(typeof j(`public.cleanup_driver_last_locations()`), 'number');
+    assert.equal(
+      sql(`SELECT count(*) FROM public.driver_last_locations WHERE driver_id='${D1}' AND order_id IS NULL`),
+      '1',
+    );
 
     // ---------- cancelamento por qualquer origem invalida a corrida ----------
     assert.equal(cmd(4, 3, 'accept').runState, 'accepted');

@@ -1,4 +1,4 @@
-import { apiFetch } from './client';
+import { apiFetch, getApiBaseUrl } from './client';
 import {
   ensureNativePushPermission,
   getNativeFcmToken,
@@ -129,7 +129,7 @@ export async function revokeDriverPush(token?: string): Promise<void> {
         return;
       }
     }
-    await fetch(`${(import.meta.env.VITE_API_URL as string | undefined) || 'https://api2.kigula.dpdns.org/api'}/notifications/native/devices/revoke-capability`, {
+    await fetch(`${getApiBaseUrl()}/notifications/native/devices/revoke-capability`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ installationId, installationSecret, expectedGeneration }),

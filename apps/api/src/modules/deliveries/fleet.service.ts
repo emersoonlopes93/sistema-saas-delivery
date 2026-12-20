@@ -161,7 +161,8 @@ export class FleetService {
               capturedAt: String(loc.captured_at),
               expiresAt: String(loc.expires_at),
               stale: now - new Date(String(loc.captured_at)).getTime() > LOCATION_STALE_AFTER_SECONDS * 1000,
-              orderId: String(loc.order_id),
+              orderId: loc.order_id ? String(loc.order_id) : null,
+              trackingMode: loc.order_id ? 'en_route' : 'idle',
             }
           : null,
         activeRuns: own.length,

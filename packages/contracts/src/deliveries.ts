@@ -354,14 +354,24 @@ export type DriverRunCommandInput = z.infer<typeof driverRunCommandSchema>;
 export const driverLocationReportSchema = z
   .object({
     ...sessionRefShape,
-    orderId: z.string().uuid(),
-    assignmentVersion: z.number().int().min(1).max(1_000_000),
+    orderId: z.string().uuid().nullable().optional(),
+    assignmentVersion: z.number().int().min(1).max(1_000_000).nullable().optional(),
     latitude: z.number().finite().min(-90).max(90),
     longitude: z.number().finite().min(-180).max(180),
     accuracyM: z.number().finite().min(0).max(500),
     capturedAt: z.string().datetime({ offset: true }),
   })
-  .strict();
+  .strict()
+  .superRefine((val, ctx) => {
+    const hasOrder = val.orderId !== undefined && val.orderId !== null;
+    const hasVersion = val.assignmentVersion !== undefined && val.assignmentVersion !== null;
+    if (hasOrder !== hasVersion) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'orderId e assignmentVersion devem ser informados juntos ou omitidos juntos.',
+      });
+    }
+  });
 export type DriverLocationReportInput = z.infer<typeof driverLocationReportSchema>;
 
 export const batchAssignOrdersSchema = z
@@ -416,8 +426,7 @@ export interface DriverAppRun {
   deliveryAddress: Record<string, unknown> | null;
   notes: string | null;
   items: Array<{ quantity: number; productName: string; variantName: string }>;
-  /** Valor a conferir/receber.
-ull quando desconhecido: conferir com a loja. */
+  /** Valor a conferir/receber. null quando desconhecido: conferir com a loja. */
   collect: {
     mode: 'none' | 'collect' | 'unknown';
     amountCents: number | null;
@@ -487,7 +496,8 @@ export interface FleetDriverItem {
     capturedAt: string;
     expiresAt: string;
     stale: boolean;
-    orderId: string;
+    orderId: string | null;
+    trackingMode?: 'en_route' | 'idle';
   };
   activeRuns: number;
   pendingOffers: number;

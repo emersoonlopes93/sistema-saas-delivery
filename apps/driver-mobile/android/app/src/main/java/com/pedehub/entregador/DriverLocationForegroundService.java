@@ -51,11 +51,12 @@ public class DriverLocationForegroundService extends Service implements Location
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent == null || ACTION_STOP.equals(intent.getAction())) {
+            boolean revokeConsent = intent != null && intent.getBooleanExtra("revokeConsent", false);
             DriverLocationCoordinator.Context activeCtx = COORDINATOR.getActiveContext();
             stopCollectionAndSelf();
-            if (activeCtx != null) {
+            if (activeCtx != null && revokeConsent) {
                 // Thread dedicada não é interrompida pelo executor.shutdownNow() em onDestroy().
-                new Thread(() -> postStopLocation(activeCtx), "pedehub-driver-loc-stop").start();
+                new Thread(() -> postStopLocation(activeCtx, true), "pedehub-driver-loc-stop").start();
             }
             return START_NOT_STICKY;
         }
@@ -64,6 +65,10 @@ public class DriverLocationForegroundService extends Service implements Location
             return START_NOT_STICKY;
         }
 
+        String rawOrderId = intent.getStringExtra("orderId");
+        String orderId = (rawOrderId != null && !rawOrderId.trim().isEmpty()) ? rawOrderId.trim() : null;
+        int assignmentVersion = orderId != null ? intent.getIntExtra("assignmentVersion", 0) : 0;
+
         DriverLocationCoordinator.Context ctx = new DriverLocationCoordinator.Context(
                 intent.getStringExtra("apiUrl"),
                 intent.getStringExtra("accessToken"),
@@ -71,10 +76,19 @@ public class DriverLocationForegroundService extends Service implements Location
                 intent.getStringExtra("storeId"),
                 intent.getStringExtra("sessionId"),
                 intent.getLongExtra("generation", 0L),
-                intent.getStringExtra("orderId"),
-                intent.getIntExtra("assignmentVersion", 0),
+                orderId,
+                assignmentVersion,
                 intent.getIntExtra("intervalSeconds", 20)
         );
+
+        // Sempre promove para foreground imediatamente quando iniciado por startForegroundService()
+        // para eliminar ForegroundServiceDidNotStartInTimeException no Android 8+ / 14+.
+        if (!promoteToForeground(ctx.hasOrder())) {
+            lastError = "Não foi possível ativar notificação de localização em segundo plano.";
+            stopCollectionAndSelf();
+            return START_NOT_STICKY;
+        }
+
         if (!COORDINATOR.start(ctx)) {
             lastError = "Contexto inválido para coleta.";
             stopCollectionAndSelf();
@@ -87,16 +101,23 @@ public class DriverLocationForegroundService extends Service implements Location
             return START_NOT_STICKY;
         }
 
-        createNotificationChannel();
-        Notification notification = buildNotification();
-        if (Build.VERSION.SDK_INT >= 29) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION);
-        } else {
-            startForeground(NOTIFICATION_ID, notification);
-        }
-
         startLocationUpdates(ctx.intervalSeconds);
         return START_NOT_STICKY;
+    }
+
+    private boolean promoteToForeground(boolean hasOrder) {
+        try {
+            createNotificationChannel();
+            Notification notification = buildNotification(hasOrder);
+            if (Build.VERSION.SDK_INT >= 29) {
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION);
+            } else {
+                startForeground(NOTIFICATION_ID, notification);
+            }
+            return true;
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     private boolean hasLocationPermission() {
@@ -181,8 +202,10 @@ public class DriverLocationForegroundService extends Service implements Location
             JSONObject body = new JSONObject();
             body.put("sessionId", ctx.sessionId);
             body.put("generation", ctx.generation);
-            body.put("orderId", ctx.orderId);
-            body.put("assignmentVersion", ctx.assignmentVersion);
+            if (ctx.hasOrder()) {
+                body.put("orderId", ctx.orderId);
+                body.put("assignmentVersion", ctx.assignmentVersion);
+            }
             body.put("latitude", lat);
             body.put("longitude", lng);
             body.put("accuracyM", acc);
@@ -213,7 +236,7 @@ public class DriverLocationForegroundService extends Service implements Location
         }
     }
 
-    private void postStopLocation(DriverLocationCoordinator.Context ctx) {
+    private void postStopLocation(DriverLocationCoordinator.Context ctx, boolean revokeConsent) {
         HttpURLConnection conn = null;
         try {
             URL url = new URL(ctx.apiUrl + "/driver-app/location/stop");
@@ -231,7 +254,7 @@ public class DriverLocationForegroundService extends Service implements Location
             JSONObject body = new JSONObject();
             body.put("sessionId", ctx.sessionId);
             body.put("generation", ctx.generation);
-            body.put("revokeConsent", true);
+            body.put("revokeConsent", revokeConsent);
             byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
             try (OutputStream os = conn.getOutputStream()) {
                 os.write(bytes);
@@ -289,20 +312,25 @@ public class DriverLocationForegroundService extends Service implements Location
         }
     }
 
-    private Notification buildNotification() {
+    private Notification buildNotification(boolean hasOrder) {
         Intent openIntent = new Intent(this, MainActivity.class);
         PendingIntent openPending = PendingIntent.getActivity(
                 this, 0, openIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
 
         Intent stopIntent = new Intent(this, DriverLocationForegroundService.class);
         stopIntent.setAction(ACTION_STOP);
+        stopIntent.putExtra("revokeConsent", true);
         PendingIntent stopPending = PendingIntent.getService(
                 this, 1, stopIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+
+        String statusText = hasOrder
+                ? "Localização ativa na entrega atual"
+                : "Online — localização ativa para despacho";
 
         return new NotificationCompat.Builder(this, CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.ic_menu_mylocation)
                 .setContentTitle("PedeHub Entregador")
-                .setContentText("Localização ativa na entrega atual")
+                .setContentText(statusText)
                 .setOngoing(true)
                 .setContentIntent(openPending)
                 .addAction(0, "Desligar localização", stopPending)

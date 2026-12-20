@@ -25,24 +25,65 @@ import com.getcapacitor.annotation.PermissionCallback;
             alias = "location"
         ),
         @Permission(
+            strings = { Manifest.permission.ACCESS_BACKGROUND_LOCATION },
+            alias = "backgroundLocation"
+        ),
+        @Permission(
             strings = { Manifest.permission.POST_NOTIFICATIONS },
             alias = "notifications"
         )
     }
 )
 public class PedeHubDriverLocationPlugin extends Plugin {
+
+    private static long getLongCompat(PluginCall call, String key, long fallback) {
+        if (call == null || call.getData() == null) return fallback;
+        Object raw = call.getData().opt(key);
+        if (raw instanceof Number) {
+            return ((Number) raw).longValue();
+        }
+        if (raw instanceof String) {
+            try {
+                return Long.parseLong(((String) raw).trim());
+            } catch (NumberFormatException ignored) {
+                return fallback;
+            }
+        }
+        return fallback;
+    }
+
+    private static int getIntCompat(PluginCall call, String key, int fallback) {
+        if (call == null || call.getData() == null) return fallback;
+        Object raw = call.getData().opt(key);
+        if (raw instanceof Number) {
+            return ((Number) raw).intValue();
+        }
+        if (raw instanceof String) {
+            try {
+                return Integer.parseInt(((String) raw).trim());
+            } catch (NumberFormatException ignored) {
+                return fallback;
+            }
+        }
+        return fallback;
+    }
+
     @PluginMethod
     public void getPermissionState(PluginCall call) {
         boolean fine = ContextCompat.checkSelfPermission(getContext(), Manifest.permission.ACCESS_FINE_LOCATION)
                 == PackageManager.PERMISSION_GRANTED;
         boolean coarse = ContextCompat.checkSelfPermission(getContext(), Manifest.permission.ACCESS_COARSE_LOCATION)
                 == PackageManager.PERMISSION_GRANTED;
+        boolean background = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
+                ? (fine || coarse)
+                : ContextCompat.checkSelfPermission(getContext(), Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+                        == PackageManager.PERMISSION_GRANTED;
         boolean notif = Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(
                 getContext(), Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
         JSObject ret = new JSObject();
         ret.put("fine", fine);
         ret.put("coarse", coarse);
-        ret.put("background", fine || coarse);
+        ret.put("background", background);
         ret.put("notifications", notif);
         call.resolve(ret);
     }
@@ -54,6 +95,29 @@ public class PedeHubDriverLocationPlugin extends Plugin {
             return;
         }
         requestPermissionForAlias("location", call, "onLocationPermResult");
+    }
+
+    @PluginMethod
+    public void requestBackgroundLocationPermission(PluginCall call) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            getPermissionState(call);
+            return;
+        }
+        boolean hasForeground = ContextCompat.checkSelfPermission(getContext(), Manifest.permission.ACCESS_FINE_LOCATION)
+                == PackageManager.PERMISSION_GRANTED
+                || ContextCompat.checkSelfPermission(getContext(), Manifest.permission.ACCESS_COARSE_LOCATION)
+                == PackageManager.PERMISSION_GRANTED;
+        if (!hasForeground) {
+            getPermissionState(call);
+            return;
+        }
+        boolean hasBg = ContextCompat.checkSelfPermission(getContext(), Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+                == PackageManager.PERMISSION_GRANTED;
+        if (hasBg) {
+            getPermissionState(call);
+            return;
+        }
+        requestPermissionForAlias("backgroundLocation", call, "onLocationPermResult");
     }
 
     @PermissionCallback
@@ -72,33 +136,79 @@ public class PedeHubDriverLocationPlugin extends Plugin {
             return;
         }
 
+        String apiUrl = call.getString("apiUrl");
+        String accessToken = call.getString("accessToken");
+        String tenantId = call.getString("tenantId");
+        String storeId = call.getString("storeId");
+        String sessionId = call.getString("sessionId");
+        long generation = getLongCompat(call, "generation", 0L);
+        String orderId = call.getString("orderId");
+        if (orderId != null && orderId.trim().isEmpty()) {
+            orderId = null;
+        }
+        int assignmentVersion = orderId != null ? getIntCompat(call, "assignmentVersion", 0) : 0;
+        int intervalSeconds = getIntCompat(call, "intervalSeconds", 20);
+
+        DriverLocationCoordinator.Context previewCtx = new DriverLocationCoordinator.Context(
+                apiUrl,
+                accessToken,
+                tenantId,
+                storeId,
+                sessionId,
+                generation,
+                orderId,
+                assignmentVersion,
+                intervalSeconds
+        );
+        if (!previewCtx.isValid()) {
+            call.reject("Contexto inválido para iniciar rastreamento.");
+            return;
+        }
+
         Intent intent = new Intent(getContext(), DriverLocationForegroundService.class);
         intent.setAction(DriverLocationForegroundService.ACTION_START);
-        intent.putExtra("apiUrl", call.getString("apiUrl"));
-        intent.putExtra("accessToken", call.getString("accessToken"));
-        intent.putExtra("tenantId", call.getString("tenantId"));
-        intent.putExtra("storeId", call.getString("storeId"));
-        intent.putExtra("sessionId", call.getString("sessionId"));
-        intent.putExtra("generation", call.getLong("generation", 0L));
-        intent.putExtra("orderId", call.getString("orderId"));
-        intent.putExtra("assignmentVersion", call.getInt("assignmentVersion", 0));
-        intent.putExtra("intervalSeconds", call.getInt("intervalSeconds", 20));
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            getContext().startForegroundService(intent);
-        } else {
-            getContext().startService(intent);
+        intent.putExtra("apiUrl", apiUrl);
+        intent.putExtra("accessToken", accessToken);
+        intent.putExtra("tenantId", tenantId);
+        intent.putExtra("storeId", storeId);
+        intent.putExtra("sessionId", sessionId);
+        intent.putExtra("generation", generation);
+        if (orderId != null) {
+            intent.putExtra("orderId", orderId);
         }
-        JSObject ret = new JSObject();
-        ret.put("started", true);
-        call.resolve(ret);
+        intent.putExtra("assignmentVersion", assignmentVersion);
+        intent.putExtra("intervalSeconds", intervalSeconds);
+
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                getContext().startForegroundService(intent);
+            } else {
+                getContext().startService(intent);
+            }
+            JSObject ret = new JSObject();
+            ret.put("started", true);
+            call.resolve(ret);
+        } catch (RuntimeException e) {
+            DriverLocationForegroundService.lastError = "Não foi possível iniciar o serviço de localização em segundo plano.";
+            call.reject("Não foi possível iniciar o serviço de localização: " + e.getMessage());
+        }
     }
 
     @PluginMethod
     public void stopTracking(PluginCall call) {
+        boolean revokeConsent = Boolean.TRUE.equals(call.getBoolean("revokeConsent", false));
         Intent intent = new Intent(getContext(), DriverLocationForegroundService.class);
-        intent.setAction(DriverLocationForegroundService.ACTION_STOP);
-        getContext().startService(intent);
+        if (revokeConsent && DriverLocationForegroundService.COORDINATOR.isRunning()) {
+            intent.setAction(DriverLocationForegroundService.ACTION_STOP);
+            intent.putExtra("revokeConsent", true);
+            try {
+                getContext().startService(intent);
+            } catch (RuntimeException ignored) {
+                getContext().stopService(intent);
+            }
+        } else {
+            getContext().stopService(intent);
+        }
         JSObject ret = new JSObject();
         ret.put("stopped", true);
         call.resolve(ret);

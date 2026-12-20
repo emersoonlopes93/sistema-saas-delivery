@@ -163,6 +163,8 @@ export const ALLOWED_MERCHANT_WEB_PATHS = new Set<string>([
   "/pos",
   "/cash",
   "/kds",
+  "/deliveries/drivers",
+  "/deliveries/remuneration",
   "/settings/team",
   "/integrations",
   "/support",

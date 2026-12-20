@@ -27,12 +27,18 @@ import {
   Settings,
   Eye,
   EyeOff,
+  Truck,
+  MapPin,
 } from "lucide-react";
 import { CatalogRoutes } from "./catalog";
 import { SettingsRoutes } from "./settings";
+import { DeliveriesScreen } from "./deliveries/DeliveriesScreen";
+import { runFirstLoginPermissionsOnboarding } from "./permissions-onboarding";
 import { StoreStatusControls, ThemeQuickToggle, AlertBell, More, Sales, UnitSwitcher } from "./shell-screens";
 import { Button } from "@saas/ui";
 import {
+  canAssignDriverToOrder,
+  DELIVERY_AVAILABILITY_LABELS,
   getNextOrderStatus,
   isValidOrderTransition,
   describeStoreOperatingState,
@@ -163,12 +169,18 @@ export function MobileApp() {
   const { session, loading, scope, error } = useSession();
   const navigate = useNavigate();
   const location = useLocation();
-  const isMoreRoute = ["/more", "/settings", "/printing", "/alerts", "/account"].some(
+  const isMoreRoute = ["/more", "/sales", "/settings", "/printing", "/alerts", "/account"].some(
     (prefix) =>
       location.pathname === prefix || location.pathname.startsWith(`${prefix}/`),
   );
   const [online, setOnline] = useState(navigator.onLine);
   const [reconnecting, setReconnecting] = useState(false);
+
+  // Solicita automaticamente as permissões necessárias no primeiro login do tenant
+  useEffect(() => {
+    if (!session?.user?.id || !scope) return;
+    void runFirstLoginPermissionsOnboarding(session.user.id, scope);
+  }, [session?.user?.id, scope?.tenantId, scope?.storeId]);
   useEffect(() => {
     let active = true;
     const changed = () => {
@@ -271,6 +283,7 @@ export function MobileApp() {
           <Route path="/" element={<Dashboard />} />
           <Route path="/orders" element={<Orders />} />
           <Route path="/orders/:id" element={<OrderDetail />} />
+          <Route path="/deliveries" element={<DeliveriesScreen />} />
           <Route path="/catalog/*" element={<CatalogRoutes />} />
           <Route path="/sales" element={<Sales />} />
           <Route path="/more" element={<More />} />
@@ -285,8 +298,8 @@ export function MobileApp() {
         {[
           ["/", "Início", Home],
           ["/orders", "Pedidos", ClipboardList],
+          ["/deliveries", "Entregas", Truck],
           ["/catalog", "Cardápio", UtensilsCrossed],
-          ["/sales", "Vendas", BarChart3],
           ["/more", "Mais", Menu],
         ].map(([path, title, Icon]) => {
           const I = Icon as typeof Home;
@@ -857,15 +870,23 @@ function Orders() {
     <>
       <div className="orders-header-row">
         <PageTitle title="Pedidos" subtitle="GESTOR DE PEDIDOS" />
-        <button
-          type="button"
-          className="ghost-btn orders-refresh-btn"
-          aria-label="Atualizar pedidos"
-          onClick={() => void q.refetch()}
-        >
-          <RefreshCw size={16} />
-          Atualizar
-        </button>
+        <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+          {can(Permissions.DELIVERIES_VIEW) && (
+            <NavLink to="/deliveries" className="ghost-btn orders-refresh-btn">
+              <MapPin size={16} />
+              Radar
+            </NavLink>
+          )}
+          <button
+            type="button"
+            className="ghost-btn orders-refresh-btn"
+            aria-label="Atualizar pedidos"
+            onClick={() => void q.refetch()}
+          >
+            <RefreshCw size={16} />
+            Atualizar
+          </button>
+        </div>
       </div>
 
       <div className="order-tabs" role="tablist" aria-label="Etapas dos pedidos">
@@ -1073,16 +1094,14 @@ function OrderDetail() {
   const next = o
     ? getNextOrderStatus(o.operational_status, o.fulfillment_type)
     : null;
-  const readyForDispatch =
-    o &&
-    next === "dispatched" &&
-    resolveOrderDeliveryOwnership(o) === "merchant";
+  const canAssignDriver = Boolean(o && canAssignDriverToOrder(o));
   const drivers = useResource<DeliveryDriverSummary[]>(
     "drivers",
     "/deliveries/drivers",
-    Boolean(readyForDispatch) && can(Permissions.DELIVERIES_DISPATCH),
+    canAssignDriver && can(Permissions.DELIVERIES_DISPATCH),
   );
   const [driver, setDriver] = useState("");
+  const [assignReason, setAssignReason] = useState("");
   return (
     <>
       <button className="text-button back" onClick={() => navigate(-1)}>
@@ -1151,7 +1170,7 @@ function OrderDetail() {
                     onClick={() =>
                       void mutate(
                         `/printing/orders/${id}/enqueue`,
-                        { idempotencyKey: `mobile-order-${id}` },
+                        { idempotencyKey: `mobile-order-${id}-${Date.now().toString(36)}` },
                         "POST",
                       )
                     }
@@ -1297,21 +1316,36 @@ function OrderDetail() {
                     </button>
                   </div>
                 )}
-              {readyForDispatch && can(Permissions.DELIVERIES_DISPATCH) && (
-                <label>
-                  Entregador autorizado
-                  <select
-                    value={driver}
-                    onChange={(e) => setDriver(e.target.value)}
-                  >
-                    <option value="">Selecione</option>
-                    {drivers.data?.map((d) => (
-                      <option key={d.userId} value={d.userId}>
-                        {d.fullName}
-                      </option>
-                    ))}
-                  </select>
+              {canAssignDriver && can(Permissions.DELIVERIES_DISPATCH) && (
+                <div style={{ display: "grid", gap: 8, marginTop: 8 }}>
+                  <label>
+                    {o.assigned_driver_id ? "Reatribuir entregador" : "Atribuir entregador"}
+                    <select
+                      value={driver}
+                      onChange={(e) => setDriver(e.target.value)}
+                    >
+                      <option value="">Selecione um entregador</option>
+                      {drivers.data?.map((d) => (
+                        <option key={d.userId} value={d.userId}>
+                          {d.fullName} · {DELIVERY_AVAILABILITY_LABELS[d.availability]} ({d.activeAssignedCount} ativa(s))
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {o.assigned_driver_id && (
+                    <label>
+                      Motivo da reatribuição (opcional)
+                      <input
+                        type="text"
+                        maxLength={500}
+                        placeholder="Ex.: Entregador mais próximo"
+                        value={assignReason}
+                        onChange={(e) => setAssignReason(e.target.value)}
+                      />
+                    </label>
+                  )}
                   <button
+                    className="primary"
                     disabled={!driver || busy || !online}
                     onClick={() =>
                       void mutate(
@@ -1319,14 +1353,15 @@ function OrderDetail() {
                         {
                           driverId: driver,
                           expectedAssignmentVersion: o.assignment_version ?? 0,
+                          ...(assignReason.trim() ? { reason: assignReason.trim() } : {}),
                         },
                         "POST",
                       )
                     }
                   >
-                    Atribuir entregador
+                    {o.assigned_driver_id ? "Confirmar reatribuição" : "Atribuir entregador"}
                   </button>
-                </label>
+                </div>
               )}
             </section>
             <section className="panel">
