@@ -62,17 +62,24 @@ import {
   type FleetOverviewResponse,
   type OperationalNotificationsFeedResponse,
   type OrderOperationalStatus,
+  type StorePrinterSummary,
   type UserOperationalAlertPreferences,
 } from "@saas/contracts";
+import { Capacitor } from "@capacitor/core";
 import { Permissions } from "@saas/permissions";
 import { api, auth, authActions, configured, epoch, queries } from "./client";
 import { useSession } from "./session";
 import {
+  BluetoothPrintNative,
   browserTest,
   Native,
   permitSessionWrites,
   secureStorage,
 } from "./native";
+import {
+  buildBluetoothOrderPrintPayload,
+  resolveTargetBluetoothPrinter,
+} from "./printing";
 import {
   disableLocalPush,
   enablePush,
@@ -1300,22 +1307,32 @@ function OrderDetail() {
   const [reason, setReason] = useState("");
   const [cancelOpen, setCancelOpen] = useState(false);
   const [notice, setNotice] = useState("");
+  const [missingBtPrinter, setMissingBtPrinter] = useState(false);
   const o = q.data;
+  const printersQ = useResource<{ items: StorePrinterSummary[] }>(
+    "printing-printers",
+    "/printing/printers",
+    can(Permissions.PRINTING_PRINT),
+  );
 
   async function mutate(path: string, body: unknown, method = "PATCH") {
     if (!navigator.onLine || busy) return;
     setBusy(true);
     setError("");
     setNotice("");
+    setMissingBtPrinter(false);
     const captured = epoch.generation;
     try {
       const result = await api<{ replayed?: boolean }>(path, { method, body });
       epoch.assert(captured);
       if (path.startsWith("/printing/")) {
+        if (!browserTest && Capacitor.isNativePlatform()) {
+          await BluetoothPrintNative.wakeWorker().catch(() => undefined);
+        }
         setNotice(
           result.replayed
-            ? "Este pedido já tem trabalho de impressão. Consulte a fila para acompanhar, tentar novamente ou reimprimir."
-            : "Impressão solicitada. Acompanhe na fila do Print Agent.",
+            ? "Este pedido já possui impressão Bluetooth registrada. Consulte a atividade para acompanhar ou reimprimir."
+            : "Impressão enviada para a fila Bluetooth.",
         );
       } else {
         showToast({ title: "Pedido atualizado.", tone: "success" });
@@ -1359,10 +1376,34 @@ function OrderDetail() {
         (can(Permissions.DELIVERIES_DISPATCH) ||
           can(Permissions.DELIVERIES_COMPLETE))));
 
-  const handlePrint = () => {
+  const handlePrint = async () => {
+    if (!id || busy) return;
+    setError("");
+    setNotice("");
+    setMissingBtPrinter(false);
+    let selectedPrinterId: string | null = null;
+    if (!browserTest && Capacitor.isNativePlatform()) {
+      try {
+        const status = await BluetoothPrintNative.getServiceStatus();
+        selectedPrinterId = status.selectedPrinterId;
+      } catch {
+        selectedPrinterId = null;
+      }
+    }
+    const target = resolveTargetBluetoothPrinter(
+      printersQ.data?.items ?? [],
+      selectedPrinterId,
+    );
+    if (!target) {
+      setMissingBtPrinter(true);
+      setNotice(
+        "Nenhuma impressora Bluetooth ativa configurada neste aparelho. Configure uma impressora Bluetooth para imprimir pedidos.",
+      );
+      return;
+    }
     void mutate(
       `/printing/orders/${id}/enqueue`,
-      { idempotencyKey: `mobile-order-${id}` },
+      buildBluetoothOrderPrintPayload(id, target),
       "POST",
     );
   };
@@ -1400,7 +1441,20 @@ function OrderDetail() {
       />
 
       {error && <Message error>{error}</Message>}
-      {notice && <Message>{notice}</Message>}
+      {notice && (
+        <Message>
+          <span>{notice}</span>
+          {missingBtPrinter && (
+            <button
+              type="button"
+              className="compact-btn primary"
+              onClick={() => navigate("/printing")}
+            >
+              Configurar Bluetooth
+            </button>
+          )}
+        </Message>
+      )}
 
       <DataState query={q}>
         {o && (
@@ -1599,7 +1653,7 @@ function OrderDetail() {
                   onClick={handlePrint}
                 >
                   <Printer size={18} />
-                  Imprimir via Print Agent
+                  Imprimir pedido
                 </Button>
               )}
 
@@ -1609,7 +1663,7 @@ function OrderDetail() {
                   to="/printing"
                   style={{ textAlign: "center", fontSize: 13 }}
                 >
-                  Acompanhar fila de impressão
+                  Central de impressão Bluetooth
                 </NavLink>
               )}
 
@@ -2213,7 +2267,7 @@ function Account() {
           Versão 0.1.0 · {import.meta.env.VITE_APP_ENV || "DEV"}
         </p>
         <p className="muted" style={{ fontSize: 12.5 }}>
-          Impressão térmica via Print Agent Windows ou Bluetooth Android.
+          Impressão térmica Bluetooth (ESC/POS) nativa no Android.
         </p>
       </section>
 

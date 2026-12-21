@@ -4,17 +4,15 @@ import { useQuery } from "@tanstack/react-query";
 import {
   Activity,
   Bluetooth,
+  BluetoothOff,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
-  Cpu,
   Edit3,
-  ListChecks,
   Plus,
   Printer,
   RotateCcw,
   Search,
-  Smartphone,
   Square,
   Trash2,
   Wifi,
@@ -23,8 +21,6 @@ import {
   PRINT_DELIVERY_CONFIRMATION_LABELS,
   PRINT_DESTINATION_LABELS,
   PRINT_DOCUMENT_TYPE_LABELS,
-  PRINTER_CONNECTION_TYPE_LABELS,
-  type PrintAgentSummary,
   type PrintDestination,
   type PrinterPaperWidth,
   type PrintJobSummary,
@@ -33,18 +29,28 @@ import {
 import { Permissions } from "@saas/permissions";
 import { api, apiBaseOrigin, epoch } from "./client";
 import { BluetoothPrintNative, browserTest } from "./native";
-import { printAgentGateway } from "./printing";
-import { useSession } from "./session";
-import { Sheet, useCan } from "./ui/kit";
 import {
-  classifyJobTransport,
-  filterJobsByScopeAndStatus,
-  splitPrintersByPlatform,
-  type QueueScopeFilter,
-} from "./ui-refinement";
+  bluetoothPrintGateway,
+  filterBluetoothOnlyJobs,
+  isBluetoothPrinter,
+  type BluetoothQueueStatusFilter,
+} from "./printing";
+import { useSession } from "./session";
+import {
+  Button,
+  EmptyState,
+  FilterChip,
+  Message,
+  PageHeader,
+  Sheet,
+  StatusBadge,
+  TabBar,
+  useCan,
+  useOnline,
+} from "./ui/kit";
+import { useToast } from "./ui/toast";
 
-type TabKey = "printers" | "device" | "queue";
-type QueueFilter = "all" | "pending" | "processing" | "completed" | "failed" | "indeterminate";
+type PrintingTab = "printers" | "settings" | "activity";
 
 interface BluetoothDeviceItem {
   name: string;
@@ -93,8 +99,8 @@ const EMPTY_FORM: PrinterForm = {
 
 const JOB_STATUS_TEXT: Record<string, string> = {
   pending: "Na fila",
-  processing: "Em processamento",
-  completed: "Entregue ao dispositivo",
+  processing: "Enviando",
+  completed: "Enviado à impressora",
   failed: "Falha",
   canceled: "Cancelado",
 };
@@ -102,50 +108,85 @@ const JOB_STATUS_TEXT: Record<string, string> = {
 const SERVICE_STATE_TEXT: Record<string, string> = {
   stopped: "Parado",
   starting: "Iniciando",
-  stopping_pending: "Encerrando envio anterior",
-  running: "Ativo em segundo plano",
+  stopping_pending: "Finalizando envio",
+  running: "Ativo",
   backoff: "Reconectando",
   revoked: "Acesso revogado",
-  permission_revoked: "Permissão Bluetooth revogada",
+  permission_revoked: "Permissão Bluetooth negada",
 };
 
 function randomKey(): string {
-  return crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
+  return crypto.randomUUID
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random()}`;
+}
+
+function formFromPrinter(p: StorePrinterSummary): PrinterForm {
+  return {
+    id: p.id,
+    name: p.name,
+    destination: p.destination,
+    paperWidth: p.paperWidth,
+    connectionTarget: p.connectionTarget,
+    copies: p.copies,
+    cutPaper: p.cutPaper,
+    beepOnPrint: p.beepOnPrint,
+    autoPrintOnOrderCreated: p.autoPrintOnOrderCreated,
+    autoPrintOnOrderAccepted: p.autoPrintOnOrderAccepted,
+    autoPrintOnOrderReady: p.autoPrintOnOrderReady,
+    autoPrintOnPosOrder: p.autoPrintOnPosOrder,
+    autoPrintOnCashClose: p.autoPrintOnCashClose,
+    isDefaultForDestination: p.isDefaultForDestination,
+    isActive: p.isActive,
+    templateHeader: p.templateHeader ?? "",
+    templateFooter: p.templateFooter ?? "",
+  };
 }
 
 export function PrintingScreen() {
   const { scope, session } = useSession();
   const can = useCan();
+  const online = useOnline();
+  const { showToast } = useToast();
+  const canView = can(Permissions.PRINTING_VIEW);
   const canManage = can(Permissions.PRINTING_MANAGE);
   const canPrint = can(Permissions.PRINTING_PRINT);
   const isNativeAndroid = !browserTest && Capacitor.isNativePlatform();
 
-  // Default to Impressoras so merchants immediately see selected printer & device status
-  const [tab, setTab] = useState<TabKey>("printers");
-  const [queueScope, setQueueScope] = useState<QueueScopeFilter>("bluetooth");
-  const [queueFilter, setQueueFilter] = useState<QueueFilter>("all");
-  const [online, setOnline] = useState(navigator.onLine);
-  const [message, setMessage] = useState<{ text: string; error?: boolean } | null>(null);
+  const [tab, setTab] = useState<PrintingTab>("printers");
+  const [onlySelectedPrinter, setOnlySelectedPrinter] = useState(false);
+  const [statusFilter, setStatusFilter] =
+    useState<BluetoothQueueStatusFilter>("all");
+  const [message, setMessage] = useState<{
+    text: string;
+    error?: boolean;
+  } | null>(null);
   const [busy, setBusy] = useState(false);
 
-  // Printer modal & Bluetooth discovery state
+  // Add/edit Bluetooth printer modal
   const [showFormModal, setShowFormModal] = useState(false);
-  const [showAdvancedFields, setShowAdvancedFields] = useState(false);
   const [showManualMac, setShowManualMac] = useState(false);
-  const [showWindowsPrinters, setShowWindowsPrinters] = useState(false);
-  const [expandedPrinterId, setExpandedPrinterId] = useState<string | null>(null);
+  const [expandedPrinterId, setExpandedPrinterId] = useState<string | null>(
+    null,
+  );
   const [form, setForm] = useState<PrinterForm>(EMPTY_FORM);
   const [pairedDevices, setPairedDevices] = useState<BluetoothDeviceItem[]>([]);
-  const [discoveredDevices, setDiscoveredDevices] = useState<BluetoothDeviceItem[]>([]);
+  const [discoveredDevices, setDiscoveredDevices] = useState<
+    BluetoothDeviceItem[]
+  >([]);
   const [discovering, setDiscovering] = useState(false);
+
+  // Settings tab editor
+  const [settingsPrinterId, setSettingsPrinterId] = useState<string>("");
+  const [settingsForm, setSettingsForm] = useState<PrinterForm | null>(null);
+
+  // Native Bluetooth capabilities & foreground service status
   const [btCaps, setBtCaps] = useState<{
     bluetoothAvailable: boolean;
     bluetoothEnabled: boolean;
     connectPermissionGranted: boolean;
     scanPermissionGranted: boolean;
   } | null>(null);
-
-  // Native service status
   const [serviceStatus, setServiceStatus] = useState<{
     running: boolean;
     workerState: string;
@@ -161,50 +202,71 @@ export function PrintingScreen() {
     selectedPrinterName: string | null;
     selectedPrinterMac: string | null;
   } | null>(null);
-  const [diagResult, setDiagResult] = useState<string>("");
+  const [diagResult, setDiagResult] = useState("");
 
-  // Job detail modal
+  // Job details modal
   const [detailJob, setDetailJob] = useState<PrintJobSummary | null>(null);
   const [jobEvents, setJobEvents] = useState<
-    Array<{ id: string; event_type: string; created_at: string; status_after?: string | null }>
+    Array<{
+      id: string;
+      event_type: string;
+      created_at: string;
+      status_after?: string | null;
+    }>
   >([]);
   const intents = useRef(new Map<string, string>());
 
   const contextKey =
-    scope && session?.user?.id ? `${scope.tenantId}:${scope.storeId}:${session.user.id}` : "";
-
-  useEffect(() => {
-    const onNet = () => setOnline(navigator.onLine);
-    window.addEventListener("online", onNet);
-    window.addEventListener("offline", onNet);
-    return () => {
-      window.removeEventListener("online", onNet);
-      window.removeEventListener("offline", onNet);
-    };
-  }, []);
+    scope && session?.user?.id
+      ? `${scope.tenantId}:${scope.storeId}:${session.user.id}`
+      : "";
 
   const printersQ = useQuery({
     queryKey: [scope?.tenantId, scope?.storeId, "printing-printers"],
     queryFn: () => api<{ items: StorePrinterSummary[] }>("/printing/printers"),
-    enabled: can(Permissions.PRINTING_VIEW) && Boolean(scope?.storeId),
-    refetchInterval: 15000,
-    refetchIntervalInBackground: false,
-  });
-
-  const agentsQ = useQuery({
-    queryKey: [scope?.tenantId, scope?.storeId, "printing-agents"],
-    queryFn: () => api<{ items: PrintAgentSummary[] }>("/printing/agents"),
-    enabled: can(Permissions.PRINTING_VIEW) && Boolean(scope?.storeId),
+    enabled: canView && Boolean(scope?.storeId),
     refetchInterval: 15000,
     refetchIntervalInBackground: false,
   });
 
   const jobsQ = useQuery({
     queryKey: [scope?.tenantId, scope?.storeId, "printing-jobs"],
-    queryFn: () => api<{ items: PrintJobSummary[] }>("/printing/jobs?limit=40"),
-    enabled: can(Permissions.PRINTING_VIEW) && Boolean(scope?.storeId),
+    queryFn: () =>
+      api<{ items: PrintJobSummary[] }>("/printing/jobs?limit=40"),
+    enabled: canView && Boolean(scope?.storeId),
     refetchInterval: 5000,
   });
+
+  const allPrinters = printersQ.data?.items ?? [];
+  const btPrinters = useMemo(
+    () => allPrinters.filter((p) => isBluetoothPrinter(p)),
+    [allPrinters],
+  );
+  const btPrintersActive = useMemo(
+    () => btPrinters.filter((p) => p.isActive),
+    [btPrinters],
+  );
+  const printersById = useMemo(
+    () => new Map(btPrinters.map((p) => [p.id, p])),
+    [btPrinters],
+  );
+
+  // Sync settings form when selecting target printer
+  useEffect(() => {
+    const preferred =
+      btPrinters.find((p) => p.id === settingsPrinterId) ??
+      btPrinters.find((p) => p.id === serviceStatus?.selectedPrinterId) ??
+      btPrinters[0];
+    if (preferred) {
+      if (preferred.id !== settingsPrinterId) {
+        setSettingsPrinterId(preferred.id);
+      }
+      setSettingsForm(formFromPrinter(preferred));
+    } else {
+      setSettingsPrinterId("");
+      setSettingsForm(null);
+    }
+  }, [btPrinters, settingsPrinterId, serviceStatus?.selectedPrinterId]);
 
   const refreshNativeStatus = async () => {
     if (!isNativeAndroid) return;
@@ -216,7 +278,7 @@ export function PrintingScreen() {
       setBtCaps(caps);
       setServiceStatus(status);
     } catch {
-      // ignore if native bridge unavailable
+      // native bridge unavailable
     }
   };
 
@@ -231,10 +293,9 @@ export function PrintingScreen() {
     if (!isNativeAndroid) return;
     let handle: { remove(): Promise<void> } | null = null;
     void BluetoothPrintNative.addListener("btDeviceFound", (dev) => {
-      setDiscoveredDevices((prev) => {
-        if (prev.some((d) => d.address === dev.address)) return prev;
-        return [...prev, dev];
-      });
+      setDiscoveredDevices((prev) =>
+        prev.some((d) => d.address === dev.address) ? prev : [...prev, dev],
+      );
     }).then((h) => {
       handle = h;
     });
@@ -250,18 +311,27 @@ export function PrintingScreen() {
       const caps = await BluetoothPrintNative.requestPermissions();
       setBtCaps(caps);
       if (!caps.connectPermissionGranted) {
-        setMessage({ text: "Permissão Bluetooth negada pelo sistema.", error: true });
+        setMessage({
+          text: "Permissão Bluetooth negada. Libere o acesso nas configurações do Android.",
+          error: true,
+        });
         return;
       }
       if (!caps.bluetoothEnabled) {
-        setMessage({ text: "Ative o Bluetooth do aparelho para listar impressoras.", error: true });
+        setMessage({
+          text: "O Bluetooth está desligado. Ative-o para listar impressoras pareadas.",
+          error: true,
+        });
         return;
       }
       const { devices } = await BluetoothPrintNative.listPairedDevices();
       setPairedDevices(devices);
     } catch (e) {
       setMessage({
-        text: e instanceof Error ? e.message : "Não foi possível listar dispositivos pareados.",
+        text:
+          e instanceof Error
+            ? e.message
+            : "Não foi possível listar dispositivos Bluetooth pareados.",
         error: true,
       });
     }
@@ -274,7 +344,17 @@ export function PrintingScreen() {
       const caps = await BluetoothPrintNative.requestPermissions();
       setBtCaps(caps);
       if (!caps.connectPermissionGranted || !caps.scanPermissionGranted) {
-        setMessage({ text: "Permissões de busca Bluetooth não concedidas.", error: true });
+        setMessage({
+          text: "Permissões de busca Bluetooth não concedidas.",
+          error: true,
+        });
+        return;
+      }
+      if (!caps.bluetoothEnabled) {
+        setMessage({
+          text: "Ative o Bluetooth do celular antes de buscar impressoras.",
+          error: true,
+        });
         return;
       }
       setDiscoveredDevices([]);
@@ -287,7 +367,10 @@ export function PrintingScreen() {
     } catch (e) {
       setDiscovering(false);
       setMessage({
-        text: e instanceof Error ? e.message : "Falha ao buscar impressoras Bluetooth.",
+        text:
+          e instanceof Error
+            ? e.message
+            : "Falha ao buscar impressoras Bluetooth próximas.",
         error: true,
       });
     }
@@ -295,77 +378,90 @@ export function PrintingScreen() {
 
   const openCreateModal = () => {
     setForm(EMPTY_FORM);
-    setShowAdvancedFields(false);
     setShowManualMac(!isNativeAndroid);
     setShowFormModal(true);
     if (isNativeAndroid) void loadPairedDevices();
   };
 
   const openEditModal = (p: StorePrinterSummary) => {
-    setForm({
-      id: p.id,
-      name: p.name,
-      destination: p.destination,
-      paperWidth: p.paperWidth,
-      connectionTarget: p.connectionTarget,
-      copies: p.copies,
-      cutPaper: p.cutPaper,
-      beepOnPrint: p.beepOnPrint,
-      autoPrintOnOrderCreated: p.autoPrintOnOrderCreated,
-      autoPrintOnOrderAccepted: p.autoPrintOnOrderAccepted,
-      autoPrintOnOrderReady: p.autoPrintOnOrderReady,
-      autoPrintOnPosOrder: p.autoPrintOnPosOrder,
-      autoPrintOnCashClose: p.autoPrintOnCashClose,
-      isDefaultForDestination: p.isDefaultForDestination,
-      isActive: p.isActive,
-      templateHeader: p.templateHeader ?? "",
-      templateFooter: p.templateFooter ?? "",
-    });
-    setShowAdvancedFields(false);
+    setForm(formFromPrinter(p));
     setShowManualMac(true);
     setShowFormModal(true);
     if (isNativeAndroid) void loadPairedDevices();
   };
 
-  const handleSavePrinter = async (e: React.FormEvent) => {
+  const persistPrinterForm = async (data: PrinterForm) => {
+    const payload = {
+      name: data.name.trim(),
+      destination: data.destination,
+      paperWidth: data.paperWidth,
+      connectionType: "bluetooth_classic" as const,
+      connectionTarget: data.connectionTarget.trim(),
+      supportsBidirectionalAck: false,
+      cutPaper: data.cutPaper,
+      beepOnPrint: data.beepOnPrint,
+      copies: data.copies,
+      autoPrintOnOrderCreated: data.autoPrintOnOrderCreated,
+      autoPrintOnOrderAccepted: data.autoPrintOnOrderAccepted,
+      autoPrintOnOrderReady: data.autoPrintOnOrderReady,
+      autoPrintOnPosOrder: data.autoPrintOnPosOrder,
+      autoPrintOnCashClose: data.autoPrintOnCashClose,
+      isDefaultForDestination: data.isDefaultForDestination,
+      isActive: data.isActive,
+      templateHeader: data.templateHeader.trim() || null,
+      templateFooter: data.templateFooter.trim() || null,
+    };
+    if (data.id) {
+      await bluetoothPrintGateway.updatePrinter(data.id, payload);
+    } else {
+      await bluetoothPrintGateway.createPrinter(payload);
+    }
+    await printersQ.refetch();
+  };
+
+  const handleSaveModal = async (e: React.FormEvent) => {
     e.preventDefault();
     if (busy || !canManage) return;
     setBusy(true);
     setMessage(null);
     try {
-      const payload = {
-        name: form.name.trim(),
-        destination: form.destination,
-        paperWidth: form.paperWidth,
-        connectionType: "bluetooth_classic" as const,
-        connectionTarget: form.connectionTarget.trim(),
-        supportsBidirectionalAck: false,
-        cutPaper: form.cutPaper,
-        beepOnPrint: form.beepOnPrint,
-        copies: form.copies,
-        autoPrintOnOrderCreated: form.autoPrintOnOrderCreated,
-        autoPrintOnOrderAccepted: form.autoPrintOnOrderAccepted,
-        autoPrintOnOrderReady: form.autoPrintOnOrderReady,
-        autoPrintOnPosOrder: form.autoPrintOnPosOrder,
-        autoPrintOnCashClose: form.autoPrintOnCashClose,
-        isDefaultForDestination: form.isDefaultForDestination,
-        isActive: form.isActive,
-        templateHeader: form.templateHeader.trim() || null,
-        templateFooter: form.templateFooter.trim() || null,
-      };
-      if (form.id) {
-        await printAgentGateway.updatePrinter(form.id, payload);
-        setMessage({ text: "Impressora Bluetooth atualizada." });
-      } else {
-        await printAgentGateway.createPrinter(payload);
-        setMessage({ text: "Impressora Bluetooth adicionada." });
-      }
+      await persistPrinterForm(form);
+      const msg = form.id
+        ? "Impressora Bluetooth atualizada."
+        : "Impressora Bluetooth cadastrada.";
+      setMessage({ text: msg });
+      showToast({ title: msg, tone: "success" });
       setShowFormModal(false);
       setForm(EMPTY_FORM);
-      await printersQ.refetch();
     } catch (err) {
       setMessage({
-        text: err instanceof Error ? err.message : "Erro ao salvar impressora.",
+        text:
+          err instanceof Error
+            ? err.message
+            : "Não foi possível salvar a impressora Bluetooth.",
+        error: true,
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveSettingsTab = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!settingsForm || busy || !canManage) return;
+    setBusy(true);
+    setMessage(null);
+    try {
+      await persistPrinterForm(settingsForm);
+      const msg = "Configurações da impressora Bluetooth salvas.";
+      setMessage({ text: msg });
+      showToast({ title: msg, tone: "success" });
+    } catch (err) {
+      setMessage({
+        text:
+          err instanceof Error
+            ? err.message
+            : "Erro ao salvar configurações.",
         error: true,
       });
     } finally {
@@ -378,15 +474,20 @@ export function PrintingScreen() {
     setBusy(true);
     setMessage(null);
     try {
-      await printAgentGateway.testPrinter(printer.id);
+      await bluetoothPrintGateway.testPrinter(printer.id);
       if (isNativeAndroid) {
         await BluetoothPrintNative.wakeWorker().catch(() => undefined);
       }
-      setMessage({ text: `Impressão de teste enviada para ${printer.name}.` });
+      const msg = `Teste de impressão enviado para ${printer.name}.`;
+      setMessage({ text: msg });
+      showToast({ title: msg, tone: "success" });
       await jobsQ.refetch();
     } catch (err) {
       setMessage({
-        text: err instanceof Error ? err.message : "Falha ao solicitar teste de impressão.",
+        text:
+          err instanceof Error
+            ? err.message
+            : "Falha ao solicitar teste Bluetooth.",
         error: true,
       });
     } finally {
@@ -394,7 +495,7 @@ export function PrintingScreen() {
     }
   };
 
-  const handleActivateAndroidPrinting = async (printer: StorePrinterSummary) => {
+  const handleActivateOnDevice = async (printer: StorePrinterSummary) => {
     if (!isNativeAndroid || !canManage || busy || !scope) return;
     setBusy(true);
     setMessage(null);
@@ -402,23 +503,27 @@ export function PrintingScreen() {
       const caps = await BluetoothPrintNative.requestPermissions();
       setBtCaps(caps);
       if (!caps.connectPermissionGranted) {
-        throw new Error("Conceda a permissão Bluetooth para ativar a impressão.");
+        throw new Error(
+          "Conceda a permissão Bluetooth para usar esta impressora.",
+        );
       }
       if (!caps.bluetoothEnabled) {
-        throw new Error("Ative o Bluetooth do celular antes de iniciar.");
+        throw new Error("Ative o Bluetooth do aparelho antes de conectar.");
       }
 
       const currentStatus = await BluetoothPrintNative.getServiceStatus();
-      const needsPairing =
+      const needsDeviceBinding =
         !currentStatus.hasCredential || currentStatus.contextKey !== contextKey;
 
-      if (needsPairing) {
-        const { installationId } = await BluetoothPrintNative.getInstallationId();
-        const bootstrap = await printAgentGateway.bootstrapAndroidAgent({
-          name: `Gestor Android (${scope.storeName})`,
-          deviceInstallationId: installationId,
-          printerIds: [printer.id],
-        });
+      if (needsDeviceBinding) {
+        const { installationId } =
+          await BluetoothPrintNative.getInstallationId();
+        const bootstrap =
+          await bluetoothPrintGateway.bootstrapAndroidBluetoothDevice({
+            name: `Gestor Android (${scope.storeName})`,
+            deviceInstallationId: installationId,
+            printerIds: [printer.id],
+          });
         await BluetoothPrintNative.exchangePairing({
           apiBaseUrl: apiBaseOrigin,
           pairingCode: bootstrap.pairingCode,
@@ -428,7 +533,10 @@ export function PrintingScreen() {
         });
       } else {
         if (currentStatus.agentId) {
-          await printAgentGateway.setAgentPrinters(currentStatus.agentId, [printer.id]);
+          await bluetoothPrintGateway.bindDeviceBluetoothPrinter(
+            currentStatus.agentId,
+            printer.id,
+          );
         }
         await BluetoothPrintNative.selectPrinter({
           printerId: printer.id,
@@ -438,11 +546,16 @@ export function PrintingScreen() {
       }
 
       await BluetoothPrintNative.startService({ contextKey });
-      await Promise.all([refreshNativeStatus(), agentsQ.refetch()]);
-      setMessage({ text: `Impressão ativada neste aparelho com ${printer.name}.` });
+      await refreshNativeStatus();
+      const msg = `${printer.name} ativada neste aparelho.`;
+      setMessage({ text: msg });
+      showToast({ title: msg, tone: "success" });
     } catch (err) {
       setMessage({
-        text: err instanceof Error ? err.message : "Não foi possível ativar o dispositivo.",
+        text:
+          err instanceof Error
+            ? err.message
+            : "Não foi possível ativar a impressão Bluetooth neste aparelho.",
         error: true,
       });
     } finally {
@@ -456,9 +569,12 @@ export function PrintingScreen() {
     try {
       await BluetoothPrintNative.stopService();
       await refreshNativeStatus();
-      setMessage({ text: "Serviço de impressão parado." });
+      setMessage({ text: "Serviço Bluetooth parado neste aparelho." });
     } catch (err) {
-      setMessage({ text: err instanceof Error ? err.message : "Erro ao parar serviço.", error: true });
+      setMessage({
+        text: err instanceof Error ? err.message : "Erro ao parar serviço.",
+        error: true,
+      });
     } finally {
       setBusy(false);
     }
@@ -467,12 +583,18 @@ export function PrintingScreen() {
   const handleDiagnostic = async () => {
     if (!isNativeAndroid || busy) return;
     setBusy(true);
-    setDiagResult("Testando conexão Bluetooth...");
+    setDiagResult("Testando conexão Bluetooth…");
     try {
       const res = await BluetoothPrintNative.runDiagnostic();
-      setDiagResult(res.ok ? `OK (${res.latencyMs ?? 0} ms): ${res.message}` : `Falha: ${res.message}`);
+      setDiagResult(
+        res.ok
+          ? `Conexão OK (${res.latencyMs ?? 0} ms): ${res.message}`
+          : `Falha na conexão: ${res.message}`,
+      );
     } catch (err) {
-      setDiagResult(err instanceof Error ? err.message : "Falha no diagnóstico.");
+      setDiagResult(
+        err instanceof Error ? err.message : "Falha no diagnóstico Bluetooth.",
+      );
     } finally {
       setBusy(false);
     }
@@ -490,31 +612,39 @@ export function PrintingScreen() {
     intents.current.set(job.id, intent);
     try {
       if (kind === "reprint") {
-        await printAgentGateway.reprint(job.id, {
-          reason: "Segunda via solicitada no Gestor Android",
+        await bluetoothPrintGateway.reprint(job.id, {
+          printerId: job.printerId,
+          reason: "Reimpressão solicitada no Gestor Android (Bluetooth)",
           idempotencyKey: intent,
         });
-        if (isNativeAndroid) await BluetoothPrintNative.wakeWorker().catch(() => undefined);
+        if (isNativeAndroid) {
+          await BluetoothPrintNative.wakeWorker().catch(() => undefined);
+        }
       } else if (kind === "retry") {
-        await printAgentGateway.retry(job.id);
-        if (isNativeAndroid) await BluetoothPrintNative.wakeWorker().catch(() => undefined);
+        await bluetoothPrintGateway.retry(job.id);
+        if (isNativeAndroid) {
+          await BluetoothPrintNative.wakeWorker().catch(() => undefined);
+        }
       } else if (kind === "confirm_printed") {
-        await printAgentGateway.resolveIndeterminate(job.id, {
+        await bluetoothPrintGateway.resolveIndeterminate(job.id, {
           resolution: "confirmed_printed",
           note: "Confirmado manualmente no Gestor Android",
         });
       } else {
-        await printAgentGateway.resolveIndeterminate(job.id, {
+        await bluetoothPrintGateway.resolveIndeterminate(job.id, {
           resolution: "marked_failed",
           note: "Marcado como não impresso no Gestor Android",
         });
       }
       intents.current.delete(job.id);
       await jobsQ.refetch();
-      setMessage({ text: "Ação registrada na fila de impressão." });
+      showToast({ title: "Atividade atualizada.", tone: "success" });
     } catch (err) {
       setMessage({
-        text: err instanceof Error ? err.message : "Consulte a fila antes de repetir.",
+        text:
+          err instanceof Error
+            ? err.message
+            : "Consulte a atividade antes de repetir.",
         error: true,
       });
       await jobsQ.refetch();
@@ -527,183 +657,214 @@ export function PrintingScreen() {
     setDetailJob(job);
     setJobEvents([]);
     try {
-      const detail = await api<{ events: typeof jobEvents }>(`/printing/jobs/${job.id}`);
+      const detail = await api<{ events: typeof jobEvents }>(
+        `/printing/jobs/${job.id}`,
+      );
       setJobEvents(detail.events ?? []);
     } catch {
       setJobEvents([]);
     }
   };
 
-  const printers = printersQ.data?.items ?? [];
-  const { bluetooth: btPrintersAll, windows: winPrintersAll } = useMemo(
-    () => splitPrintersByPlatform(printers),
-    [printers],
-  );
-  const btPrintersActive = btPrintersAll.filter((p) => p.isActive);
-  const printersById = useMemo(
-    () => new Map(printers.map((p) => [p.id, p])),
-    [printers],
-  );
-
+  // Activity strictly scoped to Bluetooth Classic printers (zero desktop/Windows jobs)
   const allJobs = jobsQ.data?.items ?? [];
-  const btJobs = useMemo(
+  const btJobsAll = useMemo(
     () =>
-      allJobs.filter(
-        (j) => classifyJobTransport(j, printersById) === "bluetooth_classic",
-      ),
-    [allJobs, printersById],
-  );
-  const pendingBtCount = btJobs.filter(
-    (j) => j.status === "pending" || j.status === "processing",
-  ).length;
-  const indeterminateBtCount = btJobs.filter((j) => j.isIndeterminate).length;
-
-  const filteredJobs = useMemo(
-    () =>
-      filterJobsByScopeAndStatus(
+      filterBluetoothOnlyJobs(
         allJobs,
         printersById,
-        queueScope,
         serviceStatus?.selectedPrinterId,
-        queueFilter,
+        false,
+        "all",
       ),
-    [allJobs, printersById, queueScope, serviceStatus?.selectedPrinterId, queueFilter],
+    [allJobs, printersById, serviceStatus?.selectedPrinterId],
   );
+  const filteredJobs = useMemo(
+    () =>
+      filterBluetoothOnlyJobs(
+        allJobs,
+        printersById,
+        serviceStatus?.selectedPrinterId,
+        onlySelectedPrinter,
+        statusFilter,
+      ),
+    [
+      allJobs,
+      printersById,
+      serviceStatus?.selectedPrinterId,
+      onlySelectedPrinter,
+      statusFilter,
+    ],
+  );
+  const pendingBtCount = btJobsAll.filter(
+    (j) => j.status === "pending" || j.status === "processing",
+  ).length;
+  const indeterminateBtCount = btJobsAll.filter((j) => j.isIndeterminate).length;
 
   const selectedPrinter = serviceStatus?.selectedPrinterId
     ? printersById.get(serviceStatus.selectedPrinterId) ?? null
     : null;
-  const isPhysicallyConnected =
-    Boolean(serviceStatus?.running) && serviceStatus?.printerState === "connected";
+  const isConnected =
+    Boolean(serviceStatus?.running) &&
+    serviceStatus?.printerState === "connected";
+
+  if (!canView) {
+    return (
+      <div className="stack">
+        <PageHeader title="Impressão Bluetooth" />
+        <EmptyState
+          title="Acesso restrito"
+          hint="Seu perfil não possui permissão para acessar a impressão."
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="stack">
-      <header className="page-title">
-        <div>
-          <p className="eyebrow">IMPRESSÃO TÉRMICA · {scope?.storeName ?? "UNIDADE"}</p>
-          <h1>Central de impressão</h1>
-        </div>
+      <PageHeader
+        title="Impressão Bluetooth"
+        subtitle={`ESC/POS nativo · ${scope?.storeName ?? "Unidade"}`}
+        actions={
+          canManage && tab === "printers" ? (
+            <button
+              type="button"
+              className="compact-primary-btn"
+              disabled={busy || !online}
+              onClick={openCreateModal}
+            >
+              <Plus size={16} />
+              <span>Adicionar</span>
+            </button>
+          ) : undefined
+        }
+      />
 
-      </header>
-
-      {/* Compact operational summary strip with real counts and explicit scope */}
+      {/* Compact real-time Bluetooth status strip */}
       <div className="print-summary-strip">
         <div className="print-summary-card">
-          <span className="print-summary-label">Dispositivo</span>
+          <span className="print-summary-label">Impressora principal</span>
           <strong>
-            {serviceStatus?.running
-              ? serviceStatus.selectedPrinterName || "Ativo"
-              : selectedPrinter?.name || "Parado"}
+            {selectedPrinter?.name ||
+              (serviceStatus?.selectedPrinterName ?? "Não definida")}
           </strong>
           <small>
-            {serviceStatus?.running
-              ? isPhysicallyConnected
+            {!isNativeAndroid
+              ? "Disponível no app Android"
+              : isConnected
                 ? "Conectada via Bluetooth"
-                : SERVICE_STATE_TEXT[serviceStatus.workerState] ?? "Serviço ativo"
-              : "Serviço inativo neste aparelho"}
+                : serviceStatus?.running
+                  ? SERVICE_STATE_TEXT[serviceStatus.workerState] ?? "Ativo"
+                  : "Desconectada · serviço parado"}
           </small>
         </div>
         <div className="print-summary-card">
-          <span className="print-summary-label">Fila Bluetooth</span>
-          <strong>{pendingBtCount} pendente{pendingBtCount === 1 ? "" : "s"}</strong>
+          <span className="print-summary-label">Atividade Bluetooth</span>
+          <strong className="tabular">
+            {pendingBtCount} pendente{pendingBtCount === 1 ? "" : "s"}
+          </strong>
           <small>
             {indeterminateBtCount > 0
-              ? `${indeterminateBtCount} indeterminado(s) · últimos 40`
-              : `${btJobs.length} trabalho(s) · últimos 40`}
+              ? `${indeterminateBtCount} indeterminada(s)`
+              : `${btJobsAll.length} registro(s) recentes`}
           </small>
         </div>
       </div>
 
-      <div className="print-tabs" role="tablist" aria-label="Áreas de impressão">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "printers"}
-          className={tab === "printers" ? "print-tab active" : "print-tab"}
-          onClick={() => setTab("printers")}
-        >
-          <Printer size={16} />
-          <span>Impressoras ({btPrintersAll.length})</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "device"}
-          className={tab === "device" ? "print-tab active" : "print-tab"}
-          onClick={() => setTab("device")}
-        >
-          <Smartphone size={16} />
-          <span>Dispositivo</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "queue"}
-          className={tab === "queue" ? "print-tab active" : "print-tab"}
-          onClick={() => setTab("queue")}
-        >
-          <ListChecks size={16} />
-          <span>Fila ({btJobs.length})</span>
-        </button>
-      </div>
-
-      {message && (
-        <p className={message.error ? "message error" : "message"}>{message.text}</p>
+      {/* Clear native Bluetooth state alerts */}
+      {isNativeAndroid && btCaps && !btCaps.connectPermissionGranted && (
+        <Message error>
+          <BluetoothOff size={17} />
+          <span>
+            Permissão Bluetooth pendente ou negada. Conceda a permissão para
+            conectar impressoras térmicas.
+          </span>
+        </Message>
       )}
+      {isNativeAndroid &&
+        btCaps?.connectPermissionGranted &&
+        !btCaps.bluetoothEnabled && (
+          <Message error>
+            <BluetoothOff size={17} />
+            <span>
+              Bluetooth do celular desligado. Ative-o nas configurações rápidas
+              do Android.
+            </span>
+          </Message>
+        )}
 
-      {/* AREA 1: IMPRESSORAS (Bluetooth principal + Windows secundário) */}
+      <TabBar
+        ariaLabel="Seções de impressão Bluetooth"
+        activeId={tab}
+        onChange={setTab}
+        items={[
+          { id: "printers", label: "Impressoras", count: btPrinters.length },
+          { id: "settings", label: "Configurações" },
+          { id: "activity", label: "Atividade", count: btJobsAll.length },
+        ]}
+      />
+
+      {message && <Message error={message.error}>{message.text}</Message>}
+
+      {/* TAB 1: IMPRESSORAS BLUETOOTH */}
       {tab === "printers" && (
         <section className="stack">
-          <div className="section-title">
-            <h2>Impressoras Bluetooth</h2>
-            {canManage && (
-              <button
-                type="button"
-                className="compact-primary-btn"
-                disabled={busy || !online}
-                onClick={openCreateModal}
-              >
-                <Plus size={16} />
-                <span>Adicionar impressora Bluetooth</span>
-              </button>
-            )}
-          </div>
-
-          {btPrintersAll.map((p) => {
-            const isSelectedOnDevice = serviceStatus?.selectedPrinterId === p.id;
+          {btPrinters.map((p) => {
+            const isSelected = serviceStatus?.selectedPrinterId === p.id;
             const isExpanded = expandedPrinterId === p.id;
-            const provenLabel = isSelectedOnDevice
-              ? isPhysicallyConnected
+            const stateLabel = isSelected
+              ? isConnected
                 ? "Conectada neste aparelho"
                 : serviceStatus?.running
-                  ? "Selecionada · aguardando conexão Bluetooth"
-                  : "Selecionada neste aparelho · serviço parado"
+                  ? "Principal · aguardando conexão Bluetooth"
+                  : "Principal · serviço parado"
               : p.isActive
-                ? "Cadastrada e ativa (sem conexão física verificada)"
+                ? "Disponível para ativar neste aparelho"
                 : "Inativa";
+            const badgeTone =
+              isSelected && isConnected
+                ? "success"
+                : isSelected
+                  ? "warn"
+                  : p.isActive
+                    ? "neutral"
+                    : "neutral";
 
             return (
               <article
-                className={`panel print-card ${isSelectedOnDevice ? "selected-printer" : ""}`}
+                className={`panel print-card ${isSelected ? "selected-printer" : ""}`}
                 key={p.id}
+                style={{ marginBottom: 0 }}
               >
                 <div className="print-card-head">
                   <div>
                     <div className="print-card-title-row">
                       <h3>{p.name}</h3>
-                      {isSelectedOnDevice && (
-                        <span className="pill-badge success">Neste aparelho</span>
+                      {isSelected && (
+                        <StatusBadge tone={badgeTone} dot>
+                          Principal
+                        </StatusBadge>
                       )}
-                      {!p.isActive && <span className="pill-badge muted">Inativa</span>}
+                      {!p.isActive && (
+                        <span className="pill-badge muted">Inativa</span>
+                      )}
                     </div>
-                    <p className="muted">
-                      {PRINT_DESTINATION_LABELS[p.destination]} · {p.paperWidth} ·{" "}
-                      {PRINTER_CONNECTION_TYPE_LABELS[p.connectionType]}
+                    <p className="muted" style={{ fontSize: 12.5 }}>
+                      {PRINT_DESTINATION_LABELS[p.destination]} · {p.paperWidth}{" "}
+                      · {p.copies} {p.copies === 1 ? "via" : "vias"}
                     </p>
                   </div>
+                  <Bluetooth
+                    size={20}
+                    color={
+                      isSelected && isConnected
+                        ? "var(--accent)"
+                        : "var(--muted)"
+                    }
+                  />
                 </div>
 
-                <p className="print-proven-status">{provenLabel}</p>
+                <p className="print-proven-status">{stateLabel}</p>
 
                 <div className="print-card-actions">
                   {canPrint && p.isActive && (
@@ -714,18 +875,32 @@ export function PrintingScreen() {
                       onClick={() => void handleTestPrinter(p)}
                     >
                       <Printer size={15} />
-                      Testar
+                      Teste
                     </button>
                   )}
-                  {canManage && p.isActive && isNativeAndroid && !isSelectedOnDevice && (
+                  {canManage &&
+                    p.isActive &&
+                    isNativeAndroid &&
+                    !isSelected && (
+                      <button
+                        type="button"
+                        className="compact-btn primary"
+                        disabled={busy || !online}
+                        onClick={() => void handleActivateOnDevice(p)}
+                      >
+                        <Bluetooth size={15} />
+                        Usar neste aparelho
+                      </button>
+                    )}
+                  {isSelected && isNativeAndroid && (
                     <button
                       type="button"
-                      className="compact-btn primary"
-                      disabled={busy || !online}
-                      onClick={() => void handleActivateAndroidPrinting(p)}
+                      className="compact-btn"
+                      disabled={busy || !serviceStatus?.running}
+                      onClick={() => void BluetoothPrintNative.wakeWorker()}
                     >
-                      <Bluetooth size={15} />
-                      Usar neste aparelho
+                      <RotateCcw size={15} />
+                      Reconectar
                     </button>
                   )}
                   {canManage && (
@@ -736,7 +911,7 @@ export function PrintingScreen() {
                       onClick={() => openEditModal(p)}
                     >
                       <Edit3 size={15} />
-                      Configurar
+                      Editar
                     </button>
                   )}
                   <button
@@ -746,7 +921,11 @@ export function PrintingScreen() {
                       setExpandedPrinterId(isExpanded ? null : p.id)
                     }
                   >
-                    {isExpanded ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+                    {isExpanded ? (
+                      <ChevronUp size={15} />
+                    ) : (
+                      <ChevronDown size={15} />
+                    )}
                     Detalhes
                   </button>
                 </div>
@@ -754,12 +933,11 @@ export function PrintingScreen() {
                 {isExpanded && (
                   <div className="print-tech-details">
                     <p>
-                      <strong>MAC Bluetooth:</strong> {p.connectionTarget}
+                      <strong>Endereço Bluetooth:</strong> {p.connectionTarget}
                     </p>
                     <p>
-                      <strong>Cópias:</strong> {p.copies} ·{" "}
-                      <strong>Corte:</strong> {p.cutPaper ? "Sim" : "Não"} ·{" "}
-                      <strong>Bipe:</strong> {p.beepOnPrint ? "Sim" : "Não"}
+                      <strong>Corte:</strong> {p.cutPaper ? "Ativo" : "Não"} ·{" "}
+                      <strong>Bipe:</strong> {p.beepOnPrint ? "Ativo" : "Não"}
                     </p>
                     {canManage && (
                       <button
@@ -767,12 +945,20 @@ export function PrintingScreen() {
                         className="compact-btn danger"
                         disabled={busy || !online}
                         onClick={async () => {
-                          if (!window.confirm(`Remover ou desativar "${p.name}"?`)) return;
+                          if (
+                            !window.confirm(
+                              `Remover ou desativar "${p.name}"?`,
+                            )
+                          )
+                            return;
                           setBusy(true);
                           try {
-                            await printAgentGateway.deletePrinter(p.id);
+                            await bluetoothPrintGateway.deletePrinter(p.id);
                             await printersQ.refetch();
-                            setMessage({ text: "Impressora atualizada." });
+                            showToast({
+                              title: "Impressora atualizada.",
+                              tone: "info",
+                            });
                           } catch (err) {
                             setMessage({
                               text:
@@ -787,7 +973,7 @@ export function PrintingScreen() {
                         }}
                       >
                         <Trash2 size={14} />
-                        Remover / desativar
+                        Remover impressora
                       </button>
                     )}
                   </div>
@@ -796,93 +982,71 @@ export function PrintingScreen() {
             );
           })}
 
-          {!printersQ.isLoading && btPrintersAll.length === 0 && (
-            <article className="panel">
-              <p className="muted">
-                Nenhuma impressora Bluetooth cadastrada nesta unidade. Toque em{" "}
-                <strong>Adicionar impressora Bluetooth</strong> para parear e usar neste celular.
-              </p>
-            </article>
-          )}
-
-          {/* Consulta secundária das impressoras Windows da unidade */}
-          {winPrintersAll.length > 0 && (
-            <div className="panel stack">
-              <button
-                type="button"
-                className="collapse-toggle"
-                onClick={() => setShowWindowsPrinters((v) => !v)}
-              >
-                <span>
-                  <Cpu size={16} /> Impressoras da unidade no Windows ({winPrintersAll.length})
-                </span>
-                {showWindowsPrinters ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-              </button>
-              {showWindowsPrinters && (
-                <div className="stack">
-                  <p className="muted">
-                    Gerenciadas pelo Merchant Web e atendidas pelo Print Agent Windows.
-                  </p>
-                  {winPrintersAll.map((wp) => (
-                    <div className="win-printer-row" key={wp.id}>
-                      <div>
-                        <strong>{wp.name}</strong>
-                        <p className="muted">
-                          {PRINT_DESTINATION_LABELS[wp.destination]} · {wp.paperWidth} ·{" "}
-                          {PRINTER_CONNECTION_TYPE_LABELS[wp.connectionType]} ·{" "}
-                          {wp.isActive ? "Ativa" : "Inativa"}
-                        </p>
-                      </div>
-                      <span className="pill-badge muted">Windows</span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
+          {!printersQ.isLoading && btPrinters.length === 0 && (
+            <EmptyState
+              title="Nenhuma impressora Bluetooth cadastrada"
+              hint="Adicione sua impressora térmica Bluetooth ESC/POS para imprimir pedidos diretamente deste celular."
+              icon={<Bluetooth size={24} />}
+              action={
+                canManage ? (
+                  <Button
+                    variant="primary"
+                    disabled={busy || !online}
+                    onClick={openCreateModal}
+                  >
+                    <Plus size={17} /> Adicionar impressora Bluetooth
+                  </Button>
+                ) : undefined
+              }
+            />
           )}
         </section>
       )}
 
-      {/* AREA 2: DISPOSITIVO (Agente Android) */}
-      {tab === "device" && (
+      {/* TAB 2: CONFIGURAÇÕES */}
+      {tab === "settings" && (
         <section className="stack">
-          <article className="panel stack">
+          {/* Device connection & service control */}
+          <article className="section-card">
             <div className="print-card-head">
               <div>
-                <h2>Este aparelho</h2>
-                <p className="muted">
-                  {scope?.tenantName} · {scope?.storeName}
+                <h2>Conexão neste aparelho</h2>
+                <p className="muted" style={{ fontSize: 12.5 }}>
+                  Impressão local direta via Bluetooth Clássico (ESC/POS).
                 </p>
               </div>
-              <span
-                className={`pill-badge ${serviceStatus?.running ? "success" : "muted"}`}
+              <StatusBadge
+                tone={
+                  isConnected
+                    ? "success"
+                    : serviceStatus?.running
+                      ? "warn"
+                      : "neutral"
+                }
+                dot
               >
-                {serviceStatus?.running ? "Ativo" : "Parado"}
-              </span>
+                {isConnected
+                  ? "Conectada"
+                  : serviceStatus?.running
+                    ? "Ativo"
+                    : "Parado"}
+              </StatusBadge>
             </div>
 
             <div className="device-status-grid">
               <div className="device-stat">
-                <span>Impressora selecionada</span>
-                <strong>{serviceStatus?.selectedPrinterName || "Nenhuma selecionada"}</strong>
-              </div>
-              <div className="device-stat">
-                <span>Serviço de impressão</span>
-                <strong>
-                  {SERVICE_STATE_TEXT[serviceStatus?.workerState ?? "stopped"] ??
-                    serviceStatus?.workerState ??
-                    "Parado"}
-                </strong>
-              </div>
-              <div className="device-stat">
-                <span>Bluetooth do celular</span>
+                <span>Bluetooth</span>
                 <strong>
                   <Bluetooth size={14} />{" "}
-                  {btCaps?.bluetoothEnabled ? "Ligado" : "Desligado"}
+                  {!isNativeAndroid
+                    ? "Somente Android"
+                    : btCaps?.bluetoothEnabled
+                      ? "Ligado"
+                      : "Desligado"}
                 </strong>
               </div>
               <div className="device-stat">
-                <span>Comunicação com servidor</span>
+                <span>Servidor</span>
                 <strong>
                   <Wifi size={14} />{" "}
                   {serviceStatus?.apiState === "online"
@@ -895,22 +1059,20 @@ export function PrintingScreen() {
             </div>
 
             {serviceStatus?.lastCommunicationAt && (
-              <p className="muted">
-                Última comunicação:{" "}
-                {new Date(serviceStatus.lastCommunicationAt).toLocaleString("pt-BR")}
-              </p>
+              <small className="muted">
+                Última atualização:{" "}
+                {new Date(serviceStatus.lastCommunicationAt).toLocaleString(
+                  "pt-BR",
+                )}
+              </small>
             )}
             {serviceStatus?.lastError && (
-              <p className="message error">{serviceStatus.lastError}</p>
+              <Message error>{serviceStatus.lastError}</Message>
             )}
 
             {isNativeAndroid && canManage && (
               <div className="stack">
-                {btPrintersActive.length === 0 ? (
-                  <p className="muted">
-                    Cadastre uma impressora Bluetooth na aba Impressoras para ativar este aparelho.
-                  </p>
-                ) : (
+                {btPrintersActive.length > 0 && (
                   <div className="print-card-actions">
                     {btPrintersActive.map((p) => (
                       <button
@@ -918,15 +1080,14 @@ export function PrintingScreen() {
                         type="button"
                         className="compact-btn primary"
                         disabled={busy || !online}
-                        onClick={() => void handleActivateAndroidPrinting(p)}
+                        onClick={() => void handleActivateOnDevice(p)}
                       >
                         <CheckCircle2 size={15} />
-                        Ativar com {p.name}
+                        Ativar {p.name}
                       </button>
                     ))}
                   </div>
                 )}
-
                 <div className="print-card-actions">
                   <button
                     type="button"
@@ -956,119 +1117,374 @@ export function PrintingScreen() {
                     Diagnóstico
                   </button>
                 </div>
-                {diagResult && <p className="muted">{diagResult}</p>}
+                {diagResult && (
+                  <small className="muted" role="status">
+                    {diagResult}
+                  </small>
+                )}
               </div>
             )}
-
-            <details className="print-tech-details">
-              <summary>Detalhes técnicos do dispositivo</summary>
-              <p>
-                Estado interno: {serviceStatus?.workerState ?? "indisponível"} · Impressora:{" "}
-                {serviceStatus?.printerState ?? "idle"}
-              </p>
-              <p>
-                Permissão Bluetooth:{" "}
-                {btCaps?.connectPermissionGranted ? "Concedida" : "Pendente"} · Agentes ativos
-                na loja: {agentsQ.data?.items.filter((a) => a.status === "active").length ?? 0}
-              </p>
-            </details>
           </article>
+
+          {/* Real persisted printer configuration */}
+          {settingsForm && btPrinters.length > 0 ? (
+            <form
+              className="section-card"
+              onSubmit={(e) => void handleSaveSettingsTab(e)}
+            >
+              <h2>Preferências da impressora</h2>
+              {btPrinters.length > 1 && (
+                <label style={{ marginBottom: 0 }}>
+                  Impressora Bluetooth
+                  <select
+                    value={settingsPrinterId}
+                    onChange={(e) => setSettingsPrinterId(e.target.value)}
+                  >
+                    {btPrinters.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+
+              <div className="form-two-cols">
+                <label style={{ marginBottom: 0 }}>
+                  Largura do papel
+                  <select
+                    value={settingsForm.paperWidth}
+                    disabled={!canManage}
+                    onChange={(e) =>
+                      setSettingsForm({
+                        ...settingsForm,
+                        paperWidth: e.target.value as PrinterPaperWidth,
+                      })
+                    }
+                  >
+                    <option value="58mm">58 mm (32 colunas)</option>
+                    <option value="80mm">80 mm (48 colunas)</option>
+                  </select>
+                </label>
+
+                <label style={{ marginBottom: 0 }}>
+                  Número de vias
+                  <input
+                    type="number"
+                    min={1}
+                    max={5}
+                    disabled={!canManage}
+                    value={settingsForm.copies}
+                    onChange={(e) =>
+                      setSettingsForm({
+                        ...settingsForm,
+                        copies: Math.max(
+                          1,
+                          Math.min(5, Number(e.target.value) || 1),
+                        ),
+                      })
+                    }
+                  />
+                </label>
+              </div>
+
+              <label style={{ marginBottom: 0 }}>
+                Destino operacional
+                <select
+                  value={settingsForm.destination}
+                  disabled={!canManage}
+                  onChange={(e) =>
+                    setSettingsForm({
+                      ...settingsForm,
+                      destination: e.target.value as PrintDestination,
+                    })
+                  }
+                >
+                  {Object.entries(PRINT_DESTINATION_LABELS).map(([k, label]) => (
+                    <option key={k} value={k}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <div className="adv-subsection">
+                <span className="adv-subsection-title">Formatação ESC/POS</span>
+                <label style={{ marginBottom: 0 }}>
+                  Cabeçalho opcional
+                  <input
+                    maxLength={240}
+                    disabled={!canManage}
+                    placeholder="Ex: Obrigado pela preferência!"
+                    value={settingsForm.templateHeader}
+                    onChange={(e) =>
+                      setSettingsForm({
+                        ...settingsForm,
+                        templateHeader: e.target.value,
+                      })
+                    }
+                  />
+                </label>
+                <label style={{ marginBottom: 0 }}>
+                  Rodapé opcional
+                  <input
+                    maxLength={240}
+                    disabled={!canManage}
+                    placeholder="Ex: Volte sempre"
+                    value={settingsForm.templateFooter}
+                    onChange={(e) =>
+                      setSettingsForm({
+                        ...settingsForm,
+                        templateFooter: e.target.value,
+                      })
+                    }
+                  />
+                </label>
+                <div className="adv-toggle-list">
+                  <label className="adv-toggle-row">
+                    <span>Cortar papel ao finalizar</span>
+                    <input
+                      type="checkbox"
+                      disabled={!canManage}
+                      checked={settingsForm.cutPaper}
+                      onChange={(e) =>
+                        setSettingsForm({
+                          ...settingsForm,
+                          cutPaper: e.target.checked,
+                        })
+                      }
+                    />
+                  </label>
+                  <label className="adv-toggle-row">
+                    <span>Emitir bipe ao imprimir</span>
+                    <input
+                      type="checkbox"
+                      disabled={!canManage}
+                      checked={settingsForm.beepOnPrint}
+                      onChange={(e) =>
+                        setSettingsForm({
+                          ...settingsForm,
+                          beepOnPrint: e.target.checked,
+                        })
+                      }
+                    />
+                  </label>
+                  <label className="adv-toggle-row">
+                    <span>Impressora padrão para este setor</span>
+                    <input
+                      type="checkbox"
+                      disabled={!canManage}
+                      checked={settingsForm.isDefaultForDestination}
+                      onChange={(e) =>
+                        setSettingsForm({
+                          ...settingsForm,
+                          isDefaultForDestination: e.target.checked,
+                        })
+                      }
+                    />
+                  </label>
+                </div>
+              </div>
+
+              <div className="adv-subsection">
+                <span className="adv-subsection-title">
+                  Impressão automática (opt-in)
+                </span>
+                <small className="muted">
+                  Trabalhos são vinculados diretamente a esta impressora
+                  Bluetooth para evitar duplicidade com outros setores ou
+                  dispositivos.
+                </small>
+                <div className="adv-toggle-list">
+                  <label className="adv-toggle-row">
+                    <span>Ao criar pedido</span>
+                    <input
+                      type="checkbox"
+                      disabled={!canManage}
+                      checked={settingsForm.autoPrintOnOrderCreated}
+                      onChange={(e) =>
+                        setSettingsForm({
+                          ...settingsForm,
+                          autoPrintOnOrderCreated: e.target.checked,
+                        })
+                      }
+                    />
+                  </label>
+                  <label className="adv-toggle-row">
+                    <span>Ao aceitar pedido</span>
+                    <input
+                      type="checkbox"
+                      disabled={!canManage}
+                      checked={settingsForm.autoPrintOnOrderAccepted}
+                      onChange={(e) =>
+                        setSettingsForm({
+                          ...settingsForm,
+                          autoPrintOnOrderAccepted: e.target.checked,
+                        })
+                      }
+                    />
+                  </label>
+                  <label className="adv-toggle-row">
+                    <span>Quando pedido ficar pronto</span>
+                    <input
+                      type="checkbox"
+                      disabled={!canManage}
+                      checked={settingsForm.autoPrintOnOrderReady}
+                      onChange={(e) =>
+                        setSettingsForm({
+                          ...settingsForm,
+                          autoPrintOnOrderReady: e.target.checked,
+                        })
+                      }
+                    />
+                  </label>
+                  <label className="adv-toggle-row">
+                    <span>Em vendas PDV</span>
+                    <input
+                      type="checkbox"
+                      disabled={!canManage}
+                      checked={settingsForm.autoPrintOnPosOrder}
+                      onChange={(e) =>
+                        setSettingsForm({
+                          ...settingsForm,
+                          autoPrintOnPosOrder: e.target.checked,
+                        })
+                      }
+                    />
+                  </label>
+                  <label className="adv-toggle-row">
+                    <span>No fechamento de caixa</span>
+                    <input
+                      type="checkbox"
+                      disabled={!canManage}
+                      checked={settingsForm.autoPrintOnCashClose}
+                      onChange={(e) =>
+                        setSettingsForm({
+                          ...settingsForm,
+                          autoPrintOnCashClose: e.target.checked,
+                        })
+                      }
+                    />
+                  </label>
+                </div>
+              </div>
+
+              {canManage && (
+                <Button
+                  type="submit"
+                  variant="primary"
+                  fullWidth
+                  disabled={busy || !online}
+                >
+                  {busy ? "Salvando…" : "Salvar configurações"}
+                </Button>
+              )}
+            </form>
+          ) : (
+            <EmptyState
+              title="Cadastre uma impressora Bluetooth"
+              hint="As opções de papel, vias e impressão automática ficam disponíveis após adicionar uma impressora Bluetooth."
+              icon={<Printer size={22} />}
+            />
+          )}
         </section>
       )}
 
-      {/* AREA 3: FILA */}
-      {tab === "queue" && (
+      {/* TAB 3: ATIVIDADE (exclusivamente Bluetooth) */}
+      {tab === "activity" && (
         <section className="stack">
-          {/* Scope filter: Bluetooth default vs Selected printer vs Full unit (with Windows clearly badged) */}
-          <div className="chips" role="group" aria-label="Escopo da fila">
-            <button
-              type="button"
-              className={queueScope === "bluetooth" ? "chip active" : "chip"}
-              onClick={() => setQueueScope("bluetooth")}
-            >
-              Bluetooth
-            </button>
-            {serviceStatus?.selectedPrinterId && (
-              <button
-                type="button"
-                className={queueScope === "selected" ? "chip active" : "chip"}
-                onClick={() => setQueueScope("selected")}
+          {serviceStatus?.selectedPrinterId && (
+            <div className="chips" role="group" aria-label="Escopo da atividade">
+              <FilterChip
+                active={!onlySelectedPrinter}
+                onClick={() => setOnlySelectedPrinter(false)}
               >
-                Impressora selecionada
-              </button>
-            )}
-            <button
-              type="button"
-              className={queueScope === "unit" ? "chip active" : "chip"}
-              onClick={() => setQueueScope("unit")}
-            >
-              Toda a unidade (inclui Windows)
-            </button>
-          </div>
+                Todas Bluetooth
+              </FilterChip>
+              <FilterChip
+                active={onlySelectedPrinter}
+                onClick={() => setOnlySelectedPrinter(true)}
+              >
+                Apenas principal
+              </FilterChip>
+            </div>
+          )}
 
-          <div className="chips" role="group" aria-label="Status dos trabalhos">
+          <div className="chips" role="group" aria-label="Status da atividade">
             {(
               [
                 ["all", "Todos"],
-                ["pending", "Pendentes"],
-                ["processing", "Em processamento"],
-                ["completed", "Entregues"],
+                ["pending", "Na fila"],
+                ["processing", "Enviando"],
+                ["completed", "Enviados"],
                 ["failed", "Falhas"],
                 ["indeterminate", "Indeterminados"],
-              ] as Array<[QueueFilter, string]>
+              ] as Array<[BluetoothQueueStatusFilter, string]>
             ).map(([key, label]) => (
-              <button
+              <FilterChip
                 key={key}
-                type="button"
-                className={queueFilter === key ? "chip active" : "chip"}
-                onClick={() => setQueueFilter(key)}
+                active={statusFilter === key}
+                onClick={() => setStatusFilter(key)}
               >
                 {label}
-              </button>
+              </FilterChip>
             ))}
           </div>
 
           {filteredJobs.map((j) => {
-            const origin = classifyJobTransport(j, printersById);
+            const jobTone = j.isIndeterminate
+              ? "warn"
+              : j.status === "completed"
+                ? "success"
+                : j.status === "failed"
+                  ? "danger"
+                  : j.status === "processing"
+                    ? "info"
+                    : "neutral";
             return (
-              <article className="panel print-card" key={j.id}>
+              <article
+                className="panel print-card"
+                key={j.id}
+                style={{ marginBottom: 0 }}
+              >
                 <div className="print-card-head">
                   <div>
                     <div className="print-card-title-row">
                       <h3>
-                        {PRINT_DOCUMENT_TYPE_LABELS[j.documentType] ?? j.documentType} ·{" "}
-                        {j.printerName || PRINT_DESTINATION_LABELS[j.destination]}
+                        {PRINT_DOCUMENT_TYPE_LABELS[j.documentType] ??
+                          j.documentType}
                       </h3>
-                      {origin === "windows" && (
-                        <span className="pill-badge muted">Windows</span>
-                      )}
-                      {origin === "unknown" && (
-                        <span className="pill-badge muted">Histórico</span>
-                      )}
+                      <StatusBadge tone={jobTone}>
+                        {j.isIndeterminate
+                          ? "Indeterminado"
+                          : JOB_STATUS_TEXT[j.status] ?? j.status}
+                      </StatusBadge>
                       {j.isReprint && (
-                        <span className="pill-badge warn">2ª via #{j.reprintSequence}</span>
+                        <span className="pill-badge warn">
+                          2ª via #{j.reprintSequence}
+                        </span>
                       )}
                     </div>
-                    <p className="muted">
-                      {j.isIndeterminate
-                        ? "Resultado indeterminado (verifique o papel antes de reimprimir)"
-                        : JOB_STATUS_TEXT[j.status] ?? j.status}{" "}
+                    <p className="muted" style={{ fontSize: 12.5 }}>
+                      {j.printerName ||
+                        PRINT_DESTINATION_LABELS[j.destination]}{" "}
                       · {new Date(j.createdAt).toLocaleString("pt-BR")}
                     </p>
                   </div>
                 </div>
 
-                <p className="muted">
+                <p className="muted" style={{ fontSize: 12.5 }}>
                   {j.resolutionAction === "confirmed_printed"
-                    ? "Resolvido manualmente: impresso confirmado"
+                    ? "Confirmado manualmente como impresso"
                     : j.resolutionAction === "marked_failed"
-                      ? "Resolvido manualmente: não impresso"
-                      : PRINT_DELIVERY_CONFIRMATION_LABELS[j.deliveryConfirmation] ??
-                        "Aguardando dispositivo"}
+                      ? "Marcado manualmente como não impresso"
+                      : PRINT_DELIVERY_CONFIRMATION_LABELS[
+                          j.deliveryConfirmation
+                        ] ?? "Aguardando impressora"}
                 </p>
 
                 {j.lastErrorMessage && (
-                  <p className="message error">{j.lastErrorMessage}</p>
+                  <Message error>{j.lastErrorMessage}</Message>
                 )}
 
                 <div className="print-card-actions">
@@ -1077,7 +1493,7 @@ export function PrintingScreen() {
                     className="compact-btn ghost"
                     onClick={() => void openJobDetails(j)}
                   >
-                    Detalhes e eventos
+                    Eventos
                   </button>
                   {canPrint && j.status === "failed" && !j.isIndeterminate && (
                     <button
@@ -1095,9 +1511,11 @@ export function PrintingScreen() {
                         type="button"
                         className="compact-btn primary"
                         disabled={busy || !online}
-                        onClick={() => void handleJobAction(j, "confirm_printed")}
+                        onClick={() =>
+                          void handleJobAction(j, "confirm_printed")
+                        }
                       >
-                        Confirmar que imprimiu
+                        Imprimiu
                       </button>
                       <button
                         type="button"
@@ -1117,9 +1535,7 @@ export function PrintingScreen() {
                       onClick={() => {
                         if (
                           window.confirm(
-                            j.isIndeterminate
-                              ? "Deseja gerar uma 2ª via identificada deste documento?"
-                              : "Gerar uma nova impressão intencional (2ª via) deste documento?",
+                            "Gerar uma nova impressão (2ª via) nesta impressora Bluetooth?",
                           )
                         ) {
                           void handleJobAction(j, "reprint");
@@ -1135,21 +1551,25 @@ export function PrintingScreen() {
           })}
 
           {!jobsQ.isLoading && filteredJobs.length === 0 && (
-            <article className="panel">
-              <p className="muted">Nenhum trabalho encontrado para este filtro.</p>
-            </article>
+            <EmptyState
+              title="Nenhuma atividade Bluetooth"
+              hint="Os trabalhos enviados para impressoras Bluetooth aparecerão aqui."
+            />
           )}
         </section>
       )}
 
-      {/* MODAL: Adicionar / Editar Impressora Bluetooth (3 grupos) */}
+      {/* MODAL: Add / Edit Bluetooth Printer */}
       <Sheet
         open={showFormModal && canManage}
-        title={form.id ? "Configurar impressora Bluetooth" : "Adicionar impressora Bluetooth"}
+        title={
+          form.id
+            ? "Editar impressora Bluetooth"
+            : "Adicionar impressora Bluetooth"
+        }
         onClose={() => setShowFormModal(false)}
       >
-        <form className="stack" onSubmit={(e) => void handleSavePrinter(e)}>
-          {/* Grupo 1: Conexão */}
+        <form className="stack" onSubmit={(e) => void handleSaveModal(e)}>
           <fieldset className="modal-group">
             <legend>1. Conexão Bluetooth</legend>
             {isNativeAndroid && (
@@ -1170,7 +1590,7 @@ export function PrintingScreen() {
                     onClick={() => void startDiscovery()}
                   >
                     <Search size={15} />
-                    {discovering ? "Buscando (10s)..." : "Buscar novos"}
+                    {discovering ? "Buscando (10s)…" : "Buscar novos"}
                   </button>
                 </div>
 
@@ -1183,7 +1603,8 @@ export function PrintingScreen() {
                           key={d.address}
                           type="button"
                           className={
-                            form.connectionTarget.toUpperCase() === d.address.toUpperCase()
+                            form.connectionTarget.toUpperCase() ===
+                            d.address.toUpperCase()
                               ? "chip active"
                               : "chip"
                           }
@@ -1204,7 +1625,7 @@ export function PrintingScreen() {
 
                 {discoveredDevices.length > 0 && (
                   <div className="stack">
-                    <small className="muted">Encontrados na busca:</small>
+                    <small className="muted">Encontrados:</small>
                     <div className="chips">
                       {discoveredDevices.map((d) => (
                         <button
@@ -1213,9 +1634,9 @@ export function PrintingScreen() {
                           className="chip"
                           onClick={async () => {
                             if (!d.bonded) {
-                              await BluetoothPrintNative.pairDevice({ address: d.address }).catch(
-                                () => undefined,
-                              );
+                              await BluetoothPrintNative.pairDevice({
+                                address: d.address,
+                              }).catch(() => undefined);
                             }
                             setForm((f) => ({
                               ...f,
@@ -1239,26 +1660,31 @@ export function PrintingScreen() {
               onClick={() => setShowManualMac((v) => !v)}
             >
               <span>Informar endereço MAC manualmente</span>
-              {showManualMac ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+              {showManualMac ? (
+                <ChevronUp size={15} />
+              ) : (
+                <ChevronDown size={15} />
+              )}
             </button>
 
             {(showManualMac || !isNativeAndroid) && (
-              <label>
+              <label style={{ marginBottom: 0 }}>
                 Endereço Bluetooth (MAC)
                 <input
                   required
                   value={form.connectionTarget}
-                  onChange={(e) => setForm({ ...form, connectionTarget: e.target.value })}
+                  onChange={(e) =>
+                    setForm({ ...form, connectionTarget: e.target.value })
+                  }
                   placeholder="AA:BB:CC:DD:EE:FF"
                 />
               </label>
             )}
           </fieldset>
 
-          {/* Grupo 2: Configuração básica */}
           <fieldset className="modal-group">
-            <legend>2. Configuração básica</legend>
-            <label>
+            <legend>2. Identificação e papel</legend>
+            <label style={{ marginBottom: 0 }}>
               Nome amigável
               <input
                 required
@@ -1271,12 +1697,15 @@ export function PrintingScreen() {
             </label>
 
             <div className="form-two-cols">
-              <label>
-                Destino operacional
+              <label style={{ marginBottom: 0 }}>
+                Setor
                 <select
                   value={form.destination}
                   onChange={(e) =>
-                    setForm({ ...form, destination: e.target.value as PrintDestination })
+                    setForm({
+                      ...form,
+                      destination: e.target.value as PrintDestination,
+                    })
                   }
                 >
                   {Object.entries(PRINT_DESTINATION_LABELS).map(([k, label]) => (
@@ -1287,22 +1716,25 @@ export function PrintingScreen() {
                 </select>
               </label>
 
-              <label>
-                Largura do papel
+              <label style={{ marginBottom: 0 }}>
+                Largura
                 <select
                   value={form.paperWidth}
                   onChange={(e) =>
-                    setForm({ ...form, paperWidth: e.target.value as PrinterPaperWidth })
+                    setForm({
+                      ...form,
+                      paperWidth: e.target.value as PrinterPaperWidth,
+                    })
                   }
                 >
-                  <option value="58mm">58 mm (32 col.)</option>
-                  <option value="80mm">80 mm (48 col.)</option>
+                  <option value="58mm">58 mm</option>
+                  <option value="80mm">80 mm</option>
                 </select>
               </label>
             </div>
 
-            <label>
-              Cópias por impressão
+            <label style={{ marginBottom: 0 }}>
+              Vias por impressão
               <input
                 type="number"
                 min={1}
@@ -1311,186 +1743,64 @@ export function PrintingScreen() {
                 onChange={(e) =>
                   setForm({
                     ...form,
-                    copies: Math.max(1, Math.min(5, Number(e.target.value) || 1)),
+                    copies: Math.max(
+                      1,
+                      Math.min(5, Number(e.target.value) || 1),
+                    ),
                   })
                 }
               />
             </label>
           </fieldset>
 
-          {/* Grupo 3: Configurações avançadas (recolhível) */}
-          <div className="modal-group">
-            <button
-              type="button"
-              className="collapse-toggle"
-              onClick={() => setShowAdvancedFields((v) => !v)}
-            >
-              <span>3. Configurações avançadas</span>
-              {showAdvancedFields ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-            </button>
-
-            {showAdvancedFields && (
-              <div className="adv-sections">
-                <div className="adv-subsection">
-                  <span className="adv-subsection-title">Texto do cupom</span>
-                  <div className="stack">
-                    <label>
-                      Cabeçalho opcional
-                      <input
-                        maxLength={240}
-                        placeholder="Ex: Obrigado pela preferência!"
-                        value={form.templateHeader}
-                        onChange={(e) => setForm({ ...form, templateHeader: e.target.value })}
-                      />
-                    </label>
-                    <label>
-                      Rodapé opcional
-                      <input
-                        maxLength={240}
-                        placeholder="Ex: Volte sempre"
-                        value={form.templateFooter}
-                        onChange={(e) => setForm({ ...form, templateFooter: e.target.value })}
-                      />
-                    </label>
-                  </div>
-                </div>
-
-                <div className="adv-subsection">
-                  <span className="adv-subsection-title">Comportamento da impressora</span>
-                  <div className="adv-toggle-list">
-                    <label className="adv-toggle-row">
-                      <span>Cortar papel ao finalizar</span>
-                      <input
-                        type="checkbox"
-                        checked={form.cutPaper}
-                        onChange={(e) => setForm({ ...form, cutPaper: e.target.checked })}
-                      />
-                    </label>
-                    <label className="adv-toggle-row">
-                      <span>Emitir bipe ao imprimir</span>
-                      <input
-                        type="checkbox"
-                        checked={form.beepOnPrint}
-                        onChange={(e) => setForm({ ...form, beepOnPrint: e.target.checked })}
-                      />
-                    </label>
-                    <label className="adv-toggle-row">
-                      <span>Impressora padrão para este destino</span>
-                      <input
-                        type="checkbox"
-                        checked={form.isDefaultForDestination}
-                        onChange={(e) =>
-                          setForm({ ...form, isDefaultForDestination: e.target.checked })
-                        }
-                      />
-                    </label>
-                    <label className="adv-toggle-row">
-                      <span>Impressora ativa</span>
-                      <input
-                        type="checkbox"
-                        checked={form.isActive}
-                        onChange={(e) => setForm({ ...form, isActive: e.target.checked })}
-                      />
-                    </label>
-                  </div>
-                </div>
-
-                <div className="adv-subsection">
-                  <span className="adv-subsection-title">Regras automáticas (opt-in)</span>
-                  <div className="adv-toggle-list">
-                    <label className="adv-toggle-row">
-                      <span>Imprimir ao criar pedido</span>
-                      <input
-                        type="checkbox"
-                        checked={form.autoPrintOnOrderCreated}
-                        onChange={(e) =>
-                          setForm({ ...form, autoPrintOnOrderCreated: e.target.checked })
-                        }
-                      />
-                    </label>
-                    <label className="adv-toggle-row">
-                      <span>Imprimir ao aceitar pedido</span>
-                      <input
-                        type="checkbox"
-                        checked={form.autoPrintOnOrderAccepted}
-                        onChange={(e) =>
-                          setForm({ ...form, autoPrintOnOrderAccepted: e.target.checked })
-                        }
-                      />
-                    </label>
-                    <label className="adv-toggle-row">
-                      <span>Imprimir quando pedido ficar pronto</span>
-                      <input
-                        type="checkbox"
-                        checked={form.autoPrintOnOrderReady}
-                        onChange={(e) =>
-                          setForm({ ...form, autoPrintOnOrderReady: e.target.checked })
-                        }
-                      />
-                    </label>
-                    <label className="adv-toggle-row">
-                      <span>Imprimir em vendas PDV</span>
-                      <input
-                        type="checkbox"
-                        checked={form.autoPrintOnPosOrder}
-                        onChange={(e) =>
-                          setForm({ ...form, autoPrintOnPosOrder: e.target.checked })
-                        }
-                      />
-                    </label>
-                    <label className="adv-toggle-row">
-                      <span>Imprimir fechamento de caixa</span>
-                      <input
-                        type="checkbox"
-                        checked={form.autoPrintOnCashClose}
-                        onChange={(e) =>
-                          setForm({ ...form, autoPrintOnCashClose: e.target.checked })
-                        }
-                      />
-                    </label>
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
-
-          <button type="submit" className="action-btn primary" disabled={busy || !online}>
-            {busy ? "Salvando..." : "Salvar impressora"}
-          </button>
+          <Button
+            type="submit"
+            variant="primary"
+            fullWidth
+            disabled={busy || !online}
+          >
+            {busy ? "Salvando…" : "Salvar impressora Bluetooth"}
+          </Button>
         </form>
       </Sheet>
 
-      {/* MODAL: Detalhes e Eventos do Trabalho */}
+      {/* MODAL: Job event history */}
       <Sheet
         open={Boolean(detailJob)}
-        title="Detalhes da impressão"
+        title="Eventos da impressão"
         onClose={() => setDetailJob(null)}
       >
         {detailJob && (
           <div className="stack">
             <p>
               <strong>Documento:</strong>{" "}
-              {PRINT_DOCUMENT_TYPE_LABELS[detailJob.documentType] ?? detailJob.documentType}
+              {PRINT_DOCUMENT_TYPE_LABELS[detailJob.documentType] ??
+                detailJob.documentType}
             </p>
             <p>
               <strong>Impressora:</strong>{" "}
-              {detailJob.printerName || PRINT_DESTINATION_LABELS[detailJob.destination]} ·{" "}
-              {detailJob.paperWidth}
+              {detailJob.printerName ||
+                PRINT_DESTINATION_LABELS[detailJob.destination]}{" "}
+              · {detailJob.paperWidth}
             </p>
             <p>
-              <strong>Tentativas:</strong> {detailJob.attemptCount} / {detailJob.maxAttempts}
+              <strong>Tentativas:</strong> {detailJob.attemptCount} /{" "}
+              {detailJob.maxAttempts}
             </p>
             <p>
               <strong>Confirmação:</strong>{" "}
-              {PRINT_DELIVERY_CONFIRMATION_LABELS[detailJob.deliveryConfirmation] ??
-                detailJob.deliveryConfirmation}
+              {PRINT_DELIVERY_CONFIRMATION_LABELS[
+                detailJob.deliveryConfirmation
+              ] ?? detailJob.deliveryConfirmation}
             </p>
             <div>
-              <strong>Eventos registrados</strong>
+              <strong>Histórico técnico</strong>
               {jobEvents.length === 0 ? (
-                <p className="muted">Nenhum evento técnico adicional.</p>
+                <p className="muted" style={{ fontSize: 13 }}>
+                  Nenhum evento adicional registrado.
+                </p>
               ) : (
-                <ul className="muted">
+                <ul className="muted" style={{ fontSize: 13 }}>
                   {jobEvents.map((ev) => (
                     <li key={ev.id}>
                       {ev.event_type} ·{" "}
