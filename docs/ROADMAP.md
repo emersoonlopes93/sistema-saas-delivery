@@ -1,5 +1,7 @@
 # ROADMAP OFICIAL — PEDEHUB | SaaS Multi-Tenant para Delivery
 
+> **20/12/2026 — MVP-24A + MVP-24A.1 / Gestor encerrados funcionalmente em DEV:** PR #112 integrada em `a89110e9c40a2a8ba61c369c28702675308bf9eb`; CI pós-merge `50696781014` SUCCESS, API DEV publicada e saudável, Merchant/Storefront publicados; proprietário homologou **18/18** cenários em dispositivo real, incluindo alertas sonoro/voz, segundo plano/tela bloqueada, tempo real, ações de catálogo e WhatsApp QR/código/contato voluntário sem regressões. Migration #79 aplicada anteriormente (79/79 conforme relatório do responsável); sem migration nova ou ativação comercial. Piloto Xeque Mate preservado. Este registro prevalece sobre candidatas e pendências históricas abaixo. Próximo gate: INFRA-PROD (auditoria somente leitura), antes de MVP-16C. [Evidências e auditoria inicial](MVP24A1_ENCERRAMENTO_INFRA_PROD.md).
+
 > **20/12/2026 — MVP-24A.1 e Gestor:** avisos transacionais homologados pelo proprietário no piloto Xeque Mate. Incremento candidato melhora conexão, contato voluntário e operação Android/Web. Manter promoção DEV restrita ao piloto e validar APK físico antes de encerrar.
 
 > **20/12/2026 — MVP-24A:** base integrada e publicada no DEV; piloto restrito à Xeque Mate, conexão confirmada. Corrigir e homologar opt-in no checkout e entrega real dos avisos antes de ampliar o piloto. [Plano](MVP24A_PLANO_IMPLEMENTACAO.md).
