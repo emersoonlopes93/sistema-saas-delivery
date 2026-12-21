@@ -1,5 +1,6 @@
 import { createServerClient, type SetAllCookies } from '@supabase/ssr';
 import { NextResponse, type NextRequest } from 'next/server';
+import { resolveDomainDecision } from './lib/domain-routing';
 import { isSafeWebContextNextPath } from './app/auth/callback/callback-redirect';
 
 const protectedPaths = [
@@ -13,7 +14,25 @@ const guestOnlyPaths = ['/login', '/signup'];
 
 export async function middleware(request: NextRequest) {
   let response = NextResponse.next({ request });
-  const { pathname } = request.nextUrl;
+  const { pathname, search } = request.nextUrl;
+  const domain = resolveDomainDecision({ host: request.headers.get('host'), pathname, search, method: request.method }, {
+    enabled: process.env.PEDEHUB_CANONICAL_DOMAINS_ENABLED === 'true',
+    environment: process.env.VERCEL_ENV,
+  });
+  if (domain.kind === 'redirect') {
+    return NextResponse.redirect(domain.location, { status: 307, headers: {
+      'Cache-Control': 'private, no-store', 'Referrer-Policy': 'no-referrer',
+    } });
+  }
+  if (domain.kind === 'reject') return new NextResponse(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
+  // Public marketing content must not refresh the merchant's auth session.
+  // Preserve the previous auth bypass for native callbacks, assistance BFFs and
+  // static PWA resources after enforcing the production host boundary.
+  if (domain.kind === 'commercial' || pathname.startsWith('/api/assistance/') ||
+      pathname === '/mobile/auth/callback' || pathname === '/.well-known/assetlinks.json' ||
+      ['/sw.js', '/sw-notifications.js', '/manifest.webmanifest', '/offline.html', '/maintenance.html'].includes(pathname)) {
+    return response;
+  }
   const assistedCookie = process.env.NODE_ENV === 'production'
     ? '__Host-pedehub_assisted' : 'pedehub_assisted_dev';
   const assistedEditCookie = process.env.NODE_ENV === 'production'
@@ -70,10 +89,7 @@ export async function middleware(request: NextRequest) {
 }
 
 export const config = {
-  // Assistance BFFs validate HttpOnly sessions at their gateways (and Origin on
-  // writes). They do not use the merchant's Supabase identity. Public PWA assets
-  // carry no administrative data. The exact Android association and recovery
-  // callback also bypass middleware to avoid processing PKCE query strings in it.
-  // All private pages keep the refresh middleware.
-  matcher: ['/((?!_next/static|_next/image|favicon.ico|icons/|manifest.webmanifest|sw.js|api/assistance/|mobile/auth/callback$|\\.well-known/assetlinks\\.json$).*)'],
+  // Domain routing also covers BFFs and PWA resources; their auth bypass is
+  // applied above. Only static UI assets stay excluded.
+  matcher: ['/((?!_next/static|_next/image|favicon.ico|icons/).*)'],
 };

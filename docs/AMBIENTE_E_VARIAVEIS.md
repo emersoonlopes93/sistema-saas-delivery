@@ -1,5 +1,7 @@
 # INVENTÁRIO DE VARIÁVEIS DE AMBIENTE — PEDEHUB
 
+> **21/12/2026 — INFRA-PROD.2 (candidata):** `PEDEHUB_CANONICAL_DOMAINS_ENABLED` (server-only em `apps/merchant-web`, default `false`, atua apenas quando `VERCEL_ENV` é `production`, variável de sistema Vercel) permite ativação coordenada da separação `pedehub.com`/`app.pedehub.com`. [Matriz de Production/Preview, configuração e rollback](INFRA_PROD_2_DOMINIOS.md). Nenhuma variável remota foi alterada.
+
 > **MVP-16D.2 — evidência DEV:** o fechamento documental registra `STOREFRONT_BRANDING_STORAGE_ORIGIN` configurada para a origem HTTPS do Supabase Self-Hosted DEV no Storefront. A publicação e a homologação relatadas constam em [MVP16D2_PWA_WHITE_LABEL.md](MVP16D2_PWA_WHITE_LABEL.md); nenhuma configuração remota foi alterada nesta revisão.
 
 > **09/12/2026 — estado DEV mais recente:** `NATIVE_PUSH_ENABLED=true` e `NATIVE_PUSH_WORKER_ENABLED=true` durante homologação sintética. Credencial montada via bind RW com proteção DAC aceita apenas no DEV; mount read-only ou Docker Secrets é requisito pré-PROD. As flags abaixo descrevem defaults ou estados históricos. [Evidências](MVP21A_FIREBASE_MOUNT_DAC_DEV.md).

@@ -1,11 +1,26 @@
-'use client';
+import type { Metadata } from 'next';
+import { headers } from 'next/headers';
+import { canonicalDomainsEnabled, isCommercialHost, merchantAuthLink } from '@/lib/domain-routing';
 
 import Link from 'next/link';
 import { Button, Card, CardHeader, CardTitle, CardDescription } from '@saas/ui';
 import { ThemeToggle } from '@/components/theme-provider';
 import { Utensils, ShieldCheck, Zap, Layers, ArrowRight } from 'lucide-react';
 
-export default function HomePage() {
+const domainConfig = () => ({ enabled: process.env.PEDEHUB_CANONICAL_DOMAINS_ENABLED === 'true', environment: process.env.VERCEL_ENV });
+
+export async function generateMetadata(): Promise<Metadata> {
+  const host = (await headers()).get('host');
+  if (canonicalDomainsEnabled(domainConfig()) && isCommercialHost(host)) {
+    return { title: 'PedeHub — Gestão de delivery e restaurantes', description: 'Centralize pedidos, cardápio, atendimento e entregas em um só lugar.', manifest: null };
+  }
+  return {};
+}
+
+export default async function HomePage() {
+  const host = (await headers()).get('host');
+  const login = merchantAuthLink('/login', host, domainConfig());
+  const signup = merchantAuthLink('/signup', host, domainConfig());
   return (
     <div className="min-h-screen flex flex-col bg-background">
       {/* Top Navigation */}
@@ -16,20 +31,17 @@ export default function HomePage() {
               <Utensils className="h-5 w-5" />
             </div>
             <div>
-              <span className="text-lg font-bold tracking-tight">Delivery SaaS</span>
-              <span className="hidden sm:inline-block ml-2 text-xs font-semibold px-2 py-0.5 rounded-full bg-primary/10 text-primary">
-                Multi-Tenant
-              </span>
+              <span className="text-lg font-bold tracking-tight">PedeHub</span>
             </div>
           </div>
           <div className="flex items-center gap-3">
             <ThemeToggle />
-            <Link href="/login">
+            <Link href={login}>
               <Button variant="ghost" size="sm">
                 Entrar
               </Button>
             </Link>
-            <Link href="/signup">
+            <Link href={signup}>
               <Button variant="primary" size="sm">
                 Criar Conta
               </Button>
@@ -46,21 +58,21 @@ export default function HomePage() {
         </div>
 
         <h1 className="text-4xl sm:text-6xl font-extrabold tracking-tight text-foreground max-w-3xl mb-6">
-          A plataforma SaaS definitiva para gestão de <span className="text-primary">delivery e restaurantes</span>
+          Simplifique a gestão de <span className="text-primary">delivery e restaurantes</span>
         </h1>
 
         <p className="text-lg sm:text-xl text-muted-foreground max-w-2xl mb-10">
-          Isolamento multi-tenant real, alta performance, design responsivo com Light/Dark Mode e modais como padrão de produtividade.
+          Organize seus pedidos, publique seu cardápio digital e acompanhe suas entregas em um só lugar.
         </p>
 
         <div className="flex flex-col sm:flex-row gap-4 mb-16">
-          <Link href="/signup">
+          <Link href={signup}>
             <Button size="lg" className="w-full sm:w-auto gap-2">
               Começar Agora
               <ArrowRight className="h-4 w-4" />
             </Button>
           </Link>
-          <Link href="/login">
+          <Link href={login}>
             <Button variant="outline" size="lg" className="w-full sm:w-auto">
               Acessar Painel do Restaurante
             </Button>
@@ -74,9 +86,9 @@ export default function HomePage() {
               <div className="h-10 w-10 rounded-lg bg-primary/10 text-primary flex items-center justify-center mb-2">
                 <ShieldCheck className="h-5 w-5" />
               </div>
-              <CardTitle>Isolamento Multi-Tenant</CardTitle>
+              <CardTitle>Gestão de pedidos</CardTitle>
               <CardDescription>
-                Segurança em camadas com PostgreSQL Row Level Security (RLS) e resolução segura de contexto por tenant e loja.
+                Acompanhe os pedidos do recebimento à entrega, com mais clareza para toda a equipe.
               </CardDescription>
             </CardHeader>
           </Card>
@@ -86,9 +98,9 @@ export default function HomePage() {
               <div className="h-10 w-10 rounded-lg bg-primary/10 text-primary flex items-center justify-center mb-2">
                 <Layers className="h-5 w-5" />
               </div>
-              <CardTitle>Monólito Modular</CardTitle>
+              <CardTitle>Cardápio digital</CardTitle>
               <CardDescription>
-                Arquitetura desacoplada e coesa em NestJS + Next.js App Router, garantindo expansão contínua sem retrabalho.
+                Apresente seus produtos, organize o catálogo e receba pedidos diretamente dos seus clientes.
               </CardDescription>
             </CardHeader>
           </Card>
@@ -98,9 +110,9 @@ export default function HomePage() {
               <div className="h-10 w-10 rounded-lg bg-primary/10 text-primary flex items-center justify-center mb-2">
                 <Zap className="h-5 w-5" />
               </div>
-              <CardTitle>Padrão Estrito de Modais</CardTitle>
+              <CardTitle>Entregas organizadas</CardTitle>
               <CardDescription>
-                Cadastros rápidos e edições sem recarregamento ou navegação desnecessária, acelerando a operação do restaurante.
+                Distribua as entregas e acompanhe a operação da sua frota.
               </CardDescription>
             </CardHeader>
           </Card>
@@ -108,7 +120,7 @@ export default function HomePage() {
       </main>
 
       <footer className="border-t border-border py-8 text-center text-xs text-muted-foreground">
-        Plataforma SaaS Multi-Tenant para Delivery gastronômico &bull; {new Date().getFullYear()}
+        PedeHub &bull; {new Date().getFullYear()}
       </footer>
     </div>
   );

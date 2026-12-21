@@ -5,6 +5,7 @@ import { usePathname } from 'next/navigation';
 import { Download, RefreshCw, WifiOff, X } from 'lucide-react';
 import { apiClient } from '@/lib/api-client';
 import { getSupabaseBrowserClient } from '@/lib/supabase';
+import { isCommercialHost } from '@/lib/domain-routing';
 import { isSensitiveRouteForAutoReload } from './pwa-update-policy';
 
 const INSTALL_DISMISSED_KEY = 'pedehub_pwa_install_dismissed_v1';
@@ -96,7 +97,7 @@ export function PwaRuntimeManager() {
   const [dismissed, setDismissed] = React.useState(true);
 
   React.useEffect(() => {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || isCommercialHost(window.location.host)) return;
     setOffline(!navigator.onLine);
     setDismissed(localStorage.getItem(INSTALL_DISMISSED_KEY) === '1');
     if (isIosSafari() && !isStandaloneMode()) setShowIosHint(true);

@@ -116,7 +116,8 @@ jobs:
           fi
           if [ "${{ needs.classify.outputs.run_merchant_web }}" = "true" ] || [ "${{ needs.classify.outputs.full_ci }}" = "true" ]; then
             node --experimental-strip-types --test apps/merchant-web/src/app/inventory/cost-calculation.test.cjs
-            node --experimental-strip-types --test apps/merchant-web/src/components/pwa/pwa-update-policy.test.ts
+            node --experimental-strip-types --test apps/merchant-web/src/components/pwa/pwa-update-policy.test.ts apps/merchant-web/src/lib/domain-routing.test.ts apps/merchant-web/src/app/auth/callback/callback-redirect.test.ts
+            node apps/merchant-web/e2e/domain-routing-smoke.cjs
           fi
           if [ "${{ needs.classify.outputs.run_storefront }}" = "true" ] || [ "${{ needs.classify.outputs.full_ci }}" = "true" ]; then
             node --experimental-strip-types --test apps/storefront/src/lib/order-whatsapp.test.ts apps/storefront/src/lib/pwa-branding.test.ts apps/storefront/src/lib/pwa-icon-route.test.ts "apps/storefront/src/app/menu/[tenantSlug]/[storeSlug]/operating-status.test.ts"
