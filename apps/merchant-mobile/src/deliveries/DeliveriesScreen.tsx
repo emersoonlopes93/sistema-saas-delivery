@@ -5,11 +5,11 @@ import {
   AlertTriangle,
   ArrowDown,
   ArrowUp,
+  Bike,
   CheckCircle2,
-  MapPin,
-  Navigation,
-  Truck,
-  Users,
+  ChevronRight,
+  Clock,
+  ShoppingBag,
 } from "lucide-react";
 import {
   DELIVERY_AVAILABILITY_LABELS,
@@ -19,21 +19,38 @@ import {
   DRIVER_PRESENCE_LABELS,
   type DeliveriesOverviewResponse,
   type DeliveryOrderItem,
-  type FleetOverviewResponse,
   type DeliveryRouteSnapshot,
+  type FleetOverviewResponse,
 } from "@saas/contracts";
 import { Permissions } from "@saas/permissions";
 import { api, epoch, queries } from "../client";
 import { useSession } from "../session";
-import { DataState, Message, useCan } from "../ui/kit";
+import { SectionHeader } from "../ui/domain";
+import { getInitials } from "../ui/redesign-helpers";
+import {
+  Button,
+  DataState,
+  EmptyState,
+  Message,
+  PageHeader,
+  SegmentedControl,
+  Sheet,
+  StatusBadge,
+  TabBar,
+  useCan,
+} from "../ui/kit";
+import { useToast } from "../ui/toast";
 import { FleetRadarMap } from "./FleetRadarMap";
 
-type DeliveriesTab = "radar" | "queue" | "active" | "drivers";
+type DeliveriesTab = "radar" | "operation" | "drivers";
+type OperationSection = "queue" | "active";
 
 export function DeliveriesScreen() {
   const can = useCan();
   const { scope } = useSession();
+  const { showToast } = useToast();
   const [tab, setTab] = useState<DeliveriesTab>("radar");
+  const [opSection, setOpSection] = useState<OperationSection>("queue");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -41,30 +58,46 @@ export function DeliveriesScreen() {
   const [batchDriverId, setBatchDriverId] = useState("");
   const [allowOffline, setAllowOffline] = useState(false);
   const [batchReason, setBatchReason] = useState("");
-  const [singleDriverByOrder, setSingleDriverByOrder] = useState<Record<string, string>>({});
+  const [singleDriverByOrder, setSingleDriverByOrder] = useState<
+    Record<string, string>
+  >({});
+  const [quickAssignOrder, setQuickAssignOrder] =
+    useState<DeliveryOrderItem | null>(null);
+  const [quickDriverId, setQuickDriverId] = useState("");
 
   const canView = can(Permissions.DELIVERIES_VIEW);
   const canDispatch = can(Permissions.DELIVERIES_DISPATCH);
 
   const overviewQuery = useQuery({
     queryKey: [scope?.tenantId, scope?.storeId, "deliveries-overview"],
-    queryFn: ({ signal }) => api<DeliveriesOverviewResponse>("/deliveries/overview", { signal }),
+    queryFn: ({ signal }) =>
+      api<DeliveriesOverviewResponse>("/deliveries/overview", { signal }),
     enabled: Boolean(scope) && canView,
-    refetchInterval: (q) => Math.min(30_000, 5000 * 2 ** q.state.fetchFailureCount),
+    refetchInterval: (q) =>
+      Math.min(30_000, 5000 * 2 ** q.state.fetchFailureCount),
     refetchIntervalInBackground: false,
   });
 
   const fleetQuery = useQuery({
     queryKey: [scope?.tenantId, scope?.storeId, "deliveries-fleet-overview"],
-    queryFn: ({ signal }) => api<FleetOverviewResponse>("/deliveries/fleet/overview", { signal }),
+    queryFn: ({ signal }) =>
+      api<FleetOverviewResponse>("/deliveries/fleet/overview", { signal }),
     enabled: Boolean(scope) && canDispatch,
-    refetchInterval: (q) => Math.min(30_000, 5000 * 2 ** q.state.fetchFailureCount),
+    refetchInterval: (q) =>
+      Math.min(30_000, 5000 * 2 ** q.state.fetchFailureCount),
     refetchIntervalInBackground: false,
   });
 
   const overview = overviewQuery.data;
   const fleet = fleetQuery.data;
-  const loadRoute = useCallback((id:string, signal:AbortSignal)=>api<DeliveryRouteSnapshot>("/deliveries/fleet/drivers/"+encodeURIComponent(id)+"/route",{signal}),[scope?.tenantId,scope?.storeId]);
+  const loadRoute = useCallback(
+    (id: string, signal: AbortSignal) =>
+      api<DeliveryRouteSnapshot>(
+        "/deliveries/fleet/drivers/" + encodeURIComponent(id) + "/route",
+        { signal },
+      ),
+    [scope?.tenantId, scope?.storeId],
+  );
 
   const ordersById = useMemo(() => {
     const map = new Map<string, DeliveryOrderItem>();
@@ -86,7 +119,9 @@ export function DeliveriesScreen() {
     [driversList],
   );
 
-  const selectedDriverMeta = batchDriverId ? fleetDriversById.get(batchDriverId) : undefined;
+  const selectedDriverMeta = batchDriverId
+    ? fleetDriversById.get(batchDriverId)
+    : undefined;
   const selectedDriverNeedsOfflineOverride = Boolean(
     selectedDriverMeta &&
       (selectedDriverMeta.presence === "offline" ||
@@ -103,12 +138,18 @@ export function DeliveriesScreen() {
       await fn();
       if (captured === epoch.generation) {
         setNotice(okMessage);
+        showToast({ title: okMessage, tone: "success" });
         await queries.invalidateQueries();
-        await Promise.all([overviewQuery.refetch(), canDispatch ? fleetQuery.refetch() : Promise.resolve()]);
+        await Promise.all([
+          overviewQuery.refetch(),
+          canDispatch ? fleetQuery.refetch() : Promise.resolve(),
+        ]);
       }
     } catch (e) {
       if (captured === epoch.generation) {
-        setError(e instanceof Error ? e.message : "Não foi possível concluir a ação.");
+        setError(
+          e instanceof Error ? e.message : "Não foi possível concluir a ação.",
+        );
       }
     } finally {
       if (captured === epoch.generation) setBusy(false);
@@ -123,19 +164,21 @@ export function DeliveriesScreen() {
     });
   };
 
-  const assignSingle = (order: DeliveryOrderItem) => {
-    const driverId = singleDriverByOrder[order.id];
-    if (!driverId) return;
+  const assignSingle = (order: DeliveryOrderItem, driverId?: string) => {
+    const targetDriverId = driverId ?? singleDriverByOrder[order.id];
+    if (!targetDriverId) return;
     void runAction(
       () =>
         api(`/deliveries/orders/${order.id}/assign`, {
           method: "POST",
           body: JSON.stringify({
-            driverId,
+            driverId: targetDriverId,
             expectedAssignmentVersion: order.assignmentVersion ?? 0,
           }),
         }).then(() => {
           setSingleDriverByOrder((prev) => ({ ...prev, [order.id]: "" }));
+          setQuickAssignOrder(null);
+          setQuickDriverId("");
         }),
       `Entregador atribuído ao pedido #${order.orderNumber}.`,
     );
@@ -158,7 +201,9 @@ export function DeliveriesScreen() {
           body: JSON.stringify({
             driverId: batchDriverId,
             items,
-            allowOffline: selectedDriverNeedsOfflineOverride ? allowOffline : undefined,
+            allowOffline: selectedDriverNeedsOfflineOverride
+              ? allowOffline
+              : undefined,
             reason: batchReason.trim() || undefined,
           }),
         }).then(() => {
@@ -171,7 +216,11 @@ export function DeliveriesScreen() {
     );
   };
 
-  const resolveException = (orderId: string, expectedAssignmentVersion: number, resolution: "resume" | "unassign") => {
+  const resolveException = (
+    orderId: string,
+    expectedAssignmentVersion: number,
+    resolution: "resume" | "unassign",
+  ) => {
     void runAction(
       () =>
         api(`/deliveries/fleet/orders/${orderId}/resolve-exception`, {
@@ -184,7 +233,12 @@ export function DeliveriesScreen() {
     );
   };
 
-  const moveStop = (driverId: string, driverOrderIds: string[], index: number, delta: -1 | 1) => {
+  const moveStop = (
+    driverId: string,
+    driverOrderIds: string[],
+    index: number,
+    delta: -1 | 1,
+  ) => {
     const target = index + delta;
     if (target < 0 || target >= driverOrderIds.length) return;
     const nextIds = [...driverOrderIds];
@@ -203,127 +257,98 @@ export function DeliveriesScreen() {
 
   if (!canView) {
     return (
-      <>
-        <div className="page-head">
-          <p className="eyebrow">LOGÍSTICA</p>
-          <h1>Entregas e Radar</h1>
-        </div>
-        <Message error>Você não tem permissão para visualizar entregas nesta unidade.</Message>
-      </>
+      <div className="stack">
+        <PageHeader title="Entregas e Radar" />
+        <EmptyState
+          title="Acesso restrito"
+          hint="Você não tem permissão para visualizar entregas nesta unidade."
+        />
+      </div>
     );
   }
 
-  const onlineDriversCount = driversList.filter(
-    (d) => d.presence === "available" || d.presence === "on_route",
-  ).length;
-  const trackedDriversCount = driversList.filter((d) => d.location !== null).length;
   const queueCount = overview?.awaitingAssignment.length ?? 0;
   const activeCount = overview?.activeDeliveries.length ?? 0;
   const unknownOwnershipList = overview?.unknownOwnershipDeliveries ?? [];
+  const activeRunsCount = fleet?.runs.length ?? activeCount;
+
+  const lastUpdateTime = overviewQuery.dataUpdatedAt
+    ? new Date(overviewQuery.dataUpdatedAt).toLocaleTimeString("pt-BR", {
+        hour: "2-digit",
+        minute: "2-digit",
+      })
+    : null;
 
   return (
-    <>
-      <div className="orders-header-row">
-        <div className="page-head">
-          <p className="eyebrow">LOGÍSTICA EM TEMPO REAL</p>
-          <h1>Entregas e Radar</h1>
-        </div>
+    <div className="stack">
+      <PageHeader
+        title="Entregas e Radar"
+        subtitle={
+          lastUpdateTime ? `Atualizado às ${lastUpdateTime}` : undefined
+        }
+      />
 
+      <TabBar
+        ariaLabel="Áreas de entregas"
+        activeId={tab}
+        onChange={setTab}
+        items={[
+          { id: "radar", label: "Radar" },
+          {
+            id: "operation",
+            label: "Operação",
+            count: queueCount + activeCount > 0 ? queueCount + activeCount : undefined,
+          },
+          {
+            id: "drivers",
+            label: "Entregadores",
+            count: driversList.length > 0 ? driversList.length : undefined,
+          },
+        ]}
+      />
+
+      <div className="fleet-summary-bar" role="status">
+        <div className="fleet-summary-cell is-route">
+          <Bike size={18} aria-hidden="true" />
+          <span className="tabular">{activeRunsCount} em rota</span>
+        </div>
+        <div className="fleet-summary-cell is-waiting">
+          <Clock size={17} aria-hidden="true" />
+          <span className="tabular">{queueCount} aguardando</span>
+        </div>
       </div>
 
       {error && <Message error>{error}</Message>}
       {notice && <Message>{notice}</Message>}
 
-      <section className="panel" style={{ padding: 12 }}>
-        <div
-          style={{
-            display: "grid",
-            gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
-            gap: 8,
-            textAlign: "center",
-          }}
-        >
-          <div>
-            <strong style={{ fontSize: 18 }}>{trackedDriversCount}</strong>
-            <div style={{ fontSize: 11, opacity: 0.75 }}>No radar</div>
-          </div>
-          <div>
-            <strong style={{ fontSize: 18 }}>{onlineDriversCount}</strong>
-            <div style={{ fontSize: 11, opacity: 0.75 }}>Online</div>
-          </div>
-          <div>
-            <strong style={{ fontSize: 18 }}>{queueCount}</strong>
-            <div style={{ fontSize: 11, opacity: 0.75 }}>Na fila</div>
-          </div>
-          <div>
-            <strong style={{ fontSize: 18 }}>{activeCount}</strong>
-            <div style={{ fontSize: 11, opacity: 0.75 }}>Em rota</div>
-          </div>
-        </div>
-      </section>
-
       {fleet && fleet.rejections.length > 0 && (
         <Message error>
           <AlertTriangle size={16} />
-          {fleet.rejections.length} recusa(s) recente(s) nas últimas 24h. Verifique a fila de despacho.
+          <span>
+            {fleet.rejections.length} recusa(s) recente(s) nas últimas 24h.
+            Verifique a fila na aba Operação.
+          </span>
         </Message>
       )}
 
       {fleet && fleet.drivers.some((d) => d.offlineWithActiveRuns) && (
         <Message error>
           <AlertTriangle size={16} />
-          Há entregador offline/pausado com entregas ativas. Reatribua ou verifique o status na aba Em rota.
+          <span>
+            Há entregador offline/pausado com entregas ativas. Verifique na aba
+            Operação.
+          </span>
         </Message>
       )}
 
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
-          gap: 6,
-          marginBottom: 12,
-        }}
-      >
-        {(
-          [
-            ["radar", "Radar", MapPin],
-            ["queue", `Fila (${queueCount})`, Truck],
-            ["active", `Em rota (${activeCount})`, Navigation],
-            ["drivers", `Frota (${driversList.length})`, Users],
-          ] as const
-        ).map(([id, label, Icon]) => (
-          <button
-            key={id}
-            type="button"
-            onClick={() => setTab(id)}
-            style={{
-              display: "flex",
-              flexDirection: "column",
-              alignItems: "center",
-              gap: 3,
-              padding: "8px 4px",
-              borderRadius: 10,
-              fontSize: 11,
-              fontWeight: 700,
-              border: "1px solid var(--border, #e5e7eb)",
-              background: tab === id ? "var(--accent, #ea580c)" : "var(--card, transparent)",
-              color: tab === id ? "#fff" : "inherit",
-            }}
-          >
-            <Icon size={16} />
-            <span>{label}</span>
-          </button>
-        ))}
-      </div>
-
-      <DataState query={overviewQuery}>
+      <DataState query={overviewQuery} rows={4}>
         {overview && (
           <>
             {tab === "radar" && (
-              <>
+              <div className="stack">
                 {canDispatch ? (
                   <FleetRadarMap
-                    key={scope?.tenantId+':'+scope?.storeId}
+                    key={scope?.tenantId + ":" + scope?.storeId}
                     drivers={driversList}
                     runs={fleet?.runs ?? []}
                     ordersById={ordersById}
@@ -332,395 +357,676 @@ export function DeliveriesScreen() {
                   />
                 ) : (
                   <Message>
-                    Permissão de despacho necessária para visualizar o mapa da frota em tempo real.
+                    Permissão de despacho necessária para visualizar o mapa da
+                    frota em tempo real.
                   </Message>
                 )}
 
-                <section className="panel">
-                  <h2>Entregadores rastreados agora</h2>
-                  {driversList.filter((d) => d.location !== null).length === 0 ? (
-                    <p style={{ fontSize: 13, opacity: 0.75 }}>
-                      Nenhum entregador enviando GPS neste momento. Assim que ficarem online no app Entregador, aparecerão aqui e no mapa.
-                    </p>
-                  ) : (
-                    <div style={{ display: "grid", gap: 8 }}>
-                      {driversList
-                        .filter((d) => d.location !== null)
-                        .map((d) => (
-                          <div
-                            key={d.userId}
-                            style={{
-                              display: "flex",
-                              justifyContent: "space-between",
-                              alignItems: "center",
-                              gap: 8,
-                              padding: "8px 10px",
-                              borderRadius: 10,
-                              border: "1px solid var(--border, #e5e7eb)",
-                            }}
-                          >
-                            <div>
-                              <strong>{d.fullName}</strong>
-                              <div style={{ fontSize: 12, opacity: 0.75 }}>
-                                {DRIVER_PRESENCE_LABELS[d.presence] ?? d.presence} ·{" "}
-                                {d.inRouteRuns > 0
-                                  ? `${d.inRouteRuns} em rota`
-                                  : "Disponível / retornando"}
-                              </div>
-                            </div>
-                            <span className="badge">
-                              {d.location?.stale
-                                ? "Sinal atrasado"
-                                : new Date(d.location!.capturedAt).toLocaleTimeString("pt-BR", {
-                                    hour: "2-digit",
-                                    minute: "2-digit",
-                                  })}
+                <section className="stack" style={{ gap: 8 }}>
+                  <SectionHeader
+                    title="Corridas ativas"
+                    className="mt-0 mb-0"
+                    action={
+                      activeCount > 0 ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOpSection("active");
+                            setTab("operation");
+                          }}
+                        >
+                          Gerenciar <ChevronRight size={15} />
+                        </button>
+                      ) : undefined
+                    }
+                  />
+                  {fleet && fleet.runs.length > 0 ? (
+                    fleet.runs.slice(0, 4).map((run) => {
+                      const d = fleetDriversById.get(run.driverId);
+                      return (
+                        <NavLink
+                          key={run.orderId}
+                          to={`/orders/${run.orderId}`}
+                          className="fleet-driver-row"
+                        >
+                          <span className="fleet-avatar" aria-hidden="true">
+                            {getInitials(d?.fullName || "Entregador")}
+                          </span>
+                          <div className="fleet-driver-info">
+                            <strong>{d?.fullName || "Entregador"}</strong>
+                            <span>
+                              Pedido #{run.orderNumber} ·{" "}
+                              <span style={{ color: "var(--accent)", fontWeight: 650 }}>
+                                {DELIVERY_RUN_STATE_LABELS[run.runState] ??
+                                  run.runState}
+                              </span>
                             </span>
                           </div>
-                        ))}
-                    </div>
+                          <ChevronRight size={17} color="var(--muted)" />
+                        </NavLink>
+                      );
+                    })
+                  ) : overview.activeDeliveries.length > 0 ? (
+                    overview.activeDeliveries.slice(0, 4).map((o) => (
+                      <NavLink
+                        key={o.id}
+                        to={`/orders/${o.id}`}
+                        className="fleet-driver-row"
+                      >
+                        <span className="fleet-avatar" aria-hidden="true">
+                          {getInitials(o.assignedDriver?.fullName || "E")}
+                        </span>
+                        <div className="fleet-driver-info">
+                          <strong>
+                            {o.assignedDriver?.fullName || "Entregador"}
+                          </strong>
+                          <span>Pedido #{o.orderNumber} · Em rota</span>
+                        </div>
+                        <ChevronRight size={17} color="var(--muted)" />
+                      </NavLink>
+                    ))
+                  ) : (
+                    <EmptyState
+                      title="Nenhuma corrida ativa"
+                      hint="Corridas em andamento aparecerão aqui."
+                    />
                   )}
                 </section>
-              </>
-            )}
 
-            {tab === "queue" && (
-              <>
-                {unknownOwnershipList.length > 0 && (
-                  <section className="panel">
-                    <h2>Logística não identificada ({unknownOwnershipList.length})</h2>
-                    {unknownOwnershipList.map((o) => (
-                      <article className="item" key={o.id}>
-                        <div className="card-top">
-                          <strong>Pedido #{o.orderNumber}</strong>
+                <section className="stack" style={{ gap: 8 }}>
+                  <SectionHeader
+                    title="Aguardando entregador"
+                    className="mt-0 mb-0"
+                    action={
+                      queueCount > 0 ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOpSection("queue");
+                            setTab("operation");
+                          }}
+                        >
+                          Ver fila <ChevronRight size={15} />
+                        </button>
+                      ) : undefined
+                    }
+                  />
+                  {overview.awaitingAssignment.length === 0 ? (
+                    <div className="fleet-driver-row">
+                      <CheckCircle2 size={18} color="var(--accent)" />
+                      <span className="muted" style={{ fontSize: 13 }}>
+                        Nenhum pedido aguardando atribuição.
+                      </span>
+                    </div>
+                  ) : (
+                    overview.awaitingAssignment.slice(0, 4).map((o) => (
+                      <div key={o.id} className="fleet-driver-row">
+                        <span className="recent-order-icon" aria-hidden="true">
+                          <ShoppingBag size={18} />
+                        </span>
+                        <div className="fleet-driver-info">
+                          <strong className="tabular">
+                            Pedido #{o.orderNumber}
+                          </strong>
                           <span>{o.customerName}</span>
                         </div>
-                        <div className="actions">
+                        {canDispatch ? (
                           <button
+                            type="button"
+                            className="compact-btn primary"
                             disabled={busy}
-                            onClick={() =>
-                              void runAction(
-                                () =>
-                                  api(`/orders/${o.id}/delivery-ownership`, {
-                                    method: "PATCH",
-                                    body: JSON.stringify({ deliveryOwnership: "merchant" }),
-                                  }).then(() => undefined),
-                                `Pedido #${o.orderNumber} definido como entrega própria.`,
-                              )
-                            }
+                            onClick={() => {
+                              setQuickAssignOrder(o);
+                              setQuickDriverId("");
+                            }}
                           >
-                            Entrega própria
+                            Atribuir
                           </button>
-                          <button
-                            disabled={busy}
-                            onClick={() =>
-                              void runAction(
-                                () =>
-                                  api(`/orders/${o.id}/delivery-ownership`, {
-                                    method: "PATCH",
-                                    body: JSON.stringify({ deliveryOwnership: "marketplace" }),
-                                  }).then(() => undefined),
-                                `Pedido #${o.orderNumber} definido como entrega parceira.`,
-                              )
-                            }
+                        ) : (
+                          <NavLink
+                            to={`/orders/${o.id}`}
+                            className="compact-btn"
                           >
-                            Entrega parceira
-                          </button>
-                        </div>
-                      </article>
-                    ))}
-                  </section>
-                )}
-
-                {canDispatch && selectedOrders.length > 0 && (
-                  <section className="panel">
-                    <h2>Atribuir em lote ({selectedOrders.length} selecionado(s))</h2>
-                    <label>
-                      Entregador
-                      <select
-                        value={batchDriverId}
-                        onChange={(e) => setBatchDriverId(e.target.value)}
-                      >
-                        <option value="">Selecione um entregador</option>
-                        {overview.drivers.map((d) => {
-                          const f = fleetDriversById.get(d.userId);
-                          const presenceLabel = f
-                            ? DRIVER_PRESENCE_LABELS[f.presence]
-                            : DELIVERY_AVAILABILITY_LABELS[d.availability];
-                          return (
-                            <option key={d.userId} value={d.userId}>
-                              {d.fullName} · {presenceLabel} ({d.activeAssignedCount} ativa(s))
-                            </option>
-                          );
-                        })}
-                      </select>
-                    </label>
-                    {selectedDriverNeedsOfflineOverride && (
-                      <>
-                        <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                          <input
-                            type="checkbox"
-                            checked={allowOffline}
-                            onChange={(e) => setAllowOffline(e.target.checked)}
-                          />
-                          Autorizar contingência (entregador offline/pausado)
-                        </label>
-                        <label>
-                          Justificativa da contingência
-                          <input
-                            type="text"
-                            value={batchReason}
-                            onChange={(e) => setBatchReason(e.target.value)}
-                            placeholder="Ex.: Entregador saindo da loja agora"
-                          />
-                        </label>
-                      </>
-                    )}
-                    <div className="actions">
-                      <button
-                        className="primary"
-                        disabled={
-                          busy ||
-                          !batchDriverId ||
-                          (selectedDriverNeedsOfflineOverride && (!allowOffline || !batchReason.trim()))
-                        }
-                        onClick={assignBatch}
-                      >
-                        Atribuir lote
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => setSelectedOrders([])}
-                      >
-                        Limpar seleção
-                      </button>
-                    </div>
-                  </section>
-                )}
-
-                <section className="panel">
-                  <h2>Aguardando entregador ({overview.awaitingAssignment.length})</h2>
-                  {overview.awaitingAssignment.length === 0 ? (
-                    <p style={{ fontSize: 13, opacity: 0.75 }}>
-                      <CheckCircle2 size={14} style={{ verticalAlign: "text-bottom", marginRight: 4 }} />
-                      Nenhum pedido aguardando atribuição.
-                    </p>
-                  ) : (
-                    overview.awaitingAssignment.map((o) => (
-                      <article className="item" key={o.id}>
-                        <div className="card-top">
-                          <label style={{ display: "flex", alignItems: "center", gap: 8, margin: 0 }}>
-                            {canDispatch && (
-                              <input
-                                type="checkbox"
-                                checked={selectedOrders.includes(o.id)}
-                                onChange={() => toggleOrderSelection(o.id)}
-                              />
-                            )}
-                            <strong>Pedido #{o.orderNumber}</strong>
-                          </label>
-                          <NavLink to={`/orders/${o.id}`} className="text-button">
                             Abrir
                           </NavLink>
-                        </div>
-                        <p>{o.customerName}</p>
-                        {o.deliveryAddress && (
-                          <p style={{ fontSize: 12, opacity: 0.8 }}>
-                            {[o.deliveryAddress.street, o.deliveryAddress.number, o.deliveryAddress.neighborhood]
-                              .filter(Boolean)
-                              .join(", ")}
-                          </p>
                         )}
-                        {canDispatch && (
-                          <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
-                            <select
-                              style={{ flex: 1 }}
-                              value={singleDriverByOrder[o.id] ?? ""}
-                              onChange={(e) =>
-                                setSingleDriverByOrder((prev) => ({ ...prev, [o.id]: e.target.value }))
-                              }
-                            >
-                              <option value="">Selecionar entregador…</option>
-                              {overview.drivers.map((d) => (
-                                <option key={d.userId} value={d.userId}>
-                                  {d.fullName} · {DELIVERY_AVAILABILITY_LABELS[d.availability]} ({d.activeAssignedCount})
-                                </option>
-                              ))}
-                            </select>
-                            <button
-                              className="primary"
-                              disabled={busy || !singleDriverByOrder[o.id]}
-                              onClick={() => assignSingle(o)}
-                            >
-                              Atribuir
-                            </button>
-                          </div>
-                        )}
-                      </article>
+                      </div>
                     ))
                   )}
                 </section>
-              </>
+              </div>
             )}
 
-            {tab === "active" && (
-              <section className="panel">
-                <h2>Corridas ativas ({fleet?.runs.length ?? overview.activeDeliveries.length})</h2>
-                {fleet && fleet.runs.length > 0 ? (
-                  (() => {
-                    const byDriver = new Map<string, typeof fleet.runs>();
-                    for (const run of fleet.runs) {
-                      const list = byDriver.get(run.driverId) ?? [];
-                      list.push(run);
-                      byDriver.set(run.driverId, list);
-                    }
-                    return Array.from(byDriver.entries()).map(([driverId, driverRuns]) => {
-                      const driver = fleetDriversById.get(driverId);
-                      const ordered = [...driverRuns].sort((a, b) => a.stopSequence - b.stopSequence);
-                      const ids = ordered.map((r) => r.orderId);
-                      return (
-                        <div
-                          key={driverId}
-                          style={{
-                            border: "1px solid var(--border, #e5e7eb)",
-                            borderRadius: 12,
-                            padding: 10,
-                            marginBottom: 10,
-                          }}
-                        >
-                          <div className="card-top">
-                            <strong>{driver?.fullName || "Entregador"}</strong>
-                            <span className="badge">
-                              {driver ? DRIVER_PRESENCE_LABELS[driver.presence] : "Ativo"}
-                            </span>
-                          </div>
-                          {ordered.map((run, idx) => (
-                            <article className="item" key={run.orderId} style={{ marginTop: 8 }}>
-                              <div className="card-top">
-                                <strong>
-                                  Parada {run.stopSequence} · Pedido #{run.orderNumber}
-                                </strong>
-                                <span className="badge">
-                                  {DELIVERY_RUN_STATE_LABELS[run.runState] ?? run.runState}
-                                </span>
-                              </div>
-                              {run.exception && (
-                                <Message error>
-                                  Ocorrência:{" "}
-                                  {DELIVERY_EXCEPTION_LABELS[run.exception.kind] ?? run.exception.kind}
-                                  {run.exception.reason ? ` — ${run.exception.reason}` : ""}
-                                </Message>
-                              )}
-                              <div className="actions" style={{ marginTop: 6 }}>
-                                <NavLink to={`/orders/${run.orderId}`} className="text-button">
-                                  Ver pedido
-                                </NavLink>
-                                {canDispatch && ordered.length > 1 && (
-                                  <>
-                                    <button
-                                      type="button"
-                                      disabled={busy || idx === 0}
-                                      onClick={() => moveStop(driverId, ids, idx, -1)}
-                                      aria-label="Subir parada"
-                                    >
-                                      <ArrowUp size={14} />
-                                    </button>
-                                    <button
-                                      type="button"
-                                      disabled={busy || idx === ordered.length - 1}
-                                      onClick={() => moveStop(driverId, ids, idx, 1)}
-                                      aria-label="Descer parada"
-                                    >
-                                      <ArrowDown size={14} />
-                                    </button>
-                                  </>
-                                )}
-                                {canDispatch && run.runState === "exception" && (
-                                  <>
-                                    <button
-                                      className="primary"
-                                      disabled={busy}
-                                      onClick={() =>
-                                        resolveException(run.orderId, run.assignmentVersion, "resume")
-                                      }
-                                    >
-                                      Retomar
-                                    </button>
-                                    <button
-                                      disabled={busy}
-                                      onClick={() =>
-                                        resolveException(run.orderId, run.assignmentVersion, "unassign")
-                                      }
-                                    >
-                                      Devolver à fila
-                                    </button>
-                                  </>
-                                )}
-                              </div>
-                            </article>
-                          ))}
+            {tab === "operation" && (
+              <div className="stack">
+                <SegmentedControl
+                  ariaLabel="Seção operacional"
+                  value={opSection}
+                  onChange={setOpSection}
+                  items={[
+                    { id: "queue", label: `Fila (${queueCount})` },
+                    { id: "active", label: `Em rota (${activeRunsCount})` },
+                  ]}
+                />
+
+                {opSection === "queue" && (
+                  <>
+                    {unknownOwnershipList.length > 0 && (
+                      <section className="section-card">
+                        <h2>
+                          Logística não identificada (
+                          {unknownOwnershipList.length})
+                        </h2>
+                        {unknownOwnershipList.map((o) => (
+                          <article className="item" key={o.id}>
+                            <div className="order-card-top">
+                              <strong>Pedido #{o.orderNumber}</strong>
+                              <span className="muted">{o.customerName}</span>
+                            </div>
+                            <div className="actions">
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() =>
+                                  void runAction(
+                                    () =>
+                                      api(
+                                        `/orders/${o.id}/delivery-ownership`,
+                                        {
+                                          method: "PATCH",
+                                          body: JSON.stringify({
+                                            deliveryOwnership: "merchant",
+                                          }),
+                                        },
+                                      ).then(() => undefined),
+                                    `Pedido #${o.orderNumber} definido como entrega própria.`,
+                                  )
+                                }
+                              >
+                                Entrega própria
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() =>
+                                  void runAction(
+                                    () =>
+                                      api(
+                                        `/orders/${o.id}/delivery-ownership`,
+                                        {
+                                          method: "PATCH",
+                                          body: JSON.stringify({
+                                            deliveryOwnership: "marketplace",
+                                          }),
+                                        },
+                                      ).then(() => undefined),
+                                    `Pedido #${o.orderNumber} definido como entrega parceira.`,
+                                  )
+                                }
+                              >
+                                Entrega parceira
+                              </button>
+                            </div>
+                          </article>
+                        ))}
+                      </section>
+                    )}
+
+                    {canDispatch && selectedOrders.length > 0 && (
+                      <section className="section-card">
+                        <h2>
+                          Atribuir em lote ({selectedOrders.length}{" "}
+                          selecionado(s))
+                        </h2>
+                        <label style={{ marginBottom: 0 }}>
+                          Entregador
+                          <select
+                            value={batchDriverId}
+                            onChange={(e) => setBatchDriverId(e.target.value)}
+                          >
+                            <option value="">Selecione um entregador</option>
+                            {overview.drivers.map((d) => {
+                              const f = fleetDriversById.get(d.userId);
+                              const presenceLabel = f
+                                ? DRIVER_PRESENCE_LABELS[f.presence]
+                                : DELIVERY_AVAILABILITY_LABELS[d.availability];
+                              return (
+                                <option key={d.userId} value={d.userId}>
+                                  {d.fullName} · {presenceLabel} (
+                                  {d.activeAssignedCount} ativa(s))
+                                </option>
+                              );
+                            })}
+                          </select>
+                        </label>
+                        {selectedDriverNeedsOfflineOverride && (
+                          <>
+                            <label className="checkbox" style={{ marginBottom: 0 }}>
+                              <input
+                                type="checkbox"
+                                checked={allowOffline}
+                                onChange={(e) =>
+                                  setAllowOffline(e.target.checked)
+                                }
+                              />
+                              <span>
+                                Autorizar contingência (entregador
+                                offline/pausado)
+                              </span>
+                            </label>
+                            <label style={{ marginBottom: 0 }}>
+                              Justificativa da contingência
+                              <input
+                                type="text"
+                                value={batchReason}
+                                onChange={(e) => setBatchReason(e.target.value)}
+                                placeholder="Ex.: Entregador saindo da loja agora"
+                              />
+                            </label>
+                          </>
+                        )}
+                        <div className="actions">
+                          <Button
+                            variant="primary"
+                            disabled={
+                              busy ||
+                              !batchDriverId ||
+                              (selectedDriverNeedsOfflineOverride &&
+                                (!allowOffline || !batchReason.trim()))
+                            }
+                            onClick={assignBatch}
+                          >
+                            Atribuir lote
+                          </Button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => setSelectedOrders([])}
+                          >
+                            Limpar
+                          </button>
                         </div>
-                      );
-                    });
-                  })()
-                ) : overview.activeDeliveries.length === 0 ? (
-                  <p style={{ fontSize: 13, opacity: 0.75 }}>Nenhuma entrega ativa no momento.</p>
-                ) : (
-                  overview.activeDeliveries.map((o) => (
-                    <article className="item" key={o.id}>
-                      <div className="card-top">
-                        <strong>Pedido #{o.orderNumber}</strong>
-                        <NavLink to={`/orders/${o.id}`} className="text-button">
-                          Abrir
-                        </NavLink>
-                      </div>
-                      <p>
-                        {o.customerName} · Entregador: {o.assignedDriver?.fullName || "—"}
-                      </p>
-                    </article>
-                  ))
+                      </section>
+                    )}
+
+                    <section className="section-card">
+                      <h2>
+                        Aguardando entregador (
+                        {overview.awaitingAssignment.length})
+                      </h2>
+                      {overview.awaitingAssignment.length === 0 ? (
+                        <EmptyState
+                          title="Fila vazia"
+                          hint="Nenhum pedido aguardando atribuição."
+                          icon={<CheckCircle2 size={22} />}
+                        />
+                      ) : (
+                        overview.awaitingAssignment.map((o) => (
+                          <article className="item" key={o.id}>
+                            <div className="order-card-top">
+                              <label
+                                className="checkbox"
+                                style={{ marginBottom: 0 }}
+                              >
+                                {canDispatch && (
+                                  <input
+                                    type="checkbox"
+                                    checked={selectedOrders.includes(o.id)}
+                                    onChange={() => toggleOrderSelection(o.id)}
+                                  />
+                                )}
+                                <strong className="tabular">
+                                  Pedido #{o.orderNumber}
+                                </strong>
+                              </label>
+                              <NavLink
+                                to={`/orders/${o.id}`}
+                                className="text-button"
+                              >
+                                Abrir
+                              </NavLink>
+                            </div>
+                            <p style={{ fontSize: 13.5 }}>{o.customerName}</p>
+                            {o.deliveryAddress && (
+                              <p className="muted" style={{ fontSize: 12 }}>
+                                {[
+                                  o.deliveryAddress.street,
+                                  o.deliveryAddress.number,
+                                  o.deliveryAddress.neighborhood,
+                                ]
+                                  .filter(Boolean)
+                                  .join(", ")}
+                              </p>
+                            )}
+                            {canDispatch && (
+                              <div
+                                style={{
+                                  display: "flex",
+                                  gap: 8,
+                                  marginTop: 6,
+                                }}
+                              >
+                                <select
+                                  style={{ flex: 1 }}
+                                  value={singleDriverByOrder[o.id] ?? ""}
+                                  onChange={(e) =>
+                                    setSingleDriverByOrder((prev) => ({
+                                      ...prev,
+                                      [o.id]: e.target.value,
+                                    }))
+                                  }
+                                >
+                                  <option value="">
+                                    Selecionar entregador…
+                                  </option>
+                                  {overview.drivers.map((d) => (
+                                    <option key={d.userId} value={d.userId}>
+                                      {d.fullName} ·{" "}
+                                      {
+                                        DELIVERY_AVAILABILITY_LABELS[
+                                          d.availability
+                                        ]
+                                      }{" "}
+                                      ({d.activeAssignedCount})
+                                    </option>
+                                  ))}
+                                </select>
+                                <button
+                                  type="button"
+                                  className="compact-btn primary"
+                                  disabled={
+                                    busy || !singleDriverByOrder[o.id]
+                                  }
+                                  onClick={() => assignSingle(o)}
+                                >
+                                  Atribuir
+                                </button>
+                              </div>
+                            )}
+                          </article>
+                        ))
+                      )}
+                    </section>
+                  </>
                 )}
-              </section>
+
+                {opSection === "active" && (
+                  <section className="section-card">
+                    <h2>Corridas ativas ({activeRunsCount})</h2>
+                    {fleet && fleet.runs.length > 0 ? (
+                      (() => {
+                        const byDriver = new Map<string, typeof fleet.runs>();
+                        for (const run of fleet.runs) {
+                          const list = byDriver.get(run.driverId) ?? [];
+                          list.push(run);
+                          byDriver.set(run.driverId, list);
+                        }
+                        return Array.from(byDriver.entries()).map(
+                          ([driverId, driverRuns]) => {
+                            const driver = fleetDriversById.get(driverId);
+                            const ordered = [...driverRuns].sort(
+                              (a, b) => a.stopSequence - b.stopSequence,
+                            );
+                            const ids = ordered.map((r) => r.orderId);
+                            return (
+                              <div
+                                key={driverId}
+                                style={{
+                                  border: "1px solid var(--border)",
+                                  borderRadius: "var(--r-md)",
+                                  padding: 12,
+                                  background: "var(--surface-subtle)",
+                                }}
+                              >
+                                <div className="order-card-top">
+                                  <strong>
+                                    {driver?.fullName || "Entregador"}
+                                  </strong>
+                                  <StatusBadge tone="info">
+                                    {driver
+                                      ? DRIVER_PRESENCE_LABELS[driver.presence]
+                                      : "Ativo"}
+                                  </StatusBadge>
+                                </div>
+                                {ordered.map((run, idx) => (
+                                  <article className="item" key={run.orderId}>
+                                    <div className="order-card-top">
+                                      <strong className="tabular">
+                                        Parada {run.stopSequence} · #
+                                        {run.orderNumber}
+                                      </strong>
+                                      <StatusBadge
+                                        tone={
+                                          run.runState === "exception"
+                                            ? "danger"
+                                            : "info"
+                                        }
+                                      >
+                                        {DELIVERY_RUN_STATE_LABELS[
+                                          run.runState
+                                        ] ?? run.runState}
+                                      </StatusBadge>
+                                    </div>
+                                    {run.exception && (
+                                      <Message error>
+                                        Ocorrência:{" "}
+                                        {DELIVERY_EXCEPTION_LABELS[
+                                          run.exception.kind
+                                        ] ?? run.exception.kind}
+                                        {run.exception.reason
+                                          ? ` — ${run.exception.reason}`
+                                          : ""}
+                                      </Message>
+                                    )}
+                                    <div className="actions">
+                                      <NavLink
+                                        to={`/orders/${run.orderId}`}
+                                        className="text-button"
+                                      >
+                                        Ver pedido
+                                      </NavLink>
+                                      {canDispatch && ordered.length > 1 && (
+                                        <>
+                                          <button
+                                            type="button"
+                                            className="compact-btn"
+                                            disabled={busy || idx === 0}
+                                            onClick={() =>
+                                              moveStop(driverId, ids, idx, -1)
+                                            }
+                                            aria-label="Subir parada"
+                                          >
+                                            <ArrowUp size={14} />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            className="compact-btn"
+                                            disabled={
+                                              busy || idx === ordered.length - 1
+                                            }
+                                            onClick={() =>
+                                              moveStop(driverId, ids, idx, 1)
+                                            }
+                                            aria-label="Descer parada"
+                                          >
+                                            <ArrowDown size={14} />
+                                          </button>
+                                        </>
+                                      )}
+                                      {canDispatch &&
+                                        run.runState === "exception" && (
+                                          <>
+                                            <button
+                                              type="button"
+                                              className="compact-btn primary"
+                                              disabled={busy}
+                                              onClick={() =>
+                                                resolveException(
+                                                  run.orderId,
+                                                  run.assignmentVersion,
+                                                  "resume",
+                                                )
+                                              }
+                                            >
+                                              Retomar
+                                            </button>
+                                            <button
+                                              type="button"
+                                              className="compact-btn"
+                                              disabled={busy}
+                                              onClick={() =>
+                                                resolveException(
+                                                  run.orderId,
+                                                  run.assignmentVersion,
+                                                  "unassign",
+                                                )
+                                              }
+                                            >
+                                              Devolver à fila
+                                            </button>
+                                          </>
+                                        )}
+                                    </div>
+                                  </article>
+                                ))}
+                              </div>
+                            );
+                          },
+                        );
+                      })()
+                    ) : overview.activeDeliveries.length === 0 ? (
+                      <EmptyState
+                        title="Sem entregas ativas"
+                        hint="Quando um entregador iniciar uma rota, ela aparecerá aqui."
+                      />
+                    ) : (
+                      overview.activeDeliveries.map((o) => (
+                        <article className="item" key={o.id}>
+                          <div className="order-card-top">
+                            <strong className="tabular">
+                              Pedido #{o.orderNumber}
+                            </strong>
+                            <NavLink
+                              to={`/orders/${o.id}`}
+                              className="text-button"
+                            >
+                              Abrir
+                            </NavLink>
+                          </div>
+                          <p className="muted" style={{ fontSize: 13 }}>
+                            {o.customerName} · Entregador:{" "}
+                            {o.assignedDriver?.fullName || "—"}
+                          </p>
+                        </article>
+                      ))
+                    )}
+                  </section>
+                )}
+              </div>
             )}
 
             {tab === "drivers" && (
-              <section className="panel">
-                <h2>Entregadores da unidade ({overview.drivers.length})</h2>
+              <div className="stack">
                 {overview.drivers.length === 0 ? (
-                  <p style={{ fontSize: 13, opacity: 0.75 }}>
-                    Nenhum entregador cadastrado nesta unidade.
-                  </p>
+                  <EmptyState
+                    title="Nenhum entregador cadastrado"
+                    hint="Cadastre entregadores no Painel Web para acompanhar a frota."
+                  />
                 ) : (
                   overview.drivers.map((d) => {
                     const f = fleetDriversById.get(d.userId);
+                    const presence = f
+                      ? DRIVER_PRESENCE_LABELS[f.presence]
+                      : DELIVERY_AVAILABILITY_LABELS[d.availability];
+                    const tone = f?.location?.stale
+                      ? "warn"
+                      : f?.presence === "available" || f?.presence === "on_route"
+                        ? "success"
+                        : "neutral";
                     return (
-                      <article className="item" key={d.userId}>
-                        <div className="card-top">
+                      <div className="fleet-driver-row" key={d.userId}>
+                        <span className="fleet-avatar" aria-hidden="true">
+                          {getInitials(d.fullName)}
+                        </span>
+                        <div className="fleet-driver-info">
                           <strong>{d.fullName}</strong>
-                          <span className="badge">
-                            {f
-                              ? DRIVER_PRESENCE_LABELS[f.presence]
-                              : DELIVERY_AVAILABILITY_LABELS[d.availability]}
+                          <span>
+                            {f?.activeRuns ?? d.activeAssignedCount} corrida(s)
+                            ativa(s) ·{" "}
+                            {f?.location
+                              ? f.location.stale
+                                ? "Sinal GPS atrasado"
+                                : `GPS ${new Date(f.location.capturedAt).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}`
+                              : "Sem posição recente"}
                           </span>
                         </div>
-                        <p style={{ fontSize: 12, opacity: 0.8 }}>
-                          Corridas ativas: {f?.activeRuns ?? d.activeAssignedCount} · GPS:{" "}
-                          {f?.location
-                            ? f.location.stale
-                              ? "Sinal atrasado"
-                              : "Ativo no radar"
-                            : "Sem posição"}
-                        </p>
-                      </article>
+                        <StatusBadge tone={tone} dot>
+                          {presence}
+                        </StatusBadge>
+                      </div>
                     );
                   })
                 )}
-              </section>
+              </div>
             )}
           </>
         )}
       </DataState>
-    </>
+
+      {/* Quick assign sheet from Radar tab */}
+      <Sheet
+        open={Boolean(quickAssignOrder)}
+        title={
+          quickAssignOrder
+            ? `Atribuir pedido #${quickAssignOrder.orderNumber}`
+            : "Atribuir entregador"
+        }
+        onClose={() => setQuickAssignOrder(null)}
+        footer={
+          quickAssignOrder && (
+            <>
+              <button
+                type="button"
+                className="ghost-btn"
+                onClick={() => setQuickAssignOrder(null)}
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                className="primary-btn"
+                disabled={busy || !quickDriverId}
+                onClick={() => assignSingle(quickAssignOrder, quickDriverId)}
+              >
+                Confirmar
+              </button>
+            </>
+          )
+        }
+      >
+        {quickAssignOrder && (
+          <div className="stack">
+            <p className="muted" style={{ fontSize: 13.5 }}>
+              Cliente: <strong>{quickAssignOrder.customerName}</strong>
+            </p>
+            <label style={{ marginBottom: 0 }}>
+              Selecione o entregador
+              <select
+                value={quickDriverId}
+                onChange={(e) => setQuickDriverId(e.target.value)}
+              >
+                <option value="">Escolher entregador…</option>
+                {overview?.drivers.map((d) => (
+                  <option key={d.userId} value={d.userId}>
+                    {d.fullName} · {DELIVERY_AVAILABILITY_LABELS[d.availability]}{" "}
+                    ({d.activeAssignedCount} ativa(s))
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+        )}
+      </Sheet>
+    </div>
   );
 }

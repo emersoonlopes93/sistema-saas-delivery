@@ -4,7 +4,16 @@ import { Copy, ExternalLink, Share2 } from "lucide-react";
 import type { EntitlementStatus } from "@saas/contracts";
 import { Permissions } from "@saas/permissions";
 import { useSession } from "../session";
-import { DataState, Message, Sheet, useCan, useResource } from "../ui/kit";
+import {
+  DataState,
+  FilterChip,
+  IconButton,
+  Message,
+  PageHeader,
+  Sheet,
+  useCan,
+  useResource,
+} from "../ui/kit";
 import { buildStorefrontMenuUrl } from "./logic";
 import type { StoreSummary } from "./types";
 
@@ -21,7 +30,10 @@ const NAV_ITEMS: Array<{ label: string; path: string; match: string }> = [
 
 export function EntitlementGate({ children }: { children: ReactNode }) {
   const can = useCan();
-  const entitlements = useResource<EntitlementStatus>("entitlements", "/entitlements");
+  const entitlements = useResource<EntitlementStatus>(
+    "entitlements",
+    "/entitlements",
+  );
 
   if (!can(Permissions.CATALOG_VIEW)) {
     return (
@@ -36,7 +48,8 @@ export function EntitlementGate({ children }: { children: ReactNode }) {
       {entitlements.data &&
       !entitlements.data.activeModules.includes("catalog") ? (
         <Message error>
-          O módulo de Catálogo não está ativo no plano atual ({entitlements.data.planName || entitlements.data.planCode}).
+          O módulo de Catálogo não está ativo no plano atual (
+          {entitlements.data.planName || entitlements.data.planCode}).
         </Message>
       ) : (
         children
@@ -45,51 +58,60 @@ export function EntitlementGate({ children }: { children: ReactNode }) {
   );
 }
 
-export function CatalogHeader({ title }: { title: string }) {
+export function CatalogHeader({
+  title,
+  primaryAction,
+  showSectionChips = true,
+}: {
+  title: string;
+  primaryAction?: ReactNode;
+  showSectionChips?: boolean;
+}) {
   const { pathname } = useLocation();
   const navigate = useNavigate();
   const [shareOpen, setShareOpen] = useState(false);
 
   return (
-    <div style={{ display: "grid", gap: ".6rem", marginBottom: ".8rem" }}>
-      <div
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          gap: ".6rem",
-        }}
-      >
-        <h1 style={{ margin: 0, fontSize: "1.25rem" }}>{title}</h1>
-        <button
-          type="button"
-          className="ghost-btn"
-          style={{ minHeight: "40px", padding: "0 .8rem", fontSize: ".85rem" }}
-          onClick={() => setShareOpen(true)}
-        >
-          <Share2 size={16} /> Cardápio
-        </button>
-      </div>
-
-      <nav className="chip-row" aria-label="Seções do catálogo">
-        {NAV_ITEMS.map((item) => {
-          const active =
-            pathname === item.match ||
-            (item.path === "/catalog/unified" && pathname === "/catalog");
-          return (
-            <button
-              key={item.path}
-              type="button"
-              aria-pressed={active}
-              onClick={() => navigate(item.path)}
+    <div style={{ display: "grid", gap: 8 }}>
+      <PageHeader
+        title={title}
+        actions={
+          <>
+            <IconButton
+              label="Compartilhar cardápio"
+              variant="outline"
+              onClick={() => setShareOpen(true)}
             >
-              {item.label}
-            </button>
-          );
-        })}
-      </nav>
+              <Share2 size={17} />
+            </IconButton>
+            {primaryAction}
+          </>
+        }
+      />
 
-      <StorefrontShareSheet open={shareOpen} onClose={() => setShareOpen(false)} />
+      {showSectionChips && (
+        <nav className="chip-row" aria-label="Seções do catálogo">
+          {NAV_ITEMS.map((item) => {
+            const active =
+              pathname === item.match ||
+              (item.path === "/catalog/unified" && pathname === "/catalog");
+            return (
+              <FilterChip
+                key={item.path}
+                active={active}
+                onClick={() => navigate(item.path)}
+              >
+                {item.label}
+              </FilterChip>
+            );
+          })}
+        </nav>
+      )}
+
+      <StorefrontShareSheet
+        open={shareOpen}
+        onClose={() => setShareOpen(false)}
+      />
     </div>
   );
 }
@@ -103,7 +125,11 @@ function StorefrontShareSheet({
 }) {
   const { scope } = useSession();
   const canStore = useCan()(Permissions.STORE_VIEW);
-  const stores = useResource<StoreSummary[]>("stores", "/stores", open && canStore);
+  const stores = useResource<StoreSummary[]>(
+    "stores",
+    "/stores",
+    open && canStore,
+  );
   const [copied, setCopied] = useState(false);
   const [shareError, setShareError] = useState("");
 
@@ -118,7 +144,9 @@ function StorefrontShareSheet({
       setCopied(true);
       setTimeout(() => setCopied(false), 2500);
     } catch {
-      setShareError("Não foi possível copiar automaticamente. Selecione o link acima.");
+      setShareError(
+        "Não foi possível copiar automaticamente. Selecione o link acima.",
+      );
     }
   }
 
@@ -147,10 +175,10 @@ function StorefrontShareSheet({
       ) : (
         <DataState query={stores} rows={2}>
           {activeStore ? (
-            <div style={{ display: "grid", gap: ".8rem" }}>
+            <div className="stack">
               <div className="section-card">
                 <strong>{activeStore.name}</strong>
-                <small style={{ color: "var(--muted)" }}>
+                <small className="muted">
                   Slug: <code>{activeStore.slug}</code>
                 </small>
                 <input
@@ -158,20 +186,21 @@ function StorefrontShareSheet({
                   value={url}
                   aria-label="URL pública do cardápio"
                   onFocus={(e) => e.currentTarget.select()}
-                  style={{
-                    minHeight: "44px",
-                    border: "1px solid var(--line)",
-                    borderRadius: ".6rem",
-                    padding: "0 .7rem",
-                    width: "100%",
-                  }}
                 />
               </div>
               <div className="btn-row">
-                <button type="button" className="primary-btn" onClick={() => void shareNative()}>
+                <button
+                  type="button"
+                  className="primary-btn"
+                  onClick={() => void shareNative()}
+                >
                   <Share2 size={18} /> Compartilhar
                 </button>
-                <button type="button" className="ghost-btn" onClick={() => void copyUrl()}>
+                <button
+                  type="button"
+                  className="ghost-btn"
+                  onClick={() => void copyUrl()}
+                >
                   <Copy size={18} /> {copied ? "Copiado!" : "Copiar link"}
                 </button>
                 <a
@@ -179,9 +208,13 @@ function StorefrontShareSheet({
                   target="_blank"
                   rel="noopener noreferrer"
                   className="ghost-btn"
-                  style={{ textDecoration: "none" }}
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 6,
+                  }}
                 >
-                  <ExternalLink size={18} /> Abrir
+                  <ExternalLink size={17} /> Abrir
                 </a>
               </div>
               {shareError && <Message error>{shareError}</Message>}

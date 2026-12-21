@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
-import { Link, NavLink, useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import {
   ArrowLeftRight,
   BarChart3,
   Bell,
   Building2,
   Calculator,
+  Check,
   ChefHat,
   ChevronDown,
   ChevronRight,
@@ -13,25 +14,28 @@ import {
   ExternalLink,
   LifeBuoy,
   Moon,
+  PauseCircle,
+  PlayCircle,
   Plug,
+  Power,
   Printer,
+  Receipt,
   Settings,
+  ShoppingBag,
   Store,
   Sun,
+  Tag,
   UserRound,
   Users,
   UtensilsCrossed,
   Wallet,
-  Check,
-  PauseCircle,
-  Power,
-  PlayCircle,
 } from "lucide-react";
 import {
   describeStoreOperatingState,
   type CommercialDashboardResponse,
   type DashboardPeriod,
   type OperationalNotificationsFeedResponse,
+  type PaymentsListResponse,
   type StoreOperatingState,
 } from "@saas/contracts";
 import { Permissions } from "@saas/permissions";
@@ -53,8 +57,22 @@ import {
   type ThemePreference,
 } from "./ui-refinement";
 import {
+  HeroMetricCard,
+  MetricCard,
+  SectionHeader,
+  SettingsGroup,
+  SettingsItem,
+} from "./ui/domain";
+import {
+  buildPaymentBreakdownBars,
+  computeSalesChartModel,
+} from "./ui/redesign-helpers";
+import {
   DataState,
+  EmptyState,
   Message,
+  PageHeader,
+  SegmentedControl,
   Sheet,
   money,
   useCan,
@@ -62,10 +80,20 @@ import {
   useResource,
 } from "./ui/kit";
 
-const periods: [DashboardPeriod, string][] = [
-  ["today", "Hoje"],
-  ["7d", "7 dias"],
-  ["30d", "30 dias"],
+const PERIOD_ITEMS: ReadonlyArray<{ id: DashboardPeriod; label: string }> = [
+  { id: "today", label: "Hoje" },
+  { id: "7d", label: "7 dias" },
+  { id: "30d", label: "30 dias" },
+];
+
+const STATUS_BREAKDOWN_LABELS: Array<{ key: keyof CommercialDashboardResponse["byStatus"]; label: string }> = [
+  { key: "pending", label: "Novos" },
+  { key: "accepted", label: "Aceitos" },
+  { key: "preparing", label: "Em preparo" },
+  { key: "ready", label: "Prontos" },
+  { key: "dispatched", label: "Em entrega" },
+  { key: "delivered", label: "Concluídos" },
+  { key: "canceled", label: "Cancelados" },
 ];
 
 /** Topbar store selector + quick unit switcher bottom sheet. */
@@ -85,11 +113,11 @@ export function UnitSwitcher() {
         aria-label="Selecionar unidade"
         onClick={() => setOpen(true)}
       >
-        <span className="unit-pill-text">
-          <strong>PedeHub</strong>
-          <span>{scope.storeName}</span>
+        <span className="unit-pill-left">
+          <Store size={15} className="unit-pill-icon" aria-hidden="true" />
+          <span className="unit-pill-label">{scope.storeName}</span>
         </span>
-        <ChevronDown size={16} />
+        <ChevronDown size={15} className="unit-pill-chevron" aria-hidden="true" />
       </button>
       <Sheet
         open={open}
@@ -125,38 +153,46 @@ export function UnitSwitcher() {
           Empresa atual: <strong>{scope.tenantName}</strong>
         </p>
         {memberships.map((m) => (
-          <div className="section-card" key={m.tenantId}>
-            <strong>{m.tenantName}</strong>
-            {m.stores.map((s) => {
-              const active =
-                m.tenantId === scope.tenantId && s.storeId === scope.storeId;
-              return (
-                <button
-                  key={s.storeId}
-                  type="button"
-                  className="store-option"
-                  disabled={busy || !online}
-                  onClick={() => {
-                    if (active) {
-                      setOpen(false);
-                      return;
-                    }
-                    setBusy(true);
-                    void select(m, s.storeId)
-                      .then(() => {
+          <div className="ds-settings-group" key={m.tenantId}>
+            <h3 className="ds-settings-group-title">{m.tenantName}</h3>
+            <div className="ds-settings-card">
+              {m.stores.map((s) => {
+                const active =
+                  m.tenantId === scope.tenantId && s.storeId === scope.storeId;
+                return (
+                  <button
+                    key={s.storeId}
+                    type="button"
+                    className="store-option"
+                    disabled={busy || !online}
+                    onClick={() => {
+                      if (active) {
                         setOpen(false);
-                        navigate("/");
-                      })
-                      .catch(() => undefined)
-                      .finally(() => setBusy(false));
-                  }}
-                >
-                  <Store size={18} />
-                  <span>{s.storeName}</span>
-                  {active ? <Check size={18} /> : <ChevronRight size={18} />}
-                </button>
-              );
-            })}
+                        return;
+                      }
+                      setBusy(true);
+                      void select(m, s.storeId)
+                        .then(() => {
+                          setOpen(false);
+                          navigate("/");
+                        })
+                        .catch(() => undefined)
+                        .finally(() => setBusy(false));
+                    }}
+                  >
+                    <span className="store-option-icon" aria-hidden="true">
+                      <Store size={17} />
+                    </span>
+                    <span>{s.storeName}</span>
+                    {active ? (
+                      <Check size={18} color="var(--accent)" />
+                    ) : (
+                      <ChevronRight size={18} color="var(--muted)" />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         ))}
       </Sheet>
@@ -166,6 +202,7 @@ export function UnitSwitcher() {
 
 /** Topbar alert center button with live unread indicator. */
 export function AlertBell() {
+  const navigate = useNavigate();
   const q = useResource<OperationalNotificationsFeedResponse>(
     "operational-alert-feed",
     "/notifications?limit=20",
@@ -174,8 +211,12 @@ export function AlertBell() {
   );
   const unread = q.data?.unreadCount ?? 0;
   return (
-    <NavLink
-      to="/alerts"
+    <a
+      href="#/alerts"
+      onClick={(e) => {
+        e.preventDefault();
+        navigate("/alerts");
+      }}
       className="topbar-bell"
       aria-label={
         unread > 0
@@ -183,11 +224,11 @@ export function AlertBell() {
           : "Central de alertas"
       }
     >
-      <Bell size={20} />
+      <Bell size={19} />
       {unread > 0 && (
         <span className="bell-badge">{unread > 99 ? "99+" : unread}</span>
       )}
-    </NavLink>
+    </a>
   );
 }
 
@@ -211,7 +252,11 @@ export function ThemeQuickToggle() {
       type="button"
       className="topbar-icon-btn"
       aria-label={dark ? "Alternar para tema claro" : "Alternar para tema escuro"}
-      title={dark ? "Tema escuro ativo (toque para claro)" : "Tema claro ativo (toque para escuro)"}
+      title={
+        dark
+          ? "Tema escuro ativo (toque para claro)"
+          : "Tema claro ativo (toque para escuro)"
+      }
       onClick={() => {
         const next = toggleLightDark(pref);
         setPref(next);
@@ -219,7 +264,7 @@ export function ThemeQuickToggle() {
         window.dispatchEvent(new Event("pedehub:theme-changed"));
       }}
     >
-      {dark ? <Sun size={19} /> : <Moon size={19} />}
+      {dark ? <Sun size={18} /> : <Moon size={18} />}
     </button>
   );
 }
@@ -265,12 +310,18 @@ export function StoreStatusControls() {
           ? "status-closed"
           : "status-loading";
 
-  const allowedActions: StoreStatusActionKind[] = data ? getAllowedStoreActions(data) : [];
+  const allowedActions: StoreStatusActionKind[] = data
+    ? getAllowedStoreActions(data)
+    : [];
 
   const applyAction = async (action: StoreStatusActionKind) => {
     if (!data || busy || !online || !canManage) return;
     if (action === "close") {
-      if (!window.confirm("Fechar a loja agora? Novos pedidos do Cardápio Digital serão bloqueados.")) {
+      if (
+        !window.confirm(
+          "Fechar a loja agora? Novos pedidos do Cardápio Digital serão bloqueados.",
+        )
+      ) {
         return;
       }
     }
@@ -283,10 +334,16 @@ export function StoreStatusControls() {
         body: payload,
       });
       await operating.refetch();
-      void queries.invalidateQueries({ queryKey: [scope.tenantId, scope.storeId, "operating"] });
+      void queries.invalidateQueries({
+        queryKey: [scope.tenantId, scope.storeId, "operating"],
+      });
       setOpen(false);
     } catch (e) {
-      setErr(e instanceof Error ? e.message : "Não foi possível atualizar o estado operacional.");
+      setErr(
+        e instanceof Error
+          ? e.message
+          : "Não foi possível atualizar o estado operacional.",
+      );
       await operating.refetch();
     } finally {
       setBusy(false);
@@ -322,7 +379,7 @@ export function StoreStatusControls() {
             }}
           >
             <Clock size={16} />
-            Configurar horários completos
+            Configurar horários
           </button>
         }
       >
@@ -340,15 +397,18 @@ export function StoreStatusControls() {
                 {allowedActions.includes("pause") && (
                   <div className="stack">
                     <p className="muted">
-                      <strong>Pausar temporariamente:</strong> suspende o recebimento de novos
-                      pedidos sem alterar sua grade de horários.
+                      <strong>Pausar temporariamente:</strong> suspende o
+                      recebimento de novos pedidos sem alterar sua grade de
+                      horários.
                     </p>
                     <div className="chips" role="group" aria-label="Duração da pausa">
                       {PAUSE_DURATIONS.map((opt) => (
                         <button
                           key={String(opt.value)}
                           type="button"
-                          className={pauseMinutes === opt.value ? "chip active" : "chip"}
+                          className={
+                            pauseMinutes === opt.value ? "chip active" : "chip"
+                          }
                           onClick={() => setPauseMinutes(opt.value)}
                         >
                           {opt.label}
@@ -357,7 +417,12 @@ export function StoreStatusControls() {
                     </div>
                     <button
                       type="button"
-                      className="action-btn warn"
+                      className="ds-btn ds-btn-full"
+                      style={{
+                        background: "#D97706",
+                        color: "#FFFFFF",
+                        border: 0,
+                      }}
                       disabled={busy || !online}
                       onClick={() => void applyAction("pause")}
                     >
@@ -370,7 +435,7 @@ export function StoreStatusControls() {
                 {allowedActions.includes("resume") && (
                   <button
                     type="button"
-                    className="action-btn primary"
+                    className="ds-btn ds-btn-primary ds-btn-full"
                     disabled={busy || !online}
                     onClick={() => void applyAction("resume")}
                   >
@@ -382,7 +447,7 @@ export function StoreStatusControls() {
                 {allowedActions.includes("open") && (
                   <button
                     type="button"
-                    className="action-btn primary"
+                    className="ds-btn ds-btn-primary ds-btn-full"
                     disabled={busy || !online}
                     onClick={() => void applyAction("open")}
                   >
@@ -394,7 +459,7 @@ export function StoreStatusControls() {
                 {allowedActions.includes("close") && (
                   <button
                     type="button"
-                    className="action-btn danger"
+                    className="ds-btn ds-btn-danger ds-btn-full"
                     disabled={busy || !online}
                     onClick={() => void applyAction("close")}
                   >
@@ -405,7 +470,8 @@ export function StoreStatusControls() {
               </>
             ) : (
               <Message>
-                Seu papel permite visualizar o estado operacional, mas não alterá-lo.
+                Seu papel permite visualizar o estado operacional, mas não
+                alterá-lo.
               </Message>
             )}
           </div>
@@ -417,9 +483,132 @@ export function StoreStatusControls() {
   );
 }
 
-/** Sales: only real, authorised dashboard data. No PDV/cash/reports are invented here. */
+/** Vertical SVG bar chart strictly representing real dailySeries data. */
+function SalesDailyBarChart({
+  dailySeries,
+}: {
+  dailySeries: CommercialDashboardResponse["dailySeries"];
+}) {
+  const model = computeSalesChartModel(dailySeries);
+  if (!model.bars.length) return null;
+
+  const isDense = model.bars.length > 10;
+  const width = Math.max(320, isDense ? model.bars.length * 36 + 52 : 340);
+  const height = 210;
+  const padLeft = 44;
+  const padRight = 10;
+  const padTop = 26;
+  const padBottom = 42;
+  const plotW = width - padLeft - padRight;
+  const plotH = height - padTop - padBottom;
+  const slotW = plotW / model.bars.length;
+  const barW = Math.min(34, Math.max(10, slotW * 0.64));
+
+  return (
+    <div className="sales-chart-scroll">
+      <svg
+        viewBox={`0 0 ${width} ${height}`}
+        className="sales-chart-svg"
+        role="img"
+        aria-label="Gráfico de faturamento por dia no período selecionado"
+      >
+        {/* Horizontal gridlines and Y axis ticks */}
+        {model.ticks.map((tick) => {
+          const ratio = model.maxCents > 0 ? tick / model.maxCents : 0;
+          const y = padTop + plotH - ratio * plotH;
+          return (
+            <g key={tick}>
+              <line
+                x1={padLeft}
+                x2={width - padRight}
+                y1={y}
+                y2={y}
+                stroke="var(--border)"
+                strokeWidth="1"
+              />
+              <text
+                x={padLeft - 6}
+                y={y + 4}
+                textAnchor="end"
+                fontSize="10"
+                fill="var(--muted)"
+              >
+                {Math.round(tick / 100)}
+              </text>
+            </g>
+          );
+        })}
+
+        {/* Bars */}
+        {model.bars.map((bar, idx) => {
+          const x = padLeft + idx * slotW + (slotW - barW) / 2;
+          const h = (bar.heightPct / 100) * plotH;
+          const y = padTop + plotH - h;
+          const showTopValue = !isDense && bar.totalCents > 0;
+          const showLabel = !isDense || idx % Math.ceil(model.bars.length / 6) === 0 || idx === model.bars.length - 1;
+          return (
+            <g key={bar.date}>
+              <rect
+                x={x}
+                y={bar.totalCents > 0 ? y : padTop + plotH - 2}
+                width={barW}
+                height={bar.totalCents > 0 ? h : 2}
+                rx="6"
+                ry="6"
+                fill={bar.totalCents > 0 ? "var(--primary-brand)" : "var(--border)"}
+              >
+                <title>
+                  {bar.dayShort} {bar.dateShort}: {money(bar.totalCents)} ({bar.ordersCount} pedidos)
+                </title>
+              </rect>
+              {showTopValue && (
+                <text
+                  x={x + barW / 2}
+                  y={Math.max(12, y - 6)}
+                  textAnchor="middle"
+                  fontSize="9.5"
+                  fontWeight="700"
+                  fill="var(--ink)"
+                >
+                  {money(bar.totalCents).replace("R$\u00a0", "R$")}
+                </text>
+              )}
+              {showLabel && (
+                <>
+                  <text
+                    x={x + barW / 2}
+                    y={padTop + plotH + 16}
+                    textAnchor="middle"
+                    fontSize="10"
+                    fontWeight="600"
+                    fill="var(--ink-secondary)"
+                  >
+                    {bar.dayShort}
+                  </text>
+                  <text
+                    x={x + barW / 2}
+                    y={padTop + plotH + 29}
+                    textAnchor="middle"
+                    fontSize="9.5"
+                    fill="var(--muted)"
+                  >
+                    {bar.dateShort}
+                  </text>
+                </>
+              )}
+            </g>
+          );
+        })}
+      </svg>
+    </div>
+  );
+}
+
+/** Sales screen: real data from /orders/dashboard + real direct payment method breakdown from /payments. */
 export function Sales() {
   const can = useCan();
+  const navigate = useNavigate();
+  const { scope } = useSession();
   const [period, setPeriod] = useState<DashboardPeriod>("today");
   const allowed =
     can(Permissions.ORDERS_VIEW) && can(Permissions.STORE_SETTINGS_MANAGE);
@@ -428,122 +617,212 @@ export function Sales() {
     `/orders/dashboard?period=${period}`,
     allowed,
   );
-  if (!allowed)
-    return (
-      <>
-        <div className="page-title">
-          <div>
-            <p className="eyebrow">DESEMPENHO</p>
-            <h1>Vendas</h1>
-          </div>
-        </div>
-        <Message>Seu papel não possui acesso aos indicadores de vendas.</Message>
-      </>
+  const entitlements = useResource<{ activeModules: string[] }>(
+    "sales-entitlements",
+    "/entitlements",
+    Boolean(scope) && allowed,
+    false,
+  );
+  const canQueryPayments =
+    allowed &&
+    can(Permissions.CASH_VIEW) &&
+    hasEntitledModule(
+      entitlements.status,
+      entitlements.data?.activeModules,
+      "catalog",
     );
+  const paymentsQ = useResource<PaymentsListResponse>(
+    "payments-breakdown",
+    `/payments?limit=1&offset=0&period=${period}`,
+    canQueryPayments,
+  );
+
+  if (!allowed) {
+    return (
+      <div className="stack">
+        <PageHeader title="Vendas" onBack={() => navigate(-1)} />
+        <EmptyState
+          title="Acesso restrito"
+          hint="Seu papel não possui permissão para visualizar os indicadores de vendas."
+        />
+      </div>
+    );
+  }
+
   const d = q.data;
+  const paymentBars = paymentsQ.data
+    ? buildPaymentBreakdownBars(paymentsQ.data.metrics)
+    : null;
+  const hasAnyDirectPaid = Boolean(
+    paymentBars && paymentBars.some((b) => b.amountCents > 0),
+  );
+
   return (
-    <>
-      <div className="page-title">
-        <div>
-          <p className="eyebrow">DESEMPENHO</p>
-          <h1>Vendas</h1>
-        </div>
-      </div>
-      <div className="chip-row" role="group" aria-label="Período">
-        {periods.map(([value, label]) => (
-          <button
-            key={value}
-            aria-pressed={period === value}
-            onClick={() => setPeriod(value)}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-      <DataState query={q} rows={5}>
+    <div className="stack">
+      <PageHeader title="Vendas" onBack={() => navigate(-1)} />
+
+      <SegmentedControl
+        items={PERIOD_ITEMS}
+        value={period}
+        onChange={setPeriod}
+        ariaLabel="Período de vendas"
+      />
+
+      <DataState query={q} rows={4}>
         {d && (
           <>
-            <div className="metrics">
-              <article>
-                <span>Faturamento</span>
-                <strong>{money(d.summary.eligibleTotalCents)}</strong>
-                <small>{d.summary.eligibleOrders} pedidos válidos</small>
-              </article>
-              <article>
-                <span>Ticket médio</span>
-                <strong>{money(d.summary.averageTicketCents)}</strong>
-                <small>no período</small>
-              </article>
-              <article>
-                <span>Pedidos</span>
-                <strong>{d.summary.totalOrders}</strong>
-                <small>
-                  {d.summary.completedOrders} concluídos ·{" "}
-                  {d.summary.canceledOrders} cancelados
-                </small>
-              </article>
-              <article>
-                <span>Entrega × retirada</span>
-                <strong>
-                  {d.fulfillment.deliveryOrders} / {d.fulfillment.pickupOrders}
-                </strong>
-                <small>pedidos</small>
-              </article>
+            <HeroMetricCard
+              label="Faturamento"
+              value={money(d.summary.eligibleTotalCents)}
+              caption={`${d.summary.eligibleOrders} pedido(s) válidos · não cancelados`}
+              icon={<Store size={58} strokeWidth={1.5} />}
+            />
+
+            <div className="sales-kpi-pair">
+              <MetricCard
+                label="Pedidos"
+                value={d.summary.totalOrders}
+                caption={`${d.summary.completedOrders} concluídos · ${d.summary.canceledOrders} cancelados`}
+                icon={<ShoppingBag size={18} />}
+              />
+              <MetricCard
+                label="Ticket médio"
+                value={money(d.summary.averageTicketCents)}
+                caption={`${d.fulfillment.deliveryOrders} entrega · ${d.fulfillment.pickupOrders} retirada`}
+                icon={<Tag size={18} />}
+              />
             </div>
-            {d.financial.hasOnlinePaymentConfirmation && (
+
+            {/* Real direct payment method breakdown from existing /api/payments endpoint */}
+            {canQueryPayments && paymentsQ.data && (
               <section className="section-card">
-                <h2>Pagamentos confirmados</h2>
-                <div className="toggle-row">
-                  <span>Recebido ({d.financial.paidOrdersCount})</span>
-                  <strong>{money(d.financial.paidTotalCents)}</strong>
-                </div>
-                <div className="toggle-row">
-                  <span>Pendente ({d.financial.pendingPaymentOrdersCount})</span>
-                  <strong>{money(d.financial.pendingPaymentTotalCents)}</strong>
-                </div>
+                <SectionHeader
+                  title="Pagamentos diretos confirmados"
+                  className="mt-0 mb-0"
+                />
+                {hasAnyDirectPaid && paymentBars ? (
+                  <div className="sales-bar-list">
+                    {paymentBars.map((bar) => (
+                      <div className="sales-bar-row" key={bar.key}>
+                        <span>{bar.label}</span>
+                        <div className="sales-bar-track" aria-hidden="true">
+                          <div
+                            className="sales-bar-fill"
+                            style={{
+                              width: `${bar.widthPct}%`,
+                              opacity: bar.opacity,
+                            }}
+                          />
+                        </div>
+                        <strong className="sales-value">
+                          {money(bar.amountCents)}
+                        </strong>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="muted" style={{ fontSize: 13 }}>
+                    Nenhum pagamento direto confirmado pela loja neste período.
+                  </p>
+                )}
+                <small className="muted">
+                  Refere-se apenas a recebimentos diretos já pagos (exclui
+                  pendentes e pagamentos online de marketplaces). Total pago
+                  direto: {money(paymentsQ.data.metrics.paidTotalCents)}. O
+                  faturamento acima considera pedidos válidos no fuso da loja.
+                </small>
               </section>
             )}
+
+            {/* Honest fallback when user lacks CASH_VIEW or payments endpoint is unavailable */}
+            {(!canQueryPayments || paymentsQ.isError) &&
+              d.financial.hasOnlinePaymentConfirmation && (
+                <section className="section-card">
+                  <div className="detail-payment-left">
+                    <Receipt size={18} color="var(--accent)" />
+                    <h2>Status financeiro dos pedidos</h2>
+                  </div>
+                  <div className="toggle-row">
+                    <span>Recebido ({d.financial.paidOrdersCount})</span>
+                    <strong className="tabular">
+                      {money(d.financial.paidTotalCents)}
+                    </strong>
+                  </div>
+                  <div className="toggle-row">
+                    <span>Pendente ({d.financial.pendingPaymentOrdersCount})</span>
+                    <strong className="tabular">
+                      {money(d.financial.pendingPaymentTotalCents)}
+                    </strong>
+                  </div>
+                  {d.financial.refundedTotalCents > 0 && (
+                    <div className="toggle-row">
+                      <span>Estornado</span>
+                      <strong className="tabular">
+                        {money(d.financial.refundedTotalCents)}
+                      </strong>
+                    </div>
+                  )}
+                </section>
+              )}
+
+            {/* Daily evolution chart strictly from real dailySeries */}
             {period !== "today" && d.dailySeries.length > 0 && (
               <section className="section-card">
                 <h2>Por dia</h2>
-                {d.dailySeries.map((day) => (
-                  <div className="toggle-row" key={day.date}>
-                    <span>
-                      {day.label} · {day.eligibleOrdersCount} pedidos
-                    </span>
-                    <strong>{money(day.eligibleTotalCents)}</strong>
-                  </div>
-                ))}
+                <SalesDailyBarChart dailySeries={d.dailySeries} />
+                <small className="muted">
+                  Valores em reais de pedidos válidos por dia (fuso:{" "}
+                  {d.timezone}).
+                </small>
               </section>
             )}
-            <Message>
-              PDV, caixa e relatórios gerenciais completos permanecem no painel
-              Web e serão integrados no próximo ciclo.
-            </Message>
+
+            {period === "today" && (
+              <section className="section-card">
+                <h2>Pedidos de hoje por etapa</h2>
+                <div className="sales-bar-list">
+                  {STATUS_BREAKDOWN_LABELS.map(({ key, label }) => {
+                    const count = d.byStatus[key] ?? 0;
+                    const max = Math.max(
+                      1,
+                      ...Object.values(d.byStatus).map((v) => v || 0),
+                    );
+                    return (
+                      <div className="sales-bar-row" key={key}>
+                        <span>{label}</span>
+                        <div className="sales-bar-track" aria-hidden="true">
+                          <div
+                            className="sales-bar-fill"
+                            style={{
+                              width: count > 0 ? `${Math.max(4, Math.round((count / max) * 100))}%` : "0%",
+                              opacity: key === "canceled" ? 0.45 : 1,
+                              background:
+                                key === "canceled"
+                                  ? "var(--danger-solid)"
+                                  : "var(--primary-brand)",
+                            }}
+                          />
+                        </div>
+                        <strong className="sales-value tabular">{count}</strong>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+            <p className="muted" style={{ fontSize: 12.5, textAlign: "center" }}>
+              Caixa detalhado, PDV e relatórios gerenciais completos estão
+              disponíveis no Painel Web.
+            </p>
           </>
         )}
       </DataState>
-    </>
+    </div>
   );
 }
 
-interface MoreEntry {
-  key: string;
-  to?: string;
-  externalUrl?: string;
-  onClick?: () => void;
-  label: string;
-  hint: string;
-  icon: typeof Bell;
-  show: boolean;
-}
-
-interface MoreSection {
-  title: string;
-  items: MoreEntry[];
-}
-
-/** "Mais": central de acesso agrupada sem duplicar os subitens de Configurações. */
+/** "Mais": central de acesso agrupada conforme design system. */
 export function More() {
   const can = useCan();
   const { session, scope, memberships, chooseContext } = useSession();
@@ -572,254 +851,260 @@ export function More() {
           ...(session?.user?.id ? { userId: session.user.id } : {}),
         }
       : undefined;
-    const built = tryBuildMerchantWebUrl(path, undefined, undefined, expectedContext);
+    const built = tryBuildMerchantWebUrl(
+      path,
+      undefined,
+      undefined,
+      expectedContext,
+    );
     return () => {
       if (!built.ok || !scope) return;
       setPendingWebShortcut({ label, url: built.url });
     };
   };
 
-  const sections: MoreSection[] = [
+  const operationItems = [
     {
-      title: "Operação",
-      items: [
-        {
-          key: "sales",
-          to: "/sales",
-          label: "Vendas e resumo",
-          hint: "Faturamento, ticket médio e canais de venda",
-          icon: BarChart3,
-          show: can(Permissions.ORDERS_VIEW),
-        },
-        {
-          key: "printing",
-          to: "/printing",
-          label: "Central de impressão",
-          hint: "Impressoras Bluetooth, dispositivo e fila",
-          icon: Printer,
-          show: can(Permissions.PRINTING_VIEW),
-        },
-      ],
+      key: "sales",
+      to: "/sales",
+      label: "Vendas e resumo",
+      hint: "Faturamento, ticket médio e pagamentos",
+      icon: <BarChart3 size={18} />,
+      show: can(Permissions.ORDERS_VIEW),
     },
     {
-      title: "Gestão",
-      items: [
+      key: "printing",
+      to: "/printing",
+      label: "Central de impressão",
+      hint: "Impressoras Bluetooth, configurações e atividade",
+      icon: <Printer size={18} />,
+      show: can(Permissions.PRINTING_VIEW),
+    },
+    {
+      key: "settings-home",
+      to: "/settings",
+      label: "Configurações da loja",
+      hint: "Horários, entrega, áreas, visual e QR Code",
+      icon: <Settings size={18} />,
+      show:
+        can(Permissions.STORE_SETTINGS_MANAGE) ||
+        can(Permissions.STORE_VIEW) ||
+        can(Permissions.TENANT_VIEW),
+    },
+  ].filter((item) => item.show);
+
+  const accountItems = [
+    {
+      key: "company",
+      to: "/settings/company",
+      label: "Dados da empresa",
+      hint: scope?.tenantName || "Nome comercial e CPF/CNPJ",
+      icon: <Building2 size={18} />,
+      show: can(Permissions.TENANT_VIEW),
+    },
+    {
+      key: "store",
+      to: "/settings/store",
+      label: "Dados da unidade",
+      hint: scope?.storeName || "Endereço, telefone e unidades",
+      icon: <Store size={18} />,
+      show: can(Permissions.STORE_VIEW),
+    },
+    {
+      key: "switch-unit",
+      onClick: () => void chooseContext(),
+      label: "Trocar empresa ou unidade",
+      hint: `${scope?.tenantName || "Empresa"} · ${scope?.storeName || "Unidade"}`,
+      icon: <ArrowLeftRight size={18} />,
+      show: hasMultipleUnits,
+    },
+    {
+      key: "account",
+      to: "/account",
+      label: "Conta, tema e preferências",
+      hint: "Claro, escuro ou automático, alertas e sessão",
+      icon: <UserRound size={18} />,
+      show: true,
+    },
+  ].filter((item) => item.show);
+
+  const webItems = webOrigin.ok
+    ? [
         {
-          key: "company",
-          to: "/settings/company",
-          label: "Dados da empresa",
-          hint: scope?.tenantName || "Nome comercial e CPF/CNPJ",
-          icon: Building2,
-          show: can(Permissions.TENANT_VIEW),
+          key: "web-pos",
+          onClick: webShortcut("/pos", "PDV de Balcão"),
+          label: "PDV de Balcão",
+          hint: "Vendas presenciais no navegador seguro",
+          icon: <Calculator size={18} />,
+          show:
+            can(Permissions.POS_ACCESS) &&
+            hasModule("pos") &&
+            hasModule("orders"),
         },
         {
-          key: "store",
-          to: "/settings/store",
-          label: "Dados da unidade",
-          hint: scope?.storeName || "Endereço, telefone e unidades",
-          icon: Store,
+          key: "web-cash",
+          onClick: webShortcut("/cash", "Caixa e Pagamentos"),
+          label: "Caixa e Pagamentos",
+          hint: "Abertura, sangrias, suprimentos e fechamento",
+          icon: <Wallet size={18} />,
+          show: can(Permissions.CASH_VIEW) && hasModule("catalog"),
+        },
+        {
+          key: "web-kds",
+          onClick: webShortcut("/kds", "KDS Cozinha"),
+          label: "KDS Cozinha",
+          hint: "Fila de preparo e status de produção",
+          icon: <ChefHat size={18} />,
+          show:
+            can(Permissions.KDS_VIEW) &&
+            hasModule("kds") &&
+            hasModule("orders"),
+        },
+        {
+          key: "web-team",
+          onClick: webShortcut("/settings/team", "Equipe e Permissões"),
+          label: "Equipe e Permissões",
+          hint: "Convites, papéis RBAC e vínculo por unidade",
+          icon: <Users size={18} />,
+          show: can(Permissions.TENANT_MEMBERS_MANAGE),
+        },
+        {
+          key: "web-integrations",
+          onClick: webShortcut("/integrations", "Integrações"),
+          label: "Integrações",
+          hint: "Hub de integrações e mapeamentos",
+          icon: <Plug size={18} />,
+          show:
+            can(Permissions.INTEGRATIONS_VIEW) &&
+            hasModule("integrations") &&
+            hasModule("orders"),
+        },
+        {
+          key: "web-support",
+          onClick: webShortcut("/support", "Ajuda e Suporte"),
+          label: "Ajuda e Suporte",
+          hint: "Chamados técnicos e comerciais",
+          icon: <LifeBuoy size={18} />,
           show: can(Permissions.STORE_VIEW),
         },
-        {
-          key: "switch-unit",
-          onClick: () => void chooseContext(),
-          label: "Trocar empresa ou unidade",
-          hint: `${scope?.tenantName || "Empresa"} · ${scope?.storeName || "Unidade"}`,
-          icon: ArrowLeftRight,
-          show: hasMultipleUnits,
-        },
-      ],
-    },
-    {
-      title: "Configurações",
-      items: [
-        {
-          key: "settings-home",
-          to: "/settings",
-          label: "Configurações da loja",
-          hint: "Horários, entrega, áreas, pagamentos, visual e QR Code",
-          icon: Settings,
-          show:
-            can(Permissions.STORE_SETTINGS_MANAGE) ||
-            can(Permissions.STORE_VIEW) ||
-            can(Permissions.TENANT_VIEW),
-        },
-      ],
-    },
-    {
-      title: "Conta e suporte",
-      items: [
-        {
-          key: "account",
-          to: "/account",
-          label: "Conta, tema e preferências",
-          hint: "Tema claro, escuro ou automático, alertas e sessão",
-          icon: UserRound,
-          show: true,
-        },
-      ],
-    },
-    {
-      title: "Painel Web (Recursos avançados)",
-      items: webOrigin.ok
-        ? [
-            {
-              key: "web-pos",
-              onClick: webShortcut("/pos", "PDV de Balcão"),
-              label: "PDV de Balcão",
-              hint: "Lançar vendas presenciais no navegador seguro",
-              icon: Calculator,
-              show: can(Permissions.POS_ACCESS) && hasModule("pos") && hasModule("orders"),
-            },
-            {
-              key: "web-cash",
-              onClick: webShortcut("/cash", "Caixa e Pagamentos"),
-              label: "Caixa e Pagamentos",
-              hint: "Abertura, sangrias, suprimentos e fechamento",
-              icon: Wallet,
-              show: can(Permissions.CASH_VIEW) && hasModule("catalog"),
-            },
-            {
-              key: "web-kds",
-              onClick: webShortcut("/kds", "KDS Cozinha"),
-              label: "KDS Cozinha",
-              hint: "Fila de preparo e status de produção",
-              icon: ChefHat,
-              show: can(Permissions.KDS_VIEW) && hasModule("kds") && hasModule("orders"),
-            },
-            {
-              key: "web-team",
-              onClick: webShortcut("/settings/team", "Equipe e Permissões"),
-              label: "Equipe e Permissões",
-              hint: "Convites, papéis RBAC e vínculo por unidade",
-              icon: Users,
-              show: can(Permissions.TENANT_MEMBERS_MANAGE),
-            },
-            {
-              key: "web-integrations",
-              onClick: webShortcut("/integrations", "Integrações"),
-              label: "Integrações",
-              hint: "Hub de integrações e mapeamentos",
-              icon: Plug,
-              show:
-                can(Permissions.INTEGRATIONS_VIEW) &&
-                hasModule("integrations") &&
-                hasModule("orders"),
-            },
-            {
-              key: "web-support",
-              onClick: webShortcut("/support", "Ajuda e Suporte"),
-              label: "Ajuda e Suporte",
-              hint: "Chamados técnicos e comerciais",
-              icon: LifeBuoy,
-              show: can(Permissions.STORE_VIEW),
-            },
-          ]
-        : [],
-    },
-  ];
-
-  const visibleSections = sections
-    .map((section) => ({
-      ...section,
-      items: section.items.filter((item) => item.show),
-    }))
-    .filter((section) => section.items.length > 0);
+      ].filter((item) => item.show)
+    : [];
 
   return (
-    <div className="settings-page">
-      <header className="settings-header">
-        <div>
-          <p className="eyebrow">{scope?.tenantName || "PEDEHUB"}</p>
-          <h1>Mais</h1>
-          <p>{scope?.storeName || "Central de acesso da unidade"}</p>
+    <div className="stack">
+      <div className="more-context-card">
+        <span className="more-context-icon" aria-hidden="true">
+          <Store size={22} />
+        </span>
+        <div className="more-context-body">
+          <strong>{scope?.tenantName || "PedeHub"}</strong>
+          <span>{scope?.storeName || "Unidade selecionada"}</span>
         </div>
-      </header>
-      <div className="more-sections">
-        {visibleSections.map((section) => (
-          <section className="more-section" key={section.title}>
-            <h2 className="more-section-title">{section.title}</h2>
-            <nav className="settings-menu-grid" aria-label={section.title}>
-              {section.items.map((item) => {
-                const Icon = item.icon;
-                const content = (
-                  <>
-                    <span className="settings-menu-icon" aria-hidden="true">
-                      <Icon size={20} />
-                    </span>
-                    <span className="settings-menu-text">
-                      <strong>{item.label}</strong>
-                      <span>{item.hint}</span>
-                    </span>
-                    {item.externalUrl ? (
-                      <ExternalLink size={17} color="var(--muted)" aria-hidden="true" />
-                    ) : (
-                      <ChevronRight size={18} color="var(--muted)" aria-hidden="true" />
-                    )}
-                  </>
-                );
-                if (item.externalUrl) {
-                  return (
-                    <a
-                      className="settings-menu-item"
-                      key={item.key}
-                      href={item.externalUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      {content}
-                    </a>
-                  );
-                }
-                if (item.to) {
-                  return (
-                    <Link className="settings-menu-item" key={item.key} to={item.to}>
-                      {content}
-                    </Link>
-                  );
-                }
-                return (
-                  <button
-                    type="button"
-                    className="settings-menu-item settings-menu-btn"
-                    key={item.key}
-                    onClick={item.onClick}
-                  >
-                    {content}
-                  </button>
-                );
-              })}
-            </nav>
-            {section.title.startsWith("Painel Web") && (
-              <p className="muted" style={{ fontSize: "0.78rem", marginTop: "0.5rem" }}>
-                Estes recursos abrem o PedeHub Web no navegador seguro do celular (pode exigir login web).
-              </p>
-            )}
-          </section>
-        ))}
-        {!webOrigin.ok && (
-          <section className="more-section">
-            <h2 className="more-section-title">Painel Web (Recursos avançados)</h2>
-            <Message>{webOrigin.reason}</Message>
-          </section>
-        )}
-        {webOrigin.ok && entitlements.status === "error" && (
-          <section className="more-section">
-            <p className="muted" style={{ fontSize: "0.8rem" }}>
-              Alguns atalhos que dependem dos módulos do plano estão temporariamente
-              indisponíveis até a confirmação de entitlements.
-            </p>
-          </section>
+        {hasMultipleUnits && (
+          <button
+            type="button"
+            className="more-switch-btn"
+            onClick={() => void chooseContext()}
+          >
+            Trocar unidade <ChevronRight size={15} />
+          </button>
         )}
       </div>
+
+      {operationItems.length > 0 && (
+        <SettingsGroup title="Operação">
+          {operationItems.map((item) => (
+            <SettingsItem
+              key={item.key}
+              to={item.to}
+              icon={item.icon}
+              label={item.label}
+              hint={item.hint}
+            />
+          ))}
+        </SettingsGroup>
+      )}
+
+      <SettingsGroup title="Empresa e conta">
+        {accountItems.map((item) => (
+          <SettingsItem
+            key={item.key}
+            to={item.to}
+            onClick={item.onClick}
+            icon={item.icon}
+            label={item.label}
+            hint={item.hint}
+          />
+        ))}
+      </SettingsGroup>
+
+      {webItems.length > 0 && (
+        <SettingsGroup
+          title="Painel Web"
+          footer="Estes recursos abrem o PedeHub Web no navegador seguro do celular (sessão independente, sem envio de tokens na URL)."
+        >
+          {webItems.map((item) => (
+            <SettingsItem
+              key={item.key}
+              onClick={item.onClick}
+              icon={item.icon}
+              label={item.label}
+              hint={item.hint}
+              external
+              trailingBadge="Web"
+            />
+          ))}
+        </SettingsGroup>
+      )}
+
+      {!webOrigin.ok && (
+        <SettingsGroup title="Painel Web">
+          <div style={{ padding: 14 }}>
+            <Message>{webOrigin.reason}</Message>
+          </div>
+        </SettingsGroup>
+      )}
+
+      {webOrigin.ok && entitlements.status === "error" && (
+        <p className="muted" style={{ fontSize: 12 }}>
+          Alguns atalhos dependentes do plano estão temporariamente ocultos até
+          a confirmação de entitlements.
+        </p>
+      )}
+
       <Sheet
         open={Boolean(pendingWebShortcut)}
         onClose={() => setPendingWebShortcut(null)}
         title="Abrir Painel Web no navegador"
+        footer={
+          pendingWebShortcut && (
+            <>
+              <button
+                type="button"
+                className="ghost-btn"
+                onClick={() => setPendingWebShortcut(null)}
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                className="primary-btn"
+                onClick={() => {
+                  const target = pendingWebShortcut.url;
+                  setPendingWebShortcut(null);
+                  window.open(target, "_blank", "noopener,noreferrer");
+                }}
+              >
+                <ExternalLink size={16} />
+                Abrir no navegador
+              </button>
+            </>
+          )
+        }
       >
         {pendingWebShortcut && (
-          <div className="stack-gap" style={{ paddingBottom: "0.5rem" }}>
-            <div className="section-card" style={{ margin: 0 }}>
+          <div className="stack">
+            <div className="section-card">
               <div className="toggle-row">
                 <span>Empresa no app</span>
                 <strong>{scope?.tenantName || "Não identificada"}</strong>
@@ -834,31 +1119,11 @@ export function More() {
               </div>
             </div>
             <Message>
-              O navegador usa uma sessão independente. Antes de realizar operações
-              críticas, confira no topo do Painel Web se a empresa e a unidade acima
-              estão selecionadas. Nenhuma credencial é enviada na URL.
+              O navegador usa uma sessão independente. Antes de realizar
+              operações críticas, confira no topo do Painel Web se a empresa e a
+              unidade acima estão selecionadas. Nenhuma credencial é enviada na
+              URL.
             </Message>
-            <div className="row-actions">
-              <button
-                type="button"
-                className="btn-secondary"
-                onClick={() => setPendingWebShortcut(null)}
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                className="btn-primary"
-                onClick={() => {
-                  const target = pendingWebShortcut.url;
-                  setPendingWebShortcut(null);
-                  window.open(target, "_blank", "noopener,noreferrer");
-                }}
-              >
-                <ExternalLink size={16} />
-                Abrir no navegador
-              </button>
-            </div>
           </div>
         )}
       </Sheet>

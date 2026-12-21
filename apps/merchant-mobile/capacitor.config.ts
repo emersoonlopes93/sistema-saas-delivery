@@ -1,4 +1,5 @@
 import type { CapacitorConfig } from "@capacitor/cli";
+import { KeyboardResize } from "@capacitor/keyboard";
 const config: CapacitorConfig = {
   appId: "com.pedehub.gestor",
   appName: "PedeHub Gestor",
@@ -12,7 +13,7 @@ const config: CapacitorConfig = {
       backgroundColor: "#111827",
       showSpinner: false,
     },
-    Keyboard: { resize: "body" },
+    Keyboard: { resize: KeyboardResize.Body },
   },
 };
 export default config;
