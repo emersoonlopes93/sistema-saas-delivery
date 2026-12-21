@@ -1,5 +1,7 @@
 # Matriz de Funcionalidades e Estado Real — PedeHub
 
+> **21/12/2026 — Gestor Mobile (`apps/merchant-mobile`, Draft PR `feat/merchant-mobile-redesign`):** Redesign completo com Design System Light/Dark, marca oficial vetorial, cabeçalho compacto, 5 abas, Login/Dashboard/Pedidos/Detalhes/Entregas+Radar/Catálogo/Mais/Vendas/Alertas/Conta/Configurações e separação estrutural da impressão (exclusivamente Bluetooth nativo Android, zero UI/chamadas Print Agent Windows). Validado localmente por unitários (`78/78` + `4/4` print-agent), Playwright E2E/visual (7 viewports, Light/Dark, RBAC, offline) e Gradle Android (`0 errors`). Homologação física em aparelho Android + impressora Bluetooth física pendente; sem merge, deploy ou migration. [Relatório](REDESIGN_MERCHANT_MOBILE.md).
+
 > **MVP-24A.1 / Gestor:** candidata com pareamento QR/código, contato voluntário no checkout/rastreio, alertas Android e ações rápidas do catálogo; validação física e CI pendentes. Piloto de notificações transacionais confirmado pelo proprietário; sem ativação ampliada.
 
 > **MVP-24A:** base integrada, migration #79 aplicada no Self-Hosted DEV e piloto Xeque Mate conectado com avisos habilitados. Envio real ainda não homologado; candidata corrige perda do consentimento ao selecionar/alterar endereço de entrega. Nenhum reenvio retroativo.
