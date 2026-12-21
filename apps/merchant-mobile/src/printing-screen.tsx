@@ -18,7 +18,6 @@ import {
   Wifi,
 } from "lucide-react";
 import {
-  PRINT_DELIVERY_CONFIRMATION_LABELS,
   PRINT_DESTINATION_LABELS,
   PRINT_DOCUMENT_TYPE_LABELS,
   type PrintDestination,
@@ -103,6 +102,13 @@ const JOB_STATUS_TEXT: Record<string, string> = {
   completed: "Enviado à impressora",
   failed: "Falha",
   canceled: "Cancelado",
+};
+
+const BT_CONFIRMATION_TEXT: Record<string, string> = {
+  none: "Aguardando impressora Bluetooth",
+  device_handoff:
+    "Enviado à impressora Bluetooth (sem confirmação mecânica de papel)",
+  hardware_confirmed: "Status da impressora Bluetooth confirmado",
 };
 
 const SERVICE_STATE_TEXT: Record<string, string> = {
@@ -1478,9 +1484,8 @@ export function PrintingScreen() {
                     ? "Confirmado manualmente como impresso"
                     : j.resolutionAction === "marked_failed"
                       ? "Marcado manualmente como não impresso"
-                      : PRINT_DELIVERY_CONFIRMATION_LABELS[
-                          j.deliveryConfirmation
-                        ] ?? "Aguardando impressora"}
+                      : BT_CONFIRMATION_TEXT[j.deliveryConfirmation] ??
+                        "Aguardando impressora Bluetooth"}
                 </p>
 
                 {j.lastErrorMessage && (
@@ -1789,9 +1794,8 @@ export function PrintingScreen() {
             </p>
             <p>
               <strong>Confirmação:</strong>{" "}
-              {PRINT_DELIVERY_CONFIRMATION_LABELS[
-                detailJob.deliveryConfirmation
-              ] ?? detailJob.deliveryConfirmation}
+              {BT_CONFIRMATION_TEXT[detailJob.deliveryConfirmation] ??
+                detailJob.deliveryConfirmation}
             </p>
             <div>
               <strong>Histórico técnico</strong>

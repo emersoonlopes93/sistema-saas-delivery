@@ -74,10 +74,10 @@ p {
 }
 
 h1 {
-  font-size: clamp(22px, 5vw, 26px);
-  font-weight: 800;
-  letter-spacing: -0.03em;
-  line-height: 1.15;
+  font-size: clamp(22px, 5vw, 25px);
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  line-height: 1.18;
 }
 
 h2 {
@@ -397,16 +397,16 @@ main {
 
 .nav-badge {
   position: absolute;
-  top: -5px;
-  right: -9px;
-  min-width: 17px;
-  height: 17px;
+  top: -6px;
+  right: -12px;
+  min-width: 16px;
+  height: 16px;
   padding: 0 4px;
   border-radius: var(--r-pill);
   background: var(--primary-brand);
   color: #FFFFFF;
-  font-size: 10px;
-  font-weight: 800;
+  font-size: 9.5px;
+  font-weight: 700;
   display: grid;
   place-items: center;
   border: 1.5px solid var(--surface);
@@ -517,6 +517,10 @@ textarea {
   min-height: 46px;
   padding: 10px 12px;
   width: 100%;
+}
+
+select {
+  padding-right: 28px;
 }
 
 input::placeholder,
@@ -639,7 +643,7 @@ textarea {
 
 .auth-hero-photo-wrap {
   width: 100%;
-  height: 185px;
+  height: 225px;
   overflow: hidden;
   position: relative;
   background: var(--surface-muted);
@@ -666,8 +670,8 @@ textarea {
 }
 
 .auth-card h1 {
-  font-size: clamp(23px, 6vw, 27px);
-  font-weight: 800;
+  font-size: clamp(22px, 5.8vw, 26px);
+  font-weight: 700;
   color: var(--ink);
   text-align: center;
 }
@@ -983,7 +987,7 @@ html.keyboard-open .auth-hero-photo-wrap {
 
 .orders-filters-row select {
   min-height: 40px;
-  padding: 6px 10px;
+  padding: 6px 26px 6px 12px;
   font-size: 13px;
   font-weight: 600;
   border-radius: var(--r-md);
@@ -1031,8 +1035,8 @@ html.keyboard-open .auth-hero-photo-wrap {
 }
 
 .order-card-id strong {
-  font-size: 18px;
-  font-weight: 800;
+  font-size: 17px;
+  font-weight: 700;
   color: var(--ink);
 }
 
@@ -1099,8 +1103,8 @@ html.keyboard-open .auth-hero-photo-wrap {
 }
 
 .order-card-total {
-  font-size: 16.5px;
-  font-weight: 800;
+  font-size: 16px;
+  font-weight: 700;
   color: var(--ink);
 }
 
@@ -1540,9 +1544,11 @@ html.keyboard-open .auth-hero-photo-wrap {
   font-size: 14.5px;
   font-weight: 700;
   color: var(--ink);
+  line-height: 1.25;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .product-card-meta {

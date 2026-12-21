@@ -650,8 +650,9 @@ export function Sales() {
   }
 
   const d = q.data;
-  const paymentBars = paymentsQ.data
-    ? buildPaymentBreakdownBars(paymentsQ.data.metrics)
+  const paymentMetrics = paymentsQ.data?.metrics;
+  const paymentBars = paymentMetrics
+    ? buildPaymentBreakdownBars(paymentMetrics)
     : null;
   const hasAnyDirectPaid = Boolean(
     paymentBars && paymentBars.some((b) => b.amountCents > 0),
@@ -694,7 +695,7 @@ export function Sales() {
             </div>
 
             {/* Real direct payment method breakdown from existing /api/payments endpoint */}
-            {canQueryPayments && paymentsQ.data && (
+            {canQueryPayments && paymentMetrics && (
               <section className="section-card">
                 <SectionHeader
                   title="Pagamentos diretos confirmados"
@@ -728,7 +729,7 @@ export function Sales() {
                 <small className="muted">
                   Refere-se apenas a recebimentos diretos já pagos (exclui
                   pendentes e pagamentos online de marketplaces). Total pago
-                  direto: {money(paymentsQ.data.metrics.paidTotalCents)}. O
+                  direto: {money(paymentMetrics.paidTotalCents)}. O
                   faturamento acima considera pedidos válidos no fuso da loja.
                 </small>
               </section>

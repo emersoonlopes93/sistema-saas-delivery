@@ -1399,6 +1399,10 @@ function OrderDetail() {
       setNotice(
         "Nenhuma impressora Bluetooth ativa configurada neste aparelho. Configure uma impressora Bluetooth para imprimir pedidos.",
       );
+      showToast({
+        title: "Configure uma impressora Bluetooth para imprimir.",
+        tone: "error",
+      });
       return;
     }
     void mutate(
@@ -1655,6 +1659,22 @@ function OrderDetail() {
                   <Printer size={18} />
                   Imprimir pedido
                 </Button>
+              )}
+
+              {missingBtPrinter && (
+                <Message error>
+                  <span>
+                    Nenhuma impressora Bluetooth ativa configurada neste
+                    aparelho.
+                  </span>
+                  <button
+                    type="button"
+                    className="compact-btn primary"
+                    onClick={() => navigate("/printing")}
+                  >
+                    Configurar Bluetooth
+                  </button>
+                </Message>
               )}
 
               {can(Permissions.PRINTING_VIEW) && (
