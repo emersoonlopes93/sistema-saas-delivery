@@ -142,11 +142,13 @@ export function CommercialPlans({ plans, unavailable, signup }: { plans: PublicC
   return <section id="planos" className="commercial-section">
     <div className="commercial-center"><p className="commercial-kicker">Planos e preços</p><h2>Escolha como crescer com o PedeHub.</h2><p>Consulte as condições vigentes e entenda sua mensalidade antes de contratar.</p></div>
     {plans.length === 0 ? <div className="mx-auto max-w-xl rounded-2xl border p-7 text-center"><Info className="mx-auto mb-3 text-orange-800"/><h3 className="font-bold text-lg">{unavailable ? 'Não foi possível consultar os planos agora.' : 'Ainda não há planos públicos disponíveis.'}</h3><p className="mt-2 text-sm text-stone-600">Você pode conhecer a plataforma e criar sua conta. Consulte os preços novamente antes de contratar.</p>{unavailable && <button type="button" className="commercial-secondary mt-4" onClick={()=>window.location.reload()}>Consultar novamente</button>}</div> : <>
-      <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">{plans.map(p=><PlanCard key={p.terms.planCode} plan={p} onSimulate={()=>{setSelected(p.terms.planCode); document.getElementById('simulador')?.scrollIntoView({block:'start'}); document.getElementById('commercial-plan')?.focus({preventScroll:true});}}/>)}</div>
-      <div id="simulador" className="mt-10 rounded-3xl border border-stone-200 bg-white p-5 sm:p-8 scroll-mt-24">
+      <div className={plans.length === 1 ? "grid gap-5 lg:grid-cols-[minmax(260px,360px)_minmax(0,1fr)] lg:items-start" : ""}>
+      <div className={plans.length === 1 ? "min-w-0" : "grid gap-5 sm:grid-cols-2 lg:grid-cols-3"}>{plans.map(p=><PlanCard key={p.terms.planCode} plan={p} onSimulate={()=>{setSelected(p.terms.planCode); document.getElementById('simulador')?.scrollIntoView({block:'start'}); document.getElementById('commercial-plan')?.focus({preventScroll:true});}}/>)}</div>
+      <div id="simulador" className={`min-w-0 rounded-3xl border border-stone-200 bg-white p-5 sm:p-8 scroll-mt-24 ${plans.length === 1 ? "mt-5 lg:mt-0" : "mt-10"}`}>
         <h3 className="text-2xl font-bold flex items-center gap-2"><Calculator className="text-orange-800"/> Simule seu plano</h3>
         <label className="block max-w-md my-5 text-sm font-medium" htmlFor="commercial-plan">Plano<select id="commercial-plan" className="commercial-input" value={selected} onChange={e=>setSelected(e.target.value)}>{plans.map(p=><option key={p.terms.planCode} value={p.terms.planCode}>{p.name}</option>)}</select></label>
         {plan && <Simulator key={plan.terms.planCode} plan={plan} signup={signup}/>}
+      </div>
       </div>
     </>}
   </section>;
