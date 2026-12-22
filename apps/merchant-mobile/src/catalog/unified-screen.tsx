@@ -3,10 +3,15 @@ import { useNavigate } from "react-router-dom";
 import {
   ChevronLeft,
   ChevronRight,
+  Copy,
+  Edit3,
   Layers,
+  MoreVertical,
+  PauseCircle,
+  PlayCircle,
   Plus,
-  Search,
   SlidersHorizontal,
+  UtensilsCrossed,
   X,
 } from "lucide-react";
 import { Permissions } from "@saas/permissions";
@@ -17,7 +22,10 @@ import {
   DataState,
   EmptyState,
   Field,
+  SearchInput,
   Sheet,
+  StatusBadge,
+  TabBar,
   money,
   useCan,
   useOnline,
@@ -26,7 +34,6 @@ import {
 import { CatalogHeader } from "./components";
 import {
   buildUnifiedCatalogPath,
-  commercialStatusBadgeClass,
   commercialStatusLabel,
   defaultUnifiedFilters,
   formatCatalogPriceRange,
@@ -56,6 +63,13 @@ interface UnifiedCatalogViewState {
 
 const unifiedViewStateCache = new Map<string, UnifiedCatalogViewState>();
 
+const KIND_TABS = [
+  { id: "all", label: "Todos" },
+  { id: "simple", label: "Produtos" },
+  { id: "combo", label: "Combos" },
+  { id: "pizza", label: "Pizzas" },
+] as const;
+
 export function UnifiedCatalogScreen() {
   const navigate = useNavigate();
   const can = useCan();
@@ -75,7 +89,10 @@ export function UnifiedCatalogScreen() {
     () => cached?.sortMode ?? "position",
   );
   const [showFilters, setShowFilters] = useState(false);
-  const [complementsTarget, setComplementsTarget] = useState<UnifiedCatalogItem | null>(null);
+  const [showNewItemSheet, setShowNewItemSheet] = useState(false);
+  const [menuItem, setMenuItem] = useState<UnifiedCatalogItem | null>(null);
+  const [complementsTarget, setComplementsTarget] =
+    useState<UnifiedCatalogItem | null>(null);
   const [complementsErr, setComplementsErr] = useState("");
   const [togglingKey, setTogglingKey] = useState<string | null>(null);
   const [optionsByGroupId, setOptionsByGroupId] = useState<
@@ -95,7 +112,9 @@ export function UnifiedCatalogScreen() {
   );
   const complementsQuery = useResource<ProductComplementsResponse>(
     "catalog-product-complements",
-    complementsTarget ? `/catalog/products/${complementsTarget.id}/complements` : "",
+    complementsTarget
+      ? `/catalog/products/${complementsTarget.id}/complements`
+      : "",
     Boolean(complementsTarget),
   );
 
@@ -114,7 +133,7 @@ export function UnifiedCatalogScreen() {
           );
           return [group.id, res.items ?? []] as const;
         } catch {
-          return [group.id, [] as ModifierOptionSummaryItem[]] as const;
+          return [group.id, []] as const;
         }
       }),
     ).then((entries) => {
@@ -178,11 +197,21 @@ export function UnifiedCatalogScreen() {
     });
   }
 
-  async function quickAction(item: UnifiedCatalogItem, action: "status" | "duplicate") {
+  async function quickAction(
+    item: UnifiedCatalogItem,
+    action: "status" | "duplicate",
+  ) {
     if (actionLock.current || !online) return;
     const generation = epoch.generation;
     const pause = item.commercial_status === "active";
-    if (!window.confirm(action === "duplicate" ? `Duplicar “${item.name}” como novo rascunho?` : `${pause ? "Pausar" : "Retomar"} “${item.name}”?`)) return;
+    if (
+      !window.confirm(
+        action === "duplicate"
+          ? `Duplicar “${item.name}” como novo rascunho?`
+          : `${pause ? "Pausar" : "Retomar"} “${item.name}”?`,
+      )
+    )
+      return;
     actionLock.current = true;
     setActionBusy(true);
     setActionError("");
@@ -194,47 +223,90 @@ export function UnifiedCatalogScreen() {
           const key = `${scopeKey}:${item.id}`;
           const requestId = duplicateIds.current.get(key) ?? randomId();
           duplicateIds.current.set(key, requestId);
-          id = (await api<{id: string}>(base + "/duplicate", {method:"POST",body:{requestId}})).id;
+          id = (
+            await api<{ id: string }>(base + "/duplicate", {
+              method: "POST",
+              body: { requestId },
+            })
+          ).id;
           duplicateIds.current.delete(key);
         } else {
-          // Combo duplication is not idempotent: never automatically retry.
-          id = (await api<{productId:string}>(base + "/duplicate", {method:"POST",body:{name:(item.name.slice(0,110)+" (cópia)")}})).productId;
+          id = (
+            await api<{ productId: string }>(base + "/duplicate", {
+              method: "POST",
+              body: { name: item.name.slice(0, 110) + " (cópia)" },
+            })
+          ).productId;
         }
         epoch.assert(generation);
         void queries.invalidateQueries();
-        openItem({...item,id});
+        setMenuItem(null);
+        openItem({ ...item, id });
       } else {
         if (item.product_kind === "simple") {
           const current = await api<ProductRecord>(base);
-          if (current.status !== (pause ? "active" : "inactive") || !current.updated_at) throw new Error("O produto foi alterado. Confira a situação atual antes de continuar.");
-          await api(base,{method:"PUT",body:{name:current.name,category_id:current.category_id,description:current.description,internal_code:current.internal_code,position:current.position,status:pause?"inactive":"active",expectedUpdatedAt:current.updated_at}});
+          if (
+            current.status !== (pause ? "active" : "inactive") ||
+            !current.updated_at
+          )
+            throw new Error(
+              "O produto foi alterado. Confira a situação atual antes de continuar.",
+            );
+          await api(base, {
+            method: "PUT",
+            body: {
+              name: current.name,
+              category_id: current.category_id,
+              description: current.description,
+              internal_code: current.internal_code,
+              position: current.position,
+              status: pause ? "inactive" : "active",
+              expectedUpdatedAt: current.updated_at,
+            },
+          });
         } else {
-          await api(base+"/status",{method:"PUT",body:{status:pause?"paused":"published",...(item.product_kind==="pizza"?{expectedRevision:item.revision}:{})}});
+          await api(base + "/status", {
+            method: "PUT",
+            body: {
+              status: pause ? "paused" : "published",
+              ...(item.product_kind === "pizza"
+                ? { expectedRevision: item.revision }
+                : {}),
+            },
+          });
         }
         epoch.assert(generation);
+        setMenuItem(null);
         void queries.invalidateQueries();
       }
-    } catch(e) {
-      if(epoch.generation===generation) {
-        setActionError(e instanceof Error ? e.message : "Não foi possível concluir a ação. Confira o catálogo antes de tentar novamente.");
+    } catch (e) {
+      if (epoch.generation === generation) {
+        setActionError(
+          e instanceof Error
+            ? e.message
+            : "Não foi possível concluir a ação. Confira o catálogo antes de tentar novamente.",
+        );
         void unified.refetch();
       }
     } finally {
-      actionLock.current=false;
-      if(epoch.generation===generation)setActionBusy(false);
+      actionLock.current = false;
+      if (epoch.generation === generation) setActionBusy(false);
     }
   }
 
   const counts = overview.data?.counts;
   const activeFilterCount =
     (filters.categoryId ? 1 : 0) +
-    (filters.productKind !== "all" ? 1 : 0) +
     (filters.status ? 1 : 0) +
     (filters.availability ? 1 : 0) +
     (sortMode !== "position" ? 1 : 0);
 
   function clearAllFilters() {
-    setFilters((prev) => ({ ...defaultUnifiedFilters(), search: prev.search }));
+    setFilters((prev) => ({
+      ...defaultUnifiedFilters(),
+      search: prev.search,
+      productKind: prev.productKind,
+    }));
     setSortMode("position");
   }
 
@@ -267,7 +339,9 @@ export function UnifiedCatalogScreen() {
       void queries.invalidateQueries({ queryKey: ["catalog-modifier-groups"] });
     } catch (e) {
       setComplementsErr(
-        e instanceof Error ? e.message : "Não foi possível atualizar o grupo de complementos.",
+        e instanceof Error
+          ? e.message
+          : "Não foi possível atualizar o grupo de complementos.",
       );
     } finally {
       setTogglingKey(null);
@@ -305,54 +379,98 @@ export function UnifiedCatalogScreen() {
       void queries.invalidateQueries({ queryKey: ["catalog-modifier-groups"] });
     } catch (e) {
       setComplementsErr(
-        e instanceof Error ? e.message : "Não foi possível atualizar o complemento.",
+        e instanceof Error
+          ? e.message
+          : "Não foi possível atualizar o complemento.",
       );
     } finally {
       setTogglingKey(null);
     }
   }
 
-  return (
-    <div style={{ display: "grid", gap: ".75rem", paddingBottom: "5.5rem" }}>
-      <CatalogHeader title="Catálogo" />
+  function statusToneFor(status: string): "success" | "warn" | "neutral" {
+    if (status === "active" || status === "published") return "success";
+    if (status === "paused") return "warn";
+    return "neutral";
+  }
 
-      <div className="catalog-toolbar">
-        <div className="catalog-search-wrap">
-          <Search size={17} className="catalog-search-icon" aria-hidden="true" />
-          <input
-            type="search"
-            className="catalog-search-input"
-            value={filters.search}
-            placeholder="Buscar produto, pizza ou combo..."
-            aria-label="Buscar no catálogo"
-            onChange={(e) => updateFilter("search", e.target.value)}
-          />
-        </div>
+  return (
+    <div className="stack">
+      <CatalogHeader
+        title="Catálogo"
+        primaryAction={
+          canCreate ? (
+            <button
+              type="button"
+              className="compact-primary-btn"
+              onClick={() => setShowNewItemSheet(true)}
+            >
+              <Plus size={16} />
+              <span>Novo item</span>
+            </button>
+          ) : undefined
+        }
+      />
+
+      <SearchInput
+        ariaLabel="Buscar no catálogo"
+        placeholder="Buscar no cardápio"
+        value={filters.search}
+        onChange={(v) => updateFilter("search", v)}
+      />
+
+      <TabBar
+        ariaLabel="Tipo de item"
+        activeId={filters.productKind}
+        onChange={(nextKind) =>
+          updateFilter("productKind", nextKind as UnifiedFilterState["productKind"])
+        }
+        items={KIND_TABS}
+      />
+
+      <div className="catalog-filter-row">
         <button
           type="button"
-          className={`ghost-btn catalog-filter-btn ${activeFilterCount > 0 ? "is-active" : ""}`}
+          className={`catalog-filter-btn ${activeFilterCount > 0 ? "is-active" : ""}`}
           onClick={() => setShowFilters(true)}
         >
-          <SlidersHorizontal size={17} />
+          <SlidersHorizontal size={15} />
           <span>Filtros</span>
           {activeFilterCount > 0 && (
             <span className="filter-count-badge">{activeFilterCount}</span>
           )}
         </button>
+        <select
+          aria-label="Filtrar por categoria"
+          style={{ minHeight: 36, width: "auto", padding: "0 10px", fontSize: 12.5, borderRadius: 999 }}
+          value={filters.categoryId}
+          onChange={(e) => updateFilter("categoryId", e.target.value)}
+        >
+          <option value="">Categorias</option>
+          {(overview.data?.items ?? []).map((cat) => (
+            <option key={cat.id} value={cat.id}>
+              {cat.name}
+            </option>
+          ))}
+        </select>
+        <select
+          aria-label="Filtrar por status"
+          style={{ minHeight: 36, width: "auto", padding: "0 10px", fontSize: 12.5, borderRadius: 999 }}
+          value={filters.status}
+          onChange={(e) =>
+            updateFilter("status", e.target.value as UnifiedFilterState["status"])
+          }
+        >
+          <option value="">Status</option>
+          <option value="active">Ativos</option>
+          <option value="paused">Pausados</option>
+          <option value="draft">Rascunhos</option>
+          <option value="archived">Arquivados</option>
+        </select>
       </div>
 
       {activeFilterCount > 0 && (
         <div className="catalog-active-filters" aria-label="Filtros ativos">
-          {filters.status && (
-            <button
-              type="button"
-              className="active-filter-chip"
-              onClick={() => updateFilter("status", "")}
-            >
-              <span>Status: {commercialStatusLabel(filters.status)}</span>
-              <X size={13} />
-            </button>
-          )}
           {filters.availability && (
             <button
               type="button"
@@ -369,30 +487,6 @@ export function UnifiedCatalogScreen() {
               <X size={13} />
             </button>
           )}
-          {filters.productKind !== "all" && (
-            <button
-              type="button"
-              className="active-filter-chip"
-              onClick={() => updateFilter("productKind", "all")}
-            >
-              <span>Tipo: {productKindLabel(filters.productKind)}</span>
-              <X size={13} />
-            </button>
-          )}
-          {filters.categoryId && (
-            <button
-              type="button"
-              className="active-filter-chip"
-              onClick={() => updateFilter("categoryId", "")}
-            >
-              <span>
-                Categoria:{" "}
-                {overview.data?.items.find((c) => c.id === filters.categoryId)?.name ??
-                  "Selecionada"}
-              </span>
-              <X size={13} />
-            </button>
-          )}
           {sortMode !== "position" && (
             <button
               type="button"
@@ -403,13 +497,18 @@ export function UnifiedCatalogScreen() {
               <X size={13} />
             </button>
           )}
-          <button type="button" className="clear-filters-link" onClick={clearAllFilters}>
+          <button
+            type="button"
+            className="clear-filters-link"
+            onClick={clearAllFilters}
+          >
             Limpar
           </button>
         </div>
       )}
 
       {actionError && <p role="alert" className="message error">{actionError}</p>}
+
       <DataState
         query={unified}
         empty={Boolean(unified.data && sortedItems.length === 0)}
@@ -421,119 +520,225 @@ export function UnifiedCatalogScreen() {
             hint="Ajuste os filtros ou crie um novo produto."
           />
         ) : (
-          <div style={{ display: "grid", gap: ".6rem" }}>
-            {sortedItems.map((item) => (
-              <div key={item.id} className="list-card catalog-item-card">
-                <button
-                  type="button"
-                  className="catalog-item-main"
-                  onClick={() => openItem(item)}
-                >
-                  {item.image_url ? (
-                    <img src={item.image_url} alt={item.name} />
-                  ) : (
-                    <div className="thumb" aria-hidden="true" />
-                  )}
-                  <div className="catalog-item-info">
-                    <strong>{item.name}</strong>
-                    <p>
-                      {item.category_name} · {productKindLabel(item.product_kind)} ·{" "}
+          <div className="stack" style={{ gap: 10 }}>
+            {sortedItems.map((item) => {
+              const kindLabel = productKindLabel(item.product_kind);
+              const statusLabel = commercialStatusLabel(item.commercial_status);
+              return (
+                <article key={item.id} className="product-card">
+                  <button
+                    type="button"
+                    className="product-card-main"
+                    onClick={() => openItem(item)}
+                  >
+                    {item.image_url ? (
+                      <img
+                        src={item.image_url}
+                        alt={item.name}
+                        className="product-thumb"
+                      />
+                    ) : (
+                      <div className="product-thumb-placeholder" aria-hidden="true">
+                        <UtensilsCrossed size={22} />
+                      </div>
+                    )}
+                    <div className="product-card-info">
+                      <strong>{item.name}</strong>
+                      <span className="product-card-meta">
+                        {item.category_name} · {kindLabel}
+                      </span>
+                      <div className="product-card-status-row">
+                        <StatusBadge tone={statusToneFor(item.commercial_status)} dot>
+                          {statusLabel}
+                        </StatusBadge>
+                        {!item.available_in_store && (
+                          <span className="pill-badge muted">Indisponível</span>
+                        )}
+                        {item.has_unpublished_changes && (
+                          <span className="pill-badge warn">Pendente</span>
+                        )}
+                      </div>
+                    </div>
+                  </button>
+                  <div className="product-card-right">
+                    <span className="product-card-price tabular">
                       {formatCatalogPriceRange(item, money)}
-                    </p>
-                  </div>
-                </button>
-                <div className="catalog-item-badges">
-                  <span className={commercialStatusBadgeClass(item.commercial_status)}>
-                    {commercialStatusLabel(item.commercial_status)}
-                  </span>
-                  {item.modifier_groups_count > 0 && (
+                    </span>
                     <button
                       type="button"
-                      className="complement-pill-btn"
-                      onClick={() => openComplementsSheet(item)}
+                      className="ds-icon-btn ds-icon-btn-ghost"
+                      aria-label={`Ações para ${item.name}`}
+                      onClick={() => setMenuItem(item)}
                     >
-                      <Layers size={12} aria-hidden="true" />
-                      <span>Complementos ({item.modifier_groups_count})</span>
+                      <MoreVertical size={18} />
                     </button>
-                  )}
-                  {!item.available_in_store && (
-                    <span className="badge off">Indisponível</span>
-                  )}
-                  {item.has_unpublished_changes && (
-                    <span className="badge warn">Alterações não publicadas</span>
-                  )}
-                </div>
-                <div className="catalog-item-badges" style={{gap:".4rem"}}>
-                  {(item.product_kind==="simple"?canUpdate:canCommercial)&&<button className="ghost-btn" onClick={()=>openItem(item)}>Editar</button>}
-                  {(item.product_kind==="simple"?canUpdate:canCommercial)&&["active","paused"].includes(item.commercial_status)&&<button className="ghost-btn" disabled={!online||actionBusy} onClick={()=>void quickAction(item,"status")}>{item.commercial_status==="active"?"Pausar":"Retomar"}</button>}
-                  {((item.product_kind==="simple"&&canCreate&&canManageModifiers&&canCommercial)||(item.product_kind==="combo"&&canCommercial))&&<button className="ghost-btn" disabled={!online||actionBusy} onClick={()=>void quickAction(item,"duplicate")}>Duplicar</button>}
-                </div>
-              </div>
-            ))}
+                  </div>
+                </article>
+              );
+            })}
           </div>
         )}
 
         {total > filters.limit && (
-          <div
-            style={{
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "center",
-              paddingTop: ".4rem",
-            }}
-          >
+          <div className="pagination">
             <button
               type="button"
-              className="ghost-btn"
               disabled={filters.offset === 0}
               onClick={() =>
                 updateFilter("offset", Math.max(0, filters.offset - filters.limit))
               }
             >
-              <ChevronLeft size={18} /> Anterior
+              <ChevronLeft size={16} /> Anterior
             </button>
-            <span style={{ fontSize: ".85rem", color: "var(--muted)" }}>
-              Página {page} de {totalPages} ({total} itens)
+            <span className="tabular">
+              {page}/{totalPages} ({total} itens)
             </span>
             <button
               type="button"
-              className="ghost-btn"
               disabled={filters.offset + filters.limit >= total}
-              onClick={() => updateFilter("offset", filters.offset + filters.limit)}
+              onClick={() =>
+                updateFilter("offset", filters.offset + filters.limit)
+              }
             >
-              Próxima <ChevronRight size={18} />
+              Próxima <ChevronRight size={16} />
             </button>
           </div>
         )}
       </DataState>
 
-      {canCreate && (
-        <button
-          type="button"
-          className="fab"
-          onClick={() => navigate("/catalog/products/new")}
-        >
-          <Plus size={18} /> Novo produto
-        </button>
-      )}
+      {/* Sheet: Novo item */}
+      <Sheet
+        open={showNewItemSheet}
+        title="Novo item no cardápio"
+        onClose={() => setShowNewItemSheet(false)}
+      >
+        <div className="stack">
+          <button
+            type="button"
+            className="ds-btn ds-btn-primary ds-btn-full"
+            onClick={() => {
+              setShowNewItemSheet(false);
+              navigate("/catalog/products/new");
+            }}
+          >
+            <Plus size={18} /> Produto simples
+          </button>
+          {canCommercial && (
+            <>
+              <button
+                type="button"
+                className="ds-btn ds-btn-outline ds-btn-full"
+                onClick={() => {
+                  setShowNewItemSheet(false);
+                  navigate("/catalog/combos");
+                }}
+              >
+                Gerenciar / criar combo
+              </button>
+              <button
+                type="button"
+                className="ds-btn ds-btn-outline ds-btn-full"
+                onClick={() => {
+                  setShowNewItemSheet(false);
+                  navigate("/catalog/pizzas");
+                }}
+              >
+                Gerenciar / criar pizza
+              </button>
+            </>
+          )}
+        </div>
+      </Sheet>
 
+      {/* Sheet: Ações rápidas do item (menu ⋮) */}
+      <Sheet
+        open={Boolean(menuItem)}
+        title={menuItem?.name || "Ações do item"}
+        onClose={() => setMenuItem(null)}
+      >
+        {menuItem && (
+          <div className="stack">
+            {(menuItem.product_kind === "simple" ? canUpdate : canCommercial) && (
+              <button
+                type="button"
+                className="ds-btn ds-btn-outline ds-btn-full"
+                onClick={() => {
+                  const target = menuItem;
+                  setMenuItem(null);
+                  openItem(target);
+                }}
+              >
+                <Edit3 size={17} /> Editar item
+              </button>
+            )}
+            {menuItem.modifier_groups_count > 0 && (
+              <button
+                type="button"
+                className="ds-btn ds-btn-outline ds-btn-full"
+                onClick={() => {
+                  const target = menuItem;
+                  setMenuItem(null);
+                  openComplementsSheet(target);
+                }}
+              >
+                <Layers size={17} /> Complementos ({menuItem.modifier_groups_count})
+              </button>
+            )}
+            {(menuItem.product_kind === "simple" ? canUpdate : canCommercial) &&
+              ["active", "paused"].includes(menuItem.commercial_status) && (
+                <button
+                  type="button"
+                  className="ds-btn ds-btn-outline ds-btn-full"
+                  disabled={!online || actionBusy}
+                  onClick={() => void quickAction(menuItem, "status")}
+                >
+                  {menuItem.commercial_status === "active" ? (
+                    <>
+                      <PauseCircle size={17} /> Pausar item
+                    </>
+                  ) : (
+                    <>
+                      <PlayCircle size={17} /> Retomar item
+                    </>
+                  )}
+                </button>
+              )}
+            {((menuItem.product_kind === "simple" &&
+              canCreate &&
+              canManageModifiers &&
+              canCommercial) ||
+              (menuItem.product_kind === "combo" && canCommercial)) && (
+              <button
+                type="button"
+                className="ds-btn ds-btn-outline ds-btn-full"
+                disabled={!online || actionBusy}
+                onClick={() => void quickAction(menuItem, "duplicate")}
+              >
+                <Copy size={17} /> Duplicar como rascunho
+              </button>
+            )}
+          </div>
+        )}
+      </Sheet>
+
+      {/* Sheet: Filtros */}
       <Sheet
         open={showFilters}
-        title="Filtros e atalhos"
+        title="Filtros do catálogo"
         onClose={() => setShowFilters(false)}
         footer={
-          <div className="btn-row" style={{ width: "100%", justifyContent: "space-between" }}>
+          <>
             <button type="button" className="ghost-btn" onClick={clearAllFilters}>
-              Limpar filtros
+              Limpar
             </button>
             <button
               type="button"
-              className="action-btn primary"
+              className="primary-btn"
               onClick={() => setShowFilters(false)}
             >
               Ver {total} {total === 1 ? "item" : "itens"}
             </button>
-          </div>
+          </>
         }
       >
         <div className="stack">
@@ -545,7 +750,12 @@ export function UnifiedCatalogScreen() {
                   type="button"
                   aria-pressed={!filters.status && !filters.availability}
                   onClick={() =>
-                    setFilters((p) => ({ ...p, status: "", availability: "", offset: 0 }))
+                    setFilters((p) => ({
+                      ...p,
+                      status: "",
+                      availability: "",
+                      offset: 0,
+                    }))
                   }
                 >
                   Todos ({counts.total})
@@ -554,7 +764,10 @@ export function UnifiedCatalogScreen() {
                   type="button"
                   aria-pressed={filters.status === "active"}
                   onClick={() =>
-                    updateFilter("status", filters.status === "active" ? "" : "active")
+                    updateFilter(
+                      "status",
+                      filters.status === "active" ? "" : "active",
+                    )
                   }
                 >
                   Publicados ({counts.active})
@@ -563,7 +776,10 @@ export function UnifiedCatalogScreen() {
                   type="button"
                   aria-pressed={filters.status === "paused"}
                   onClick={() =>
-                    updateFilter("status", filters.status === "paused" ? "" : "paused")
+                    updateFilter(
+                      "status",
+                      filters.status === "paused" ? "" : "paused",
+                    )
                   }
                 >
                   Pausados ({counts.paused})
@@ -572,7 +788,10 @@ export function UnifiedCatalogScreen() {
                   type="button"
                   aria-pressed={filters.status === "draft"}
                   onClick={() =>
-                    updateFilter("status", filters.status === "draft" ? "" : "draft")
+                    updateFilter(
+                      "status",
+                      filters.status === "draft" ? "" : "draft",
+                    )
                   }
                 >
                   Rascunhos ({counts.draft})
@@ -608,38 +827,6 @@ export function UnifiedCatalogScreen() {
               </select>
             </Field>
 
-            <Field label="Tipo">
-              <select
-                value={filters.productKind}
-                onChange={(e) =>
-                  updateFilter(
-                    "productKind",
-                    e.target.value as UnifiedFilterState["productKind"],
-                  )
-                }
-              >
-                <option value="all">Todos os tipos</option>
-                <option value="simple">Produtos simples</option>
-                <option value="pizza">Pizzas</option>
-                <option value="combo">Combos</option>
-              </select>
-            </Field>
-
-            <Field label="Status comercial">
-              <select
-                value={filters.status}
-                onChange={(e) =>
-                  updateFilter("status", e.target.value as UnifiedFilterState["status"])
-                }
-              >
-                <option value="">Todos</option>
-                <option value="active">Publicado</option>
-                <option value="paused">Pausado</option>
-                <option value="draft">Rascunho</option>
-                <option value="archived">Arquivado</option>
-              </select>
-            </Field>
-
             <Field label="Disponibilidade na unidade">
               <select
                 value={filters.availability}
@@ -670,45 +857,24 @@ export function UnifiedCatalogScreen() {
               <option value="price_desc">Maior preço</option>
             </select>
           </Field>
-
-          <div className="adv-subsection">
-            <span className="adv-subsection-title">Atalhos de catálogo</span>
-            <div className="btn-row">
-              <button
-                type="button"
-                className="ghost-btn"
-                onClick={() => {
-                  setShowFilters(false);
-                  navigate("/catalog/combos");
-                }}
-              >
-                Gerenciar Combos
-              </button>
-              <button
-                type="button"
-                className="ghost-btn"
-                onClick={() => {
-                  setShowFilters(false);
-                  navigate("/catalog/pizzas");
-                }}
-              >
-                Gerenciar Pizzas
-              </button>
-            </div>
-          </div>
         </div>
       </Sheet>
 
+      {/* Sheet: Complementos inline */}
       <Sheet
         open={Boolean(complementsTarget)}
-        title={complementsTarget ? `Complementos · ${complementsTarget.name}` : "Complementos"}
+        title={
+          complementsTarget
+            ? `Complementos · ${complementsTarget.name}`
+            : "Complementos"
+        }
         onClose={() => {
           setComplementsTarget(null);
           setComplementsErr("");
         }}
         footer={
           complementsTarget ? (
-            <div className="btn-row" style={{ width: "100%", justifyContent: "space-between" }}>
+            <>
               <button
                 type="button"
                 className="ghost-btn"
@@ -724,19 +890,19 @@ export function UnifiedCatalogScreen() {
               </button>
               <button
                 type="button"
-                className="action-btn primary"
+                className="primary-btn"
                 onClick={() => setComplementsTarget(null)}
               >
                 Fechar
               </button>
-            </div>
+            </>
           ) : undefined
         }
       >
         <div className="stack">
-          {complementsErr && <div className="error-box">{complementsErr}</div>}
+          {complementsErr && <div className="message error">{complementsErr}</div>}
           {!online && (
-            <div className="offline-banner">
+            <div className="message">
               Sem conexão. Reconecte para ativar ou desativar complementos.
             </div>
           )}
@@ -754,23 +920,31 @@ export function UnifiedCatalogScreen() {
                 const warning = sharedGroupWarning(group);
                 return (
                   <div key={group.id} className="complement-group-card">
-                    <div className="complement-group-head">
+                    <div className="order-card-top">
                       <div>
                         <strong>{group.name}</strong>
-                        <small className="muted">
+                        <p className="muted" style={{ fontSize: 12 }}>
                           {group.min_quantity > 0 ? "Obrigatório" : "Opcional"} ·{" "}
                           {group.min_quantity}–{group.max_quantity} seleção(ões)
-                        </small>
-                        {warning && <small className="complement-shared-note">{warning}</small>}
+                        </p>
+                        {warning && (
+                          <small style={{ color: "var(--warn-ink)" }}>
+                            {warning}
+                          </small>
+                        )}
                       </div>
                       <button
                         type="button"
-                        className={`quick-toggle-pill ${group.active ? "is-on" : "is-off"}`}
-                        disabled={!canManageModifiers || !online || togglingKey === `group:${group.id}`}
+                        className={`compact-btn ${group.active ? "primary" : ""}`}
+                        disabled={
+                          !canManageModifiers ||
+                          !online ||
+                          togglingKey === `group:${group.id}`
+                        }
                         onClick={() => void toggleGroupActive(group)}
                       >
                         {togglingKey === `group:${group.id}`
-                          ? "..."
+                          ? "…"
                           : group.active
                             ? "Ativo"
                             : "Inativo"}
@@ -778,18 +952,20 @@ export function UnifiedCatalogScreen() {
                     </div>
 
                     {options.length > 0 && (
-                      <div className="complement-option-list">
+                      <div className="adv-toggle-list">
                         {options.map((opt) => (
-                          <div key={opt.id} className="complement-option-row">
-                            <div className="complement-option-meta">
-                              <span>{opt.name}</span>
+                          <div key={opt.id} className="adv-toggle-row">
+                            <div>
+                              <span>{opt.name}</span>{" "}
                               <small className="muted">
-                                {opt.price_cents > 0 ? `+ ${money(opt.price_cents)}` : "Grátis"}
+                                {opt.price_cents > 0
+                                  ? `+ ${money(opt.price_cents)}`
+                                  : "Grátis"}
                               </small>
                             </div>
                             <button
                               type="button"
-                              className={`quick-toggle-pill ${opt.active ? "is-on" : "is-off"}`}
+                              className={`compact-btn ${opt.active ? "primary" : ""}`}
                               disabled={
                                 !canManageModifiers ||
                                 !online ||
@@ -798,7 +974,7 @@ export function UnifiedCatalogScreen() {
                               onClick={() => void toggleOptionActive(group, opt)}
                             >
                               {togglingKey === `option:${opt.id}`
-                                ? "..."
+                                ? "…"
                                 : opt.active
                                   ? "Ativo"
                                   : "Pausado"}

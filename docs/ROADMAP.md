@@ -1,5 +1,7 @@
 # ROADMAP OFICIAL — PEDEHUB | SaaS Multi-Tenant para Delivery
 
+> **21/12/2026 — Redesign PedeHub Gestor Mobile + Separação Impressão Desktop/Mobile (`feat/merchant-mobile-redesign` · integrado na `main` · sem alterar ordem dos MVPs):** Implementação visual e estrutural do Design System Light/Dark e redesenho de todas as telas de `apps/merchant-mobile`, remoção completa do escopo Print Agent Windows dentro do app mobile (exclusivamente Bluetooth nativo Android com prevenção de duplicidade) e CSP dinâmica no build (`vite.config.ts`). `78/78` testes mobile, `4/4` `@saas/print-agent`, E2E visual/responsivo, Gradle Android (`0 errors`) e CI aprovados. Homologação física em impressora Bluetooth real pendente. [Relatório](REDESIGN_MERCHANT_MOBILE.md).
+
 > **Ajuste candidato do site comercial:** plano único e simulador lado a lado no desktop, empilhados no celular; sem alteração de cálculo ou preços.
 
 > **Correção candidata PWA:** sugestão de instalação limitada às rotas do gestor com usuário autenticado; sem alteração de migrations ou deploy.
