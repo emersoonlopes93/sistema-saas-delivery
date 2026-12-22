@@ -7,6 +7,7 @@ import { apiClient } from '@/lib/api-client';
 import { getSupabaseBrowserClient } from '@/lib/supabase';
 import { isCommercialHost } from '@/lib/domain-routing';
 import { isSensitiveRouteForAutoReload } from './pwa-update-policy';
+import { isInstallEligiblePath } from './pwa-install-policy';
 
 const INSTALL_DISMISSED_KEY = 'pedehub_pwa_install_dismissed_v1';
 const PWA_BROADCAST_CHANNEL = 'pedehub-pwa';
@@ -90,6 +91,7 @@ export async function clearPwaOnLogout(tenantId?: string, storeId?: string, broa
 
 export function PwaRuntimeManager() {
   const pathname = usePathname();
+  const [authenticated, setAuthenticated] = React.useState(false);
   const [offline, setOffline] = React.useState(false);
   const [waitingWorker, setWaitingWorker] = React.useState<ServiceWorker | null>(null);
   const [installPrompt, setInstallPrompt] = React.useState<BeforeInstallPromptEvent | null>(null);
@@ -143,11 +145,24 @@ export function PwaRuntimeManager() {
     }
 
     const supabase = getSupabaseBrowserClient();
+    let authRevision = 0;
+    let disposed = false;
+    const checkUser = () => {
+      const revision = ++authRevision;
+      void supabase?.auth.getUser().then(({ data, error }) => {
+        if (!disposed && revision === authRevision) setAuthenticated(!error && Boolean(data.user));
+      }).catch(() => { if (!disposed && revision === authRevision) setAuthenticated(false); });
+    };
     const authSub = supabase?.auth.onAuthStateChange((eventName) => {
       if (eventName === 'SIGNED_OUT') {
+        authRevision++;
+        setAuthenticated(false);
         void clearPwaOnLogout(undefined, undefined, false);
+      } else if (eventName === 'SIGNED_IN' || eventName === 'USER_UPDATED' || eventName === 'TOKEN_REFRESHED') {
+        setTimeout(checkUser, 0);
       }
     });
+    checkUser();
 
     let registeredReg: ServiceWorkerRegistration | null = null;
     const onUpdateFound = () => {
@@ -174,6 +189,8 @@ export function PwaRuntimeManager() {
     }
 
     return () => {
+      disposed = true;
+      authRevision++;
       window.removeEventListener('offline', onOffline);
       window.removeEventListener('online', onOnline);
       window.removeEventListener('beforeinstallprompt', onBeforeInstall);
@@ -214,7 +231,7 @@ export function PwaRuntimeManager() {
   };
 
   const suppressUpdate = isSensitiveRouteForAutoReload(pathname);
-  const canShowInstall = !dismissed && !isStandaloneMode() && (Boolean(installPrompt) || showIosHint);
+  const canShowInstall = authenticated && isInstallEligiblePath(pathname) && typeof window !== 'undefined' && !isCommercialHost(window.location.host) && !dismissed && !isStandaloneMode() && (Boolean(installPrompt) || showIosHint);
 
   if (!offline && (!waitingWorker || suppressUpdate) && !canShowInstall) return null;
 

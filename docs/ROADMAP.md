@@ -1,5 +1,7 @@
 # ROADMAP OFICIAL — PEDEHUB | SaaS Multi-Tenant para Delivery
 
+> **Correção candidata PWA:** sugestão de instalação limitada às rotas do gestor com usuário autenticado; sem alteração de migrations ou deploy.
+
 > **MVP-16E — Site comercial e conversão (candidato):** redesign responsivo, catálogo de planos públicos vigentes e simulador informativo pelo motor comercial existente. Sem migration, contratação automática ou alteração remota. DEV/PROD e gate comercial independentes. Próximos: MVP-16F (cadastro, onboarding e CRM comercial), MVP-16G (importação de cardápio), MVP-16H (automação comercial). [Escopo e gates](MVP16E_SITE_COMERCIAL.md).
 
 
