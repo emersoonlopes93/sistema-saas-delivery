@@ -198,10 +198,14 @@ async function testOnboarding(browser) {
         return;
       }
       if (url.includes('/api/onboarding/address-geocode')) {
+        const body = JSON.parse(req.postData() || '{}');
+        const coords = body.number === '250'
+          ? { latitude: -23.9625, longitude: -46.3350 }
+          : { latitude: -23.9608, longitude: -46.3336 };
         await route.fulfill({
           status: 200,
           contentType: 'application/json',
-          body: JSON.stringify({ status: 'resolved', coordinates: { latitude: -23.9608, longitude: -46.3336 }, precision: 'rooftop' }),
+          body: JSON.stringify({ status: 'resolved', coordinates: coords, precision: 'rooftop' }),
         });
         return;
       }
@@ -282,11 +286,14 @@ async function testOnboarding(browser) {
 
     await page.locator('#storePhone').fill('11999998888');
     if (!isMobile) {
-      // Test address autocomplete filling structured fields + coordinates
+      // Test address autocomplete filling structured fields + coordinates, then changing house number updates pin
       await page.locator('#addressSearch').fill('Av Ana Costa');
       await page.getByRole('button', { name: /Av Ana Costa, 100 - Gonzaga/ }).click();
       assert.equal(await page.locator('#street').inputValue(), 'Av Ana Costa');
       assert.equal(await page.locator('#number').inputValue(), '100');
+      const regeocode = page.waitForResponse((r) => r.url().includes('/api/onboarding/address-geocode') && r.request().method() === 'POST');
+      await page.locator('#number').fill('250');
+      await regeocode;
     } else {
       await page.locator('#cep').fill('11000-000');
       await page.locator('#street').fill('Av Ana Costa');
@@ -322,8 +329,8 @@ async function testOnboarding(browser) {
       assert.equal(submittedPayload.setup.deliveryMode, 'distance_band');
       assert.equal(submittedPayload.setup.shifts.length, 2);
       assert.equal(submittedPayload.setup.distanceBands.length, 2);
-      assert.equal(submittedPayload.setup.storeCoordinates.latitude, -23.9608);
-      assert.equal(submittedPayload.store.address.latitude, -23.9608);
+      assert.equal(submittedPayload.setup.storeCoordinates.latitude, -23.9625);
+      assert.equal(submittedPayload.store.address.latitude, -23.9625);
     } else {
       assert.equal(submittedPayload.setup.delivery, false);
       assert.equal(submittedPayload.setup.pickup, true);

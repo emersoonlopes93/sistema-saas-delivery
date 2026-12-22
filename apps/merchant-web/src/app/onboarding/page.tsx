@@ -231,6 +231,9 @@ export default function OnboardingPage() {
   const [storeNeighborhood, setStoreNeighborhood] = React.useState('');
   const [storeCoordinates, setStoreCoordinates] = React.useState<StoreCoordinates | null>(null);
   const [geocodingMap, setGeocodingMap] = React.useState(false);
+  const userDraggedPinRef = React.useRef(false);
+  const lastGeocodedKeyRef = React.useRef('');
+  const geocodeAbortRef = React.useRef<AbortController | null>(null);
 
   // Address autocomplete state
   const [addressQuery, setAddressQuery] = React.useState('');
@@ -262,6 +265,8 @@ export default function OnboardingPage() {
     setStoreState('');
     setStreet(''); setNumber(''); setZipCode(''); setCepNotice(null); setStoreNeighborhood('');
     setStoreCoordinates(null); setGeocodingMap(false);
+    userDraggedPinRef.current = false; lastGeocodedKeyRef.current = '';
+    geocodeAbortRef.current?.abort(); geocodeAbortRef.current = null;
     setAddressQuery(''); setSuggestions([]); setAutocompleteOpen(false);
     setSetup(INITIAL_SETUP); setFeeText('0,00'); setBandDrafts(INITIAL_BANDS.map((b) => ({ ...b })));
     lastCepLookedUpRef.current = ''; savedSnapshot.current = ''; savingRef.current = false; draftRevision.current = null; draftConflict.current = false;
@@ -278,19 +283,23 @@ export default function OnboardingPage() {
     state?: string;
     zipCode?: string;
   }) => {
+    geocodeAbortRef.current?.abort();
+    const controller = new AbortController();
+    geocodeAbortRef.current = controller;
     setGeocodingMap(true);
     try {
       const res = await apiClient<{ status: string; coordinates?: StoreCoordinates | null }>('/onboarding/address-geocode', {
         method: 'POST',
         body: JSON.stringify(addr),
+        signal: controller.signal,
       });
-      if (res.status === 'resolved' && res.coordinates) {
+      if (!controller.signal.aborted && res.status === 'resolved' && res.coordinates) {
         setStoreCoordinates(res.coordinates);
       }
     } catch {
       // Non-fatal: user can still click/drag on map or proceed with neighborhood delivery
     } finally {
-      setGeocodingMap(false);
+      if (!controller.signal.aborted) setGeocodingMap(false);
     }
   }, []);
 
@@ -607,20 +616,49 @@ export default function OnboardingPage() {
         if (res.city) setStoreCity(res.city);
         if (res.state) setStoreState(res.state);
         setCepNotice('Endereço preenchido pelo CEP. Confira os dados e informe o número.');
-        void triggerGeocode({
+        userDraggedPinRef.current = false;
+        const addrPayload = {
           street: nextStreet,
           number,
           neighborhood: nextNeighborhood,
           city: nextCity,
           state: nextState,
           zipCode: cleanCep,
-        });
+        };
+        lastGeocodedKeyRef.current = [cleanCep, nextStreet.trim(), number.trim(), nextNeighborhood.trim(), nextCity.trim(), nextState.trim().toUpperCase()].join('|');
+        void triggerGeocode(addrPayload);
       })
       .catch(() => {
         if (!controller.signal.aborted) setCepNotice(null);
       });
     return () => controller.abort();
   }, [zipCode, authState, triggerGeocode]);
+
+  // Re-geocode automatically when the house number or structured address changes
+  React.useEffect(() => {
+    if (step !== 2 || authState !== 'ready' || userDraggedPinRef.current) return;
+    const cleanCep = zipCode.replace(/\D/g, '');
+    const cleanStreet = street.trim();
+    const cleanNumber = number.trim();
+    const cleanNeighborhood = storeNeighborhood.trim();
+    const cleanCity = storeCity.trim();
+    const cleanState = storeState.trim().toUpperCase();
+    if (!cleanNumber || !cleanStreet || !cleanCity || cleanState.length !== 2) return;
+    const key = [cleanCep, cleanStreet, cleanNumber, cleanNeighborhood, cleanCity, cleanState].join('|');
+    if (key === lastGeocodedKeyRef.current) return;
+    const timer = window.setTimeout(() => {
+      lastGeocodedKeyRef.current = key;
+      void triggerGeocode({
+        street: cleanStreet,
+        number: cleanNumber,
+        neighborhood: cleanNeighborhood,
+        city: cleanCity,
+        state: cleanState,
+        zipCode: cleanCep.length === 8 ? cleanCep : undefined,
+      });
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [step, authState, zipCode, street, number, storeNeighborhood, storeCity, storeState, triggerGeocode]);
 
   // Address autocomplete search
   React.useEffect(() => {
@@ -671,13 +709,21 @@ export default function OnboardingPage() {
     if (item.city) setStoreCity(item.city);
     if (item.state) setStoreState(item.state.toUpperCase().slice(0, 2));
     setCepNotice('Endereço preenchido pela busca. Confira o número e ajuste o pino no mapa se necessário.');
+    userDraggedPinRef.current = false;
+    const nextStreet = item.street || street;
+    const nextNumber = item.number || number;
+    const nextNeighborhood = item.neighborhood || storeNeighborhood;
+    const nextCity = item.city || storeCity;
+    const nextState = (item.state || storeState).toUpperCase().slice(0, 2);
+    const nextZip = cleanZip || zipCode.replace(/\D/g, '');
+    lastGeocodedKeyRef.current = [nextZip, nextStreet.trim(), nextNumber.trim(), nextNeighborhood.trim(), nextCity.trim(), nextState].join('|');
     void triggerGeocode({
-      street: item.street || street,
-      number: item.number || number,
-      neighborhood: item.neighborhood || storeNeighborhood,
-      city: item.city || storeCity,
-      state: item.state || storeState,
-      zipCode: cleanZip || zipCode.replace(/\D/g, ''),
+      street: nextStreet,
+      number: nextNumber,
+      neighborhood: nextNeighborhood,
+      city: nextCity,
+      state: nextState,
+      zipCode: nextZip,
     });
   };
 
@@ -1068,7 +1114,10 @@ export default function OnboardingPage() {
                       required
                       placeholder="Ex: 120"
                       value={number}
-                      onChange={(e) => setNumber(e.target.value)}
+                      onChange={(e) => {
+                        userDraggedPinRef.current = false;
+                        setNumber(e.target.value);
+                      }}
                     />
                   </div>
                 </div>
@@ -1112,9 +1161,13 @@ export default function OnboardingPage() {
 
                 <StorePinMap
                   coordinates={storeCoordinates}
-                  onChange={setStoreCoordinates}
+                  onChange={(coords) => {
+                    userDraggedPinRef.current = true;
+                    setStoreCoordinates(coords);
+                  }}
                   recentering={geocodingMap}
-                  onRecenter={() =>
+                  onRecenter={() => {
+                    userDraggedPinRef.current = false;
                     void triggerGeocode({
                       street,
                       number,
@@ -1122,8 +1175,8 @@ export default function OnboardingPage() {
                       city: storeCity,
                       state: storeState,
                       zipCode: zipCode.replace(/\D/g, ''),
-                    })
-                  }
+                    });
+                  }}
                 />
 
                 <div className="flex flex-col-reverse gap-2.5 pt-4 border-t border-border sm:flex-row sm:items-center sm:gap-3">
