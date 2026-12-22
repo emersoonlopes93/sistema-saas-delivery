@@ -119,6 +119,7 @@ async function main() {
       INSERT INTO stores(id,tenant_id,name,slug,settings) VALUES ('20000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000001','Teste','teste','{"minOrderAmount":30}');
       INSERT INTO stores(id,tenant_id,name,slug,settings) VALUES ('20000000-0000-4000-8000-000000000002','10000000-0000-4000-8000-000000000001','Teste 2','teste-2','{"minOrderAmount":30}');
       INSERT INTO stores(id,tenant_id,name,slug,settings) VALUES ('20000000-0000-4000-8000-000000000003','10000000-0000-4000-8000-000000000002','Teste outro tenant','teste-outro','{"minOrderAmount":30}');
+      UPDATE public.store_operating_status SET manual_override = 'open';
       INSERT INTO customers(id,tenant_id,name,phone) VALUES ('30000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000001','Cliente teste','11999999999');
       INSERT INTO catalog_categories(id,tenant_id,name,slug) VALUES ('40000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000001','Categoria teste','categoria-teste');
       INSERT INTO catalog_products(id,tenant_id,category_id,name,status) VALUES ('50000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000001','40000000-0000-4000-8000-000000000001','Produto teste','active');

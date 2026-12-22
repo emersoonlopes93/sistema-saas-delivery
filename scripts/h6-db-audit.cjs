@@ -21,6 +21,7 @@ const sql=text=>run(['exec','-i',name,'psql','-X','-q','-v','ON_ERROR_STOP=1','-
   sql(`
    INSERT INTO public.tenants(id,name,slug) VALUES('11111111-1111-4111-8111-111111111111','H6','h6');
    INSERT INTO public.stores(id,tenant_id,name,slug) VALUES('11111111-aaaa-4111-8111-000000000001','11111111-1111-4111-8111-111111111111','H6','h6');
+   UPDATE public.store_operating_status SET manual_override='open';
    INSERT INTO public.payment_provider_accounts(id,tenant_id,store_id,provider_code,environment,external_account_id,auth_status)
    VALUES('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','11111111-1111-4111-8111-111111111111','11111111-aaaa-4111-8111-000000000001','mercado_pago','production','seller','authorized');
    INSERT INTO public.payment_release_report_jobs(id,tenant_id,store_id,provider_account_id,receiving_account_id,period_start,period_end)

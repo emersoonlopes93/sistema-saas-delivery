@@ -44,6 +44,7 @@ async function main(){
     for(const file of files)sql(fs.readFileSync(path.join(dir,file),'utf8'));
     sql(`INSERT INTO public.tenants(id,name,slug) VALUES('${t1}','T1','whatsapp-a'),('${t2}','T2','whatsapp-b');
       INSERT INTO public.stores(id,tenant_id,name,slug) VALUES('${s1}','${t1}','A','a'),('${s2}','${t2}','B','b');
+      UPDATE public.store_operating_status SET manual_override='open';
       INSERT INTO public.store_whatsapp_connections(tenant_id,store_id,instance_id,token_enc,provision_state)
        VALUES('${t1}','${s1}','${i1}',repeat('a',80),'ready'),('${t2}','${s2}','${i2}',repeat('b',80),'ready');`);
     assert.equal(prefs(t1,s1,true),'t');assert.equal(prefs(t2,s2,true),'t');

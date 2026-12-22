@@ -152,6 +152,7 @@ async function main() {
       INSERT INTO auth.users(id,email) VALUES('${A}','compat@test.local');
       INSERT INTO public.tenants(id,name,slug,status) VALUES('${T}','Compat','compat','active');
       INSERT INTO public.stores(id,tenant_id,name,slug,status) VALUES('${S1}','${T}','Loja 1','loja-1','active');
+      UPDATE public.store_operating_status SET manual_override='open';
       INSERT INTO public.store_order_settings(tenant_id,store_id,pickup_enabled,card_enabled) VALUES('${T}','${S1}',true,true) ON CONFLICT DO NOTHING;
       INSERT INTO public.catalog_categories(id,tenant_id,name,slug,active) VALUES('${CAT}','${T}','Cat','cat',true);
       INSERT INTO public.catalog_products(id,tenant_id,category_id,name,status) VALUES('${PROD}','${T}','${CAT}','Prod','active');

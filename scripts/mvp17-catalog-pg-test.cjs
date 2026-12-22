@@ -121,6 +121,7 @@ function main() {
       INSERT INTO public.stores(id, tenant_id, name, slug, status, settings) VALUES
         ('${S_SP}', '${T}', 'Loja SP', 'loja-sp', 'active', '{"timezone":"America/Sao_Paulo"}'::jsonb),
         ('${S_MAO}', '${T}', 'Loja Manaus', 'loja-mao', 'active', '{"timezone":"America/Manaus"}'::jsonb);
+      UPDATE public.store_operating_status SET manual_override = 'open';
       INSERT INTO public.store_order_settings(tenant_id, store_id, delivery_enabled, pickup_enabled, cash_enabled, card_enabled, pix_enabled)
       VALUES ('${T}', '${S_SP}', true, true, true, true, true), ('${T}', '${S_MAO}', true, true, true, true, true)
       ON CONFLICT DO NOTHING;

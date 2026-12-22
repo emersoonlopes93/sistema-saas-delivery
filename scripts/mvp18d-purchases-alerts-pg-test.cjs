@@ -94,6 +94,7 @@ async function main() {
         (${q(S1)}, ${q(T)}, 'Loja Centro', 'centro', 'active'),
         (${q(S2)}, ${q(T)}, 'Loja Jardins', 'jardins', 'active'),
         (${q(ST2)}, ${q(T2)}, 'Loja T2', 't2', 'active');
+      UPDATE public.store_operating_status SET manual_override = 'open';
       INSERT INTO public.store_order_settings(tenant_id, store_id, pickup_enabled, card_enabled) VALUES
         (${q(T)}, ${q(S1)}, true, true), (${q(T)}, ${q(S2)}, true, true), (${q(T2)}, ${q(ST2)}, true, true)
       ON CONFLICT DO NOTHING;

@@ -70,6 +70,7 @@ const fails = (s, message) =>
     );
     sql(`INSERT INTO public.tenants(id,name,slug,status) VALUES(${q(T)},'Receitas','mvp18b','active');
  ${[S, S2, S3].map((id, i) => `INSERT INTO public.stores(id,tenant_id,name,slug,status) VALUES(${q(id)},${q(T)},'Loja ${i}','loja${i}','active');`).join("")}
+ UPDATE public.store_operating_status SET manual_override='open';
  ${I.map(
    (
      id,

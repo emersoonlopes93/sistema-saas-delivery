@@ -95,6 +95,7 @@ async function main() {
       INSERT INTO public.tenants (id,name,slug,status) VALUES ('${T1}','T1','t1','active'),('${T2}','T2','t2','active');
       INSERT INTO public.stores (id,tenant_id,name,slug,status) VALUES
         ('${S1}','${T1}','U1','u1','active'),('${S2}','${T1}','U2','u2','active'),('${S3}','${T2}','U3','u3','active');
+      UPDATE public.store_operating_status SET manual_override = 'open';
       INSERT INTO public.tenant_memberships (tenant_id,user_id,role_id,status)
         SELECT '${T1}', u, r.id, 'active' FROM public.roles r, unnest(ARRAY['${D1}','${D2}','${D3}']::uuid[]) u WHERE r.code='driver';
       INSERT INTO public.tenant_memberships (tenant_id,user_id,role_id,status)

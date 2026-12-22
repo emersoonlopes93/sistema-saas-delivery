@@ -108,6 +108,7 @@ async function main() {
       INSERT INTO public.stores(id, tenant_id, name, slug, status, settings) VALUES
         ('${S1}', '${T}', 'Loja SP', 'loja-sp', 'active', '{"timezone":"America/Sao_Paulo"}'::jsonb),
         ('${S2}', '${T}', 'Loja Filial', 'loja-filial', 'active', '{"timezone":"America/Manaus"}'::jsonb);
+      UPDATE public.store_operating_status SET manual_override = 'open';
       INSERT INTO public.customers(id, tenant_id, name, phone) VALUES ('${CUST}', '${T}', 'Cliente P4', '11999991111');
       INSERT INTO public.catalog_categories(id, tenant_id, name, slug, active, position) VALUES ('${CAT}', '${T}', 'Principais', 'principais', true, 0);
       INSERT INTO public.catalog_products(id, tenant_id, category_id, name, status, product_kind) VALUES

@@ -86,6 +86,7 @@ async function main() {
       INSERT INTO public.stores(id, tenant_id, name, slug, status) VALUES
         (${q(S1)}, ${q(T)}, 'Loja 1', 'loja-1', 'active'),
         (${q(S2)}, ${q(T)}, 'Loja 2', 'loja-2', 'active');
+      UPDATE public.store_operating_status SET manual_override = 'open';
       INSERT INTO public.store_order_settings(tenant_id, store_id, pickup_enabled, card_enabled) VALUES
         (${q(T)}, ${q(S1)}, true, true),
         (${q(T)}, ${q(S2)}, true, true)
