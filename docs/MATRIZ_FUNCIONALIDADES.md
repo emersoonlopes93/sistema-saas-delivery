@@ -1,7 +1,5 @@
 # Matriz de Funcionalidades e Estado Real — PedeHub
 
-> **MVP-16F (candidato à homologação):** cadastro profissional, assistente inicial em três etapas, rascunho com revisão e visão de cadastros pendentes no SaaS Admin. Migration #80 não implantada; CI e validação DEV/PROD independentes. [Escopo e limites](MVP16F_EM_ANDAMENTO.md).
-
 > **Ajuste candidato do site comercial:** plano único e simulador lado a lado no desktop, empilhados no celular; sem alteração de cálculo ou preços.
 
 > **Correção candidata PWA:** sugestão de instalação limitada às rotas do gestor com usuário autenticado; sem alteração de migrations ou deploy.
@@ -212,3 +210,5 @@ Migrations 62+63 ensaiadas em PostgreSQL 17.11 e na restauração 17.6, com retr
 **PR #105 — atualização pós-merge:** interface e configuração comercial integradas à main; Merchant Web/Storefront READY, API Dokploy done, smoke pós-deploy confirmado. Xeque Mate: SHADOW já vigente, entrega/retirada habilitadas, preço de frete e total exibidos no checkout; sem alteração comercial, sem pedido gerado. Divergências no CEP do provedor e falta de coordenadas exatas continuam pendentes de remediação.
 
 **P0 checkout — localização:** busca de rua em índice postal, cotação direta sem autocomplete obrigatório e recuperação explícita por mapa/GPS com validação postal e reversa; localização confirmada tem proveniência própria e nunca altera faixas/taxas. Implementação em validação; migration #77 não aplicada.
+
+> **MVP-16F (candidato à homologação):** cadastro profissional, assistente inicial em três etapas, rascunho com revisão e visão de cadastros pendentes no SaaS Admin. Migration #80 não implantada; CI e validação DEV/PROD independentes. [Escopo e limites](MVP16F_EM_ANDAMENTO.md).

@@ -1,7 +1,5 @@
 # ROADMAP OFICIAL — PEDEHUB | SaaS Multi-Tenant para Delivery
 
-> **MVP-16F (candidato à homologação):** cadastro profissional, assistente inicial em três etapas, rascunho com revisão e visão de cadastros pendentes no SaaS Admin. Migration #80 não implantada; CI e validação DEV/PROD independentes. [Escopo e limites](MVP16F_EM_ANDAMENTO.md).
-
 > **Ajuste candidato do site comercial:** plano único e simulador lado a lado no desktop, empilhados no celular; sem alteração de cálculo ou preços.
 
 > **Correção candidata PWA:** sugestão de instalação limitada às rotas do gestor com usuário autenticado; sem alteração de migrations ou deploy.
@@ -314,3 +312,5 @@ Remediação cliente ACL, inventário classificado e compatibilidade HTTP conclu
 **PR #105 — gate em andamento (19/12/2026):** merge concluído, frontends READY e API Dokploy done, smoke pós-deploy aprovado para disponibilidade e cotação. Cotação geográfica e revisão de pedido verificadas no storefront público; bloqueio de CEP/geocodificação em imóveis sem coordenadas exatas permanece P0 de conversão. Não considerar pedido efetivamente criado, novo tenant homologado ou API publicada antes dos respectivos testes/status.
 
 **P0 checkout — CEP e confirmação de localização:** preservar dados postais atuais, busca livre independente, recuperar imóveis sem coordenadas exatas mediante confirmação validada pelo servidor, mantendo cobertura/tarifas e isolamento existentes. Migration candidata #77; publicação e homologação externa pendentes.
+
+> **MVP-16F (candidato à homologação):** cadastro profissional, assistente inicial em três etapas, rascunho com revisão e visão de cadastros pendentes no SaaS Admin. Migration #80 não implantada; CI e validação DEV/PROD independentes. [Escopo e limites](MVP16F_EM_ANDAMENTO.md).
