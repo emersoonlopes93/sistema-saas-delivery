@@ -91,3 +91,10 @@ test('signup leads service validates offset and computes hasMore pagination', as
     await assert.rejects(() => service.listSignupLeads(invalid), BadRequestException);
   }
 });
+
+test('onboarding CEP lookup rejects malformed CEP before external call', async () => {
+  const service = new OnboardingService({ getAdminClient: () => ({}) } as any);
+  for (const bad of ['', '123', 'abcdefgh', '123456789']) {
+    await assert.rejects(() => service.lookupCep(bad), BadRequestException);
+  }
+});

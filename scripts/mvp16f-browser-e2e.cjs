@@ -170,6 +170,14 @@ async function testOnboarding(browser) {
     await page.route(`${API_ORIGIN}/**`, async (route) => {
       const req = route.request();
       const url = req.url();
+      if (url.includes('/api/onboarding/cep/11000000')) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ cep: '11000000', street: 'Av Ana Costa', neighborhood: 'Gonzaga', city: 'Santos', state: 'SP' }),
+        });
+        return;
+      }
       if (url.endsWith('/api/onboarding/user-tenants')) {
         await route.fulfill({ status: 200, contentType: 'application/json', body: '[]' });
         return;
@@ -357,8 +365,9 @@ async function testPlatformLeads(browser) {
       }
       await page.getByText('Hamburgueria Alpha').waitFor({ state: 'visible' });
       await page.getByText('optin@loja.local').waitFor({ state: 'visible' });
-      await page.getByText('Contato não disponibilizado').waitFor({ state: 'visible' });
-      await page.getByText('Aguardando confirmação').waitFor({ state: 'visible' });
+      await page.getByRole('button', { name: 'Copiar e-mail' }).waitFor({ state: 'visible' });
+      await page.getByText('E-mail ainda não confirmado').waitFor({ state: 'visible' });
+      await page.getByText('Aguardando confirmação', { exact: true }).first().waitFor({ state: 'visible' });
       await page.getByRole('button', { name: 'Próxima' }).click();
       await page.getByText('Nenhum cadastro pendente nesta página.').waitFor({ state: 'visible' });
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 2);

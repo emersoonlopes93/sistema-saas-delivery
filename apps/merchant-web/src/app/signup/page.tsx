@@ -64,7 +64,7 @@ export default function SignUpPage() {
         if (authError?.status === 429) {
           throw new Error('O limite de envio de e-mails foi atingido. Aguarde antes de tentar novamente.');
         }
-        throw new Error('Não foi possível concluir o cadastro. Verifique os dados e tente novamente.');
+        throw new Error('Não foi possível concluir o cadastro. Verifique os dados informados ou, se já tiver conta, faça login ou recupere sua senha.');
       }
 
       if (data.session && data.user.email_confirmed_at) {

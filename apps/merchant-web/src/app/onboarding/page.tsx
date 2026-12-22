@@ -98,8 +98,11 @@ export default function OnboardingPage() {
   const [street, setStreet] = React.useState('');
   const [number, setNumber] = React.useState('');
   const [zipCode, setZipCode] = React.useState('');
+  const [cepNotice, setCepNotice] = React.useState<string | null>(null);
   const [storeNeighborhood, setStoreNeighborhood] = React.useState('');
   const [setup, setSetup] = React.useState<Setup>(INITIAL_SETUP);
+  const [feeText, setFeeText] = React.useState('0,00');
+  const lastCepLookedUpRef = React.useRef('');
   const savedSnapshot = React.useRef('');
   const draftRevision = React.useRef<string | null>(null);
   const draftConflict = React.useRef(false);
@@ -117,8 +120,8 @@ export default function OnboardingPage() {
     setStorePhone('');
     setStoreCity('');
     setStoreState('');
-    setStreet(''); setNumber(''); setZipCode(''); setStoreNeighborhood('');
-    setSetup(INITIAL_SETUP); savedSnapshot.current = ''; savingRef.current = false; draftRevision.current = null; draftConflict.current = false;
+    setStreet(''); setNumber(''); setZipCode(''); setCepNotice(null); setStoreNeighborhood('');
+    setSetup(INITIAL_SETUP); setFeeText('0,00'); lastCepLookedUpRef.current = ''; savedSnapshot.current = ''; savingRef.current = false; draftRevision.current = null; draftConflict.current = false;
     setHasDraftConflict(false);
     setSavingDraft(false); setSaveNotice(null);
     setError(null);
@@ -169,8 +172,10 @@ export default function OnboardingPage() {
       const raw = sessionStorage.getItem(`${ONBOARDING_DRAFT_PREFIX}:${userId}`);
       const draft = raw ? parseOnboardingDraft(raw) : null;
       if (draft && isCurrent()) {
+        const nextSetup = draft.setup ?? INITIAL_SETUP;
         setStep(draft.step === 3 ? 2 : draft.step);
-        setSetup(draft.setup ?? INITIAL_SETUP);
+        setSetup(nextSetup);
+        setFeeText((nextSetup.feeCents / 100).toFixed(2).replace('.', ','));
         setTenantName(draft.tenantName);
         setTenantSlug(draft.tenantSlug);
         setStoreName(draft.storeName);
@@ -207,8 +212,10 @@ export default function OnboardingPage() {
         if (isCurrent()) draftRevision.current = remote.updatedAt;
         const draft = remote.draft ? parseOnboardingDraft(JSON.stringify(remote.draft)) : null;
         if (draft && isCurrent()) {
+          const nextSetup = draft.setup ?? INITIAL_SETUP;
           setStep(draft.step === 3 ? 2 : draft.step);
-        setSetup(draft.setup ?? INITIAL_SETUP);
+          setSetup(nextSetup);
+          setFeeText((nextSetup.feeCents / 100).toFixed(2).replace('.', ','));
           setTenantName(draft.tenantName);
           setTenantSlug(draft.tenantSlug);
           setStoreName(draft.storeName);
@@ -357,6 +364,29 @@ export default function OnboardingPage() {
     const timer = window.setTimeout(() => { void saveDraft(); }, 1200);
     return () => window.clearTimeout(timer);
   }, [authState, step, tenantName, tenantSlug, storeName, storeSlug, storeCity, storeState, setup, isLoading]);
+
+  React.useEffect(() => {
+    const cleanCep = zipCode.replace(/\D/g, '');
+    if (cleanCep.length !== 8 || cleanCep === lastCepLookedUpRef.current || authState !== 'ready') return;
+    lastCepLookedUpRef.current = cleanCep;
+    const controller = new AbortController();
+    setCepNotice('Buscando endereço pelo CEP…');
+    apiClient<{ street?: string; neighborhood?: string; city?: string; state?: string }>(`/onboarding/cep/${cleanCep}`, {
+      signal: controller.signal,
+    })
+      .then((res) => {
+        if (controller.signal.aborted) return;
+        if (res.street) setStreet(res.street);
+        if (res.neighborhood) setStoreNeighborhood(res.neighborhood);
+        if (res.city) setStoreCity(res.city);
+        if (res.state) setStoreState(res.state);
+        setCepNotice('Endereço preenchido pelo CEP. Confira os dados e informe o número.');
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setCepNotice(null);
+      });
+    return () => controller.abort();
+  }, [zipCode, authState]);
   // Auto-generate slugs
   const handleTenantNameChange = (val: string) => {
     setTenantName(val);
@@ -648,7 +678,11 @@ export default function OnboardingPage() {
                 </div>
 
                 <div className="grid gap-3 sm:grid-cols-2">
-                  <div><Label htmlFor="cep" required>CEP</Label><Input id="cep" inputMode="numeric" required pattern="[0-9]{5}-?[0-9]{3}" value={zipCode} onChange={e=>setZipCode(e.target.value)} placeholder="00000-000" /></div>
+                  <div>
+                    <Label htmlFor="cep" required>CEP</Label>
+                    <Input id="cep" inputMode="numeric" required pattern="[0-9]{5}-?[0-9]{3}" value={zipCode} onChange={e=>setZipCode(e.target.value)} placeholder="00000-000" />
+                    {cepNotice && <p className="mt-1 text-xs text-muted-foreground">{cepNotice}</p>}
+                  </div>
                   <div><Label htmlFor="street" required>Rua</Label><Input id="street" required value={street} onChange={e=>setStreet(e.target.value)} /></div>
                   <div><Label htmlFor="number" required>Número</Label><Input id="number" required value={number} onChange={e=>setNumber(e.target.value)} /></div>
                   <div><Label htmlFor="neighborhood" required>Bairro</Label><Input id="neighborhood" required value={storeNeighborhood} onChange={e=>setStoreNeighborhood(e.target.value)} /></div>
@@ -679,11 +713,16 @@ export default function OnboardingPage() {
                 <fieldset className="space-y-3"><legend className="font-semibold mb-2">Quando sua loja abre?</legend>
                   <div className="flex flex-wrap gap-2">{['Dom','Seg','Ter','Qua','Qui','Sex','Sáb'].map((day,i)=><label key={day} className="flex items-center gap-2 rounded-lg border border-border px-3 min-h-11 text-sm"><input type="checkbox" checked={setup.days.includes(i)} onChange={e=>setSetup(v=>({...v,days:e.target.checked?[...v.days,i]:v.days.filter(d=>d!==i)}))} />{day}</label>)}</div>
                   <div className="grid grid-cols-2 gap-3"><div><Label htmlFor="open">Abre às</Label><Input id="open" type="time" required value={setup.opening} onChange={e=>setSetup(v=>({...v,opening:e.target.value}))}/></div><div><Label htmlFor="close">Fecha às</Label><Input id="close" type="time" required value={setup.closing} onChange={e=>setSetup(v=>({...v,closing:e.target.value}))}/></div></div>
+                  {setup.opening && setup.closing && setup.closing < setup.opening && (
+                    <p className="text-xs font-medium text-primary">
+                      Turno atravessa a meia-noite: abre às {setup.opening} e fecha às {setup.closing} do dia seguinte.
+                    </p>
+                  )}
                   <p className="text-xs text-muted-foreground">Você pode personalizar os horários de cada dia no painel.</p>
                 </fieldset>
                 <fieldset className="space-y-2 border-t border-border pt-3"><legend className="font-semibold">Como recebe pedidos?</legend>
                   {([['pickup','Retirada na loja'],['delivery','Entregas por bairro']] as const).map(([key,label])=><label key={key} className="flex items-center gap-2 min-h-11"><input type="checkbox" checked={setup[key]} onChange={e=>setSetup(v=>({...v,[key]:e.target.checked}))}/>{label}</label>)}
-                  {setup.delivery && <div className="grid gap-3 sm:grid-cols-2"><div><Label htmlFor="deliveryNeighborhood" required>Primeiro bairro atendido</Label><Input id="deliveryNeighborhood" required maxLength={100} value={setup.neighborhood} onChange={e=>setSetup(v=>({...v,neighborhood:e.target.value}))}/></div><div><Label htmlFor="fee" required>Taxa de entrega (R$)</Label><Input id="fee" type="number" step="0.01" min="0" max="1000000" required value={setup.feeCents/100} onChange={e=>{const parsed=Number(e.target.value);setSetup(v=>({...v,feeCents:Number.isFinite(parsed)&&parsed>=0?Math.round(parsed*100):0}));}}/></div><p className="text-xs text-muted-foreground sm:col-span-2">Adicione outros bairros ou configure entregas por distância no painel.</p></div>}
+                  {setup.delivery && <div className="grid gap-3 sm:grid-cols-2"><div><Label htmlFor="deliveryNeighborhood" required>Primeiro bairro atendido</Label><Input id="deliveryNeighborhood" required maxLength={100} value={setup.neighborhood} onChange={e=>setSetup(v=>({...v,neighborhood:e.target.value}))}/></div><div><Label htmlFor="fee" required>Taxa de entrega (R$)</Label><Input id="fee" type="text" inputMode="decimal" required placeholder="0,00" value={feeText} onChange={e=>{const raw=e.target.value.replace(/[^\d.,]/g,'');setFeeText(raw);const parsed=Number(raw.replace(',','.'));setSetup(v=>({...v,feeCents:Number.isFinite(parsed)&&parsed>=0?Math.min(100000000,Math.round(parsed*100)):0}));}} onBlur={()=>setFeeText((setup.feeCents/100).toFixed(2).replace('.',','))}/></div><p className="text-xs text-muted-foreground sm:col-span-2">Adicione outros bairros ou configure entregas por distância no painel.</p></div>}
                 </fieldset>
                 <fieldset className="space-y-2 border-t border-border pt-3"><legend className="font-semibold">Como seus clientes pagam?</legend>
                   {([['cash','Dinheiro'],['card','Cartão na entrega ou retirada'],['pix','Pix no recebimento']] as const).map(([key,label])=><label key={key} className="flex items-center gap-2 min-h-11"><input type="checkbox" checked={setup[key]} onChange={e=>setSetup(v=>({...v,[key]:e.target.checked}))}/>{label}</label>)}

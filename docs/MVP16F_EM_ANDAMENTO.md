@@ -29,9 +29,7 @@
 
 ## Gates
 
-- Migration #81 **não aplicada** em DEV ou PROD.
-- Próximos gates independentes:
-  1. Revisão e merge da PR #117 na `main` com CI integral verde.
-  2. Pré-check (`scripts/migration-gate.cjs --target=self-hosted-dev`), backup lógico com ensaio de restauração e autorização explícita antes de aplicar a migration #81 no Supabase Self-Hosted DEV.
-  3. Deploy coordenado (API Dokploy + Merchant Web + Platform Admin na Vercel) e homologação real em DEV (cadastro com confirmação SMTP real, retomada, entrega/retirada, ACL e `/leads` com AAL2).
-  4. Gate independente para promoção em PROD.
+- **Migration #81 (`20261222120000_mvp16f_onboarding_drafts.sql`, SHA-256 `1c5cba60115bf588d5012c880f68eb06c62498a7e45e9249a7170b5e955be4ab`):** aplicada atomicamente e validada **81/81** no **Supabase Self-Hosted DEV** e no **Supabase Self-Hosted PROD**, após backup lógico + ensaio fiel de restauração com `supabase/postgres:17.6.1.136` (ownership/ACLs preservados) e autorização explícita. Cloud de recuperação permaneceu intocado.
+- Próximos gates:
+  1. CI integral verde após os refinamentos da PR #117 e merge na `main`.
+  2. Deploy coordenado (API Dokploy + Merchant Web + Platform Admin na Vercel) e homologação real.

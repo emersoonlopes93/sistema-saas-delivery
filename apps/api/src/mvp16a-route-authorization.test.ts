@@ -44,6 +44,7 @@ const USER_ONLY_AUTH_ALLOWLIST = new Set([
   'GET /onboarding/user-tenants',
   'GET /onboarding/draft',
   'PUT /onboarding/draft',
+  'GET /onboarding/cep/:cep',
   'POST /payments/online/providers/mercado_pago/oauth/complete',
   'POST /platform/invites/accept',
   'POST /team/invitations/accept',

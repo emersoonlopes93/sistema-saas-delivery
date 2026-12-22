@@ -1,8 +1,10 @@
 import {
   Injectable,
+  BadRequestException,
   ConflictException,
   ForbiddenException,
   InternalServerErrorException,
+  NotFoundException,
   Logger,
 } from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
@@ -58,16 +60,52 @@ export class OnboardingService {
       }
       throw new InternalServerErrorException('Falha ao concluir a configuração inicial');
     }
-    if (userId) {
-      try {
-        const { error: cleanupError } = await this.supabaseService.getAdminClient()
-          .from('merchant_onboarding_drafts').delete().eq('user_id', userId);
-        if (cleanupError) this.logger.warn('Não foi possível remover o rascunho de onboarding concluído.');
-      } catch {
-        this.logger.warn('Não foi possível remover o rascunho de onboarding concluído.');
-      }
-    }
     return data as OnboardingResponse;
+  }
+
+  async lookupCep(rawCep: string) {
+    const cep = String(rawCep ?? '').replace(/\D/g, '');
+    if (!/^\d{8}$/.test(cep)) {
+      throw new BadRequestException('CEP inválido. Informe 8 dígitos.');
+    }
+
+    const fetchJson = async (url: string) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 4000);
+      try {
+        const res = await fetch(url, { signal: controller.signal, headers: { Accept: 'application/json' } });
+        if (!res.ok) return null;
+        return (await res.json()) as Record<string, unknown>;
+      } catch {
+        return null;
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    const via = await fetchJson(`https://viacep.com.br/ws/${cep}/json/`);
+    if (via && via.erro !== true && typeof via.localidade === 'string' && typeof via.uf === 'string') {
+      return {
+        cep,
+        street: typeof via.logradouro === 'string' ? via.logradouro : '',
+        neighborhood: typeof via.bairro === 'string' ? via.bairro : '',
+        city: via.localidade,
+        state: via.uf.toUpperCase().slice(0, 2),
+      };
+    }
+
+    const br = await fetchJson(`https://brasilapi.com.br/api/cep/v1/${cep}`);
+    if (br && typeof br.city === 'string' && typeof br.state === 'string') {
+      return {
+        cep,
+        street: typeof br.street === 'string' ? br.street : '',
+        neighborhood: typeof br.neighborhood === 'string' ? br.neighborhood : '',
+        city: br.city,
+        state: br.state.toUpperCase().slice(0, 2),
+      };
+    }
+
+    throw new NotFoundException('CEP não encontrado.');
   }
 
   async getDraft(userId: string) {
