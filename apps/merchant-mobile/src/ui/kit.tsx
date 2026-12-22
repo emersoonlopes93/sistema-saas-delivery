@@ -686,6 +686,7 @@ export function ConfirmationDialog({
   cancelLabel = "Cancelar",
   danger = false,
   busy = false,
+  confirmDisabled = false,
   onConfirm,
   onCancel,
   children,
@@ -697,6 +698,7 @@ export function ConfirmationDialog({
   cancelLabel?: string;
   danger?: boolean;
   busy?: boolean;
+  confirmDisabled?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
   children?: ReactNode;
@@ -711,7 +713,7 @@ export function ConfirmationDialog({
           <button
             type="button"
             className="ghost-btn"
-            disabled={busy}
+            disabled={busy || confirmDisabled}
             onClick={onCancel}
           >
             {cancelLabel}
@@ -719,7 +721,7 @@ export function ConfirmationDialog({
           <button
             type="button"
             className={danger ? "danger-btn" : "primary-btn"}
-            disabled={busy}
+            disabled={busy || confirmDisabled}
             onClick={onConfirm}
           >
             {busy ? "Processando…" : confirmLabel}

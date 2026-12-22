@@ -1836,6 +1836,7 @@ function OrderDetail() {
               confirmLabel="Confirmar cancelamento"
               danger
               busy={busy}
+              confirmDisabled={!online}
               onCancel={() => setCancelOpen(false)}
               onConfirm={() => {
                 if (reason.trim().length < 3 || !online) return;
