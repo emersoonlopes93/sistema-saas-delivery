@@ -295,7 +295,7 @@ async function main() {
         printAttempts++;
         assert.equal(
           req.postDataJSON().idempotencyKey,
-          `mobile-order-${order.id}`,
+          `mobile-bt-order-${order.id}-${uuid(40)}`,
         );
         if (printAttempts === 1) {
           prints++;
@@ -330,7 +330,19 @@ async function main() {
           "lost reprint response must retain the same intent",
         );
         body = { jobId: uuid(31), replayed: true };
-      } else if (p === "/printing/printers" || p === "/printing/agents") {
+      } else if (p === "/printing/printers") {
+        body = {
+          items: [
+            {
+              id: uuid(40),
+              name: "Cozinha Bluetooth",
+              connectionType: "bluetooth_classic",
+              isActive: true,
+              destination: "kitchen",
+            },
+          ],
+        };
+      } else if (p === "/printing/agents") {
         body = { items: [] };
       } else if (p === "/printing/jobs")
         body = {
@@ -340,6 +352,9 @@ async function main() {
               status: printStatus,
               createdAt: new Date().toISOString(),
               documentType: "order_receipt",
+              printerId: uuid(40),
+              printerName: "Cozinha Bluetooth",
+              printerConnectionType: "bluetooth_classic",
             },
           ],
         };
@@ -361,7 +376,7 @@ async function main() {
         r.request().headers()["x-store-id"] === uuid(4) &&
         r.ok(),
     );
-    await page.getByRole("button", { name: "Entrar na minha conta" }).click();
+    await page.getByRole("button", { name: "Entrar", exact: true }).click();
     await initialScopeValidation;
     // Fresh login automatically opens the first authorized active unit.
     await page.getByRole("heading", { name: "Visão da operação" }).waitFor();
@@ -371,10 +386,7 @@ async function main() {
       path: path.join(evidence, "phone-dashboard.png"),
       fullPage: true,
     });
-    await page
-      .getByRole("navigation")
-      .getByRole("link", { name: "Pedidos", exact: true })
-      .click();
+    await page.locator('.bottom-nav a[href="#/orders"]').click();
     await page.getByRole("heading", { name: "Pedidos", exact: true }).waitFor();
     await page.locator(".order-card").first().click();
     await page
@@ -388,7 +400,8 @@ async function main() {
     await page.getByRole("button", { name: "Iniciar preparo" }).waitFor();
     assert.equal(mutations, 1);
     await page
-      .getByRole("button", { name: "Imprimir via Print Agent" })
+      .getByRole("button", { name: "Imprimir pedido" })
+      .last()
       .click();
     await page
       .getByText("Resposta de impressão perdida após persistência", {
@@ -396,10 +409,11 @@ async function main() {
       })
       .waitFor();
     await page
-      .getByRole("button", { name: "Imprimir via Print Agent" })
+      .getByRole("button", { name: "Imprimir pedido" })
+      .last()
       .click();
     await page
-      .getByText("Este pedido já tem trabalho de impressão.", { exact: false })
+      .getByText("Este pedido já possui impressão Bluetooth registrada.", { exact: false })
       .waitFor();
     assert.equal(prints, 1);
     await page
@@ -419,11 +433,13 @@ async function main() {
     );
     assert.equal(
       await page
-        .getByRole("button", { name: "Imprimir via Print Agent" })
+        .getByRole("button", { name: "Imprimir pedido" })
+      .last()
         .isDisabled(),
       true,
     );
     await page.context().setOffline(false);
+    await page.getByRole("button", { name: "Cancelar", exact: true }).click();
     await page.screenshot({
       path: path.join(evidence, "phone-order.png"),
       fullPage: true,
@@ -433,11 +449,11 @@ async function main() {
       .getByRole("heading", { name: "Novo pedido", exact: true })
       .waitFor();
     await page.getByRole("button", { name: "Marcar lido" }).click();
-    await page.getByRole("navigation").getByRole("link", { name: "Mais", exact: true }).click();
+    await page.locator('.bottom-nav a[href="#/more"]').click();
     await page.getByRole("link", { name: /Conta, tema e prefer/ }).click();
-    await page.getByLabel("Tema", { exact: true }).selectOption("dark");
+    await page.getByRole("button", { name: "Escuro", exact: true }).click();
     await page
-      .getByLabel("Alertas enquanto o aplicativo está aberto", { exact: true })
+      .getByLabel("Alertas com o aplicativo aberto", { exact: true })
       .check();
     await page.getByLabel("Som de novos pedidos", { exact: true }).check();
     await page.getByLabel("Vibração", { exact: true }).uncheck();
@@ -480,7 +496,7 @@ async function main() {
     await waitForAlertPoll();
     assert.equal(await soundStarts(), soundsBeforeOrder + 1, "same event plays once across repeated polling");
     assert.equal(await page.locator(".live-alert").count(), 0, "new order does not create a redundant visual banner");
-    await page.getByRole("navigation").getByRole("link", { name: "Mais", exact: true }).click();
+    await page.locator('.bottom-nav a[href="#/more"]').click();
     await page.getByRole("link", { name: /Conta, tema e prefer/ }).click();
     await page.getByLabel("Som de novos pedidos", { exact: true }).waitFor({ state: "visible" });
     await page.waitForFunction(() => Array.from(document.querySelectorAll("label")).some((label) => label.textContent.includes("Som de novos pedidos") && label.querySelector("input")?.checked));
@@ -495,17 +511,14 @@ async function main() {
       false,
     );
     await page.evaluate(() => (window.location.hash = "/printing"));
-    await page.getByRole("tab", { name: /Fila/ }).click();
-    await page
-      .getByRole("button", { name: "Toda a unidade (inclui Windows)" })
-      .click();
+    await page.getByRole("tab", { name: /Atividade/ }).click();
     await page
       .getByRole("button", { name: "Tentar novamente", exact: true })
       .click();
     await page
       .getByText("Resposta de retry perdida", { exact: true })
       .waitFor();
-    await page.getByText("Na fila", { exact: false }).waitFor();
+    await page.getByRole("article").getByText("Na fila", { exact: false }).waitFor();
     assert.equal(
       await page
         .getByRole("button", { name: "Tentar novamente", exact: true })
@@ -524,12 +537,9 @@ async function main() {
       await page.locator("html").evaluate((e) => e.classList.contains("dark")),
     );
     await page.setViewportSize({ width: 1280, height: 800 });
-    await page
-      .getByRole("navigation")
-      .getByRole("link", { name: "Pedidos", exact: true })
-      .click();
-    await page.locator(".order-tabs .order-tab").first().waitFor();
-    assert.equal(await page.locator(".order-tabs .order-tab").count(), 4);
+    await page.locator('.bottom-nav a[href="#/orders"]').click();
+    await page.locator('[role="tablist"] [role="tab"]').first().waitFor();
+    assert.equal(await page.locator('[role="tablist"] [role="tab"]').count(), 3);
     await page.getByRole("tab", { name: /Em andamento/ }).click();
     await page.locator(".order-card").first().waitFor();
     assert.equal(
@@ -556,7 +566,7 @@ async function main() {
         `overflow ${size.width}`,
       );
     }
-    await page.getByRole("navigation").getByRole("link", { name: "Mais", exact: true }).click();
+    await page.locator('.bottom-nav a[href="#/more"]').click();
     await page.getByRole("link", { name: /Conta, tema e prefer/ }).click();
     const onlineLogoutResponse = page.waitForResponse(
       (r) =>
@@ -572,7 +582,7 @@ async function main() {
       1,
       "online logout must revoke the captured Supabase session even after storage erasure",
     );
-    await page.getByRole("heading", { name: "Boas-vindas" }).waitFor();
+    await page.getByRole("heading", { name: "Bem-vindo ao PedeHub" }).waitFor();
     assert.ok(
       !(await page
         .getByText("Cliente de demonstração", { exact: true })
@@ -590,7 +600,7 @@ async function main() {
       .getByLabel("E-mail", { exact: true })
       .fill("gestor@example.test");
     await page.getByLabel("Senha", { exact: true }).fill("demo-password");
-    await page.getByRole("button", { name: "Entrar na minha conta" }).click();
+    await page.getByRole("button", { name: "Entrar", exact: true }).click();
     await page.getByRole("heading", { name: "Visão da operação" }).waitFor();
     // Last authorized context is restored using freshly loaded kitchen membership and server validation.
     assert.equal(
@@ -603,12 +613,12 @@ async function main() {
     await page.context().setOffline(true);
     const beforeOfflineLogout = remoteLogouts;
     await page.getByText("Sem conexão.", { exact: false }).waitFor();
-    await page.getByRole("navigation").getByRole("link", { name: "Mais", exact: true }).click();
+    await page.locator('.bottom-nav a[href="#/more"]').click();
     await page.getByRole("link", { name: /Conta, tema e prefer/ }).click();
     await page
       .getByRole("button", { name: "Sair da conta", exact: true })
       .click();
-    await page.getByRole("heading", { name: "Boas-vindas" }).waitFor();
+    await page.getByRole("heading", { name: "Bem-vindo ao PedeHub" }).waitFor();
     assert.equal(
       remoteLogouts,
       beforeOfflineLogout,
@@ -629,14 +639,14 @@ async function main() {
         r.ok()
       );
     });
-    await page.getByRole("button", { name: "Entrar na minha conta" }).click();
+    await page.getByRole("button", { name: "Entrar", exact: true }).click();
     await newAccountScopeValidation;
     await page.getByRole("heading", { name: "Visão da operação" }).waitFor();
-    await page.getByRole("navigation").getByRole("link", { name: "Mais", exact: true }).click();
+    await page.locator('.bottom-nav a[href="#/more"]').click();
     await page.getByRole("link", { name: /Conta, tema e prefer/ }).click();
     assert.equal(
       await page
-        .getByLabel("Alertas enquanto o aplicativo está aberto", {
+        .getByLabel("Alertas com o aplicativo aberto", {
           exact: true,
         })
         .isChecked(),
@@ -656,7 +666,7 @@ async function main() {
     await page.evaluate(() =>
       window.dispatchEvent(new Event("session-invalid")),
     );
-    await page.getByRole("heading", { name: "Boas-vindas" }).waitFor();
+    await page.getByRole("heading", { name: "Bem-vindo ao PedeHub" }).waitFor();
     assert.equal(
       rejectFirstRead,
       false,
@@ -715,7 +725,7 @@ async function main() {
     assert.equal(capabilityAttempts, 3);
     await page.getByLabel("E-mail", { exact: true }).fill(user.email);
     await page.getByLabel("Senha", { exact: true }).fill("demo-password");
-    await page.getByRole("button", { name: "Entrar na minha conta" }).click();
+    await page.getByRole("button", { name: "Entrar", exact: true }).click();
     await page.getByRole("heading", { name: "Visão da operação" }).waitFor();
     await page.evaluate(async () => {
       const native = await import("/src/native.ts");
@@ -731,7 +741,7 @@ async function main() {
       )
       .waitFor();
     assert.equal(
-      await page.getByRole("button", { name: "Entrar na minha conta" }).count(),
+      await page.getByRole("button", { name: "Entrar", exact: true }).count(),
       0,
       "failed credential cleanup must block another login",
     );

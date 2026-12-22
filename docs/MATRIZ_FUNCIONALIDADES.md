@@ -1,5 +1,7 @@
 # Matriz de Funcionalidades e Estado Real — PedeHub
 
+> **21/12/2026 — Gestor Mobile (`apps/merchant-mobile`, integrado na `main` via `feat/merchant-mobile-redesign`):** Redesign completo com Design System Light/Dark, marca oficial vetorial, cabeçalho compacto, 5 abas, Login/Dashboard/Pedidos/Detalhes/Entregas+Radar/Catálogo/Mais/Vendas/Alertas/Conta/Configurações, separação estrutural da impressão (exclusivamente Bluetooth nativo Android, zero UI/chamadas Print Agent Windows) e CSP dinâmica no build (`vite.config.ts`). Validado localmente por unitários (`78/78` + `4/4` print-agent), Playwright E2E/visual (7 viewports, Light/Dark, RBAC, offline), Gradle Android (`0 errors`) e CI verde. Homologação física em aparelho Android + impressora Bluetooth física pendente; sem deploy ou migration. [Relatório](REDESIGN_MERCHANT_MOBILE.md).
+
 > **Ajuste candidato do site comercial:** plano único e simulador lado a lado no desktop, empilhados no celular; sem alteração de cálculo ou preços.
 
 > **Correção candidata PWA:** sugestão de instalação limitada às rotas do gestor com usuário autenticado; sem alteração de migrations ou deploy.

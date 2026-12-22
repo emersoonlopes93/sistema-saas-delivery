@@ -116,6 +116,7 @@ async function main() {
       INSERT INTO public.stores(id, tenant_id, name, slug, status) VALUES
         ('${S_SP}', '${T}', 'Loja SP', 'loja-sp', 'active'),
         ('${S_MAO}', '${T}', 'Loja MAO', 'loja-mao', 'active');
+      UPDATE public.store_operating_status SET manual_override = 'open';
       INSERT INTO public.store_order_settings(tenant_id, store_id, delivery_enabled, pickup_enabled, cash_enabled, card_enabled, pix_enabled)
       VALUES ('${T}', '${S_SP}', true, true, true, true, true), ('${T}', '${S_MAO}', true, true, true, true, true)
       ON CONFLICT DO NOTHING;

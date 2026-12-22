@@ -132,6 +132,7 @@ const HARD_BLOCK_REASONS = new Set([
   'manual_pause',
   'exception_closed',
   'scheduled_break',
+  'schedule_not_configured',
 ]);
 
 export function describeStoreOperatingState(
@@ -162,6 +163,7 @@ export function describeStoreOperatingState(
     manual_pause: 'A loja está em pausa temporária no momento.',
     exception_closed: 'A loja está fechada hoje por horário especial ou feriado.',
     scheduled_break: 'A loja está em intervalo programado no momento.',
+    schedule_not_configured: 'Horário de funcionamento não configurado.',
     manual_open: 'Loja aberta manualmente pelo painel.',
     schedule_not_enforced: 'Atendendo normalmente.',
     exception: 'Aberta em horário especial.',
@@ -252,7 +254,9 @@ export function evaluateStorefrontCheckoutAvailability(
     canConfirm: false,
     badgeLabel: described.badgeLabel,
     reasonText:
-      operating.reason === 'outside_hours' || !described.reasonText
+      operating.reason === 'outside_hours' ||
+      operating.reason === 'outside_schedule' ||
+      !described.reasonText
         ? 'A loja está fora do horário de funcionamento para esta modalidade.'
         : described.reasonText,
   };

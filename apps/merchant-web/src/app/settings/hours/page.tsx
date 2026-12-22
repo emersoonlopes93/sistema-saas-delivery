@@ -1,7 +1,7 @@
 'use client';
 
 import * as React from 'react';
-import type { OperatingBreak, OperatingException, OperatingShift, StoreOperatingConfiguration } from '@saas/contracts';
+import { describeStoreOperatingState, type OperatingBreak, type OperatingException, type OperatingShift, type StoreOperatingConfiguration } from '@saas/contracts';
 import { Badge, Button, Card, CardContent, Input, Label } from '@saas/ui';
 import { Permissions } from '@saas/permissions';
 import { PageHeader } from '@/components/page-header';
@@ -202,9 +202,14 @@ export default function OperatingHoursPage() {
         <Card><CardContent className="space-y-5 p-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div><h2 className="font-semibold">Estado atual</h2><p className="text-sm text-muted-foreground">Calculado pelo servidor no fuso da loja.</p></div>
-            <Badge variant={config.state.status === 'open' ? 'default' : 'secondary'}>{config.state.status === 'open' ? 'Aberto' : config.state.status === 'paused' ? 'Pausado' : 'Fechado'}</Badge>
+            <Badge variant={config.state.status === 'open' ? 'default' : 'secondary'}>{describeStoreOperatingState(config.state).panelLabel}</Badge>
           </div>
-          <p className="text-sm">Motivo: <b>{config.state.reason}</b> · versão {config.version}</p>
+          <p className="text-sm">Motivo: <b>{describeStoreOperatingState(config.state).reasonText}</b> · versão {config.version}</p>
+          {config.state.reason === 'schedule_not_configured' && (
+            <p role="status" className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-amber-800 dark:text-amber-200">
+              Sua loja permanece fechada até que você cadastre pelo menos um turno na grade semanal abaixo (ou abra manualmente).
+            </p>
+          )}
           <div className="grid gap-3 md:grid-cols-2">
             <div><Label htmlFor="overrideReason">Motivo da abertura/fechamento manual</Label><Input id="overrideReason" value={config.manualOverrideReason ?? ''} maxLength={300} onChange={(event) => change((draft) => { draft.manualOverrideReason = event.target.value || null; })} /></div>
             <div><Label htmlFor="pauseReason">Motivo da pausa</Label><Input id="pauseReason" value={config.pauseReason ?? ''} maxLength={300} onChange={(event) => change((draft) => { draft.pauseReason = event.target.value || null; })} /></div>
@@ -231,7 +236,7 @@ export default function OperatingHoursPage() {
         <Card><CardContent className="space-y-5 p-6">
           <div><h2 className="font-semibold">Grade semanal</h2><p className="text-sm text-muted-foreground">Um dia sem turnos permanece fechado. Adicione quantos turnos e pausas forem necessários.</p></div>
           {config.weekly.map((day) => <div key={day.dayOfWeek} className="space-y-3 rounded-xl border border-border p-4">
-            <div className="flex items-center justify-between"><b>{DAYS[day.dayOfWeek]}</b><Button type="button" size="sm" variant="outline" onClick={() => change((draft) => { draft.weekly.find((item) => item.dayOfWeek === day.dayOfWeek)?.shifts.push(structuredClone(DEFAULT_SHIFT)); })}>Adicionar turno</Button></div>
+            <div className="flex items-center justify-between"><b>{DAYS[day.dayOfWeek]}</b><Button type="button" size="sm" variant="outline" onClick={() => change((draft) => { const hadShifts = draft.weekly.some((item) => item.shifts.length > 0); draft.weekly.find((item) => item.dayOfWeek === day.dayOfWeek)?.shifts.push(structuredClone(DEFAULT_SHIFT)); if (!hadShifts) draft.scheduleEnforced = true; })}>Adicionar turno</Button></div>
             {!day.shifts.length && <p className="text-sm text-muted-foreground">Fechado</p>}
             {day.shifts.map((shift, shiftIndex) => <ShiftEditor key={`${day.dayOfWeek}-${shiftIndex}`} shift={shift} onChange={(next) => change((draft) => { const target = draft.weekly.find((item) => item.dayOfWeek === day.dayOfWeek); if (target) target.shifts[shiftIndex] = next; })} onRemove={() => change((draft) => { const target = draft.weekly.find((item) => item.dayOfWeek === day.dayOfWeek); if (target) target.shifts.splice(shiftIndex, 1); })} />)}
           </div>)}

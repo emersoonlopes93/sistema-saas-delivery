@@ -28,6 +28,17 @@ export default defineConfig(({ command, mode }) => {
       react(),
       {
         name: "pedehub-build-environment",
+        transformIndexHtml(html) {
+          const apiOrigin = new URL(
+            env.VITE_API_URL || "https://api2.kigula.dpdns.org/api",
+          ).origin;
+          const supabaseOrigin = new URL(
+            env.VITE_SUPABASE_URL || "https://supabase-dev.kigula.dpdns.org",
+          ).origin;
+          return html
+            .replaceAll("https://api2.kigula.dpdns.org", apiOrigin)
+            .replaceAll("https://supabase-dev.kigula.dpdns.org", supabaseOrigin);
+        },
         generateBundle() {
           this.emitFile({
             type: "asset",

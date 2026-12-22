@@ -1,0 +1,214 @@
+/* ==========================================================================
+   PedeHub Gestor Mobile — Design System Tokens (Light & Dark)
+   ========================================================================== */
+
+:root {
+  color-scheme: light;
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-synthesis: none;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+
+  /* Core surfaces & ink (Light) */
+  --bg: #F4F6F9;
+  --surface: #FFFFFF;
+  --surface-subtle: #F8FAFC;
+  --surface-muted: #EEF2F6;
+  --surface-elevated: #FFFFFF;
+  --ink: #192533;
+  --ink-secondary: #334155;
+  --muted: #64748B;
+  --muted-strong: #475569;
+  --border: #E3E8EF;
+  --border-strong: #CBD5E1;
+
+  /* Brand & accent (Light) */
+  --primary-brand: #16815E;
+  --primary-brand-hover: #11694C;
+  --primary-brand-active: #0E5840;
+  --primary-brand-deep: #0F5D44;
+  --primary-brand-ink: #FFFFFF;
+  --primary-soft: #E8F5EF;
+  --primary-soft-border: #B8E4D2;
+  --primary-mint: #E6F6F0;
+  --accent: #16815E;
+
+  /* Semantic tokens (Light) */
+  --success-bg: #ECFDF3;
+  --success-border: #A6F4C5;
+  --success-ink: #067647;
+  --success-dot: #16A34A;
+
+  --warn-bg: #FFFBEB;
+  --warn-border: #FDE68A;
+  --warn-ink: #B45309;
+  --warn-dot: #D97706;
+
+  --danger-bg: #FEF2F2;
+  --danger-border: #FECACA;
+  --danger-ink: #B91C1C;
+  --danger-solid: #DC2626;
+
+  --info-bg: #EFF6FF;
+  --info-border: #BFDBFE;
+  --info-ink: #1D4ED8;
+
+  --neutral-bg: #F1F5F9;
+  --neutral-ink: #475569;
+
+  /* Channel badges (Light) */
+  --channel-ifood-bg: #FFF1F2;
+  --channel-ifood-ink: #BE123C;
+  --channel-99-bg: #FFFBEB;
+  --channel-99-ink: #B45309;
+  --channel-wa-bg: #ECFDF3;
+  --channel-wa-ink: #047857;
+  --channel-pos-bg: #EFF6FF;
+  --channel-pos-ink: #1D4ED8;
+  --channel-store-bg: #E8F5EF;
+  --channel-store-ink: #11694C;
+
+  /* Focus ring */
+  --focus-ring: #16815E55;
+  --focus-outline: #16815E;
+
+  /* Radii */
+  --r-xs: 8px;
+  --r-sm: 10px;
+  --r-md: 12px;
+  --r-lg: 16px;
+  --r-xl: 20px;
+  --r-2xl: 24px;
+  --r-pill: 9999px;
+
+  /* Shadows */
+  --shadow-xs: 0 1px 2px rgb(15 23 42 / 0.04);
+  --shadow-sm: 0 2px 8px rgb(15 23 42 / 0.06);
+  --shadow-md: 0 8px 24px rgb(15 23 42 / 0.10);
+  --shadow-hero: 0 8px 20px rgb(22 129 94 / 0.22);
+
+  /* Layout metrics */
+  --nav-height: 64px;
+  --tap-min: 44px;
+  --page-max: 1120px;
+  --rail-width: 88px;
+
+  /* Legacy aliases for full compatibility with existing stylesheets */
+  --paper: var(--surface);
+  --line: var(--border);
+  --radius: 14px;
+  --card: var(--surface);
+  --foreground: 215 35% 18%;
+  --background: 0 0% 100%;
+  --primary: 160 72% 30%;
+  --primary-foreground: 0 0% 100%;
+
+  color: var(--ink);
+  background-color: var(--bg);
+}
+
+.dark {
+  color-scheme: dark;
+
+  /* Core surfaces & ink (Dark — designed, not inverted) */
+  --bg: #0F1722;
+  --surface: #182330;
+  --surface-subtle: #1E2B3B;
+  --surface-muted: #243344;
+  --surface-elevated: #202E3F;
+  --ink: #F1F5F9;
+  --ink-secondary: #CBD5E1;
+  --muted: #94A3B8;
+  --muted-strong: #CBD5E1;
+  --border: #2A3A4B;
+  --border-strong: #394D63;
+
+  /* Brand & accent (Dark) */
+  --primary-brand: #16815E;
+  --primary-brand-hover: #1C966E;
+  --primary-brand-active: #147354;
+  --primary-brand-deep: #0F5D44;
+  --primary-brand-ink: #FFFFFF;
+  --primary-soft: #123329;
+  --primary-soft-border: #1F5B47;
+  --primary-mint: #122723;
+  --accent: #34D399;
+
+  /* Semantic tokens (Dark — AA contrast) */
+  --success-bg: #102F24;
+  --success-border: #1F6349;
+  --success-ink: #6EE7B7;
+  --success-dot: #34D399;
+
+  --warn-bg: #31250E;
+  --warn-border: #785012;
+  --warn-ink: #FCD34D;
+  --warn-dot: #FBBF24;
+
+  --danger-bg: #36171A;
+  --danger-border: #7F2D33;
+  --danger-ink: #FCA5A5;
+  --danger-solid: #EF4444;
+
+  --info-bg: #142847;
+  --info-border: #264F8C;
+  --info-ink: #93C5FD;
+
+  --neutral-bg: #243344;
+  --neutral-ink: #CBD5E1;
+
+  /* Channel badges (Dark) */
+  --channel-ifood-bg: #3B1822;
+  --channel-ifood-ink: #FDA4AF;
+  --channel-99-bg: #33240C;
+  --channel-99-ink: #FCD34D;
+  --channel-wa-bg: #102F24;
+  --channel-wa-ink: #6EE7B7;
+  --channel-pos-bg: #152B4A;
+  --channel-pos-ink: #93C5FD;
+  --channel-store-bg: #123329;
+  --channel-store-ink: #6EE7B7;
+
+  /* Focus ring */
+  --focus-ring: #34D39966;
+  --focus-outline: #34D399;
+
+  /* Shadows */
+  --shadow-xs: 0 1px 2px rgb(0 0 0 / 0.25);
+  --shadow-sm: 0 2px 10px rgb(0 0 0 / 0.30);
+  --shadow-md: 0 10px 28px rgb(0 0 0 / 0.42);
+  --shadow-hero: 0 8px 22px rgb(0 0 0 / 0.35);
+
+  /* Legacy aliases */
+  --paper: var(--surface);
+  --line: var(--border);
+  --card: var(--surface);
+  --foreground: 210 25% 92%;
+  --background: 214 30% 15%;
+
+  color: var(--ink);
+  background-color: var(--bg);
+}
+
+/* Tabular numbers utility for currency, counters, times & order IDs */
+.tabular,
+.metrics strong,
+.order-card-id strong,
+.order-time,
+.ds-metric-value,
+.ds-hero-value,
+.ds-sales-value,
+.ds-chart-bar-value {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Keyboard open state hides fixed bottom navigation on mobile Android/WebView */
+html.keyboard-open .bottom-nav {
+  display: none !important;
+}
+html.keyboard-open main {
+  padding-bottom: 24px !important;
+}
+html.keyboard-open .fab {
+  display: none !important;
+}

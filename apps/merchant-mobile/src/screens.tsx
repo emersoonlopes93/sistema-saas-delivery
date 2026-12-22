@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   NavLink,
   Route,
@@ -9,88 +9,127 @@ import {
 } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
-  Home,
-  ClipboardList,
-  Bell,
-  UserRound,
   ArrowLeft,
-  Printer,
-  Store,
-  LogOut,
-  ChevronRight,
-  WifiOff,
-  Search,
-  UtensilsCrossed,
+  Banknote,
   BarChart3,
-  Menu,
-  Settings,
-  Eye,
-  EyeOff,
-  Truck,
+  Bike,
+  CheckCircle2,
+  ChevronRight,
+  ClipboardList,
+  Clock,
+  CreditCard,
+  History,
+  Home,
+  Loader2,
+  Lock,
+  LogOut,
+  Mail,
+  MapPin,
+  MoreHorizontal,
+  Phone,
+  Printer,
+  QrCode,
+  ShoppingBag,
+  Store,
+  UserRound,
+  UtensilsCrossed,
 } from "lucide-react";
 import { CatalogRoutes } from "./catalog";
 import { SettingsRoutes } from "./settings";
 import { DeliveriesScreen } from "./deliveries/DeliveriesScreen";
 import { FleetRadarMap } from "./deliveries/FleetRadarMap";
 import { runFirstLoginPermissionsOnboarding } from "./permissions-onboarding";
-import { StoreStatusControls, ThemeQuickToggle, AlertBell, More, Sales, UnitSwitcher } from "./shell-screens";
-import { Button, DispatchDialog } from "@saas/ui";
+import {
+  AlertBell,
+  More,
+  Sales,
+  StoreStatusControls,
+  ThemeQuickToggle,
+  UnitSwitcher,
+} from "./shell-screens";
+import { DispatchDialog } from "@saas/ui";
 import {
   canAssignDriverToOrder,
   DELIVERY_AVAILABILITY_LABELS,
   getNextOrderStatus,
   isValidOrderTransition,
-  describeStoreOperatingState,
   parseComboCompositionSnapshot,
   pizzaHistoricalDescription,
   resolveOrderDeliveryOwnership,
   type CommercialDashboardResponse,
-  type OperationalNotificationsFeedResponse,
-  type StoreOperatingState,
-  type OrderOperationalStatus,
-  type DeliveryDriverSummary,
   type DeliveriesOverviewResponse,
+  type DeliveryDriverSummary,
   type FleetOverviewResponse,
-  type PrintJobSummary,
+  type OperationalNotificationsFeedResponse,
+  type OrderOperationalStatus,
+  type StorePrinterSummary,
   type UserOperationalAlertPreferences,
 } from "@saas/contracts";
-import {
-  hasPermission,
-  Permissions,
-  type PermissionCode,
-} from "@saas/permissions";
+import { Capacitor } from "@capacitor/core";
+import { Permissions } from "@saas/permissions";
 import { api, auth, authActions, configured, epoch, queries } from "./client";
 import { useSession } from "./session";
 import {
+  BluetoothPrintNative,
   browserTest,
   Native,
-  secureStorage,
   permitSessionWrites,
+  secureStorage,
 } from "./native";
 import {
-  enablePush,
-  reconcilePush,
-  revokePush,
+  buildBluetoothOrderPrintPayload,
+  resolveTargetBluetoothPrinter,
+} from "./printing";
+import {
   disableLocalPush,
-  recoverPendingRevocations,
+  enablePush,
   getDevicePreferences,
+  reconcilePush,
+  recoverPendingRevocations,
+  revokePush,
   updateDevicePreferences,
 } from "./push";
 import { OperationalAlerts, testAlertSound, testAlertVoice } from "./alerts";
-import { randomId } from "./runtime";
 import { applyTheme } from "./theme";
 import type { Order } from "./order-types";
 import { App } from "@capacitor/app";
-import { printAgentGateway } from "./printing";
 import { PrintingScreen } from "./printing-screen";
+import loginHeroImg from "./assets/login-hero.jpg";
+import { PedeHubLogo, PedeHubMark } from "./ui/brand";
 import {
+  ChannelBadge,
+  HeroMetricCard,
+  MetricCard,
+  OrderProgressStepper,
+  SectionHeader,
+  SettingsGroup,
+} from "./ui/domain";
+import {
+  formatDashboardTodayLabel,
+  getOrderChannelMeta,
+} from "./ui/redesign-helpers";
+import {
+  Button,
+  ConfirmationDialog,
   DataState,
+  EmptyState,
+  FilterChip,
+  IconButton,
   Message,
+  OfflineState,
+  PageHeader,
+  PasswordInput,
+  SearchInput,
+  SegmentedControl,
+  StatusBadge,
+  TabBar,
   money,
   useCan,
+  useKeyboardOpen,
   useOnline,
   useResource,
 } from "./ui/kit";
+import { useToast } from "./ui/toast";
 import {
   collectActiveOrders,
   countActiveOrdersByTab,
@@ -98,15 +137,6 @@ import {
   type OrderManagerTab,
 } from "./order-list";
 
-const labels: Record<OrderOperationalStatus, string> = {
-  pending: "Novos",
-  accepted: "Aceitos",
-  preparing: "Em preparo",
-  ready: "Prontos",
-  dispatched: "Em entrega",
-  delivered: "Concluídos",
-  canceled: "Cancelados",
-};
 const singular: Record<OrderOperationalStatus, string> = {
   pending: "Novo",
   accepted: "Aceito",
@@ -116,17 +146,20 @@ const singular: Record<OrderOperationalStatus, string> = {
   delivered: "Concluído",
   canceled: "Cancelado",
 };
-const sources: Record<string, string> = {
-  storefront: "Cardápio digital",
-  pos: "PDV",
-  manual: "Manual",
-  whatsapp: "WhatsApp",
-  ifood: "iFood",
-  "99food": "99Food",
-  nine9food: "99Food",
-  merchant: "Loja",
-  web: "Cardápio digital",
+
+const statusTone: Record<
+  OrderOperationalStatus,
+  "pending" | "info" | "preparing" | "success" | "danger"
+> = {
+  pending: "pending",
+  accepted: "info",
+  preparing: "preparing",
+  ready: "success",
+  dispatched: "info",
+  delivered: "success",
+  canceled: "danger",
 };
+
 const payments: Record<string, string> = {
   pix: "Pix",
   cash: "Dinheiro",
@@ -147,18 +180,12 @@ const payments: Record<string, string> = {
   canceled: "Cancelado",
   unpaid: "Não pago",
 };
-const printStatuses: Record<string, string> = {
-  pending: "Na fila",
-  processing: "Imprimindo",
-  completed: "Concluído",
-  failed: "Falha",
-  canceled: "Cancelado",
-  uncertain: "Resultado incerto",
-};
+
 const translated = (
   value: string | null | undefined,
   map: Record<string, string>,
 ) => (value ? map[value] || "Não informado" : "Não informado");
+
 const actions: Partial<Record<OrderOperationalStatus, string>> = {
   accepted: "Aceitar pedido",
   preparing: "Iniciar preparo",
@@ -166,13 +193,27 @@ const actions: Partial<Record<OrderOperationalStatus, string>> = {
   dispatched: "Despachar pedido",
   delivered: "Concluir pedido",
 };
+
+const APP_ENV = (import.meta.env.VITE_APP_ENV || "dev").trim().toLowerCase();
+const IS_PROD_ENV = APP_ENV === "production" || APP_ENV === "prod";
+
 export function MobileApp() {
   const { session, loading, scope, error } = useSession();
   const navigate = useNavigate();
   const location = useLocation();
-  const isMoreRoute = ["/more", "/sales", "/settings", "/printing", "/alerts", "/account"].some(
+  useKeyboardOpen();
+
+  const isMoreRoute = [
+    "/more",
+    "/sales",
+    "/settings",
+    "/printing",
+    "/alerts",
+    "/account",
+  ].some(
     (prefix) =>
-      location.pathname === prefix || location.pathname.startsWith(`${prefix}/`),
+      location.pathname === prefix ||
+      location.pathname.startsWith(`${prefix}/`),
   );
   const [online, setOnline] = useState(navigator.onLine);
   const [reconnecting, setReconnecting] = useState(false);
@@ -182,6 +223,7 @@ export function MobileApp() {
     if (!session?.user?.id || !scope) return;
     void runFirstLoginPermissionsOnboarding(session.user.id, scope);
   }, [session?.user?.id, scope?.tenantId, scope?.storeId]);
+
   useEffect(() => {
     let active = true;
     const changed = () => {
@@ -242,45 +284,81 @@ export function MobileApp() {
       void rotated?.then((l) => l.remove());
     };
   }, [navigate, scope]);
-  if (loading)
+
+  // Share pending badge query with bottom nav (reuses cached query key from Dashboard)
+  const canOrders = Boolean(scope);
+  const navOrdersQ = useResource<{ items: Order[]; total: number }>(
+    "active",
+    "/orders?active=true&limit=100",
+    canOrders,
+    false,
+  );
+  const pendingBadgeCount =
+    navOrdersQ.data?.items.filter((o) => o.operational_status === "pending")
+      .length ?? 0;
+
+  if (loading) {
     return (
       <div className="welcome">
-        <span className="brand-mark">P</span>
-        <h1>PedeHub Gestor</h1>
+        <div className="context-picker-head">
+          <PedeHubMark size={54} />
+          <h1>PedeHub Gestor</h1>
+        </div>
         <Message error={Boolean(error)}>
           {error || "Validando sessão segura…"}
         </Message>
       </div>
     );
+  }
   if (!session) return <Login />;
   if (window.location.hash === "#/recover") return <PasswordRecovery />;
   if (!scope) return <ContextPicker />;
+
+  const navItems = [
+    { path: "/", title: "Início", Icon: Home, badge: 0 },
+    {
+      path: "/orders",
+      title: "Pedidos",
+      Icon: ClipboardList,
+      badge: pendingBadgeCount,
+    },
+    { path: "/deliveries", title: "Entregas", Icon: Bike, badge: 0 },
+    { path: "/catalog", title: "Cardápio", Icon: UtensilsCrossed, badge: 0 },
+    { path: "/more", title: "Mais", Icon: MoreHorizontal, badge: 0 },
+  ];
+
   return (
     <>
       <header className="topbar">
-        <div className="topbar-left">
-          <span className="brand-mark small" aria-hidden="true">P</span>
-          <UnitSwitcher />
+        <div className="topbar-row-main">
+          <NavLink to="/" className="topbar-brand-link" aria-label="PedeHub Gestor">
+            <PedeHubLogo size="sm" showEnvBadge />
+          </NavLink>
+          <div className="topbar-actions">
+            <ThemeQuickToggle />
+            <AlertBell />
+          </div>
         </div>
-        <div className="topbar-right">
+        <div className="topbar-row-context">
+          <UnitSwitcher />
           <StoreStatusControls />
-          <ThemeQuickToggle />
-          <AlertBell />
         </div>
       </header>
       <OperationalAlerts
         key={`${session.user.id}:${scope.tenantId}:${scope.storeId}`}
       />
-      {!online && (
-        <Message>
-          <WifiOff size={18} />
-          Sem conexão. As ações serão liberadas ao reconectar.
-        </Message>
-      )}
+      {!online && <OfflineState />}
       {online && reconnecting && (
-        <Message>Reconectando… Atualizando a operação com o servidor.</Message>
+        <div className="ds-banner" role="status" style={{ background: "var(--info-bg)", color: "var(--info-ink)" }}>
+          <Loader2 size={15} />
+          <span>Reconectando… Atualizando a operação com o servidor.</span>
+        </div>
       )}
-      {error && <Message error>{error}</Message>}
+      {error && (
+        <div style={{ padding: "10px 14px 0" }}>
+          <Message error>{error}</Message>
+        </div>
+      )}
       <main key={`${scope.tenantId}:${scope.storeId}`}>
         <Routes>
           <Route path="/" element={<Dashboard />} />
@@ -298,45 +376,50 @@ export function MobileApp() {
         </Routes>
       </main>
       <nav className="bottom-nav" aria-label="Navegação principal">
-        {[
-          ["/", "Início", Home],
-          ["/orders", "Pedidos", ClipboardList],
-          ["/deliveries", "Entregas", Truck],
-          ["/catalog", "Cardápio", UtensilsCrossed],
-          ["/more", "Mais", Menu],
-        ].map(([path, title, Icon]) => {
-          const I = Icon as typeof Home;
-          const target = String(path);
-          return (
-            <NavLink
-              key={target}
-              to={target}
-              end={target === "/"}
-              className={({ isActive }) =>
-                isActive || (target === "/more" && isMoreRoute)
-                  ? "active"
-                  : undefined
-              }
-            >
-              <I size={22} />
-              <span>{String(title)}</span>
-            </NavLink>
-          );
-        })}
+        {navItems.map(({ path, title, Icon, badge }) => (
+          <NavLink
+            key={path}
+            to={path}
+            end={path === "/"}
+            className={({ isActive }) =>
+              isActive || (path === "/more" && isMoreRoute)
+                ? "active"
+                : undefined
+            }
+          >
+            <span className="nav-icon-wrap">
+              <Icon size={21} strokeWidth={2.1} />
+              {badge > 0 && (
+                <span className="nav-badge" aria-label={`${badge} novos`}>
+                  {badge > 99 ? "99+" : badge}
+                </span>
+              )}
+            </span>
+            <span className="nav-label">{title}</span>
+          </NavLink>
+        ))}
       </nav>
     </>
   );
 }
+
 function Login() {
-  const [email, setEmail] = useState(""),
-    [password, setPassword] = useState(""),
-    [showPassword, setShowPassword] = useState(false),
-    [busy, setBusy] = useState(false),
-    [message, setMessage] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const [isSuccessMsg, setIsSuccessMsg] = useState(false);
   const { error } = useSession();
+
   async function submit(reset = false) {
+    if (reset && !email.trim()) {
+      setIsSuccessMsg(false);
+      setMessage("Informe seu e-mail acima para receber o link de redefinição.");
+      return;
+    }
     setBusy(true);
     setMessage("");
+    setIsSuccessMsg(false);
     try {
       if (!configured)
         throw new Error("Chave pública Supabase não configurada.");
@@ -344,148 +427,222 @@ function Login() {
       const r = await authActions.run(async () => {
         permitSessionWrites(true);
         return reset
-          ? await auth.auth.resetPasswordForEmail(email, {
+          ? await auth.auth.resetPasswordForEmail(email.trim(), {
               redirectTo: "https://pedehub.vercel.app/mobile/auth/callback",
             })
-          : await auth.auth.signInWithPassword({ email, password });
+          : await auth.auth.signInWithPassword({ email: email.trim(), password });
       });
       if (r.error) throw r.error;
-      if (reset)
+      if (reset) {
+        setIsSuccessMsg(true);
         setMessage("Se a conta existir, enviaremos instruções para o e-mail.");
+      }
     } catch (e) {
+      setIsSuccessMsg(false);
       setMessage(e instanceof Error ? e.message : "Não foi possível entrar.");
     } finally {
       setBusy(false);
     }
   }
+
   return (
-    <div className="login">
-      <div className="login-brand">
-        <span className="brand-mark">P</span>
-        <h1>
-          Seu restaurante.
-          <br />
-          <em>Na palma da mão.</em>
-        </h1>
-        <p>Pedidos, operação e alertas em um só lugar.</p>
-      </div>
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          void submit();
-        }}
-      >
-        <p className="eyebrow">PEDEHUB GESTOR</p>
-        <h2>Boas-vindas</h2>
-        <p className="muted">Entre com sua conta da equipe.</p>
-        <label>
-          E-mail
-          <input
-            type="email"
-            autoComplete="username"
-            required
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
+    <div className="auth-page">
+      <div className="auth-left-panel">
+        <div className="auth-hero-band">
+          <svg
+            className="auth-hero-waves"
+            viewBox="0 0 400 180"
+            preserveAspectRatio="none"
+            aria-hidden="true"
+          >
+            <path
+              d="M-20,60 C80,10 180,110 320,30 C370,0 410,40 430,20"
+              fill="none"
+              stroke="var(--primary-soft-border)"
+              strokeWidth="1.5"
+            />
+            <path
+              d="M-20,100 C90,40 200,150 350,60 C390,35 420,70 440,55"
+              fill="none"
+              stroke="var(--primary-soft-border)"
+              strokeWidth="1.2"
+            />
+          </svg>
+          <PedeHubLogo size="lg" />
+        </div>
+        <div className="auth-hero-photo-wrap">
+          <img
+            src={loginHeroImg}
+            alt="Gestor de restaurante sorrindo em ambiente operacional"
+            className="auth-hero-photo"
           />
-        </label>
-        <label>
-          Senha
-          <div className="password-field">
-            <input
-              type={showPassword ? "text" : "password"}
-              autoComplete="current-password"
+        </div>
+      </div>
+
+      <div className="auth-card">
+        <div className="auth-card-inner">
+          <h1>Bem-vindo ao PedeHub</h1>
+          <p className="auth-subtitle">Entre para gerenciar sua operação.</p>
+
+          <form
+            className="auth-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void submit();
+            }}
+          >
+            <label className="auth-field">
+              <span>E-mail</span>
+              <div className="ds-input-wrap">
+                <span className="ds-input-icon" aria-hidden="true">
+                  <Mail size={18} />
+                </span>
+                <input
+                  type="email"
+                  inputMode="email"
+                  autoComplete="username"
+                  placeholder="seu@email.com"
+                  required
+                  className="ds-input has-leading"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                />
+              </div>
+            </label>
+
+            <label className="auth-field">
+              <span>Senha</span>
+              <PasswordInput
+                leadingIcon={<Lock size={18} />}
+                autoComplete="current-password"
+                placeholder="Sua senha"
+                required
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+              />
+            </label>
+
+            <div className="auth-forgot-row">
+              <button
+                className="auth-forgot-btn"
+                type="button"
+                disabled={busy || !configured}
+                onClick={() => void submit(true)}
+              >
+                Esqueci minha senha
+              </button>
+            </div>
+
+            {(message || error) && (
+              <Message error={!isSuccessMsg}>{message || error}</Message>
+            )}
+
+            <Button
+              variant="primary"
+              fullWidth
+              className="auth-submit-btn"
+              disabled={busy || !configured}
+              type="submit"
+            >
+              {busy ? (
+                <>
+                  <Loader2 size={18} className="animate-spin" />
+                  Entrando…
+                </>
+              ) : (
+                "Entrar"
+              )}
+            </Button>
+          </form>
+
+          <div className="auth-secure-footer">
+            <Lock size={14} aria-hidden="true" />
+            <span>Conexão segura</span>
+            {!IS_PROD_ENV && (
+              <span className="ds-env-pill">{APP_ENV.toUpperCase()}</span>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function PasswordRecovery() {
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const [isErr, setIsErr] = useState(false);
+
+  return (
+    <div className="welcome">
+      <div className="context-picker-head">
+        <PedeHubLogo size="md" showEnvBadge />
+        <h1>Nova senha</h1>
+        <p className="muted">Defina uma nova senha segura para sua conta.</p>
+      </div>
+      <section className="panel">
+        <form
+          className="auth-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            setBusy(true);
+            setMessage("");
+            void authActions
+              .run(() => auth.auth.updateUser({ password }))
+              .then(({ error }) => {
+                if (error) {
+                  setIsErr(true);
+                  setMessage("Não foi possível atualizar a senha.");
+                } else {
+                  setIsErr(false);
+                  setMessage("Senha atualizada.");
+                  window.location.hash = "/";
+                }
+              })
+              .finally(() => setBusy(false));
+          }}
+        >
+          <label className="auth-field">
+            <span>Nova senha (mínimo 12 caracteres)</span>
+            <PasswordInput
+              leadingIcon={<Lock size={18} />}
+              minLength={12}
               required
+              autoComplete="new-password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
             />
-            <button
-              type="button"
-              className="ghost-btn"
-              aria-label={showPassword ? "Ocultar senha" : "Mostrar senha"}
-              onClick={() => setShowPassword((v) => !v)}
-            >
-              {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
-            </button>
-          </div>
-        </label>
-        {(message || error) && <Message error>{message || error}</Message>}
-        <Button
-          className="primary"
-          disabled={busy || !configured}
-          type="submit"
-        >
-          {busy ? "Entrando…" : "Entrar na minha conta"}
-          <ChevronRight size={18} />
-        </Button>
-        <button
-          className="text-button"
-          type="button"
-          disabled={busy || !email || !configured}
-          onClick={() => void submit(true)}
-        >
-          Esqueci minha senha
-        </button>
-        <small>
-          Conexão segura · Ambiente {import.meta.env.VITE_APP_ENV || "DEV"}
-        </small>
-      </form>
+          </label>
+          {message && <Message error={isErr}>{message}</Message>}
+          <Button variant="primary" fullWidth type="submit" disabled={busy}>
+            {busy ? "Salvando…" : "Salvar nova senha"}
+          </Button>
+        </form>
+      </section>
     </div>
   );
 }
-function PasswordRecovery() {
-  const [password, setPassword] = useState(""),
-    [message, setMessage] = useState("");
-  return (
-    <div className="welcome">
-      <h1>Nova senha</h1>
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          void authActions
-            .run(() => auth.auth.updateUser({ password }))
-            .then(({ error }) => {
-              setMessage(
-                error
-                  ? "Não foi possível atualizar a senha."
-                  : "Senha atualizada.",
-              );
-              if (!error) window.location.hash = "/";
-            });
-        }}
-      >
-        <label>
-          Senha com pelo menos 12 caracteres
-          <input
-            type="password"
-            minLength={12}
-            required
-            autoComplete="new-password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-          />
-        </label>
-        <button>Salvar nova senha</button>
-        {message && <Message>{message}</Message>}
-      </form>
-    </div>
-  );
-}
+
 function ContextPicker() {
   const online = useOnline();
   const { memberships, error, select, logout, reload } = useSession();
   const navigate = useNavigate();
   const [busy, setBusy] = useState(false);
+
   return (
     <div className="context-picker">
-      <span className="brand-mark">P</span>
-      <h1>Onde vamos operar?</h1>
-      <p className="muted">Selecione a empresa e a unidade.</p>
+      <div className="context-picker-head">
+        <PedeHubLogo size="md" showEnvBadge />
+        <h1>Onde vamos operar?</h1>
+        <p className="muted">Selecione a empresa e a unidade.</p>
+      </div>
       {error && <Message error>{error}</Message>}
       {memberships.map((m) => (
-        <section className="panel" key={m.tenantId}>
-          <h2>{m.tenantName}</h2>
+        <SettingsGroup key={m.tenantId} title={m.tenantName}>
           {m.stores.map((s) => (
             <button
+              type="button"
               className="store-option"
               disabled={busy || !online}
               key={s.storeId}
@@ -497,44 +654,35 @@ function ContextPicker() {
                   .finally(() => setBusy(false));
               }}
             >
-              <Store />
+              <span className="store-option-icon" aria-hidden="true">
+                <Store size={18} />
+              </span>
               <span>{s.storeName}</span>
-              <ChevronRight />
+              <ChevronRight size={18} color="var(--muted)" />
             </button>
           ))}
-        </section>
+        </SettingsGroup>
       ))}
       {!memberships.length && (
-        <Message>
-          Nenhum vínculo operacional disponível.
-          <button onClick={() => void reload()}>Atualizar vínculos</button>
-        </Message>
+        <EmptyState
+          title="Nenhum vínculo disponível"
+          hint="Peça ao administrador para liberar acesso à sua unidade."
+          action={
+            <button type="button" onClick={() => void reload()}>
+              Atualizar vínculos
+            </button>
+          }
+        />
       )}
-      <button onClick={() => void logout()}>Sair da conta</button>
+      <button type="button" className="logout" onClick={() => void logout()}>
+        <LogOut size={18} />
+        Sair da conta
+      </button>
     </div>
   );
 }
-function PageTitle({
-  title,
-  subtitle,
-  children,
-}: {
-  title: string;
-  subtitle?: string;
-  children?: ReactNode;
-}) {
-  return (
-    <div className="page-title">
-      <div>
-        {subtitle && <p className="eyebrow">{subtitle}</p>}
-        <h1>{title}</h1>
-      </div>
-      {children}
-    </div>
-  );
-}
+
 function Dashboard() {
-  const { scope } = useSession();
   const can = useCan();
   const orders = useResource<{ items: Order[]; total: number }>(
     "active",
@@ -542,119 +690,154 @@ function Dashboard() {
     can(Permissions.ORDERS_VIEW),
     true,
   );
+  const canFinancial =
+    can(Permissions.ORDERS_VIEW) && can(Permissions.STORE_SETTINGS_MANAGE);
   const dashboard = useResource<CommercialDashboardResponse>(
     "dashboard",
     "/orders/dashboard?period=today",
-    can(Permissions.ORDERS_VIEW) && can(Permissions.STORE_SETTINGS_MANAGE),
+    canFinancial,
     true,
   );
   const pendingCount =
-    orders.data?.items.filter((o) => o.operational_status === "pending").length ?? 0;
+    orders.data?.items.filter((o) => o.operational_status === "pending")
+      .length ?? 0;
 
   return (
-    <>
-      <PageTitle title="Visão da operação" subtitle={`${scope?.tenantName ?? ""} · ${scope?.storeName ?? ""}`} />
+    <div className="stack">
+      <PageHeader
+        title="Visão da operação"
+        subtitle={formatDashboardTodayLabel()}
+      />
 
       {can(Permissions.ORDERS_VIEW) ? (
-        <DataState query={orders}>
-          <div className="section-title compact-section-title">
-            <h2>Resumo do dia</h2>
-          </div>
-          <div className="metrics home-metrics">
-            <article>
-              <span>Pedidos ativos</span>
-              <strong>{orders.data?.total ?? 0}</strong>
-              <small>na unidade</small>
-            </article>
-            <article className={pendingCount > 0 ? "metric-highlight" : undefined}>
-              <span>Aguardando aceite</span>
-              <strong>{pendingCount}</strong>
-              <small>nesta consulta</small>
-            </article>
-            {dashboard.data && (
+        <DataState query={orders} rows={3}>
+          {canFinancial && dashboard.data && (
+            <HeroMetricCard
+              label="Faturamento hoje"
+              value={money(dashboard.data.summary.eligibleTotalCents)}
+              caption={`${dashboard.data.summary.eligibleOrders} pedido(s) válidos`}
+              icon={<BarChart3 size={56} strokeWidth={1.6} />}
+            />
+          )}
+
+          <div className="dash-metrics-grid">
+            <MetricCard
+              label="Pedidos ativos"
+              value={orders.data?.total ?? 0}
+              caption="na unidade"
+              icon={<ShoppingBag size={18} />}
+            />
+            <MetricCard
+              label="Aguardando aceite"
+              value={pendingCount}
+              caption={pendingCount > 0 ? "ação necessária" : "tudo em dia"}
+              icon={<Clock size={18} />}
+              highlight={pendingCount > 0}
+            />
+            {canFinancial && dashboard.data && (
               <>
-                <article>
-                  <span>Pedidos hoje</span>
-                  <strong>{dashboard.data.summary.totalOrders}</strong>
-                  <small>{dashboard.data.summary.completedOrders} concluídos</small>
-                </article>
-                <article>
-                  <span>Faturamento hoje</span>
-                  <strong>{money(dashboard.data.summary.eligibleTotalCents)}</strong>
-                  <small>{dashboard.data.summary.eligibleOrders} pedidos válidos</small>
-                </article>
-                <article>
-                  <span>Ticket médio</span>
-                  <strong>{money(dashboard.data.summary.averageTicketCents)}</strong>
-                  <small>hoje</small>
-                </article>
+                <MetricCard
+                  label="Pedidos hoje"
+                  value={dashboard.data.summary.totalOrders}
+                  caption={`${dashboard.data.summary.completedOrders} concluídos`}
+                  icon={<ClipboardList size={18} />}
+                />
+                <MetricCard
+                  label="Ticket médio"
+                  value={money(dashboard.data.summary.averageTicketCents)}
+                  caption="hoje"
+                  icon={<CreditCard size={18} />}
+                />
               </>
             )}
           </div>
 
           <div className="quick-actions-grid" aria-label="Ações rápidas">
-            <NavLink className="quick-action-chip" to="/orders">
-              <ClipboardList size={18} />
+            <NavLink className="quick-action-tile" to="/orders">
+              <ShoppingBag size={21} />
               <span>Pedidos</span>
             </NavLink>
             {can(Permissions.CATALOG_VIEW) && (
-              <NavLink className="quick-action-chip" to="/catalog">
-                <UtensilsCrossed size={18} />
+              <NavLink className="quick-action-tile" to="/catalog">
+                <UtensilsCrossed size={21} />
                 <span>Cardápio</span>
               </NavLink>
             )}
             {can(Permissions.STORE_SETTINGS_MANAGE) && (
-              <NavLink className="quick-action-chip" to="/sales">
-                <BarChart3 size={18} />
+              <NavLink className="quick-action-tile" to="/sales">
+                <BarChart3 size={21} />
                 <span>Vendas</span>
               </NavLink>
             )}
             {can(Permissions.PRINTING_VIEW) && (
-              <NavLink className="quick-action-chip accent" to="/printing">
-                <Printer size={18} />
+              <NavLink className="quick-action-tile is-accent" to="/printing">
+                <Printer size={21} />
                 <span>Impressão</span>
               </NavLink>
             )}
           </div>
 
-          <div className="section-title">
-            <h2>Pedidos recentes</h2>
-            <NavLink to="/orders">
-              Ver todos <ChevronRight size={16} />
-            </NavLink>
-          </div>
-          <div className="order-grid">
-            {orders.data?.items.slice(0, 4).map((o) => (
-              <OrderCard key={o.id} order={o} />
-            ))}
-          </div>
-          {!orders.data?.items.length && (
-            <Message>Tudo em dia. Novos pedidos aparecerão aqui.</Message>
+          <SectionHeader
+            title="Pedidos recentes"
+            action={
+              <NavLink to="/orders">
+                Ver todos <ChevronRight size={15} />
+              </NavLink>
+            }
+          />
+          {orders.data?.items.length ? (
+            <div className="recent-orders-list">
+              {orders.data.items.slice(0, 4).map((o) => (
+                <NavLink
+                  key={o.id}
+                  to={`/orders/${o.id}`}
+                  className="recent-order-row"
+                >
+                  <span className="recent-order-icon" aria-hidden="true">
+                    <ShoppingBag size={19} />
+                  </span>
+                  <div className="recent-order-body">
+                    <strong className="tabular">#{o.order_number}</strong>
+                    <span>{o.customer_name}</span>
+                  </div>
+                  <div className="recent-order-right">
+                    <strong className="tabular">{money(o.total_cents)}</strong>
+                    <ChevronRight size={16} color="var(--muted)" />
+                  </div>
+                </NavLink>
+              ))}
+            </div>
+          ) : (
+            <EmptyState
+              title="Tudo em dia"
+              hint="Novos pedidos aparecerão aqui automaticamente."
+              icon={<CheckCircle2 size={24} />}
+            />
           )}
           {(orders.data?.total ?? 0) > 100 && (
-            <p className="muted">
+            <p className="muted" style={{ fontSize: 12 }}>
               Contagens por etapa limitadas aos 100 pedidos consultados.
             </p>
           )}
         </DataState>
       ) : (
-        <Message>Seu papel não possui acesso a pedidos.</Message>
+        <EmptyState
+          title="Acesso restrito"
+          hint="Seu papel não possui acesso à listagem de pedidos."
+        />
       )}
-    </>
+    </div>
   );
 }
+
 function formatOrderElapsed(createdAt: string): string {
   const createdMs = new Date(createdAt).getTime();
   if (!Number.isFinite(createdMs)) return "";
   const diffMin = Math.max(0, Math.floor((Date.now() - createdMs) / 60_000));
-  const time = new Date(createdMs).toLocaleTimeString("pt-BR", {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-  if (diffMin < 1) return `${time} · agora`;
-  if (diffMin < 60) return `${time} · há ${diffMin} min`;
+  if (diffMin < 1) return "agora";
+  if (diffMin < 60) return `há ${diffMin} min`;
   const hours = Math.floor(diffMin / 60);
-  if (hours < 24) return `${time} · há ${hours}h`;
+  if (hours < 24) return `há ${hours}h`;
   return new Date(createdMs).toLocaleDateString("pt-BR", {
     day: "2-digit",
     month: "2-digit",
@@ -674,6 +857,7 @@ function OrderCard({
 }) {
   const can = useCan();
   const online = useOnline();
+  const { showToast } = useToast();
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState("");
   const itemCount = (o.order_items ?? []).reduce(
@@ -715,6 +899,10 @@ function OrderCard({
       });
       epoch.assert(captured);
       await queries.invalidateQueries();
+      showToast({
+        title: `Pedido #${o.order_number}: ${singular[next]}`,
+        tone: "success",
+      });
       onChanged?.();
     } catch (e) {
       if (captured === epoch.generation) {
@@ -730,61 +918,81 @@ function OrderCard({
   }
 
   return (
-    <article className="order-card order-card-compact">
+    <article className="order-card">
       <NavLink className="order-card-link" to={`/orders/${o.id}`}>
-        <div className="card-top">
+        <div className="order-card-top">
           <div className="order-card-id">
             <strong>#{o.order_number}</strong>
-            <span className="order-source-pill">
-              {translated(o.external_provider || o.source, sources)}
-            </span>
+            <ChannelBadge
+              source={o.source}
+              externalProvider={o.external_provider}
+            />
           </div>
-          <span className={`badge status-${o.operational_status}`}>
+          <StatusBadge tone={statusTone[o.operational_status]}>
             {singular[o.operational_status]}
-          </span>
+          </StatusBadge>
         </div>
-        <div className="order-card-main">
-          <h3>{o.customer_name}</h3>
-          <small className="order-time">{formatOrderElapsed(o.created_at)}</small>
+        <div className="order-card-meta-row">
+          <div className="order-card-customer">
+            <UserRound size={14} aria-hidden="true" />
+            <span>{o.customer_name}</span>
+          </div>
+          <small className="order-time">
+            {formatOrderElapsed(o.created_at)}
+          </small>
         </div>
-        <p className="order-items-preview">
-          {o.order_items
-            ?.map((i) => `${i.quantity}× ${i.product_name}`)
-            .join(" · ") || "Ver detalhes do pedido"}
-        </p>
-        <div className="card-bottom">
+        <div className="order-items-preview">
+          <ShoppingBag size={14} aria-hidden="true" style={{ flexShrink: 0, marginTop: 2 }} />
           <span>
-            {o.fulfillment_type === "delivery" ? "Entrega" : "Retirada"}
-            {itemCount > 0
-              ? ` · ${itemCount} ${itemCount === 1 ? "item" : "itens"}`
-              : ""}
+            {o.order_items
+              ?.map((i) => `${i.quantity}× ${i.product_name}`)
+              .join(" · ") || "Ver detalhes do pedido"}
           </span>
-          <strong>{money(o.total_cents)}</strong>
+        </div>
+        <div className="order-card-footer">
+          <span className="order-card-fulfillment">
+            {o.fulfillment_type === "delivery" ? (
+              <Bike size={14} aria-hidden="true" />
+            ) : (
+              <Store size={14} aria-hidden="true" />
+            )}
+            <span>
+              {o.fulfillment_type === "delivery" ? "Entrega" : "Retirada"}
+              {itemCount > 0
+                ? ` · ${itemCount} ${itemCount === 1 ? "item" : "itens"}`
+                : ""}
+            </span>
+          </span>
+          <strong className="order-card-total tabular">
+            {money(o.total_cents)}
+          </strong>
         </div>
       </NavLink>
       {actionError && <Message error>{actionError}</Message>}
       {canAdvance && next && actions[next] && (
-        <div className="order-card-actions">
-          <button
-            type="button"
-            className="primary order-quick-btn"
-            disabled={busy || !online || ownershipUnknown}
-            title={
-              ownershipUnknown
-                ? "Abra o pedido para definir a responsabilidade da entrega"
-                : undefined
-            }
-            onClick={() => void advanceOrder()}
-          >
-            {busy ? "Atualizando…" : actions[next]}
-          </button>
-        </div>
+        <button
+          type="button"
+          className="ds-btn ds-btn-primary order-quick-btn"
+          disabled={busy || !online || ownershipUnknown}
+          title={
+            ownershipUnknown
+              ? "Abra o pedido para definir a responsabilidade da entrega"
+              : undefined
+          }
+          onClick={() => void advanceOrder()}
+        >
+          {busy ? "Atualizando…" : actions[next]}
+        </button>
       )}
     </article>
   );
 }
 
-const ORDER_TABS: { id: Exclude<OrderManagerTab, "history">; label: string; empty: string }[] = [
+const ACTIVE_ORDER_TABS: ReadonlyArray<{
+  id: Exclude<OrderManagerTab, "history">;
+  label: string;
+  empty: string;
+}> = [
   {
     id: "new",
     label: "Novos",
@@ -803,18 +1011,40 @@ const ORDER_TABS: { id: Exclude<OrderManagerTab, "history">; label: string; empt
 ];
 
 function Orders() {
-  const [tab, setTab] = useState<OrderManagerTab>("new"),
-    [search, setSearch] = useState(""),
-    [fulfillment, setFulfillment] = useState(""),
-    [source, setSource] = useState(""),
-    [historyStatus, setHistoryStatus] = useState<"delivered" | "canceled" | "">("delivered"),
-    [offset, setOffset] = useState(0);
+  const [tab, setTab] = useState<OrderManagerTab>("new");
+  const [search, setSearch] = useState("");
+  const [fulfillment, setFulfillment] = useState("");
+  const [source, setSource] = useState("");
+  const [historyStatus, setHistoryStatus] = useState<
+    "delivered" | "canceled" | ""
+  >("delivered");
+  const [offset, setOffset] = useState(0);
   const can = useCan();
   const { scope } = useSession();
-  const [dispatchOpen,setDispatchOpen]=useState(false);
-  useEffect(()=>setDispatchOpen(false),[scope?.tenantId,scope?.storeId]);
-  const loadDispatch=useCallback(async(signal:AbortSignal)=>{const [overview,fleet]=await Promise.all([api<DeliveriesOverviewResponse>('/deliveries/overview',{signal}),api<FleetOverviewResponse>('/deliveries/fleet/overview',{signal})]);return {orders:overview.awaitingAssignment,drivers:fleet.drivers,storeOrigin:fleet.storeOrigin}},[scope?.tenantId,scope?.storeId]);
-  const submitDispatch=useCallback((payload:unknown)=>api('/deliveries/fleet/batch-assign',{method:'POST',body:payload}),[scope?.tenantId,scope?.storeId]);
+  const [dispatchOpen, setDispatchOpen] = useState(false);
+  useEffect(() => setDispatchOpen(false), [scope?.tenantId, scope?.storeId]);
+
+  const loadDispatch = useCallback(
+    async (signal: AbortSignal) => {
+      const [overview, fleet] = await Promise.all([
+        api<DeliveriesOverviewResponse>("/deliveries/overview", { signal }),
+        api<FleetOverviewResponse>("/deliveries/fleet/overview", { signal }),
+      ]);
+      return {
+        orders: overview.awaitingAssignment,
+        drivers: fleet.drivers,
+        storeOrigin: fleet.storeOrigin,
+      };
+    },
+    [scope?.tenantId, scope?.storeId],
+  );
+
+  const submitDispatch = useCallback(
+    (payload: unknown) =>
+      api("/deliveries/fleet/batch-assign", { method: "POST", body: payload }),
+    [scope?.tenantId, scope?.storeId],
+  );
+
   const filters = {
     ...(fulfillment ? { fulfillment } : {}),
     ...(source ? { source } : {}),
@@ -839,7 +1069,14 @@ function Orders() {
     queryFn: ({ signal }) =>
       collectActiveOrders<Order>((cursor, l) =>
         api<{ items: Order[]; total: number }>(
-          `/orders?${new URLSearchParams({ limit: String(l), active: "true", ...filters, ...(cursor ? { beforeCreatedAt: cursor.createdAt, beforeId: cursor.id } : {}) })}`,
+          `/orders?${new URLSearchParams({
+            limit: String(l),
+            active: "true",
+            ...filters,
+            ...(cursor
+              ? { beforeCreatedAt: cursor.createdAt, beforeId: cursor.id }
+              : {}),
+          })}`,
           { signal },
         ),
       ),
@@ -851,10 +1088,8 @@ function Orders() {
 
   const activeItems = activeQuery.data?.items ?? [];
   const activeCounts = countActiveOrdersByTab(activeItems);
-  const visibleActive = isHistory
-    ? []
-    : filterOrdersForTab(activeItems, tab);
-  const activeTabMeta = ORDER_TABS.find((t) => t.id === tab);
+  const visibleActive = isHistory ? [] : filterOrdersForTab(activeItems, tab);
+  const activeTabMeta = ACTIVE_ORDER_TABS.find((t) => t.id === tab);
 
   const q = (isHistory ? historyQuery : activeQuery) as {
     data?: { items: Order[]; total: number; truncated?: boolean };
@@ -863,163 +1098,181 @@ function Orders() {
     error: Error | null;
     refetch: () => unknown;
   };
-  const displayedItems = isHistory ? (historyQuery.data?.items ?? []) : visibleActive;
+  const displayedItems = isHistory
+    ? (historyQuery.data?.items ?? [])
+    : visibleActive;
 
   return (
     <>
-      {can(Permissions.DELIVERIES_DISPATCH)&&<DispatchDialog open={dispatchOpen} onClose={()=>setDispatchOpen(false)} load={loadDispatch} submit={submitDispatch} onDone={()=>void activeQuery.refetch()} renderPreview={(snapshot,orders)=><FleetRadarMap drivers={[]} runs={[]} storeOrigin={snapshot.storeOrigin} ordersById={new Map(orders.map(o=>[o.id,o]))}/>}/>}
-      <div className="orders-header-row">
-        <PageTitle title="Pedidos" />
-        <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-          {can(Permissions.DELIVERIES_DISPATCH)&&<button type="button" className="ghost-btn" onClick={()=>setDispatchOpen(true)}>Montar rota</button>}
+      {can(Permissions.DELIVERIES_DISPATCH) && (
+        <DispatchDialog
+          open={dispatchOpen}
+          onClose={() => setDispatchOpen(false)}
+          load={loadDispatch}
+          submit={submitDispatch}
+          onDone={() => void activeQuery.refetch()}
+          renderPreview={(snapshot, orders) => (
+            <FleetRadarMap
+              drivers={[]}
+              runs={[]}
+              storeOrigin={snapshot.storeOrigin}
+              ordersById={new Map(orders.map((o) => [o.id, o]))}
+            />
+          )}
+        />
+      )}
 
-        </div>
-      </div>
+      <PageHeader
+        title={isHistory ? "Histórico" : "Pedidos"}
+        onBack={isHistory ? () => setTab("new") : undefined}
+        backLabel="Voltar aos pedidos ativos"
+        actions={
+          <>
+            {can(Permissions.DELIVERIES_DISPATCH) && !isHistory && (
+              <button
+                type="button"
+                className="compact-btn"
+                onClick={() => setDispatchOpen(true)}
+              >
+                <Bike size={15} />
+                <span>Rota</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className={`compact-btn ${isHistory ? "primary" : "ghost"}`}
+              aria-pressed={isHistory}
+              onClick={() => {
+                setTab(isHistory ? "new" : "history");
+                setOffset(0);
+              }}
+            >
+              <History size={16} />
+              <span>{isHistory ? "Ativos" : "Histórico"}</span>
+            </button>
+          </>
+        }
+      />
 
-      <div className="order-tabs" role="tablist" aria-label="Etapas dos pedidos">
-        {ORDER_TABS.map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            role="tab"
-            aria-selected={tab === t.id}
-            className={tab === t.id ? "order-tab active" : "order-tab"}
-            onClick={() => setTab(t.id)}
-          >
-            <span>{t.label}</span>
-            <span className="order-tab-count">
-              {activeQuery.data ? activeCounts[t.id] : "–"}
-            </span>
-          </button>
-        ))}
-        <button
-          type="button"
-          role="tab"
-          aria-selected={isHistory}
-          className={isHistory ? "order-tab active" : "order-tab"}
-          onClick={() => {
-            setTab("history");
+      <SearchInput
+        ariaLabel="Buscar pedido ou cliente"
+        placeholder="Buscar pedido ou cliente"
+        value={search}
+        onChange={(v) => {
+          setSearch(v);
+          setOffset(0);
+        }}
+      />
+
+      <div className="orders-filters-row">
+        <select
+          aria-label="Origem do pedido"
+          value={source}
+          onChange={(e) => {
+            setSource(e.target.value);
             setOffset(0);
           }}
         >
-          <span>Histórico</span>
-          {isHistory && historyQuery.data && (
-            <span className="order-tab-count">{historyQuery.data.total}</span>
-          )}
-        </button>
+          <option value="">Todos os canais</option>
+          <option value="storefront">Cardápio digital</option>
+          <option value="pos">PDV</option>
+          <option value="marketplace">Marketplaces</option>
+          <option value="ifood">iFood</option>
+          <option value="99food">99Food</option>
+        </select>
+        <select
+          aria-label="Modalidade do pedido"
+          value={fulfillment}
+          onChange={(e) => {
+            setFulfillment(e.target.value);
+            setOffset(0);
+          }}
+        >
+          <option value="">Entrega e retirada</option>
+          <option value="delivery">Entrega</option>
+          <option value="pickup">Retirada</option>
+        </select>
       </div>
 
-      <div className="filters orders-filters-compact">
-        <label className="search">
-          <Search size={19} />
-          <input
-            aria-label="Buscar pedido ou cliente"
-            placeholder="Buscar número ou cliente"
-            value={search}
-            onChange={(e) => {
-              setSearch(e.target.value);
-              setOffset(0);
-            }}
-          />
-        </label>
-        <label>
-          Origem
-          <select
-            aria-label="Origem do pedido"
-            value={source}
-            onChange={(e) => {
-              setSource(e.target.value);
-              setOffset(0);
-            }}
-          >
-            <option value="">Todas</option>
-            <option value="storefront">Cardápio digital</option>
-            <option value="pos">PDV</option>
-            <option value="marketplace">Marketplaces</option>
-            <option value="ifood">iFood</option>
-            <option value="99food">99Food</option>
-          </select>
-        </label>
-        <label>
-          Modalidade
-          <select
-            value={fulfillment}
-            onChange={(e) => {
-              setFulfillment(e.target.value);
-              setOffset(0);
-            }}
-          >
-            <option value="">Todas</option>
-            <option value="delivery">Entrega</option>
-            <option value="pickup">Retirada</option>
-          </select>
-        </label>
-      </div>
-
-      {isHistory && (
+      {!isHistory ? (
+        <TabBar
+          ariaLabel="Etapas dos pedidos"
+          activeId={tab as Exclude<OrderManagerTab, "history">}
+          onChange={(nextTab) => setTab(nextTab)}
+          items={ACTIVE_ORDER_TABS.map((t) => ({
+            id: t.id,
+            label: t.label,
+            count: activeQuery.data ? activeCounts[t.id] : "–",
+          }))}
+        />
+      ) : (
         <div className="chip-row" role="group" aria-label="Filtro do histórico">
-          {[
-            ["delivered", "Concluídos"],
-            ["canceled", "Cancelados"],
-            ["", "Todos"],
-          ].map(([value, label]) => (
-            <button
+          {(
+            [
+              ["delivered", "Concluídos"],
+              ["canceled", "Cancelados"],
+              ["", "Todos"],
+            ] as const
+          ).map(([value, label]) => (
+            <FilterChip
               key={value || "all"}
-              type="button"
-              aria-pressed={historyStatus === value}
+              active={historyStatus === value}
               onClick={() => {
-                setHistoryStatus(value as "delivered" | "canceled" | "");
+                setHistoryStatus(value);
                 setOffset(0);
               }}
             >
               {label}
-            </button>
+            </FilterChip>
           ))}
         </div>
       )}
 
       {!can(Permissions.ORDERS_VIEW) ? (
-        <Message>Acesso a pedidos não permitido.</Message>
+        <EmptyState title="Acesso restrito" hint="Acesso a pedidos não permitido." />
       ) : (
-        <DataState query={q} empty={!displayedItems.length}>
-          {displayedItems.length === 0 ? (
-            <Message>
-              {activeTabMeta?.empty || "Nenhum pedido encontrado para os filtros atuais."}
-            </Message>
-          ) : (
-            <div className="order-grid">
-              {displayedItems.map((o) => (
-                <OrderCard
-                  key={o.id}
-                  order={o}
-                  showQuickAction={!isHistory}
-                  onChanged={() => void q.refetch()}
-                />
-              ))}
-            </div>
-          )}
+        <DataState
+          query={q}
+          empty={!displayedItems.length}
+          emptyText={
+            activeTabMeta?.empty ||
+            "Nenhum pedido encontrado para os filtros atuais."
+          }
+        >
+          <div className="order-grid">
+            {displayedItems.map((o) => (
+              <OrderCard
+                key={o.id}
+                order={o}
+                showQuickAction={!isHistory}
+                onChanged={() => void q.refetch()}
+              />
+            ))}
+          </div>
         </DataState>
       )}
 
       {!isHistory && activeQuery.data?.truncated && (
         <Message>
-          Exibindo {activeQuery.data.items.length} de {activeQuery.data.total} pedidos ativos. Use
-          os filtros para ver os demais.
+          Exibindo {activeQuery.data.items.length} de {activeQuery.data.total}{" "}
+          pedidos ativos. Use os filtros para ver os demais.
         </Message>
       )}
       {isHistory && (historyQuery.data?.total ?? 0) > 0 && (
         <div className="pagination">
           <button
+            type="button"
             disabled={offset === 0}
             onClick={() => setOffset(Math.max(0, offset - 30))}
           >
             Anterior
           </button>
-          <span>
-            {offset + 1}–{Math.min(offset + 30, historyQuery.data?.total ?? 0)} de{" "}
-            {historyQuery.data?.total ?? 0}
+          <span className="tabular">
+            {offset + 1}–{Math.min(offset + 30, historyQuery.data?.total ?? 0)}{" "}
+            de {historyQuery.data?.total ?? 0}
           </span>
           <button
+            type="button"
             disabled={offset + 30 >= (historyQuery.data?.total ?? 0)}
             onClick={() => setOffset(offset + 30)}
           >
@@ -1030,6 +1283,13 @@ function Orders() {
     </>
   );
 }
+
+function PaymentIcon({ method }: { method?: string | null }) {
+  if (method === "pix") return <QrCode size={18} />;
+  if (method === "cash") return <Banknote size={18} />;
+  return <CreditCard size={18} />;
+}
+
 function OrderDetail() {
   const online = useOnline();
   const { id } = useParams();
@@ -1041,28 +1301,44 @@ function OrderDetail() {
     true,
   );
   const navigate = useNavigate();
-  const [busy, setBusy] = useState(false),
-    [error, setError] = useState(""),
-    [reason, setReason] = useState(""),
-    [cancel, setCancel] = useState(false);
-  const o = q.data;
+  const { showToast } = useToast();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [reason, setReason] = useState("");
+  const [cancelOpen, setCancelOpen] = useState(false);
   const [notice, setNotice] = useState("");
+  const [missingBtPrinter, setMissingBtPrinter] = useState(false);
+  const o = q.data;
+  const printersQ = useResource<{ items: StorePrinterSummary[] }>(
+    "printing-printers",
+    "/printing/printers",
+    can(Permissions.PRINTING_PRINT),
+  );
+
   async function mutate(path: string, body: unknown, method = "PATCH") {
     if (!navigator.onLine || busy) return;
     setBusy(true);
     setError("");
     setNotice("");
+    setMissingBtPrinter(false);
     const captured = epoch.generation;
     try {
       const result = await api<{ replayed?: boolean }>(path, { method, body });
       epoch.assert(captured);
-      if (path.startsWith("/printing/"))
+      if (path.startsWith("/printing/")) {
+        if (!browserTest && Capacitor.isNativePlatform()) {
+          await BluetoothPrintNative.wakeWorker().catch(() => undefined);
+        }
         setNotice(
           result.replayed
-            ? "Este pedido já tem trabalho de impressão. Consulte a fila para acompanhar, tentar novamente ou reimprimir."
-            : "Impressão solicitada. Acompanhe na fila do Print Agent.",
+            ? "Este pedido já possui impressão Bluetooth registrada. Consulte a atividade para acompanhar ou reimprimir."
+            : "Impressão enviada para a fila Bluetooth.",
         );
-      setCancel(false);
+      } else {
+        showToast({ title: "Pedido atualizado.", tone: "success" });
+      }
+      setCancelOpen(false);
+      setReason("");
     } catch (e) {
       if (captured === epoch.generation)
         setError(
@@ -1078,6 +1354,7 @@ function OrderDetail() {
       }
     }
   }
+
   const next = o
     ? getNextOrderStatus(o.operational_status, o.fulfillment_type)
     : null;
@@ -1089,200 +1366,367 @@ function OrderDetail() {
   );
   const [driver, setDriver] = useState("");
   const [assignReason, setAssignReason] = useState("");
+
+  const canAdvance =
+    Boolean(o && next) &&
+    can(Permissions.ORDERS_UPDATE_STATUS) &&
+    (!o?.assigned_driver_id ||
+      !["dispatched", "delivered"].includes(next!) ||
+      (can(Permissions.DELIVERIES_VIEW) &&
+        (can(Permissions.DELIVERIES_DISPATCH) ||
+          can(Permissions.DELIVERIES_COMPLETE))));
+
+  const handlePrint = async () => {
+    if (!id || busy) return;
+    setError("");
+    setNotice("");
+    setMissingBtPrinter(false);
+    let selectedPrinterId: string | null = null;
+    if (!browserTest && Capacitor.isNativePlatform()) {
+      try {
+        const status = await BluetoothPrintNative.getServiceStatus();
+        selectedPrinterId = status.selectedPrinterId;
+      } catch {
+        selectedPrinterId = null;
+      }
+    }
+    const target = resolveTargetBluetoothPrinter(
+      printersQ.data?.items ?? [],
+      selectedPrinterId,
+    );
+    if (!target) {
+      setMissingBtPrinter(true);
+      setNotice(
+        "Nenhuma impressora Bluetooth ativa configurada neste aparelho. Configure uma impressora Bluetooth para imprimir pedidos.",
+      );
+      showToast({
+        title: "Configure uma impressora Bluetooth para imprimir.",
+        tone: "error",
+      });
+      return;
+    }
+    void mutate(
+      `/printing/orders/${id}/enqueue`,
+      buildBluetoothOrderPrintPayload(id, target),
+      "POST",
+    );
+  };
+
+  const payStatusRaw = (
+    o?.external_payment_status ||
+    o?.payment_status ||
+    ""
+  ).toLowerCase();
+  const payBadgeTone =
+    payStatusRaw === "paid" || payStatusRaw === "approved"
+      ? "success"
+      : payStatusRaw === "refunded" || payStatusRaw === "failed" || payStatusRaw === "canceled"
+        ? "danger"
+        : "warn";
+
   return (
-    <>
-      <button className="text-button back" onClick={() => navigate(-1)}>
-        <ArrowLeft size={18} />
-        Voltar aos pedidos
-      </button>
-      <PageTitle
+    <div className="detail-stack">
+      <PageHeader
         title={o ? `Pedido #${o.order_number}` : "Detalhes do pedido"}
+        onBack={() => navigate(-1)}
+        backLabel="Voltar aos pedidos"
+        actions={
+          can(Permissions.PRINTING_PRINT) && o ? (
+            <IconButton
+              label="Imprimir pedido"
+              variant="outline"
+              disabled={busy || !online}
+              onClick={handlePrint}
+            >
+              <Printer size={18} />
+            </IconButton>
+          ) : undefined
+        }
       />
+
+      {error && <Message error>{error}</Message>}
+      {notice && (
+        <Message>
+          <span>{notice}</span>
+          {missingBtPrinter && (
+            <button
+              type="button"
+              className="compact-btn primary"
+              onClick={() => navigate("/printing")}
+            >
+              Configurar Bluetooth
+            </button>
+          )}
+        </Message>
+      )}
+
       <DataState query={q}>
         {o && (
           <>
-            <section className="panel order-actions" id="order-actions">
-              <h2>Ações do pedido</h2>
-              {error && <Message error>{error}</Message>}
-              {notice && <Message>{notice}</Message>}
-              <div className="actions">
-                {next &&
-                  can(Permissions.ORDERS_UPDATE_STATUS) &&
-                  (!o.assigned_driver_id ||
-                    !["dispatched", "delivered"].includes(next) ||
-                    (can(Permissions.DELIVERIES_VIEW) &&
-                      (can(Permissions.DELIVERIES_DISPATCH) ||
-                        can(Permissions.DELIVERIES_COMPLETE)))) && (
-                    <button
-                      className="primary"
-                      disabled={
-                        busy ||
-                        !online ||
-                        (next === "dispatched" &&
-                          resolveOrderDeliveryOwnership(o) === "unknown")
-                      }
-                      onClick={() =>
-                        void mutate(
-                          o.assigned_driver_id &&
-                            o.fulfillment_type === "delivery" &&
-                            ["dispatched", "delivered"].includes(next)
-                            ? `/deliveries/orders/${id}/status`
-                            : `/orders/${id}/status`,
-                          {
-                            expectedStatus: o.operational_status,
-                            nextStatus: next,
-                          },
-                        )
-                      }
-                    >
-                      {actions[next]}
-                    </button>
-                  )}
-                {can(Permissions.ORDERS_CANCEL) &&
-                  isValidOrderTransition(
-                    o.operational_status,
-                    "canceled",
-                    o.fulfillment_type,
-                  ) && (
-                    <button
-                      disabled={busy || !online}
-                      onClick={() => setCancel(!cancel)}
-                    >
-                      Cancelar pedido
-                    </button>
-                  )}
-                {can(Permissions.PRINTING_PRINT) && (
-                  <button
-                    disabled={busy || !online}
-                    onClick={() =>
-                      void mutate(
-                        `/printing/orders/${id}/enqueue`,
-                        // Retry the same logical print; intentional copies use the queue's reprint action.
-                        { idempotencyKey: `mobile-order-${id}` },
-                        "POST",
-                      )
-                    }
+            <section className="section-card">
+              <div className="detail-status-meta">
+                <StatusBadge tone={statusTone[o.operational_status]}>
+                  {singular[o.operational_status]}
+                </StatusBadge>
+                <span>
+                  {getOrderChannelMeta(o.source, o.external_provider).label} ·{" "}
+                  {new Date(o.created_at).toLocaleTimeString("pt-BR", {
+                    hour: "2-digit",
+                    minute: "2-digit",
+                  })}
+                </span>
+              </div>
+              <OrderProgressStepper
+                status={o.operational_status}
+                fulfillmentType={o.fulfillment_type}
+              />
+            </section>
+
+            {/* Consumer & Address */}
+            <section className="section-card">
+              <div className="detail-customer-card">
+                <div className="detail-customer-info">
+                  <div className="detail-customer-row">
+                    <UserRound size={17} />
+                    <strong>{o.customer_name}</strong>
+                  </div>
+                  <div className="detail-customer-row">
+                    {o.fulfillment_type === "delivery" ? (
+                      <MapPin size={17} />
+                    ) : (
+                      <Store size={17} />
+                    )}
+                    <div>
+                      <strong>
+                        {o.fulfillment_type === "delivery"
+                          ? "Entrega"
+                          : "Retirada na loja"}
+                      </strong>
+                      {o.delivery_address && (
+                        <p className="muted" style={{ fontSize: 13 }}>
+                          {Object.entries(o.delivery_address)
+                            .filter(
+                              ([k, v]) =>
+                                typeof v === "string" &&
+                                v.trim() !== "" &&
+                                !["source", "latitude", "longitude", "lat", "lng", "lon"].includes(k),
+                            )
+                            .map(([, v]) => v)
+                            .join(" · ")}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                </div>
+                {o.customer_phone && (
+                  <a
+                    href={`tel:${o.customer_phone}`}
+                    className="ds-icon-btn ds-icon-btn-soft"
+                    aria-label={`Ligar para ${o.customer_name}`}
                   >
-                    <Printer size={18} />
-                    Imprimir via Print Agent
-                  </button>
+                    <Phone size={18} />
+                  </a>
                 )}
               </div>
+            </section>
+
+            {/* Items & Totals */}
+            <section className="section-card">
+              <h2>Itens do pedido</h2>
+              <div className="detail-items-list">
+                {o.order_items?.map((item) => {
+                  const combo =
+                    item.item_kind === "combo"
+                      ? parseComboCompositionSnapshot(item.composition_snapshot)
+                      : null;
+                  return (
+                    <article className="item" key={item.id}>
+                      <div className="detail-item-head">
+                        <strong>
+                          {item.quantity}× {item.product_name}
+                        </strong>
+                        {item.total_cents !== undefined && (
+                          <strong className="tabular">
+                            {money(item.total_cents)}
+                          </strong>
+                        )}
+                      </div>
+                      {(item.item_kind === "pizza" || item.variant_name) && (
+                        <p className="muted" style={{ fontSize: 13 }}>
+                          {item.item_kind === "pizza"
+                            ? pizzaHistoricalDescription(item.composition_snapshot)
+                            : item.variant_name}
+                        </p>
+                      )}
+                      {combo?.components.map((c, i) => (
+                        <p key={i} className="muted" style={{ fontSize: 12.5 }}>
+                          • {c.productName} {c.variantName}{" "}
+                          {c.modifiers
+                            .map((m) => `${m.quantity}× ${m.optionName}`)
+                            .join(", ")}
+                        </p>
+                      ))}
+                      {item.order_item_modifiers?.map((m) => (
+                        <p key={m.id} className="muted" style={{ fontSize: 12.5 }}>
+                          + {m.quantity}× {m.modifier_name || m.option_name}
+                        </p>
+                      ))}
+                      {item.notes && <p className="note">Obs.: {item.notes}</p>}
+                    </article>
+                  );
+                })}
+              </div>
+              {o.notes && <Message>Observações: {o.notes}</Message>}
+
+              <dl className="detail-totals">
+                {[
+                  ["Subtotal", o.subtotal_cents],
+                  ["Entrega", o.delivery_fee_cents],
+                  ["Descontos", o.discount_cents],
+                  ["Total", o.total_cents],
+                  ["Pago pelo cliente", o.customer_paid_cents],
+                  ["A cobrar", o.amount_to_collect_cents],
+                ].map(
+                  ([label, value]) =>
+                    typeof value === "number" && (
+                      <div
+                        key={String(label)}
+                        className={label === "Total" ? "is-total" : undefined}
+                      >
+                        <dt>{label}</dt>
+                        <dd className="tabular">{money(value)}</dd>
+                      </div>
+                    ),
+                )}
+              </dl>
+            </section>
+
+            {/* Payment Card */}
+            <section className="section-card">
+              <div className="detail-payment-bar">
+                <div className="detail-payment-left">
+                  <span className="detail-payment-icon" aria-hidden="true">
+                    <PaymentIcon method={o.payment_method} />
+                  </span>
+                  <span>{translated(o.payment_method, payments)}</span>
+                </div>
+                <StatusBadge tone={payBadgeTone}>
+                  {translated(
+                    o.external_payment_status || o.payment_status,
+                    payments,
+                  )}
+                </StatusBadge>
+              </div>
+            </section>
+
+            {/* Actions Hierarchy */}
+            <div className="detail-actions-stack" id="order-actions">
+              {canAdvance && next && actions[next] && (
+                <Button
+                  variant="primary"
+                  fullWidth
+                  disabled={
+                    busy ||
+                    !online ||
+                    (next === "dispatched" &&
+                      resolveOrderDeliveryOwnership(o) === "unknown")
+                  }
+                  onClick={() =>
+                    void mutate(
+                      o.assigned_driver_id &&
+                        o.fulfillment_type === "delivery" &&
+                        ["dispatched", "delivered"].includes(next)
+                        ? `/deliveries/orders/${id}/status`
+                        : `/orders/${id}/status`,
+                      {
+                        expectedStatus: o.operational_status,
+                        nextStatus: next,
+                      },
+                    )
+                  }
+                >
+                  {busy ? "Atualizando…" : actions[next]}
+                </Button>
+              )}
+
+              {can(Permissions.PRINTING_PRINT) && (
+                <Button
+                  variant="outline"
+                  fullWidth
+                  disabled={busy || !online}
+                  onClick={handlePrint}
+                >
+                  <Printer size={18} />
+                  Imprimir pedido
+                </Button>
+              )}
+
+              {missingBtPrinter && (
+                <Message error>
+                  <span>
+                    Nenhuma impressora Bluetooth ativa configurada neste
+                    aparelho.
+                  </span>
+                  <button
+                    type="button"
+                    className="compact-btn primary"
+                    onClick={() => navigate("/printing")}
+                  >
+                    Configurar Bluetooth
+                  </button>
+                </Message>
+              )}
+
               {can(Permissions.PRINTING_VIEW) && (
-                <NavLink className="text-button" to="/printing">
-                  Acompanhar fila de impressão
+                <NavLink
+                  className="text-button"
+                  to="/printing"
+                  style={{ textAlign: "center", fontSize: 13 }}
+                >
+                  Central de impressão Bluetooth
                 </NavLink>
               )}
-              {cancel && (
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void mutate(`/orders/${id}/cancel`, {
-                      expectedStatus: o.operational_status,
-                      nextStatus: "canceled",
-                      reason,
-                    });
-                  }}
-                >
-                  <label>
-                    Motivo do cancelamento
-                    <textarea
-                      minLength={3}
-                      maxLength={500}
-                      required
-                      value={reason}
-                      onChange={(e) => setReason(e.target.value)}
-                    />
-                  </label>
-                  <button disabled={busy || !online}>
-                    Confirmar cancelamento
+
+              {can(Permissions.ORDERS_CANCEL) &&
+                isValidOrderTransition(
+                  o.operational_status,
+                  "canceled",
+                  o.fulfillment_type,
+                ) && (
+                  <button
+                    type="button"
+                    className="detail-cancel-btn"
+                    disabled={busy || !online}
+                    onClick={() => setCancelOpen(true)}
+                  >
+                    Cancelar pedido
                   </button>
-                </form>
-              )}
-            </section>
-            <section className="panel">
-              <div className="card-top">
-                <h2>{o.customer_name}</h2>
-                <span className="badge">{singular[o.operational_status]}</span>
-              </div>
-              <p>{o.customer_phone}</p>
-              <p>
-                {o.fulfillment_type === "delivery" ? "Entrega" : "Retirada"} ·{" "}
-                {translated(o.external_provider || o.source, sources)}
-              </p>
-              <p>{new Date(o.created_at).toLocaleString("pt-BR")}</p>
-            </section>
-            <section className="panel">
-              <h2>Itens do pedido</h2>
-              {o.order_items?.map((item) => {
-                const combo =
-                  item.item_kind === "combo"
-                    ? parseComboCompositionSnapshot(item.composition_snapshot)
-                    : null;
-                return (
-                  <article className="item" key={item.id}>
-                    <strong>
-                      {item.quantity}× {item.product_name}
-                    </strong>
-                    <p>
-                      {item.item_kind === "pizza"
-                        ? pizzaHistoricalDescription(item.composition_snapshot)
-                        : item.variant_name}
-                    </p>
-                    {combo?.components.map((c, i) => (
-                      <p key={i}>
-                        • {c.productName} {c.variantName}{" "}
-                        {c.modifiers
-                          .map((m) => `${m.quantity}× ${m.optionName}`)
-                          .join(", ")}
-                      </p>
-                    ))}
-                    {item.order_item_modifiers?.map((m) => (
-                      <p key={m.id}>
-                        + {m.quantity}× {m.modifier_name || m.option_name}
-                      </p>
-                    ))}
-                    {item.notes && <p className="note">{item.notes}</p>}
-                    {item.total_cents !== undefined && (
-                      <strong>{money(item.total_cents)}</strong>
-                    )}
-                  </article>
-                );
-              })}
-              {o.notes && <Message>Observações: {o.notes}</Message>}
-            </section>
-            <section className="panel">
-              <h2>
-                {o.fulfillment_type === "delivery"
-                  ? "Entrega"
-                  : "Retirada na loja"}
-              </h2>
-              {o.delivery_address && (
-                <p>
-                  {Object.entries(o.delivery_address)
-                    .filter(
-                      ([k, v]) =>
-                        typeof v === "string" && !["source"].includes(k),
-                    )
-                    .map(([, v]) => v)
-                    .join(" · ")}
-                </p>
-              )}
-              <p>
+                )}
+            </div>
+
+            {/* Logistics & Driver Assignment */}
+            <section className="section-card">
+              <h2>Entregador e logística</h2>
+              <p className="muted" style={{ fontSize: 13.5 }}>
                 Responsabilidade:{" "}
-                {resolveOrderDeliveryOwnership(o) === "merchant"
-                  ? "Loja"
-                  : resolveOrderDeliveryOwnership(o) === "marketplace"
-                    ? "Parceira"
-                    : "Não definida"}
+                <strong style={{ color: "var(--ink)" }}>
+                  {resolveOrderDeliveryOwnership(o) === "merchant"
+                    ? "Loja"
+                    : resolveOrderDeliveryOwnership(o) === "marketplace"
+                      ? "Parceira"
+                      : "Não definida"}
+                </strong>
               </p>
               {o.assigned_driver && (
-                <p>Entregador: {o.assigned_driver.full_name}</p>
+                <p style={{ fontSize: 13.5 }}>
+                  Entregador: <strong>{o.assigned_driver.full_name}</strong>
+                </p>
               )}
               {can(Permissions.ORDERS_UPDATE_STATUS) &&
                 resolveOrderDeliveryOwnership(o) === "unknown" && (
                   <div className="actions">
                     <button
+                      type="button"
                       disabled={busy || !online}
                       onClick={() =>
                         void mutate(`/orders/${id}/delivery-ownership`, {
@@ -1293,6 +1737,7 @@ function OrderDetail() {
                       Definir entrega própria
                     </button>
                     <button
+                      type="button"
                       disabled={busy || !online}
                       onClick={() =>
                         void mutate(`/orders/${id}/delivery-ownership`, {
@@ -1305,9 +1750,11 @@ function OrderDetail() {
                   </div>
                 )}
               {canAssignDriver && can(Permissions.DELIVERIES_DISPATCH) && (
-                <div style={{ display: "grid", gap: 8, marginTop: 8 }}>
-                  <label>
-                    {o.assigned_driver_id ? "Reatribuir entregador" : "Atribuir entregador"}
+                <div className="stack" style={{ marginTop: 4 }}>
+                  <label style={{ marginBottom: 0 }}>
+                    {o.assigned_driver_id
+                      ? "Reatribuir entregador"
+                      : "Atribuir entregador"}
                     <select
                       value={driver}
                       onChange={(e) => setDriver(e.target.value)}
@@ -1315,13 +1762,15 @@ function OrderDetail() {
                       <option value="">Selecione um entregador</option>
                       {drivers.data?.map((d) => (
                         <option key={d.userId} value={d.userId}>
-                          {d.fullName} · {DELIVERY_AVAILABILITY_LABELS[d.availability]} ({d.activeAssignedCount} ativa(s))
+                          {d.fullName} ·{" "}
+                          {DELIVERY_AVAILABILITY_LABELS[d.availability]} (
+                          {d.activeAssignedCount} ativa(s))
                         </option>
                       ))}
                     </select>
                   </label>
                   {o.assigned_driver_id && (
-                    <label>
+                    <label style={{ marginBottom: 0 }}>
                       Motivo da reatribuição (opcional)
                       <input
                         type="text"
@@ -1332,8 +1781,9 @@ function OrderDetail() {
                       />
                     </label>
                   )}
-                  <button
-                    className="primary"
+                  <Button
+                    variant="primary"
+                    fullWidth
                     disabled={!driver || busy || !online}
                     onClick={() =>
                       void mutate(
@@ -1341,68 +1791,84 @@ function OrderDetail() {
                         {
                           driverId: driver,
                           expectedAssignmentVersion: o.assignment_version ?? 0,
-                          ...(assignReason.trim() ? { reason: assignReason.trim() } : {}),
+                          ...(assignReason.trim()
+                            ? { reason: assignReason.trim() }
+                            : {}),
                         },
                         "POST",
                       )
                     }
                   >
-                    {o.assigned_driver_id ? "Confirmar reatribuição" : "Atribuir entregador"}
-                  </button>
+                    {o.assigned_driver_id
+                      ? "Confirmar reatribuição"
+                      : "Atribuir entregador"}
+                  </Button>
                 </div>
               )}
             </section>
-            <section className="panel">
-              <h2>Pagamento</h2>
-              <p>
-                {translated(o.payment_method, payments)} ·{" "}
-                {translated(
-                  o.external_payment_status || o.payment_status,
-                  payments,
-                )}
-              </p>
-              <dl>
-                {[
-                  ["Subtotal", o.subtotal_cents],
-                  ["Entrega", o.delivery_fee_cents],
-                  ["Descontos", o.discount_cents],
-                  ["Total", o.total_cents],
-                  ["Pago pelo cliente", o.customer_paid_cents],
-                  ["A cobrar", o.amount_to_collect_cents],
-                ].map(
-                  ([label, value]) =>
-                    typeof value === "number" && (
-                      <div key={String(label)}>
-                        <dt>{label}</dt>
-                        <dd>{money(value)}</dd>
-                      </div>
-                    ),
-                )}
-              </dl>
-            </section>
-            <section className="panel">
+
+            {/* History Timeline */}
+            <section className="section-card">
               <h2>Histórico</h2>
-              {!o.order_status_history?.length && (
-                <p className="muted">
+              {!o.order_status_history?.length ? (
+                <p className="muted" style={{ fontSize: 13 }}>
                   Nenhuma alteração de situação registrada.
                 </p>
+              ) : (
+                <div className="stack" style={{ gap: 8 }}>
+                  {o.order_status_history.map((h) => (
+                    <div key={h.id} style={{ fontSize: 13 }}>
+                      <strong>{singular[h.new_status]}</strong>{" "}
+                      <span className="muted">
+                        · {new Date(h.created_at).toLocaleString("pt-BR")}
+                      </span>
+                      {h.reason && <p className="muted">{h.reason}</p>}
+                    </div>
+                  ))}
+                </div>
               )}
-              {o.order_status_history?.map((h) => (
-                <p key={h.id}>
-                  {singular[h.new_status]} ·{" "}
-                  {new Date(h.created_at).toLocaleString("pt-BR")}
-                  {h.reason && ` · ${h.reason}`}
-                </p>
-              ))}
             </section>
+
+            <ConfirmationDialog
+              open={cancelOpen}
+              title={`Cancelar pedido #${o.order_number}`}
+              description="Esta ação encerra o pedido e exige um motivo registrado no histórico."
+              confirmLabel="Confirmar cancelamento"
+              danger
+              busy={busy}
+              confirmDisabled={!online}
+              onCancel={() => setCancelOpen(false)}
+              onConfirm={() => {
+                if (reason.trim().length < 3 || !online) return;
+                void mutate(`/orders/${id}/cancel`, {
+                  expectedStatus: o.operational_status,
+                  nextStatus: "canceled",
+                  reason: reason.trim(),
+                });
+              }}
+            >
+              <label style={{ marginBottom: 0 }}>
+                Motivo do cancelamento (mín. 3 caracteres)
+                <textarea
+                  minLength={3}
+                  maxLength={500}
+                  required
+                  placeholder="Informe o motivo do cancelamento…"
+                  value={reason}
+                  onChange={(e) => setReason(e.target.value)}
+                />
+              </label>
+            </ConfirmationDialog>
           </>
         )}
       </DataState>
-    </>
+    </div>
   );
 }
+
 function Alerts() {
   const online = useOnline();
+  const navigate = useNavigate();
   const q = useResource<OperationalNotificationsFeedResponse>(
     "notifications",
     "/notifications?limit=50",
@@ -1419,34 +1885,62 @@ function Alerts() {
     }
   };
   return (
-    <>
-      <PageTitle title="Alertas" subtitle="CENTRAL DE NOTIFICAÇÕES">
-        <button
-          disabled={!online}
-          onClick={() => void mark("/notifications/read-all")}
-        >
-          Ler todos
-        </button>
-      </PageTitle>
+    <div className="stack">
+      <PageHeader
+        title="Notificações"
+        subtitle="Central de alertas"
+        onBack={() => navigate(-1)}
+        actions={
+          <button
+            type="button"
+            className="compact-btn"
+            disabled={!online || !q.data?.unreadCount}
+            onClick={() => void mark("/notifications/read-all")}
+          >
+            Ler todos
+          </button>
+        }
+      />
       {error && <Message error>{error}</Message>}
-      <DataState query={q} empty={!q.data?.items.length}>
+      <DataState
+        query={q}
+        empty={!q.data?.items.length}
+        emptyText="Nenhuma notificação por enquanto."
+      >
         {q.data?.items.map((n) => (
           <article
             className={`panel notification ${n.isRead ? "" : "unread"}`}
             key={n.id}
+            style={{ marginBottom: 0 }}
           >
-            <span className="eyebrow">
-              {n.priority === "critical" ? "ATENÇÃO" : "OPERAÇÃO"}
-            </span>
-            <h2>{n.title}</h2>
-            <p>{n.message}</p>
-            <small>{new Date(n.createdAt).toLocaleString("pt-BR")}</small>
+            <div className="order-card-top" style={{ marginBottom: 6 }}>
+              <StatusBadge
+                tone={n.priority === "critical" ? "danger" : "info"}
+              >
+                {n.priority === "critical" ? "Atenção" : "Operação"}
+              </StatusBadge>
+              <small>
+                {new Date(n.createdAt).toLocaleString("pt-BR")}
+              </small>
+            </div>
+            <h2 style={{ marginBottom: 4 }}>{n.title}</h2>
+            <p className="muted" style={{ fontSize: 13.5 }}>
+              {n.message}
+            </p>
             <div className="actions">
               {n.orderId && (
-                <NavLink to={`/orders/${n.orderId}`}>Ver pedido</NavLink>
+                <NavLink
+                  className="compact-btn primary"
+                  to={`/orders/${n.orderId}`}
+                  style={{ display: "inline-flex", alignItems: "center" }}
+                >
+                  Ver pedido
+                </NavLink>
               )}
               {!n.isRead && (
                 <button
+                  type="button"
+                  className="compact-btn"
                   disabled={!online}
                   onClick={() => void mark(`/notifications/${n.id}/read`)}
                 >
@@ -1455,6 +1949,8 @@ function Alerts() {
               )}
               {n.requiresAcknowledgment && n.operationalState === "active" && (
                 <button
+                  type="button"
+                  className="compact-btn"
                   disabled={!online}
                   onClick={() =>
                     void mark(`/notifications/${n.id}/acknowledge`)
@@ -1467,32 +1963,43 @@ function Alerts() {
           </article>
         ))}
       </DataState>
-    </>
+    </div>
   );
 }
+
+const THEME_OPTIONS = [
+  { id: "light", label: "Claro" },
+  { id: "dark", label: "Escuro" },
+  { id: "auto", label: "Automático" },
+] as const;
+
 function Account() {
   const { scope, session, logout, chooseContext } = useSession();
+  const navigate = useNavigate();
   const online = useOnline();
   const [theme, setTheme] = useState(
-      localStorage.getItem("pedehub-theme") || "auto",
-    ),
-    [sound, setSound] = useState(false),
-    [vibration, setVibration] = useState(true),
-    [message, setMessage] = useState(""),
-    [busy, setBusy] = useState(false);
+    localStorage.getItem("pedehub-theme") || "auto",
+  );
+  const [sound, setSound] = useState(false);
+  const [vibration, setVibration] = useState(true);
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
   const [alertsEnabled, setAlertsEnabled] = useState(false);
   const prefs = useResource<UserOperationalAlertPreferences>(
     "preferences",
     "/notifications/preferences",
   );
+
   useEffect(() => {
     const media = matchMedia("(prefers-color-scheme: dark)");
     const apply = () => applyTheme(theme);
     apply();
     media.addEventListener("change", apply);
     localStorage.setItem("pedehub-theme", theme);
+    window.dispatchEvent(new Event("pedehub:theme-changed"));
     return () => media.removeEventListener("change", apply);
   }, [theme]);
+
   useEffect(() => {
     let active = true;
     void getDevicePreferences(session!.user.id)
@@ -1508,6 +2015,7 @@ function Account() {
       active = false;
     };
   }, [session?.user.id]);
+
   const saveAlerts = async () => {
     setBusy(true);
     try {
@@ -1529,6 +2037,7 @@ function Account() {
       setBusy(false);
     }
   };
+
   const saveServerPreference = async (body: Record<string, unknown>) => {
     try {
       await api("/notifications/preferences", { method: "PUT", body });
@@ -1544,6 +2053,7 @@ function Account() {
       );
     }
   };
+
   const push = async (enable: boolean) => {
     setBusy(true);
     try {
@@ -1566,95 +2076,133 @@ function Account() {
       setBusy(false);
     }
   };
+
   return (
-    <>
-      <PageTitle title="Minha conta" />
-      <section className="panel">
-        <h2>{session?.user.email}</h2>
-        <p>
-          {scope?.tenantName} · {scope?.storeName}
-        </p>
-        <p className="muted">Papel: {scope?.role}</p>
-        <button
-          onClick={() => {
-            void chooseContext();
-          }}
-        >
+    <div className="stack">
+      <PageHeader title="Minha conta" onBack={() => navigate(-1)} />
+
+      <section className="section-card">
+        <div>
+          <strong style={{ fontSize: 16 }}>{session?.user.email}</strong>
+          <p className="muted" style={{ fontSize: 13 }}>
+            {scope?.tenantName} · {scope?.storeName}
+          </p>
+          <p className="muted" style={{ fontSize: 12 }}>
+            Papel: {scope?.role}
+          </p>
+        </div>
+        <Button variant="outline" onClick={() => void chooseContext()}>
           Trocar empresa ou unidade
-        </button>
+        </Button>
       </section>
-      <section className="panel">
+
+      <section className="section-card">
         <h2>Aparência</h2>
-        <label>
-          Tema
-          <select
-            aria-label="Tema"
-            value={theme}
-            onChange={(e) => setTheme(e.target.value)}
-          >
-            <option value="auto">Automático</option>
-            <option value="light">Claro</option>
-            <option value="dark">Escuro</option>
-          </select>
-        </label>
+        <SegmentedControl
+          ariaLabel="Tema"
+          value={theme as "light" | "dark" | "auto"}
+          items={THEME_OPTIONS}
+          onChange={setTheme}
+        />
       </section>
-      <section className="panel">
-        <h2>Notificações neste aparelho</h2>
-        <p className="muted">
+
+      <section className="section-card">
+        <h2>Alertas e notificações</h2>
+        <p className="muted" style={{ fontSize: 13 }}>
           Autorize alertas para a unidade selecionada. Você controla som e
           vibração nos canais Android.
         </p>
-        <label className="checkbox">
-          <input
-            type="checkbox"
-            checked={alertsEnabled}
-            onChange={(e) => setAlertsEnabled(e.target.checked)}
-          />
-          Alertas enquanto o aplicativo está aberto
-        </label>
-        <label className="checkbox">
-          <input
-            type="checkbox"
-            checked={sound}
-            onChange={(e) => setSound(e.target.checked)}
-          />
-          Som de novos pedidos
-        </label>
-        <label className="checkbox">
-          <input
-            type="checkbox"
-            checked={vibration}
-            onChange={(e) => setVibration(e.target.checked)}
-          />
-          Vibração
-        </label>
+        <div className="adv-toggle-list">
+          <label className="adv-toggle-row">
+            <span>Alertas com o aplicativo aberto</span>
+            <input
+              type="checkbox"
+              checked={alertsEnabled}
+              onChange={(e) => setAlertsEnabled(e.target.checked)}
+            />
+          </label>
+          <label className="adv-toggle-row">
+            <span>Som de novos pedidos</span>
+            <input
+              type="checkbox"
+              checked={sound}
+              onChange={(e) => setSound(e.target.checked)}
+            />
+          </label>
+          <label className="adv-toggle-row">
+            <span>Vibração</span>
+            <input
+              type="checkbox"
+              checked={vibration}
+              onChange={(e) => setVibration(e.target.checked)}
+            />
+          </label>
+          <label className="adv-toggle-row">
+            <span>Avisos por voz</span>
+            <input
+              type="checkbox"
+              checked={prefs.data?.voiceEnabled ?? false}
+              disabled={!online || !prefs.data}
+              onChange={(e) =>
+                void saveServerPreference({ voiceEnabled: e.target.checked })
+              }
+            />
+          </label>
+        </div>
+
         <div className="actions">
-          <button disabled={busy || !online} onClick={() => void saveAlerts()}>
+          <Button
+            variant="primary"
+            disabled={busy || !online}
+            onClick={() => void saveAlerts()}
+          >
             Salvar alertas
-          </button>
-          <button onClick={() => {
-            if(browserTest) testAlertSound(prefs.data?.soundVolume);
-            else void Native.playOperationalAlert({contextKey:`${session!.user.id}:${scope!.tenantId}:${scope!.storeId}`,revision:epoch.generation,preview:true,sound:true,soundVolume:prefs.data?.soundVolume??0.8,phrase:"",voiceVolume:0.9}).catch(()=>setMessage("Não foi possível tocar o alerta."));
-          }}>
+          </Button>
+          <button
+            type="button"
+            className="compact-btn"
+            onClick={() => {
+              if (browserTest) testAlertSound(prefs.data?.soundVolume);
+              else
+                void Native.playOperationalAlert({
+                  contextKey: `${session!.user.id}:${scope!.tenantId}:${scope!.storeId}`,
+                  revision: epoch.generation,
+                  preview: true,
+                  sound: true,
+                  soundVolume: prefs.data?.soundVolume ?? 0.8,
+                  phrase: "",
+                  voiceVolume: 0.9,
+                }).catch(() => setMessage("Não foi possível tocar o alerta."));
+            }}
+          >
             Testar som
           </button>
-          <button disabled={busy || !online} onClick={() => void push(true)}>
-            Ativar notificações
-          </button>
-          <button disabled={busy} onClick={() => void push(false)}>
-            Desativar notificações
+          <button
+            type="button"
+            className="compact-btn"
+            onClick={() => {
+              if (browserTest)
+                testAlertVoice("Novo pedido recebido.", prefs.data?.voiceVolume);
+              else
+                void Native.playOperationalAlert({
+                  contextKey: `${session!.user.id}:${scope!.tenantId}:${scope!.storeId}`,
+                  revision: epoch.generation,
+                  preview: true,
+                  sound: false,
+                  soundVolume: 0,
+                  phrase: "Novo pedido recebido.",
+                  voiceVolume: prefs.data?.voiceVolume ?? 0.9,
+                  eventType: "order.created",
+                }).catch(() =>
+                  setMessage("Não foi possível reproduzir a voz."),
+                );
+            }}
+          >
+            Testar voz
           </button>
         </div>
-        <label className="checkbox">
-          <input type="checkbox" checked={prefs.data?.voiceEnabled ?? false} disabled={!online || !prefs.data}
-            onChange={(e) => void saveServerPreference({voiceEnabled:e.target.checked})} />
-          Avisos por voz
-        </label>
-        <button type="button" className="ghost-btn" onClick={() => {
-          if(browserTest) testAlertVoice("Novo pedido recebido.",prefs.data?.voiceVolume);
-          else void Native.playOperationalAlert({contextKey:`${session!.user.id}:${scope!.tenantId}:${scope!.storeId}`,revision:epoch.generation,preview:true,sound:false,soundVolume:0,phrase:"Novo pedido recebido.",voiceVolume:prefs.data?.voiceVolume??0.9}).catch(()=>setMessage("Não foi possível reproduzir a voz."));
-        }}>Testar voz</button>
-        <label>
+
+        <label style={{ marginBottom: 0 }}>
           Volume do alerta
           <input
             type="range"
@@ -1668,29 +2216,51 @@ function Account() {
             }
           />
         </label>
-        {(
-          [
-            ["newOrderSoundEnabled", "Novos pedidos"],
-            ["orderCanceledSoundEnabled", "Cancelamentos"],
-            ["orderReadySoundEnabled", "Pedidos prontos"],
-            ["courierArrivedSoundEnabled", "Chegada de entregador"],
-            ["integrationDegradedSoundEnabled", "Integrações"],
-          ] as const
-        ).map(([key, label]) => (
-          <label className="checkbox" key={key}>
-            <input
-              type="checkbox"
-              checked={prefs.data?.[key] ?? true}
-              disabled={!online}
-              onChange={(e) =>
-                void saveServerPreference({ [key]: e.target.checked })
-              }
-            />
-            {label}
-          </label>
-        ))}
+
+        <div className="adv-toggle-list">
+          {(
+            [
+              ["newOrderSoundEnabled", "Novos pedidos"],
+              ["orderCanceledSoundEnabled", "Cancelamentos"],
+              ["orderReadySoundEnabled", "Pedidos prontos"],
+              ["courierArrivedSoundEnabled", "Chegada de entregador"],
+              ["integrationDegradedSoundEnabled", "Integrações"],
+            ] as const
+          ).map(([key, label]) => (
+            <label className="adv-toggle-row" key={key}>
+              <span>{label}</span>
+              <input
+                type="checkbox"
+                checked={prefs.data?.[key] ?? true}
+                disabled={!online}
+                onChange={(e) =>
+                  void saveServerPreference({ [key]: e.target.checked })
+                }
+              />
+            </label>
+          ))}
+        </div>
+
         <div className="actions">
           <button
+            type="button"
+            className="compact-btn"
+            disabled={busy || !online}
+            onClick={() => void push(true)}
+          >
+            Ativar push
+          </button>
+          <button
+            type="button"
+            className="compact-btn"
+            disabled={busy}
+            onClick={() => void push(false)}
+          >
+            Desativar push
+          </button>
+          <button
+            type="button"
+            className="compact-btn"
             disabled={!online}
             onClick={() =>
               void saveServerPreference({
@@ -1698,26 +2268,38 @@ function Account() {
               })
             }
           >
-            Silenciar por 15 minutos
+            Silenciar 15 min
           </button>
           <button
+            type="button"
+            className="compact-btn"
             disabled={!online}
             onClick={() => void saveServerPreference({ snoozedUntil: null })}
           >
             Retomar alertas
           </button>
         </div>
+
         {message && <Message>{message}</Message>}
       </section>
-      <section className="panel">
+
+      <section className="section-card">
         <h2>PedeHub Gestor</h2>
-        <p>Versão 0.1.0 · {import.meta.env.VITE_APP_ENV || "DEV"}</p>
-        <p className="muted">Impressão térmica via Print Agent Windows ou Bluetooth Android.</p>
+        <p className="muted" style={{ fontSize: 13 }}>
+          Versão 0.1.0 · {import.meta.env.VITE_APP_ENV || "DEV"}
+        </p>
+        <p className="muted" style={{ fontSize: 12.5 }}>
+          Impressão térmica Bluetooth (ESC/POS) nativa no Android.
+        </p>
       </section>
-      <button className="logout" onClick={() => void logout()}>
+
+      <button type="button" className="logout" onClick={() => void logout()}>
         <LogOut size={18} />
         Sair da conta
       </button>
-    </>
+    </div>
   );
 }
+
+// Keep unused imports clean: ArrowLeft is re-exported cleanly via PageHeader
+export { ArrowLeft };

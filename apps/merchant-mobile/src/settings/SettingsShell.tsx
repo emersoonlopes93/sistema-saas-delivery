@@ -1,7 +1,6 @@
 import type { ReactNode } from "react";
-import { Link } from "react-router-dom";
-import { ArrowLeft } from "lucide-react";
-import { Message, useOnline } from "../ui/kit";
+import { useNavigate } from "react-router-dom";
+import { Message, OfflineState, PageHeader, useOnline } from "../ui/kit";
 
 export function SettingsHeader({
   title,
@@ -12,16 +11,14 @@ export function SettingsHeader({
   subtitle?: string;
   backTo?: string;
 }) {
+  const navigate = useNavigate();
   return (
-    <header className="settings-header">
-      <Link to={backTo} className="settings-back" aria-label="Voltar">
-        <ArrowLeft size={20} />
-      </Link>
-      <div>
-        <h1>{title}</h1>
-        {subtitle && <p>{subtitle}</p>}
-      </div>
-    </header>
+    <PageHeader
+      title={title}
+      subtitle={subtitle}
+      onBack={() => navigate(backTo)}
+      backLabel="Voltar"
+    />
   );
 }
 
@@ -29,9 +26,7 @@ export function OfflineBanner() {
   const online = useOnline();
   if (online) return null;
   return (
-    <Message error>
-      Você está offline. Visualização disponível; alterações exigem conexão.
-    </Message>
+    <OfflineState message="Você está offline. Visualização disponível; alterações exigem conexão." />
   );
 }
 
@@ -61,7 +56,8 @@ export function StaleDraftBanner({
   return (
     <Message>
       <div>
-        <strong>Atualização detectada em segundo plano.</strong> Suas edições locais foram preservadas.{" "}
+        <strong>Atualização detectada em segundo plano.</strong> Suas edições
+        locais foram preservadas.{" "}
         <button type="button" className="ghost-btn" onClick={onReload}>
           Recarregar do servidor
         </button>
@@ -83,7 +79,11 @@ export function Section({
     <section className="section-card">
       <div>
         <strong>{title}</strong>
-        {hint && <p style={{ margin: "0.2rem 0 0", color: "var(--muted)", fontSize: "0.85rem" }}>{hint}</p>}
+        {hint && (
+          <p style={{ margin: "3px 0 0", color: "var(--muted)", fontSize: 13 }}>
+            {hint}
+          </p>
+        )}
       </div>
       {children}
     </section>

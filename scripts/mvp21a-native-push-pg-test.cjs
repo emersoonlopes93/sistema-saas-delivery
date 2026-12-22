@@ -45,6 +45,7 @@ async function main() {
       INSERT INTO auth.sessions(id,user_id,not_after) VALUES('${session}','${u}',now()+interval '1 hour'),('${session2}','${u2}',now()+interval '1 hour');
       INSERT INTO public.tenants(id,name,slug) VALUES('${t}','Native A','native-a'),('${t2}','Native B','native-b');
       INSERT INTO public.stores(id,tenant_id,name,slug) VALUES('${s}','${t}','Loja A','native-a'),('${sOther}','${t}','Loja A2','native-a2'),('${s2}','${t2}','Loja B','native-b');
+      UPDATE public.store_operating_status SET manual_override='open';
       INSERT INTO public.tenant_memberships(tenant_id,user_id,role_id,status) SELECT '${t}','${u}',id,'active' FROM public.roles WHERE code='owner';
       INSERT INTO public.tenant_memberships(tenant_id,user_id,role_id,status) SELECT '${t2}','${u2}',id,'active' FROM public.roles WHERE code='owner';`);
     const tables = [

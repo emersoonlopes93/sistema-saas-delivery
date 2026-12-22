@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { describeStoreOperatingState } from "@saas/contracts";
 import { Permissions } from "@saas/permissions";
 import {
   DataState,
@@ -288,8 +289,21 @@ export function HoursSettings() {
           <>
             <Section
               title="Abertura / fechamento manual"
-              hint={`Estado atual: ${server.state.status === "open" ? "Aberta" : server.state.status === "paused" ? "Pausada" : "Fechada"} (v${server.version})`}
+              hint={`Estado atual: ${describeStoreOperatingState({
+                ...server.state,
+                deliveryOutsideHoursPolicy: server.deliveryOutsideHoursPolicy,
+                pickupOutsideHoursPolicy: server.pickupOutsideHoursPolicy,
+              }).panelLabel} · ${describeStoreOperatingState({
+                ...server.state,
+                deliveryOutsideHoursPolicy: server.deliveryOutsideHoursPolicy,
+                pickupOutsideHoursPolicy: server.pickupOutsideHoursPolicy,
+              }).reasonText} (v${server.version})`}
             >
+              {server.state.reason === "schedule_not_configured" && (
+                <Message>
+                  Sua loja permanece fechada até cadastrar pelo menos um turno na grade semanal (ou abrir manualmente).
+                </Message>
+              )}
               <Field label="Controle manual">
                 <select
                   value={sync.draft.manualOverride}
@@ -403,25 +417,29 @@ export function HoursSettings() {
                         className="ghost-btn"
                         style={{ minHeight: 38, padding: "0 0.7rem" }}
                         onClick={() =>
-                          patchDraft((d) => ({
-                            ...d,
-                            weekly: d.weekly.map((item, idx) =>
-                              idx === dayIdx
-                                ? {
-                                    ...item,
-                                    shifts: [
-                                      ...item.shifts,
-                                      {
-                                        openTime: "18:00",
-                                        closeTime: "23:00",
-                                        spansNextDay: false,
-                                        breaks: [],
-                                      },
-                                    ],
-                                  }
-                                : item,
-                            ),
-                          }))
+                          patchDraft((d) => {
+                            const hadShifts = d.weekly.some((item) => item.shifts.length > 0);
+                            return {
+                              ...d,
+                              scheduleEnforced: hadShifts ? d.scheduleEnforced : true,
+                              weekly: d.weekly.map((item, idx) =>
+                                idx === dayIdx
+                                  ? {
+                                      ...item,
+                                      shifts: [
+                                        ...item.shifts,
+                                        {
+                                          openTime: "18:00",
+                                          closeTime: "23:00",
+                                          spansNextDay: false,
+                                          breaks: [],
+                                        },
+                                      ],
+                                    }
+                                  : item,
+                              ),
+                            };
+                          })
                         }
                       >
                         + Turno

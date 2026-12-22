@@ -1,7 +1,6 @@
-import { Link, Route, Routes } from "react-router-dom";
+import { Route, Routes } from "react-router-dom";
 import {
   Building2,
-  ChevronRight,
   Clock,
   MapPin,
   Palette,
@@ -11,7 +10,8 @@ import {
 } from "lucide-react";
 import { Permissions, type PermissionCode } from "@saas/permissions";
 import { useSession } from "../session";
-import { EmptyState, useCan } from "../ui/kit";
+import { SettingsGroup, SettingsItem } from "../ui/domain";
+import { EmptyState, PageHeader, useCan } from "../ui/kit";
 import { BrandingSettings } from "./BrandingSettings";
 import { CompanySettings } from "./CompanySettings";
 import { DeliveryAreasSettings } from "./DeliveryAreasSettings";
@@ -88,14 +88,10 @@ function SettingsHome() {
 
   return (
     <div className="settings-page">
-      <header className="settings-header">
-        <div>
-          <h1>Configurações da loja</h1>
-          <p>
-            {scope?.tenantName} · {scope?.storeName}
-          </p>
-        </div>
-      </header>
+      <PageHeader
+        title="Configurações da loja"
+        subtitle={`${scope?.tenantName ?? ""} · ${scope?.storeName ?? ""}`}
+      />
 
       {visible.length === 0 ? (
         <EmptyState
@@ -103,23 +99,20 @@ function SettingsHome() {
           hint="Peça ao administrador para liberar acesso às configurações da unidade."
         />
       ) : (
-        <nav className="settings-menu-grid" aria-label="Configurações da loja">
+        <SettingsGroup>
           {visible.map((item) => {
             const Icon = item.icon;
             return (
-              <Link key={item.to} to={item.to} className="settings-menu-item">
-                <span className="settings-menu-icon" aria-hidden="true">
-                  <Icon size={20} />
-                </span>
-                <span className="settings-menu-text">
-                  <strong>{item.title}</strong>
-                  <span>{item.desc}</span>
-                </span>
-                <ChevronRight size={18} color="var(--muted)" aria-hidden="true" />
-              </Link>
+              <SettingsItem
+                key={item.to}
+                to={item.to}
+                icon={<Icon size={18} />}
+                label={item.title}
+                hint={item.desc}
+              />
             );
           })}
-        </nav>
+        </SettingsGroup>
       )}
     </div>
   );

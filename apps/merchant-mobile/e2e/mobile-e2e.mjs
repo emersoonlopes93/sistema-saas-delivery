@@ -17,7 +17,7 @@ const PORT = Number(process.env.E2E_PORT || 5179);
 const BASE_URL = `http://127.0.0.1:${PORT}`;
 
 function startVite() {
-  const proc = spawn("pnpm.cmd", ["exec", "vite", "--host", "127.0.0.1", "--port", String(PORT), "--strictPort"], {
+  const proc = spawn("pnpm.cmd", ["exec", "vite", "--host", "127.0.0.1", "--port", String(PORT), "--strictPort", "--bypass-lock"], {
     cwd: ROOT,
     shell: true,
     env: {
@@ -317,10 +317,15 @@ async function run() {
     await page.fill('input[type="password"]', "SenhaForte123456");
     await page.click('button[type="submit"]');
 
-    // 2. Context Picker -> Unidade Centro
-    await page.waitForSelector(".store-option");
-    await page.click(".store-option >> nth=0");
-    await page.waitForSelector(".hero");
+    // 2. Context Picker -> Unidade Centro (ou entrada direta na primeira unidade ativa)
+    const entry = await Promise.race([
+      page.waitForSelector(".store-option", { timeout: 15_000 }).then(() => "picker"),
+      page.waitForSelector(".hero", { timeout: 15_000 }).then(() => "dash"),
+    ]);
+    if (entry === "picker") {
+      await page.click(".store-option >> nth=0");
+      await page.waitForSelector(".hero");
+    }
     await page.getByRole("link", { name: "Central de alertas (2 não lidos)" }).waitFor();
     await checkNoOverflow("dashboard-mobile");
     await page.screenshot({ path: `${ARTIFACTS}/mvp21b-dashboard-mobile.png` });
@@ -348,8 +353,10 @@ async function run() {
     await page.getByRole("dialog").waitFor({ state: "hidden" });
     assert.ok(categoryUpdateChecked, "A requisição de edição deve ser enviada e validada");
 
-    // 5. Vendas
-    await page.click('.bottom-nav a[href="#/sales"]');
+    // 5. Vendas (acessado via menu Mais, pois bottom nav possui Início/Pedidos/Entregas/Cardápio/Mais)
+    await page.click('.bottom-nav a[href="#/more"]');
+    await page.waitForSelector("text=Vendas e resumo");
+    await page.click("text=Vendas e resumo");
     await page.waitForSelector("text=Faturamento");
     await page.screenshot({ path: `${ARTIFACTS}/mvp21b-sales-mobile.png` });
     await checkNoOverflow("sales-mobile");

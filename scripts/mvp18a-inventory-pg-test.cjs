@@ -38,7 +38,8 @@ const hash = (s) => s.padEnd(64, '0');
 function fixtureTenant(db, { tenant, stores, actor, slug }) {
   sql(db, `INSERT INTO auth.users(id,email) VALUES(${q(actor)},${q(slug + '@test.local')}) ON CONFLICT DO NOTHING;
     INSERT INTO public.tenants(id,name,slug,status) VALUES(${q(tenant)},${q(slug)},${q(slug)},'active');
-    ${stores.map((s, i) => `INSERT INTO public.stores(id,tenant_id,name,slug,status) VALUES(${q(s)},${q(tenant)},${q('Loja ' + i)},${q(slug + '-' + i)},'active');`).join('\n')}`);
+    ${stores.map((s, i) => `INSERT INTO public.stores(id,tenant_id,name,slug,status) VALUES(${q(s)},${q(tenant)},${q('Loja ' + i)},${q(slug + '-' + i)},'active');`).join('\n')}
+    UPDATE public.store_operating_status SET manual_override = 'open';`);
 }
 
 function fixtureCatalog(db, { tenant, stores, category, product, variant, slug = 'cat' }) {

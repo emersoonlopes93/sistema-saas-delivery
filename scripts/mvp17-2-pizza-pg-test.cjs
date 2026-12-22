@@ -40,6 +40,7 @@ async function main() {
         if(printBefore)sql(fs.readFileSync(parallelPath,'utf8'));
         sql(`INSERT INTO public.tenants(id,name,slug,status) VALUES('${legacyTenant}','Legado','pizza-upgrade-legacy','active');
           INSERT INTO public.stores(id,tenant_id,name,slug,status) VALUES('${legacyStore}','${legacyTenant}','Legado','legado','active');
+          UPDATE public.store_operating_status SET manual_override='open';
           INSERT INTO public.catalog_categories(id,tenant_id,name,slug,active) VALUES('${legacyCategory}','${legacyTenant}','Legados','legados',true);
           INSERT INTO public.catalog_products(id,tenant_id,category_id,name,status) VALUES('${legacyProduct}','${legacyTenant}','${legacyCategory}','Produto legado','active');
           INSERT INTO public.catalog_variants(id,tenant_id,product_id,name,price_cents,active) VALUES('${legacyVariant}','${legacyTenant}','${legacyProduct}','Única',2500,true);
@@ -57,6 +58,7 @@ async function main() {
     sql(`INSERT INTO auth.users(id,email) VALUES('${actor}','pizza@test.local');
       INSERT INTO public.tenants(id,name,slug,status) VALUES('${tenant}','Pizza test','pizza-test','active'),('${foreignTenant}','Other','pizza-other','active');
       INSERT INTO public.stores(id,tenant_id,name,slug,status) VALUES('${store}','${tenant}','Test','test','active');
+      UPDATE public.store_operating_status SET manual_override='open';
       INSERT INTO public.catalog_categories(id,tenant_id,name,slug,active) VALUES('${category}','${tenant}','Pizzas','pizzas',true);
       INSERT INTO public.catalog_pizza_flavors(id,tenant_id,name) VALUES('${a}','${tenant}','Muçarela'),('${b}','${tenant}','Calabresa'),('${c}','${tenant}','Quatro queijos'),('${foreignFlavor}','${foreignTenant}','Other');`);
     const created = JSON.parse(sql(`SELECT public.pizza_create_draft('${tenant}','${category}','Pizza artesanal',NULL,'${actor}')`));

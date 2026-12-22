@@ -95,6 +95,7 @@ test("buildMerchantWebUrl and resolveMerchantWebOrigin enforce trusted origin pe
   assert.equal(buildMerchantWebUrl("/integrations", "https://pedehub.vercel.app", "dev"), "https://pedehub.vercel.app/integrations");
   assert.equal(buildMerchantWebUrl("/support", "https://pedehub.vercel.app", "dev"), "https://pedehub.vercel.app/support");
   assert.equal(buildMerchantWebUrl("/pos", "http://127.0.0.1:3000", "test"), "http://127.0.0.1:3000/pos");
+  assert.equal(buildMerchantWebUrl("/pos", "https://app.pedehub.com", "production"), "https://app.pedehub.com/pos");
 
   // Missing or untrusted origins must fail safely without silent fallback
   assert.equal(resolveMerchantWebOrigin("", "dev").ok, false);
