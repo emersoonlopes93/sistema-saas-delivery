@@ -1,5 +1,8 @@
 # ROADMAP OFICIAL — PEDEHUB | SaaS Multi-Tenant para Delivery
 
+> **MVP-16E — Site comercial e conversão (candidato):** redesign responsivo, catálogo de planos públicos vigentes e simulador informativo pelo motor comercial existente. Sem migration, contratação automática ou alteração remota. DEV/PROD e gate comercial independentes. Próximos: MVP-16F (cadastro, onboarding e CRM comercial), MVP-16G (importação de cardápio), MVP-16H (automação comercial). [Escopo e gates](MVP16E_SITE_COMERCIAL.md).
+
+
 > **21/12/2026 — INFRA-PROD.2:** preparação do roteamento comercial/gestor e da promoção coordenada de frontends; banco PROD `79/79` conforme relatório do proprietário. Manter aliases DEV e homologar App Links antes da virada. [Plano e gates](INFRA_PROD_2_DOMINIOS.md).
 
 > **20/12/2026 — MVP-24A.1 e Gestor:** avisos transacionais homologados pelo proprietário no piloto Xeque Mate. Incremento candidato melhora conexão, contato voluntário e operação Android/Web. Manter promoção DEV restrita ao piloto e validar APK físico antes de encerrar.

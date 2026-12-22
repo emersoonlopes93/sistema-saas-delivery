@@ -8,6 +8,7 @@ import { collectRouteGuards } from './route-guard-inventory.js';
  * reviewed and listed here with its alternative control.
  */
 const PUBLIC_BY_DESIGN: Record<string, string> = {
+  'GET /public/commercial/plans': 'read-only explicit projection of public active monthly effective plan terms; no tenant data; IP rate limit',
   'POST /public/integrations/99food/webhook': 'provider signature (didi-header-sign) + idempotency',
   'POST /public/integrations/99food/webhook/:connectionId': 'provider signature + connection secret + idempotency',
   'POST /public/payments/webhooks/mercado-pago': 'x-signature HMAC + replay window + idempotency',

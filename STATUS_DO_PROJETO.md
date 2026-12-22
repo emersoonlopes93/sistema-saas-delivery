@@ -1,5 +1,8 @@
 # STATUS DO PROJETO — Plataforma SaaS de Gestão para Delivery
 
+> **MVP-16E — Site comercial e conversão (candidato):** redesign responsivo, catálogo de planos públicos vigentes e simulador informativo pelo motor comercial existente. Sem migration, contratação automática ou alteração remota. DEV/PROD e gate comercial independentes. Próximos: MVP-16F (cadastro, onboarding e CRM comercial), MVP-16G (importação de cardápio), MVP-16H (automação comercial). [Escopo e gates](docs/MVP16E_SITE_COMERCIAL.md).
+
+
 > **21/12/2026 — INFRA-PROD.2 (candidata):** proprietário informou banco PROD `79/79`, backup restaurado e RLS `230/230`. Candidata separa hosts comercial/gestor com opt-in Production, preserva Preview/DEV e documenta configuração, aliases, App Links e rollback. Sem novas migrations, deploy, transferência de domínio ou alteração de configuração remota. [Plano e gates](docs/INFRA_PROD_2_DOMINIOS.md).
 
 > **20/12/2026 — MVP-24A.1 e Gestor (candidata):** proprietário confirmou recebimento dos avisos transacionais no piloto Xeque Mate após a PR #111. Candidata acrescenta pareamento por código/QR em modal, contato iniciado pelo consumidor, correção da inicialização de alertas Android, áudio/voz em foreground, atualização automática da operação e ações rápidas do catálogo. Sem migration nova; CI, revisão, APK físico e homologação do pareamento pendentes.
