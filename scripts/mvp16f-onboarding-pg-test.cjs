@@ -356,6 +356,7 @@ async function main() {
     assert.equal(sql(`SELECT count(*) FROM public.delivery_zones WHERE store_id='${resDist.store.id}';`), '0');
     assert.equal(sql(`SELECT count(*) FROM public.delivery_areas WHERE store_id='${resDist.store.id}' AND kind='distance_band' AND active;`), '2');
     // Verify real PostGIS coverage decision for band 1 (~1km), band 2 (~4.5km) and outside (~15km).
+    sql(`GRANT SELECT ON public.stores, public.tenants TO service_role;`);
     const covNear = JSON.parse(
       sql(`SET ROLE service_role; SELECT public.test_delivery_coverage('${resDist.tenant.id}','${resDist.store.id}',-46.3336,-23.9518);`),
     );
