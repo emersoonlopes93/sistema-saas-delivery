@@ -969,9 +969,43 @@ type RepeatEntry = {
 type QueuedSpeechItem = {
   text: string;
   volume: number;
+  eventType?: OperationalNotificationEventType;
   fallbackEventType?: OperationalNotificationEventType;
   resolve: (result: { spoke: boolean; fallbackPlayed: boolean }) => void;
 };
+
+const ALERT_SOUND_ASSETS: Partial<Record<OperationalNotificationEventType, string>> = {
+  'order.created': '/sounds/new_order.wav',
+};
+
+const ALERT_VOICE_ASSETS: Partial<Record<OperationalNotificationEventType, string>> = {
+  'order.created': '/sounds/merchant_audio_new_order.mp3',
+  'order.acceptance_delayed': '/sounds/merchant_audio_new_order_need_confirm.mp3',
+  'courier.arrived_at_store': '/sounds/merchant_audio_courier_arrived_online_payment.mp3',
+};
+
+function playHtmlAudioAsset(url: string, volume: number): Promise<boolean> {
+  if (typeof Audio === 'undefined') return Promise.resolve(false);
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(ok);
+    };
+    const timer = setTimeout(() => finish(true), VOICE_SPEECH_TIMEOUT_MS);
+    try {
+      const player = new Audio(url);
+      player.volume = clampSoundVolume(volume, 0.8);
+      player.onended = () => finish(true);
+      player.onerror = () => finish(false);
+      void player.play().catch(() => finish(false));
+    } catch {
+      finish(false);
+    }
+  });
+}
 
 export class OrderAlertController {
   private ctx: AudioContext | null = null;
@@ -1156,7 +1190,7 @@ export class OrderAlertController {
     return state;
   }
 
-  private scheduleToneSequence(
+  private scheduleToneOscillator(
     ctx: AudioContext,
     eventType: OperationalNotificationEventType = 'order.created',
     profile: AlertSoundProfile = this.operationalPrefs.soundProfile,
@@ -1185,6 +1219,24 @@ export class OrderAlertController {
       osc.stop(startAt + duration + 0.02);
     });
     return true;
+  }
+
+  private scheduleToneSequence(
+    ctx: AudioContext,
+    eventType: OperationalNotificationEventType = 'order.created',
+    profile: AlertSoundProfile = this.operationalPrefs.soundProfile,
+  ): boolean {
+    if (this.volume <= 0) return true;
+    const assetUrl = ALERT_SOUND_ASSETS[eventType];
+    if (assetUrl && typeof Audio !== 'undefined') {
+      void playHtmlAudioAsset(assetUrl, this.volume).then((ok) => {
+        if (!ok && !this.disposed) {
+          this.scheduleToneOscillator(ctx, eventType, profile);
+        }
+      });
+      return true;
+    }
+    return this.scheduleToneOscillator(ctx, eventType, profile);
   }
 
   async enableFromGesture(
@@ -1335,7 +1387,11 @@ export class OrderAlertController {
 
   enqueueVoiceAnnouncement(
     text: string,
-    options?: { volume?: number; fallbackEventType?: OperationalNotificationEventType },
+    options?: {
+      volume?: number;
+      eventType?: OperationalNotificationEventType;
+      fallbackEventType?: OperationalNotificationEventType;
+    },
   ): Promise<{ spoke: boolean; fallbackPlayed: boolean }> {
     if (this.disposed || !text.trim()) {
       return Promise.resolve({ spoke: false, fallbackPlayed: false });
@@ -1348,6 +1404,7 @@ export class OrderAlertController {
       this.speechQueue.push({
         text: text.trim(),
         volume: clampSoundVolume(options?.volume, this.operationalPrefs.voiceVolume),
+        eventType: options?.eventType,
         fallbackEventType: options?.fallbackEventType,
         resolve,
       });
@@ -1362,7 +1419,11 @@ export class OrderAlertController {
       while (!this.disposed && this.speechQueue.length > 0) {
         const next = this.speechQueue.shift()!;
         let spoke = false;
-        if (this.speechAdapter) {
+        const voiceAssetUrl = next.eventType ? ALERT_VOICE_ASSETS[next.eventType] : undefined;
+        if (voiceAssetUrl && typeof Audio !== 'undefined') {
+          spoke = await playHtmlAudioAsset(voiceAssetUrl, next.volume);
+        }
+        if (!spoke && this.speechAdapter) {
           try {
             spoke = await this.speechAdapter.speak(next.text, {
               lang: 'pt-BR',
@@ -1393,6 +1454,7 @@ export class OrderAlertController {
     }
     const res = await this.enqueueVoiceAnnouncement(phrase, {
       volume: volumeOverride ?? this.operationalPrefs.voiceVolume,
+      eventType: 'order.created',
     });
     if (res.spoke) {
       return { spoke: true, fallbackPlayed: false, state: this.getAudioState() };
@@ -1513,7 +1575,7 @@ export class OrderAlertController {
     if (this.operationalPrefs.voiceEnabled) {
       const phrase = getOperationalVoiceAnnouncement('order.created');
       if (phrase) {
-        void this.enqueueVoiceAnnouncement(phrase);
+        void this.enqueueVoiceAnnouncement(phrase, { eventType: 'order.created' });
       }
     }
     return { played: true, state: 'ready', deduplicated: false };
@@ -1557,6 +1619,7 @@ export class OrderAlertController {
       const phrase = getOperationalVoiceAnnouncement('order.created');
       if (phrase) {
         await this.enqueueVoiceAnnouncement(phrase, {
+          eventType: 'order.created',
           fallbackEventType: played ? undefined : 'order.created',
         });
       }
@@ -1620,6 +1683,7 @@ export class OrderAlertController {
     let spoke = false;
     if (voicePhrase) {
       const speechRes = await this.enqueueVoiceAnnouncement(voicePhrase, {
+        eventType: notification.eventType,
         fallbackEventType: !played && soundAllowed ? notification.eventType : undefined,
       });
       spoke = speechRes.spoke;

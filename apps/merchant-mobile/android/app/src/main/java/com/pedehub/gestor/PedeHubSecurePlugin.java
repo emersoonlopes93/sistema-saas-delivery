@@ -41,6 +41,28 @@ public class PedeHubSecurePlugin extends Plugin {
         speech.speak(phrase,TextToSpeech.QUEUE_ADD,params,java.util.UUID.randomUUID().toString());
     }
     private static float volume(Double value) {return value==null?0.8f:(float)Math.max(0,Math.min(1,value));}
+    private static int voiceRawResForEvent(String eventType) {
+        if ("order.created".equals(eventType)) return R.raw.merchant_audio_new_order;
+        if ("order.acceptance_delayed".equals(eventType)) return R.raw.merchant_audio_new_order_need_confirm;
+        if ("courier.arrived_at_store".equals(eventType)) return R.raw.merchant_audio_courier_arrived_online_payment;
+        return 0;
+    }
+    private void playVoiceAfterTone(int voiceRawRes, String phrase, float voiceVolume, boolean preview, int revision) {
+        if (revision != bindingRevision || !MainActivity.resumed || (!preview && !foregroundAlertsReady)) return;
+        if (voiceRawRes != 0) {
+            if (alertPlayer != null) { alertPlayer.release(); alertPlayer = null; }
+            alertPlayer = MediaPlayer.create(getContext(), voiceRawRes);
+            if (alertPlayer != null) {
+                alertPlayer.setVolume(voiceVolume, voiceVolume);
+                alertPlayer.setOnCompletionListener(player -> {
+                    if (alertPlayer == player) { player.release(); alertPlayer = null; }
+                });
+                alertPlayer.start();
+                return;
+            }
+        }
+        speakAlert(phrase, voiceVolume, preview);
+    }
     @PluginMethod public void playOperationalAlert(PluginCall call) {
         getActivity().runOnUiThread(()->{
             synchronized(DISPLAY_LOCK){
@@ -51,7 +73,10 @@ public class PedeHubSecurePlugin extends Plugin {
                        || call.getInt("revision",-1)!=bindingRevision || !binding.optString("contextKey").equals(call.getString("contextKey"))) {if(preview)call.reject("Alert context unavailable");else call.resolve();return;}
                     String phrase=call.getString("phrase","");
                     if(phrase.length()>160){call.reject("Invalid alert");return;}
-                    if(preview && !phrase.isEmpty() && !speechReady){call.reject("Voice unavailable");return;}
+                    String eventType=call.getString("eventType","");
+                    if(preview && !phrase.isEmpty() && eventType.isEmpty()) eventType="order.created";
+                    int voiceRawRes=phrase.isEmpty()?0:voiceRawResForEvent(eventType);
+                    if(preview && !phrase.isEmpty() && voiceRawRes==0 && !speechReady){call.reject("Voice unavailable");return;}
                     final int revision=bindingRevision;
                     float voiceVolume=volume(call.getDouble("voiceVolume"));
                     if(call.getBoolean("sound",false)) {
@@ -59,10 +84,10 @@ public class PedeHubSecurePlugin extends Plugin {
                         alertPlayer=MediaPlayer.create(getContext(),R.raw.new_order);
                         if(alertPlayer!=null){
                             float soundVolume=volume(call.getDouble("soundVolume"));alertPlayer.setVolume(soundVolume,soundVolume);
-                            alertPlayer.setOnCompletionListener(player->{if(alertPlayer==player){player.release();alertPlayer=null;if(revision==bindingRevision)speakAlert(phrase,voiceVolume,preview);}});
+                            alertPlayer.setOnCompletionListener(player->{if(alertPlayer==player){player.release();alertPlayer=null;playVoiceAfterTone(voiceRawRes,phrase,voiceVolume,preview,revision);}});
                             alertPlayer.start();
-                        } else if(revision==bindingRevision)speakAlert(phrase,voiceVolume,preview);
-                    } else if(revision==bindingRevision)speakAlert(phrase,voiceVolume,preview);
+                        } else playVoiceAfterTone(voiceRawRes,phrase,voiceVolume,preview,revision);
+                    } else playVoiceAfterTone(voiceRawRes,phrase,voiceVolume,preview,revision);
                     call.resolve();
                 }catch(Exception ignored){call.reject("Operational audio unavailable");}
             }

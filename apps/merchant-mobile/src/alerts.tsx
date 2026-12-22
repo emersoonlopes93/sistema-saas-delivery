@@ -20,7 +20,47 @@ function unlockSound() {
 }
 window.addEventListener("pointerdown", unlockSound, { passive: true });
 window.addEventListener("keydown", unlockSound);
+const MOBILE_VOICE_AUDIO_FILES: Record<string, string> = {
+  "order.created": "/sounds/merchant_audio_new_order.mp3",
+  "order.acceptance_delayed": "/sounds/merchant_audio_new_order_need_confirm.mp3",
+  "courier.arrived_at_store": "/sounds/merchant_audio_courier_arrived_online_payment.mp3",
+};
+
+function playAudioFile(url: string, volume: number): Promise<boolean> {
+  if (typeof Audio === "undefined") return Promise.resolve(false);
+  return new Promise((resolve) => {
+    try {
+      const player = new Audio(url);
+      player.volume = Math.max(0, Math.min(1, volume));
+      player.onended = () => resolve(true);
+      player.onerror = () => resolve(false);
+      void player.play().catch(() => resolve(false));
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
 export function testAlertSound(volume = 0.8) {
+  if (!browserTest && typeof Audio !== "undefined") {
+    void playAudioFile("/sounds/new_order.wav", volume).then((ok) => {
+      if (ok) return;
+      unlockSound();
+      const oscillator = audio!.createOscillator(),
+        gain = audio!.createGain();
+      oscillator.frequency.value = 880;
+      gain.gain.setValueAtTime(
+        Math.max(0, Math.min(1, volume)) * 0.12,
+        audio!.currentTime,
+      );
+      gain.gain.exponentialRampToValueAtTime(0.001, audio!.currentTime + 0.5);
+      oscillator.connect(gain);
+      gain.connect(audio!.destination);
+      oscillator.start();
+      oscillator.stop(audio!.currentTime + 0.5);
+    });
+    return;
+  }
   unlockSound();
   const oscillator = audio!.createOscillator(),
     gain = audio!.createGain();
@@ -35,7 +75,23 @@ export function testAlertSound(volume = 0.8) {
   oscillator.start();
   oscillator.stop(audio!.currentTime + 0.5);
 }
-export function testAlertVoice(phrase = "Novo pedido recebido.", volume = 0.9) {
+export function testAlertVoice(
+  phrase = "Novo pedido recebido.",
+  volume = 0.9,
+  eventType = "order.created",
+) {
+  const voiceFile = MOBILE_VOICE_AUDIO_FILES[eventType];
+  if (!browserTest && voiceFile && typeof Audio !== "undefined") {
+    void playAudioFile(voiceFile, volume).then((ok) => {
+      if (ok) return;
+      if (!("speechSynthesis" in window) || typeof SpeechSynthesisUtterance === "undefined") return;
+      const utterance = new SpeechSynthesisUtterance(phrase);
+      utterance.lang = "pt-BR";
+      utterance.volume = Math.max(0, Math.min(1, volume));
+      window.speechSynthesis.speak(utterance);
+    });
+    return;
+  }
   if (!("speechSynthesis" in window) || typeof SpeechSynthesisUtterance === "undefined") return;
   const utterance = new SpeechSynthesisUtterance(phrase);
   utterance.lang = "pt-BR";
@@ -114,10 +170,10 @@ export function OperationalAlerts() {
           const phrase = serverPrefs.voiceEnabled ? getOperationalVoiceAnnouncement(n.eventType, n.origin) : null;
           if (browserTest) {
             if (sound) testAlertSound(serverPrefs.soundVolume);
-            if (phrase) testAlertVoice(phrase, serverPrefs.voiceVolume);
+            if (phrase) testAlertVoice(phrase, serverPrefs.voiceVolume, n.eventType);
           } else if (sound || phrase) {
             await Native.playOperationalAlert({contextKey, revision: captured, sound,
-              soundVolume: serverPrefs.soundVolume, phrase: phrase ?? "", voiceVolume: serverPrefs.voiceVolume}).catch(() => undefined);
+              soundVolume: serverPrefs.soundVolume, phrase: phrase ?? "", voiceVolume: serverPrefs.voiceVolume, eventType: n.eventType}).catch(() => undefined);
             // The native chime is ~450ms; avoid replacing it when several orders arrive together.
             if (sound) await new Promise(resolve => setTimeout(resolve, 550));
           }

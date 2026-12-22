@@ -156,7 +156,7 @@ export type MerchantWebEnvironment = "dev" | "test" | "production";
 export const TRUSTED_MERCHANT_WEB_ORIGINS: Record<MerchantWebEnvironment, readonly string[]> = {
   dev: ["https://pedehub.vercel.app"],
   test: ["https://pedehub.vercel.app", "http://127.0.0.1:3000", "http://localhost:3000"],
-  production: [],
+  production: ["https://app.pedehub.com"],
 };
 
 export const ALLOWED_MERCHANT_WEB_PATHS = new Set<string>([

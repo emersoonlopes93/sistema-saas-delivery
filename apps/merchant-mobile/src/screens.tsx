@@ -2192,6 +2192,7 @@ function Account() {
                   soundVolume: 0,
                   phrase: "Novo pedido recebido.",
                   voiceVolume: prefs.data?.voiceVolume ?? 0.9,
+                  eventType: "order.created",
                 }).catch(() =>
                   setMessage("Não foi possível reproduzir a voz."),
                 );
