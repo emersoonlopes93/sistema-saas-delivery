@@ -170,6 +170,45 @@ async function testOnboarding(browser) {
     await page.route(`${API_ORIGIN}/**`, async (route) => {
       const req = route.request();
       const url = req.url();
+      if (url.includes('/api/onboarding/address-autocomplete')) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            status: 'ok',
+            attribution: 'Geoapify',
+            suggestions: [
+              {
+                suggestionId: 's-1',
+                label: 'Av Ana Costa, 100 - Gonzaga, Santos - SP, 11060-001',
+                street: 'Av Ana Costa',
+                number: '100',
+                neighborhood: 'Gonzaga',
+                city: 'Santos',
+                state: 'SP',
+                zipCode: '11060001',
+                resultType: 'building',
+                confidence: 0.98,
+                precision: 'rooftop',
+                isConfirmableBuildingLevel: true,
+              },
+            ],
+          }),
+        });
+        return;
+      }
+      if (url.includes('/api/onboarding/address-geocode')) {
+        const body = JSON.parse(req.postData() || '{}');
+        const coords = body.number === '250'
+          ? { latitude: -23.9625, longitude: -46.3350 }
+          : { latitude: -23.9608, longitude: -46.3336 };
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ status: 'resolved', coordinates: coords, precision: 'rooftop' }),
+        });
+        return;
+      }
       if (url.includes('/api/onboarding/cep/11000000')) {
         await route.fulfill({
           status: 200,
@@ -246,21 +285,40 @@ async function testOnboarding(browser) {
     }
 
     await page.locator('#storePhone').fill('11999998888');
-    await page.locator('#cep').fill('11000-000');
-    await page.locator('#street').fill('Av Ana Costa');
-    await page.locator('#number').fill('100');
-    await page.locator('#neighborhood').fill('Gonzaga');
+    if (!isMobile) {
+      // Test address autocomplete filling structured fields + coordinates, then changing house number updates pin
+      await page.locator('#addressSearch').fill('Av Ana Costa');
+      await page.getByRole('button', { name: /Av Ana Costa, 100 - Gonzaga/ }).click();
+      assert.equal(await page.locator('#street').inputValue(), 'Av Ana Costa');
+      assert.equal(await page.locator('#number').inputValue(), '100');
+      const regeocode = page.waitForResponse(
+        (r) =>
+          r.url().includes('/api/onboarding/address-geocode') &&
+          r.request().method() === 'POST' &&
+          (r.request().postData() || '').includes('"250"'),
+      );
+      await page.locator('#number').fill('250');
+      await regeocode;
+      await page.waitForTimeout(100);
+    } else {
+      await page.locator('#cep').fill('11000-000');
+      await page.locator('#street').fill('Av Ana Costa');
+      await page.locator('#number').fill('100');
+      await page.locator('#neighborhood').fill('Gonzaga');
+    }
     await page.getByRole('button', { name: 'Continuar', exact: true }).click();
 
     await page.locator('form[data-draft-ready="true"]').waitFor({ state: 'visible' });
     if (!isMobile) {
+      // Add second operating shift (Almoço + Jantar) and configure distance bands
+      await page.getByRole('button', { name: 'Adicionar turno' }).click();
       await page.getByLabel('Retirada na loja').uncheck();
-      await page.getByLabel('Entregas por bairro').check();
-      await page.locator('#deliveryNeighborhood').fill('Gonzaga');
-      await page.locator('#fee').fill('7.50');
+      await page.getByLabel('Entregas', { exact: true }).check();
+      await page.getByRole('radio', { name: 'Por faixa de distância' }).click();
+      await page.getByRole('button', { name: 'Adicionar faixa' }).click();
     } else {
       assert.equal(await page.getByLabel('Retirada na loja').isChecked(), true);
-      assert.equal(await page.getByLabel('Entregas por bairro').isChecked(), false);
+      assert.equal(await page.getByLabel('Entregas', { exact: true }).isChecked(), false);
     }
 
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 2);
@@ -274,8 +332,11 @@ async function testOnboarding(browser) {
     if (!isMobile) {
       assert.equal(submittedPayload.setup.delivery, true);
       assert.equal(submittedPayload.setup.pickup, false);
-      assert.equal(submittedPayload.setup.neighborhood, 'Gonzaga');
-      assert.equal(submittedPayload.setup.feeCents, 750);
+      assert.equal(submittedPayload.setup.deliveryMode, 'distance_band');
+      assert.equal(submittedPayload.setup.shifts.length, 2);
+      assert.equal(submittedPayload.setup.distanceBands.length, 2);
+      assert.equal(submittedPayload.setup.storeCoordinates.latitude, -23.9625);
+      assert.equal(submittedPayload.store.address.latitude, -23.9625);
     } else {
       assert.equal(submittedPayload.setup.delivery, false);
       assert.equal(submittedPayload.setup.pickup, true);

@@ -27,6 +27,14 @@
 - **Compatibilidade `auth.users`:** colunas gerenciadas pelo GoTrue (`email_confirmed_at`, `deleted_at`, `banned_until`) são lidas de forma fail-closed via `pg_catalog.to_jsonb(u)`, garantindo compatibilidade tanto na imagem bare `supabase/postgres:17.11.0.011` dos testes descartáveis quanto nos ambientes Self-Hosted com GoTrue completo, sem nunca liberar contato ou onboarding sem evidência confiável de confirmação.
 - **Segurança/ACL:** RLS ativo em `merchant_onboarding_drafts`; `anon` e `authenticated` sem acesso direto à tabela ou às funções `list_merchant_signup_leads`, `save_merchant_onboarding_draft` e `complete_onboarding_before_setup`.
 
+## Evolução MVP-16F.1 (branch `feat/mvp16f1-onboarding-map-distance-shifts` — migration candidata #82)
+
+- **Etapa 2 ("Sua loja"):** CEP movido para o topo do bloco de endereço (com número ao lado), busca de endereço com autocomplete (`GET /onboarding/address-autocomplete` com rate limit de 30 req/min via `GEOCODING_PROVIDER`), geocodificação (`POST /onboarding/address-geocode`) e mapa interativo MapLibre (`StorePinMap`) com pino arrastável/clicável para ajustar divergências de entrada (esquina/fundos). As coordenadas confirmadas são gravadas em `stores.address` e lidas automaticamente por `DeliveryAreasService.getStoreOrigin`.
+- **Etapa 3 ("Operação"):**
+  - **Múltiplos turnos por dia:** até 4 turnos no onboarding (ex.: Almoço + Jantar) aplicados aos dias selecionados, validados contra sobreposição no frontend, no `@saas/contracts` e pelas constraints GiST em `store_operating_hours`.
+  - **Entregas por bairro ou por faixa de distância:** opção entre `Por bairro` (`LEGACY` + `delivery_zones`) e `Por faixa de distância` (`SHADOW` + `delivery_areas` com `kind = 'distance_band'`, 1 a 5 faixas ancoradas no pino confirmado da Etapa 2), com informativo para regras avançadas (polígonos/exclusões) em **Configurações → Áreas de Entrega**.
+- **Migration candidata #82:** `supabase/migrations/20261222180000_mvp16f1_onboarding_distance_and_shifts.sql` — atualiza `public.complete_onboarding(jsonb)` mantendo 100% de compatibilidade retroativa. **Ainda não aplicada em DEV ou PROD** (aguarda CI verde, revisão/merge, pré-check, backup lógico + ensaio fiel e autorização explícita).
+
 ## Gates
 
 - **Migration #81 (`20261222120000_mvp16f_onboarding_drafts.sql`, SHA-256 `1c5cba60115bf588d5012c880f68eb06c62498a7e45e9249a7170b5e955be4ab`):** aplicada atomicamente e validada **81/81** no **Supabase Self-Hosted DEV** e no **Supabase Self-Hosted PROD**, após backup lógico + ensaio fiel de restauração com `supabase/postgres:17.6.1.136` (ownership/ACLs preservados) e autorização explícita. Cloud de recuperação permaneceu intocado.
