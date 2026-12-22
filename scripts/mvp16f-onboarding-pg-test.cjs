@@ -36,10 +36,17 @@ const parallelSql = async (db, statement) => {
 const GOTRUE_AUTH_BOOTSTRAP = `
   CREATE TABLE IF NOT EXISTS storage.objects(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), bucket_id text, name text, owner uuid, metadata jsonb);
   CREATE TABLE IF NOT EXISTS auth.sessions(id uuid PRIMARY KEY, user_id uuid NOT NULL REFERENCES auth.users, not_after timestamptz, created_at timestamptz DEFAULT now());
+  CREATE OR REPLACE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$
+    SELECT COALESCE(
+      NULLIF(current_setting('request.jwt.claim.sub', true), ''),
+      (NULLIF(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub')
+    )::uuid;
+  $$;
   CREATE OR REPLACE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql STABLE AS $$
     SELECT COALESCE(NULLIF(current_setting('request.jwt.claims', true), '')::jsonb, '{}'::jsonb);
   $$;
   GRANT USAGE ON SCHEMA public, auth TO authenticated;
+  GRANT EXECUTE ON FUNCTION auth.uid(), auth.jwt() TO authenticated;
   ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS email_confirmed_at timestamptz;
   ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
   ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS banned_until timestamptz;
