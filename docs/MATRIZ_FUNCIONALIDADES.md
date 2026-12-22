@@ -1,5 +1,8 @@
 # Matriz de Funcionalidades e Estado Real — PedeHub
 
+> **MVP-16E — Site comercial e conversão (candidato):** redesign responsivo, catálogo de planos públicos vigentes e simulador informativo pelo motor comercial existente. Sem migration, contratação automática ou alteração remota. DEV/PROD e gate comercial independentes. Próximos: MVP-16F (cadastro, onboarding e CRM comercial), MVP-16G (importação de cardápio), MVP-16H (automação comercial). [Escopo e gates](MVP16E_SITE_COMERCIAL.md).
+
+
 > **21/12/2026 — INFRA-PROD.2 (candidata):** separação de domínios comercial e gestor; gate Production explícito, links canônicos, API/PWA privadas do painel e Preview/DEV preservados. Banco PROD `79/79` conforme relatório do proprietário. Publicação e transferência de domínio pendentes. [Gates](INFRA_PROD_2_DOMINIOS.md).
 
 > **MVP-24A.1 / Gestor:** candidata com pareamento QR/código, contato voluntário no checkout/rastreio, alertas Android e ações rápidas do catálogo; validação física e CI pendentes. Piloto de notificações transacionais confirmado pelo proprietário; sem ativação ampliada.
