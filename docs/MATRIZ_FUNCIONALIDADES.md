@@ -1,5 +1,7 @@
 # Matriz de Funcionalidades e Estado Real — PedeHub
 
+> **21/12/2026 — INFRA-PROD.2 (candidata):** separação de domínios comercial e gestor; gate Production explícito, links canônicos, API/PWA privadas do painel e Preview/DEV preservados. Banco PROD `79/79` conforme relatório do proprietário. Publicação e transferência de domínio pendentes. [Gates](INFRA_PROD_2_DOMINIOS.md).
+
 > **MVP-24A.1 / Gestor:** candidata com pareamento QR/código, contato voluntário no checkout/rastreio, alertas Android e ações rápidas do catálogo; validação física e CI pendentes. Piloto de notificações transacionais confirmado pelo proprietário; sem ativação ampliada.
 
 > **MVP-24A:** base integrada, migration #79 aplicada no Self-Hosted DEV e piloto Xeque Mate conectado com avisos habilitados. Envio real ainda não homologado; candidata corrige perda do consentimento ao selecionar/alterar endereço de entrega. Nenhum reenvio retroativo.
