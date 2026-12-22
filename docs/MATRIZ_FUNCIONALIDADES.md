@@ -1,5 +1,7 @@
 # Matriz de Funcionalidades e Estado Real — PedeHub
 
+> **MVP-16F (candidato à homologação):** cadastro profissional, assistente inicial em três etapas, rascunho com revisão e visão de cadastros pendentes no SaaS Admin. Migration #80 não implantada; CI e validação DEV/PROD independentes. [Escopo e limites](MVP16F_EM_ANDAMENTO.md).
+
 > **Ajuste candidato do site comercial:** plano único e simulador lado a lado no desktop, empilhados no celular; sem alteração de cálculo ou preços.
 
 > **Correção candidata PWA:** sugestão de instalação limitada às rotas do gestor com usuário autenticado; sem alteração de migrations ou deploy.

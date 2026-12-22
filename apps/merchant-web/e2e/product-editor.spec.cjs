@@ -56,13 +56,18 @@ test('Editor Integrado de Produtos - Jornada unificada, criacao contextual, prev
 
     await expect(page).toHaveURL(/\/onboarding/, { timeout: 30000 });
     await page.locator('#tenantName').fill(`Hamburgueria Premium ${unique}`);
-    await page.getByRole('button', { name: /Próximo/ }).click();
+    await page.getByRole('button', { name: "Continuar" }).click();
 
     await page.locator('#storeName').fill('Loja Centro');
     await page.locator('#storePhone').fill('11999998888');
     await page.locator('#storeCity').fill('São Paulo');
     await page.locator('#storeState').fill('SP');
-    await page.getByRole('button', { name: 'Concluir e Acessar Painel' }).click();
+    await page.locator('#cep').fill('01001000');
+    await page.locator('#street').fill('Praça da Sé');
+    await page.locator('#number').fill('10');
+    await page.locator('#neighborhood').fill('Sé');
+    await page.getByRole('button', { name: 'Continuar' }).click();
+    await page.getByRole('button', { name: 'Criar loja e acessar painel' }).click();
 
     await expect(page).toHaveURL(/\/dashboard/, { timeout: 30000 });
     await expect(page.getByRole('heading', { name: 'Loja Centro' })).toBeVisible();

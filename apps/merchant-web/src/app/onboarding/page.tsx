@@ -18,8 +18,11 @@ import { getSupabaseBrowserClient } from '@/lib/supabase';
 
 const ONBOARDING_DRAFT_PREFIX = 'pedehub_onboarding_draft_v1';
 
+const INITIAL_SETUP = { delivery: false, pickup: true, cash: true, card: true, pix: true, days: [1,2,3,4,5,6], opening: '18:00', closing: '23:00', neighborhood: '', feeCents: 0 };
+type Setup = typeof INITIAL_SETUP;
 type OnboardingDraft = {
-  step: 1 | 2;
+  step: 1 | 2 | 3;
+  setup?: Setup;
   tenantName: string;
   tenantSlug: string;
   storeName: string;
@@ -33,11 +36,12 @@ function parseOnboardingDraft(raw: string): OnboardingDraft | null {
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
     const d = parsed as Record<string, unknown>;
-    if (d.step !== 1 && d.step !== 2) return null;
+    if (d.step !== 1 && d.step !== 2 && d.step !== 3) return null;
     const str = (key: string, max = 120) =>
       typeof d[key] === 'string' ? (d[key] as string).slice(0, max) : '';
     return {
       step: d.step,
+      setup: d.setup && typeof d.setup === 'object' ? { ...INITIAL_SETUP, ...d.setup } as Setup : undefined,
       tenantName: str('tenantName'),
       tenantSlug: str('tenantSlug'),
       storeName: str('storeName'),
@@ -66,12 +70,14 @@ function clearForeignOnboardingDrafts(activeUserId: string | null) {
 
 export default function OnboardingPage() {
   const router = useRouter();
-  const [step, setStep] = React.useState<1 | 2>(1);
+  const [step, setStep] = React.useState<1 | 2 | 3>(1);
   const [isLoading, setIsLoading] = React.useState(false);
   const [isHydrated, setIsHydrated] = React.useState(false);
   const [authState, setAuthState] = React.useState<'checking' | 'ready' | 'error' | 'redirecting' | 'unauthenticated'>('checking');
   const [draftUserId, setDraftUserId] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
+  const [saveNotice, setSaveNotice] = React.useState<string | null>(null);
+  const [savingDraft, setSavingDraft] = React.useState(false);
   const sessionEpochRef = React.useRef(0);
   const activeUserRef = React.useRef<string | null>(null);
   const latestSignedInUserRef = React.useRef<string | null>(null);
@@ -88,6 +94,15 @@ export default function OnboardingPage() {
   const [storePhone, setStorePhone] = React.useState('');
   const [storeCity, setStoreCity] = React.useState('');
   const [storeState, setStoreState] = React.useState('');
+  const [street, setStreet] = React.useState('');
+  const [number, setNumber] = React.useState('');
+  const [zipCode, setZipCode] = React.useState('');
+  const [storeNeighborhood, setStoreNeighborhood] = React.useState('');
+  const [setup, setSetup] = React.useState<Setup>(INITIAL_SETUP);
+  const savedSnapshot = React.useRef('');
+  const draftRevision = React.useRef<string | null>(null);
+  const draftConflict = React.useRef(false);
+  const savingRef = React.useRef(false);
 
   const resetInMemoryFields = React.useCallback(() => {
     setIsLoading(false);
@@ -101,6 +116,9 @@ export default function OnboardingPage() {
     setStorePhone('');
     setStoreCity('');
     setStoreState('');
+    setStreet(''); setNumber(''); setZipCode(''); setStoreNeighborhood('');
+    setSetup(INITIAL_SETUP); savedSnapshot.current = ''; savingRef.current = false; draftRevision.current = null; draftConflict.current = false;
+    setSavingDraft(false); setSaveNotice(null);
     setError(null);
   }, []);
 
@@ -149,7 +167,8 @@ export default function OnboardingPage() {
       const raw = sessionStorage.getItem(`${ONBOARDING_DRAFT_PREFIX}:${userId}`);
       const draft = raw ? parseOnboardingDraft(raw) : null;
       if (draft && isCurrent()) {
-        setStep(draft.step);
+        setStep(draft.step === 3 ? 2 : draft.step);
+        setSetup(draft.setup ?? INITIAL_SETUP);
         setTenantName(draft.tenantName);
         setTenantSlug(draft.tenantSlug);
         setStoreName(draft.storeName);
@@ -179,6 +198,27 @@ export default function OnboardingPage() {
       return;
     }
 
+    // The server revision wins over a stale session; local data is a fallback only.
+    try {
+      {
+        const remote = await apiClient<{ draft: unknown; updatedAt: string | null }>('/onboarding/draft');
+        if (isCurrent()) draftRevision.current = remote.updatedAt;
+        const draft = remote.draft ? parseOnboardingDraft(JSON.stringify(remote.draft)) : null;
+        if (draft && isCurrent()) {
+          setStep(draft.step === 3 ? 2 : draft.step);
+        setSetup(draft.setup ?? INITIAL_SETUP);
+          setTenantName(draft.tenantName);
+          setTenantSlug(draft.tenantSlug);
+          setStoreName(draft.storeName);
+          setStoreSlug(draft.storeSlug);
+          setStoreCity(draft.storeCity);
+          setStoreState(draft.storeState);
+          setSaveNotice('Sua configuração salva foi recuperada. Preencha novamente telefone e documento, se necessário.');
+        }
+      }
+    } catch {
+      if (isCurrent()) setSaveNotice('Não foi possível recuperar uma configuração salva. Você pode continuar nesta sessão.');
+    }
     if (isCurrent()) {
       setAuthState('ready');
     }
@@ -273,14 +313,47 @@ export default function OnboardingPage() {
           storeName,
           storeSlug,
           storeCity,
-          storeState,
+          storeState, setup,
         }),
       );
     } catch {
       // Ignore storage quota errors
     }
-  }, [isHydrated, draftUserId, authState, step, tenantName, tenantSlug, storeName, storeSlug, storeCity, storeState]);
+  }, [isHydrated, draftUserId, authState, step, tenantName, tenantSlug, storeName, storeSlug, storeCity, storeState, setup]);
 
+  const saveDraft = async () => {
+    if (!draftUserId || savingRef.current || draftConflict.current || authState !== 'ready' || completedRef.current) return;
+    const snapshot = JSON.stringify({step, tenantName, tenantSlug, storeName, storeSlug, storeCity, storeState,
+      ...((setup.pickup || setup.delivery) && (setup.cash || setup.card || setup.pix) && setup.days.length && setup.opening && setup.closing && setup.opening !== setup.closing && (!setup.delivery || setup.neighborhood.trim().length >= 2) ? {setup} : {})});
+    if (savedSnapshot.current === snapshot) return;
+    savingRef.current = true;
+    const epoch = sessionEpochRef.current;
+    setSavingDraft(true);
+    setSaveNotice(null);
+    try {
+      const session = await getSupabaseBrowserClient()?.auth.getSession();
+      const identity = session?.data.session;
+      if (identity?.user.id !== draftUserId || epoch !== sessionEpochRef.current) return;
+      const response = await apiClient<{ updatedAt: string }>('/onboarding/draft', { method: 'PUT', body: JSON.stringify({...JSON.parse(snapshot), expectedUpdatedAt: draftRevision.current}), token: identity.access_token });
+      if (epoch === sessionEpochRef.current) { savedSnapshot.current = snapshot; draftRevision.current = response.updatedAt; }
+      if (epoch === sessionEpochRef.current) setSaveNotice('Configuração salva. Você pode continuar em outro dispositivo usando sua conta. Telefone, documento e endereço completo não são salvos no rascunho.');
+    } catch (err) {
+      if (epoch === sessionEpochRef.current) {
+        if ((err as {status?:number}).status === 409) {
+          draftConflict.current = true;
+          setSaveNotice('Sua configuração mudou em outro dispositivo. Recarregue a página para recuperar a versão salva.');
+        } else setSaveNotice('Não foi possível salvar agora. Tente novamente antes de sair desta página.');
+      }
+    } finally {
+      if (epoch === sessionEpochRef.current) { setSavingDraft(false); savingRef.current = false; }
+    }
+  };
+
+  React.useEffect(() => {
+    if (authState !== 'ready' || !tenantName.trim() || isLoading) return;
+    const timer = window.setTimeout(() => { void saveDraft(); }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [authState, step, tenantName, tenantSlug, storeName, storeSlug, storeCity, storeState, setup, isLoading]);
   // Auto-generate slugs
   const handleTenantNameChange = (val: string) => {
     setTenantName(val);
@@ -310,12 +383,20 @@ export default function OnboardingPage() {
   const handleFinalSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isHydrated || isLoading || authState !== 'ready' || !draftUserId) return;
+    if (draftConflict.current) { setError('Recarregue a configuração mais recente antes de criar a loja.'); return; }
+    if (!(setup.delivery || setup.pickup) || !(setup.cash || setup.card || setup.pix) || !setup.days.length || !setup.opening || !setup.closing || setup.opening === setup.closing || (setup.delivery && setup.neighborhood.trim().length < 2)) {
+      setError('Revise os dias, horários, formas de receber pedidos e pagamentos.'); return;
+    }
     const submitEpoch = sessionEpochRef.current;
     setIsLoading(true);
     setError(null);
 
     try {
+      const session = await getSupabaseBrowserClient()?.auth.getSession();
+      const identity = session?.data.session;
+      if (identity?.user.id !== draftUserId || submitEpoch !== sessionEpochRef.current) return;
       const payload = {
+        setup,
         tenant: {
           name: tenantName.trim(),
           slug: tenantSlug.trim(),
@@ -326,6 +407,7 @@ export default function OnboardingPage() {
           slug: storeSlug.trim(),
           phone: storePhone.trim(),
           address: {
+            street: street.trim(), number: number.trim(), zipCode: zipCode.replace(/\D/g, ''), neighborhood: storeNeighborhood.trim(),
             city: storeCity.trim(),
             state: storeState.trim().toUpperCase().slice(0, 2),
           },
@@ -333,7 +415,7 @@ export default function OnboardingPage() {
       };
 
       const response: any = await apiClient('/onboarding', {
-        method: 'POST',
+        method: 'POST', token: identity.access_token,
         body: JSON.stringify(payload),
       });
       if (submitEpoch !== sessionEpochRef.current) return;
@@ -373,22 +455,25 @@ export default function OnboardingPage() {
             <Utensils className="h-6 w-6" />
           </div>
           <h2 className="text-2xl font-bold tracking-tight text-foreground">
-            Configuração Inicial do Estabelecimento
+            Vamos configurar sua loja
           </h2>
           <p className="text-sm text-muted-foreground mt-1">
-            Passo {step} de 2 &bull; Preencha os dados reais para ativar sua plataforma
+            Etapa {step} de 3 &bull; Você poderá alterar esses dados depois
           </p>
 
+          <p className="mt-3 max-w-sm text-xs text-muted-foreground">Configure o essencial para começar. Você poderá ajustar os detalhes e cadastrar seu cardápio no painel.</p>
+
           {/* Stepper Indicator */}
-          <div className="flex items-center gap-3 mt-4">
+          <div className="flex flex-wrap justify-center items-center gap-2 mt-4" aria-label={`Etapa ${step} de 3`}>
             <Badge variant={step === 1 ? 'default' : 'success'} className="gap-1.5 px-3 py-1">
               {step > 1 ? <CheckCircle2 className="h-3.5 w-3.5" /> : null}
-              1. Sua Empresa
+              1. Seu negócio
             </Badge>
             <div className="h-0.5 w-8 bg-border" />
             <Badge variant={step === 2 ? 'default' : 'secondary'} className="px-3 py-1">
-              2. Primeira Loja
+              2. Sua loja
             </Badge>
+            <Badge variant={step === 3 ? 'default' : 'secondary'}>3. Operação</Badge>
           </div>
         </div>
 
@@ -415,18 +500,19 @@ export default function OnboardingPage() {
           </div>
         )}
 
+        {saveNotice && <p role="status" className="rounded-lg border border-border bg-card p-3 text-sm">{saveNotice}</p>}
         <Card className="border-border shadow-xl">
           <CardContent className="pt-6">
             {step === 1 ? (
               <form onSubmit={handleNextStep} data-hydrated={isHydrated ? 'true' : 'false'} data-draft-ready={authState === 'ready' && draftUserId ? 'true' : 'false'} className="space-y-4">
                 <div className="flex items-center gap-2 pb-2 border-b border-border text-foreground font-semibold">
                   <Building2 className="h-5 w-5 text-primary" />
-                  <span>Dados da Empresa (Tenant)</span>
+                  <span>Conte sobre seu negócio</span>
                 </div>
 
                 <div>
                   <Label htmlFor="tenantName" required>
-                    Nome da Empresa / Marca
+                    Nome do negócio
                   </Label>
                   <Input
                     id="tenantName"
@@ -439,7 +525,7 @@ export default function OnboardingPage() {
 
                 <div>
                   <Label htmlFor="tenantSlug" required>
-                    Identificador Único (Slug)
+                    Endereço do seu negócio no link
                   </Label>
                   <Input
                     id="tenantSlug"
@@ -449,7 +535,7 @@ export default function OnboardingPage() {
                     onChange={(e) => setTenantSlug(slugify(e.target.value))}
                   />
                   <p className="text-xs text-muted-foreground mt-1">
-                    Será utilizado no link do seu cardápio e identificação no sistema.
+                    Usaremos este nome no link do seu cardápio. Escolha algo simples e fácil de lembrar.
                   </p>
                 </div>
 
@@ -463,16 +549,16 @@ export default function OnboardingPage() {
                   />
                 </div>
 
-                <Button type="submit" variant="primary" className="w-full mt-4 gap-2" disabled={!isHydrated || authState !== 'ready' || isLoading}>
-                  Próximo: Cadastrar Loja
+                <Button type="submit" variant="primary" className="w-full mt-4 gap-2" disabled={!isHydrated || authState !== 'ready' || isLoading || savingDraft}>
+                  Continuar
                   <ArrowRight className="h-4 w-4" />
                 </Button>
               </form>
-            ) : (
-              <form onSubmit={handleFinalSubmit} data-hydrated={isHydrated ? 'true' : 'false'} data-draft-ready={authState === 'ready' && draftUserId ? 'true' : 'false'} className="space-y-4">
+            ) : step === 2 ? (
+              <form onSubmit={(e) => { e.preventDefault(); setError(null); setStep(3); }} data-hydrated={isHydrated ? 'true' : 'false'} data-draft-ready={authState === 'ready' && draftUserId ? 'true' : 'false'} className="space-y-4">
                 <div className="flex items-center gap-2 pb-2 border-b border-border text-foreground font-semibold">
                   <Store className="h-5 w-5 text-primary" />
-                  <span>Unidade Operacional (Primeira Loja)</span>
+                  <span>Dados da sua loja</span>
                 </div>
 
                 <div>
@@ -533,6 +619,12 @@ export default function OnboardingPage() {
                   </div>
                 </div>
 
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div><Label htmlFor="cep" required>CEP</Label><Input id="cep" inputMode="numeric" required pattern="[0-9]{5}-?[0-9]{3}" value={zipCode} onChange={e=>setZipCode(e.target.value)} placeholder="00000-000" /></div>
+                  <div><Label htmlFor="street" required>Rua</Label><Input id="street" required value={street} onChange={e=>setStreet(e.target.value)} /></div>
+                  <div><Label htmlFor="number" required>Número</Label><Input id="number" required value={number} onChange={e=>setNumber(e.target.value)} /></div>
+                  <div><Label htmlFor="neighborhood" required>Bairro</Label><Input id="neighborhood" required value={storeNeighborhood} onChange={e=>setStoreNeighborhood(e.target.value)} /></div>
+                </div>
                 <div className="flex flex-col-reverse gap-2.5 pt-4 border-t border-border sm:flex-row sm:items-center sm:gap-3">
                   <Button
                     type="button"
@@ -548,15 +640,37 @@ export default function OnboardingPage() {
                     variant="primary"
                     className="min-h-11 flex-1 sm:min-h-10"
                     isLoading={isLoading}
-                    disabled={!isHydrated || authState !== 'ready' || isLoading}
+                    disabled={!isHydrated || authState !== 'ready' || isLoading || savingDraft}
                   >
-                    Concluir e Acessar Painel
+                    Continuar
                   </Button>
                 </div>
+              </form>
+            ) : (
+              <form onSubmit={handleFinalSubmit} className="space-y-5">
+                <fieldset className="space-y-3"><legend className="font-semibold mb-2">Quando sua loja abre?</legend>
+                  <div className="flex flex-wrap gap-2">{['Dom','Seg','Ter','Qua','Qui','Sex','Sáb'].map((day,i)=><label key={day} className="flex items-center gap-2 rounded-lg border border-border px-3 min-h-11 text-sm"><input type="checkbox" checked={setup.days.includes(i)} onChange={e=>setSetup(v=>({...v,days:e.target.checked?[...v.days,i]:v.days.filter(d=>d!==i)}))} />{day}</label>)}</div>
+                  <div className="grid grid-cols-2 gap-3"><div><Label htmlFor="open">Abre às</Label><Input id="open" type="time" required value={setup.opening} onChange={e=>setSetup(v=>({...v,opening:e.target.value}))}/></div><div><Label htmlFor="close">Fecha às</Label><Input id="close" type="time" required value={setup.closing} onChange={e=>setSetup(v=>({...v,closing:e.target.value}))}/></div></div>
+                  <p className="text-xs text-muted-foreground">Você pode personalizar os horários de cada dia no painel.</p>
+                </fieldset>
+                <fieldset className="space-y-2 border-t border-border pt-3"><legend className="font-semibold">Como recebe pedidos?</legend>
+                  {([['pickup','Retirada na loja'],['delivery','Entregas por bairro']] as const).map(([key,label])=><label key={key} className="flex items-center gap-2 min-h-11"><input type="checkbox" checked={setup[key]} onChange={e=>setSetup(v=>({...v,[key]:e.target.checked}))}/>{label}</label>)}
+                  {setup.delivery && <div className="grid gap-3 sm:grid-cols-2"><div><Label htmlFor="deliveryNeighborhood" required>Primeiro bairro atendido</Label><Input id="deliveryNeighborhood" required maxLength={100} value={setup.neighborhood} onChange={e=>setSetup(v=>({...v,neighborhood:e.target.value}))}/></div><div><Label htmlFor="fee" required>Taxa de entrega (R$)</Label><Input id="fee" type="number" step="0.01" min="0" max="1000000" required value={setup.feeCents/100} onChange={e=>setSetup(v=>({...v,feeCents:Math.round(Number(e.target.value)*100)}))}/></div><p className="text-xs text-muted-foreground sm:col-span-2">Adicione outros bairros ou configure entregas por distância no painel.</p></div>}
+                </fieldset>
+                <fieldset className="space-y-2 border-t border-border pt-3"><legend className="font-semibold">Como seus clientes pagam?</legend>
+                  {([['cash','Dinheiro'],['card','Cartão na entrega ou retirada'],['pix','Pix no recebimento']] as const).map(([key,label])=><label key={key} className="flex items-center gap-2 min-h-11"><input type="checkbox" checked={setup[key]} onChange={e=>setSetup(v=>({...v,[key]:e.target.checked}))}/>{label}</label>)}
+                  <p className="text-xs text-muted-foreground">Pagamentos online podem ser configurados posteriormente.</p>
+                </fieldset>
+                <div className="flex flex-col-reverse gap-2 sm:flex-row"><Button type="button" variant="outline" disabled={isLoading} onClick={()=>setStep(2)}>Voltar</Button><Button type="submit" variant="primary" className="flex-1 min-h-11" isLoading={isLoading} disabled={savingDraft || authState!=='ready' || isLoading}>Criar loja e acessar painel</Button></div>
               </form>
             )}
           </CardContent>
         </Card>
+        <div className="text-center">
+          <button type="button" onClick={() => void saveDraft()} disabled={savingDraft || isLoading || authState !== 'ready'} className="min-h-11 rounded-md px-3 text-sm font-semibold text-primary underline underline-offset-4 disabled:opacity-50">
+            {savingDraft ? 'Salvando…' : 'Salvar para continuar depois'}
+          </button>
+        </div>
       </div>
     </div>
   );

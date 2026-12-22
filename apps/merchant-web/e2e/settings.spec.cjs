@@ -58,13 +58,18 @@ test('E2E: Central de Configurações - Empresa, Unidade, Concorrência de Troca
     await expect(page).toHaveURL(/\/onboarding/, { timeout: 30000 });
     const companyInitialName = `Pizzaria Don ${unique}`;
     await page.locator('#tenantName').fill(companyInitialName);
-    await page.getByRole('button', { name: /Próximo/ }).click();
+    await page.getByRole('button', { name: "Continuar" }).click();
 
     await page.locator('#storeName').fill('Unidade Matriz');
     await page.locator('#storePhone').fill('11999998888');
     await page.locator('#storeCity').fill('São Paulo');
     await page.locator('#storeState').fill('SP');
-    await page.getByRole('button', { name: 'Concluir e Acessar Painel' }).click();
+    await page.locator('#cep').fill('01001000');
+    await page.locator('#street').fill('Praça da Sé');
+    await page.locator('#number').fill('10');
+    await page.locator('#neighborhood').fill('Sé');
+    await page.getByRole('button', { name: 'Continuar' }).click();
+    await page.getByRole('button', { name: 'Criar loja e acessar painel' }).click();
 
     await expect(page).toHaveURL(/\/dashboard/, { timeout: 30000 });
 

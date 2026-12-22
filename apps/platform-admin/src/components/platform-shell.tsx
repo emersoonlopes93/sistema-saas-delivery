@@ -118,6 +118,7 @@ export function PlatformShell({ children }: { children: React.ReactNode }) {
   const navItems = [
     { href: '/dashboard', label: 'Dashboard', icon: LayoutDashboard, show: can(PlatformPermissions.TENANTS_VIEW) },
     { href: '/tenants', label: 'Tenants e Lojas', icon: Building2, show: can(PlatformPermissions.TENANTS_VIEW) },
+    { href: '/leads', label: 'Novos cadastros', icon: Users, show: can(PlatformPermissions.TENANTS_MANAGE) },
     { href: '/plans', label: 'Planos e Versões', icon: Layers, show: can(PlatformPermissions.PLANS_VIEW) },
     { href: '/billing', label: 'Faturas e Billing', icon: FileText, show: can(PlatformPermissions.BILLING_VIEW) },
     { href: '/finance', label: 'Financeiro SaaS', icon: TrendingUp, show: can(PlatformPermissions.REVENUE_VIEW) },

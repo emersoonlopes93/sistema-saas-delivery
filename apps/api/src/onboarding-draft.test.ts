@@ -1,0 +1,54 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { BadRequestException, ForbiddenException, ConflictException } from '@nestjs/common';
+import { OnboardingController } from './modules/onboarding/onboarding.controller.js';
+import { OnboardingService } from './modules/onboarding/onboarding.service.js';
+
+const draft = {step: 2, tenantName: 'Teste', tenantSlug: 'teste', storeName: 'Matriz', storeSlug: 'matriz', storeCity: 'Santos', storeState: 'SP'};
+
+test('draft controller uses authenticated identity and rejects unknown or oversized fields', async () => {
+  let saved: any;
+  const ctrl = new OnboardingController({saveDraft: async (id: string, data: unknown) => { saved = { id, data }; return {saved:true}; }} as any);
+  await ctrl.saveDraft({id:'verified-user'}, draft);
+  assert.deepEqual(saved, {id:'verified-user', data:draft});
+  await assert.rejects(() => ctrl.saveDraft({id:'verified-user'}, {...draft, userId:'other'}), BadRequestException);
+  await assert.rejects(() => ctrl.saveDraft({id:'verified-user'}, {...draft, tenantName:'x'.repeat(121)}), BadRequestException);
+});
+
+test('drafts are scoped to authenticated users and denied to ineligible users', async () => {
+  const records = new Map<string, unknown>();
+  let eligible = true;
+  const db = {
+    rpc: async (name: string, args:any) => {
+      if (name === 'is_operational_user_eligible') return {data:eligible,error:null};
+      assert.equal(name,'save_merchant_onboarding_draft');
+      if (records.has(args.p_user_id) && args.p_expected === null) return {data:null,error:{code:'40001'}};
+      records.set(args.p_user_id,args.p_draft);
+      return {data:'2026-12-22T12:00:00+00:00',error:null};
+    },
+    from(table:string) {
+      if(table === 'platform_users') return { select: () => ({eq: () => ({neq: () => ({maybeSingle: async () => ({data:null,error:null})})})}) };
+      assert.equal(table,'merchant_onboarding_drafts');
+      return {
+        select: () => ({eq: (_column:string,id:string) => ({maybeSingle: async () => ({data:records.has(id)?{draft:records.get(id),updated_at:'2026-12-22'}:null,error:null})})}),
+      };
+    },
+  };
+  const service = new OnboardingService({getAdminClient:()=>db} as any);
+  await service.saveDraft('user-a',draft);
+  assert.deepEqual((await service.getDraft('user-a')).draft,draft);
+  assert.equal((await service.getDraft('user-b')).draft,null);
+  await assert.rejects(()=>service.saveDraft('user-a',draft),ConflictException);
+  eligible=false;
+  await assert.rejects(()=>service.getDraft('user-a'),ForbiddenException);
+  await assert.rejects(()=>service.saveDraft('user-a',draft),ForbiddenException);
+});
+
+test('wizard requires valid fulfillment, payment, hours and delivery area', async () => {
+  const ctrl = new OnboardingController({ executeOnboarding: async (_token:string,input:unknown) => input } as any);
+  const payload = {tenant:{name:'Loja A',slug:'loja-a'},store:{name:'Loja A',slug:'loja-a',phone:'11999999999'},setup:{delivery:true,pickup:false,cash:true,card:false,pix:false,days:[1],opening:'18:00',closing:'02:00',neighborhood:'Centro',feeCents:500}};
+  assert.deepEqual((await ctrl.setup({id:'a',accessToken:'jwt'},payload) as any).setup,payload.setup);
+  for(const setup of [{...payload.setup,neighborhood:''},{...payload.setup,days:[]},{...payload.setup,cash:false},{...payload.setup,opening:'25:00'}]) {
+    await assert.rejects(()=>ctrl.setup({id:'a',accessToken:'jwt'},{...payload,setup}),BadRequestException);
+  }
+});

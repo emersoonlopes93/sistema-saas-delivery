@@ -36,7 +36,7 @@ export class OnboardingService {
 
   async executeOnboarding(
     accessToken: string,
-    input: OnboardingInput,
+    input: OnboardingInput & { setup?: unknown },
     userId?: string,
   ): Promise<OnboardingResponse> {
     if (userId) {
@@ -58,7 +58,35 @@ export class OnboardingService {
       }
       throw new InternalServerErrorException('Falha ao concluir a configuração inicial');
     }
+    if (userId) {
+      try {
+        const { error: cleanupError } = await this.supabaseService.getAdminClient()
+          .from('merchant_onboarding_drafts').delete().eq('user_id', userId);
+        if (cleanupError) this.logger.warn('Não foi possível remover o rascunho de onboarding concluído.');
+      } catch {
+        this.logger.warn('Não foi possível remover o rascunho de onboarding concluído.');
+      }
+    }
     return data as OnboardingResponse;
+  }
+
+  async getDraft(userId: string) {
+    await this.ensureOperationalOnboardingEligible(userId);
+    const { data, error } = await this.supabaseService.getAdminClient()
+      .from('merchant_onboarding_drafts').select('draft,updated_at').eq('user_id', userId).maybeSingle();
+    if (error) throw new InternalServerErrorException('Não foi possível recuperar sua configuração.');
+    return { draft: data?.draft ?? null, updatedAt: data?.updated_at ?? null };
+  }
+
+  async saveDraft(userId: string, draft: Record<string, unknown>, expectedUpdatedAt: string | null = null) {
+    await this.ensureOperationalOnboardingEligible(userId);
+    const { data, error } = await this.supabaseService.getAdminClient().rpc('save_merchant_onboarding_draft', {
+      p_user_id: userId, p_draft: draft, p_expected: expectedUpdatedAt,
+    });
+    if (error?.code === '40001') throw new ConflictException('A configuração mudou em outro dispositivo. Recarregue para recuperar a versão salva.');
+    if (error?.code === '42501') throw new ForbiddenException('Esta configuração não está mais disponível.');
+    if (error || !data) throw new InternalServerErrorException('Não foi possível salvar sua configuração.');
+    return { saved: true, updatedAt: data as string };
   }
 
   async getUserTenants(userId: string, accessToken: string) {

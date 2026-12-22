@@ -21,6 +21,15 @@ export class PlatformTenantsService {
     return this.supabaseService.getAdminClient();
   }
 
+  async listSignupLeads(rawOffset?: string) {
+    const offset = Number(rawOffset ?? 0);
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset > 100000) throw new BadRequestException('Página inválida.');
+    const { data, error } = await this.db.rpc('list_merchant_signup_leads', { p_offset: offset });
+    if (error) throw new InternalServerErrorException('Não foi possível consultar os cadastros.');
+    const rows = data ?? [];
+    return { items: rows.slice(0, 20), hasMore: rows.length > 20 };
+  }
+
   async listTenants(
     actor: PlatformAuthenticatedUser,
     query: {
