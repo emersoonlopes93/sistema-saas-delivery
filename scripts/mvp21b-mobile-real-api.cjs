@@ -81,7 +81,7 @@ module.exports = async function mobileRealApi({ browser, root, port, apiPort, pr
         r.ok();
     });
     const initialUnit = validatedUnit();
-    await page.getByRole('button', {name:'Entrar na minha conta'}).click();
+    await page.getByRole('button', {name:'Entrar',exact:true}).click();
     try {
       const initialResponse = await initialUnit;
       await page.getByRole('heading', {name:'Visão da operação'}).waitFor();

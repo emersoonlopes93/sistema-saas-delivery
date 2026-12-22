@@ -164,18 +164,23 @@ test('P2 Auth Local: signup, SMTP confirmation via Mailpit, PKCE callback, idemp
   const tenantSlug = unique('tenant-mail');
   const storeSlug = unique('store-mail');
   await expect(page.locator('form[data-hydrated="true"]')).toBeVisible();
-  await page.getByLabel(/Nome da Empresa/).fill('Restaurante Mail P2');
-  await page.getByLabel(/Identificador Único/).fill(tenantSlug);
-  await page.getByRole('button', { name: /Próximo: Cadastrar Loja/ }).click();
+  await page.locator("#tenantName").fill('Restaurante Mail P2');
+  await page.locator("#tenantSlug").fill(tenantSlug);
+  await page.getByRole('button', { name: 'Continuar', exact: true }).click();
 
   await expect(page.locator('form[data-hydrated="true"]')).toBeVisible();
   await page.getByLabel(/Nome da Loja/).fill('Loja Mail P2');
   await page.getByLabel(/Telefone \/ WhatsApp/).fill('11988887777');
   await page.getByLabel(/Cidade/).fill('São Paulo');
   await page.getByLabel(/UF/).fill('SP');
+  await page.locator('#cep').fill('01001000');
+  await page.locator('#street').fill('Praça da Sé');
+  await page.locator('#number').fill('10');
+  await page.locator('#neighborhood').fill('Sé');
+  await page.getByRole('button', { name: 'Continuar', exact: true }).click();
   await Promise.all([
     page.waitForResponse((res) => res.url().endsWith('/api/onboarding') && res.request().method() === 'POST' && res.status() === 201),
-    page.getByRole('button', { name: 'Concluir e Acessar Painel' }).click(),
+    page.getByRole('button', { name: 'Criar loja e acessar painel' }).click(),
   ]);
   await expect(page).toHaveURL(/\/dashboard/, { timeout: 60000 });
 
