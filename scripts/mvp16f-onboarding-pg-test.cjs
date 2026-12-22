@@ -292,7 +292,106 @@ async function main() {
     assert.ok(resLegacy.store.id);
     assert.equal(sql(`SELECT count(*) FROM public.merchant_onboarding_drafts WHERE user_id='${uLegacy}';`), '0');
 
-    console.log('MVP-16F PostgreSQL: clean install, upgrade #80->#81, entrega/retirada, concorrência, rollback, compatibilidade, privacidade e ACL aprovados.');
+    // 10. MVP-16F.1 (Migration #82): Multiple operating shifts + distance_band delivery areas (SHADOW mode).
+    const uDistance = randomUUID();
+    sql(
+      `INSERT INTO auth.users(id, email, created_at, email_confirmed_at, raw_user_meta_data)
+       VALUES ('${uDistance}', 'distance@test.local', now(), now(), '{"signup_source":"merchant-web","merchant_contact_opt_in":true}');`,
+    );
+    const distancePayload = {
+      tenant: { name: 'Pizzaria Distancia', slug: 'pizzaria-distancia' },
+      store: {
+        name: 'Matriz Distancia',
+        slug: 'matriz-distancia',
+        phone: '11966665555',
+        address: {
+          city: 'Santos',
+          state: 'SP',
+          street: 'Av Ana Costa',
+          number: '100',
+          neighborhood: 'Gonzaga',
+          zipCode: '11060001',
+          latitude: -23.9608,
+          longitude: -46.3336,
+        },
+      },
+      setup: {
+        delivery: true,
+        pickup: true,
+        cash: true,
+        card: true,
+        pix: true,
+        days: [1, 2],
+        opening: '11:00',
+        closing: '15:00',
+        shifts: [
+          { opening: '11:00', closing: '15:00' },
+          { opening: '18:00', closing: '02:00' },
+        ],
+        deliveryMode: 'distance_band',
+        neighborhood: '',
+        feeCents: 0,
+        storeCoordinates: { latitude: -23.9608, longitude: -46.3336 },
+        distanceBands: [
+          { minDistanceMeters: 0, maxDistanceMeters: 3000, feeCents: 500 },
+          { minDistanceMeters: 3000, maxDistanceMeters: 6000, feeCents: 900 },
+        ],
+      },
+    };
+    const resDist = JSON.parse(asUser(uDistance, 'distance@test.local', `SELECT public.complete_onboarding('${JSON.stringify(distancePayload)}');`));
+    assert.equal(sql(`SELECT count(*) FROM public.store_operating_hours WHERE store_id='${resDist.store.id}';`), '4');
+    assert.equal(
+      sql(`SET ROLE service_role; SELECT public.evaluate_store_operating_state('${resDist.tenant.id}','${resDist.store.id}','2026-12-21T12:00:00-03:00'::timestamptz)->>'status';`),
+      'open',
+    );
+    assert.equal(
+      sql(`SET ROLE service_role; SELECT public.evaluate_store_operating_state('${resDist.tenant.id}','${resDist.store.id}','2026-12-21T16:00:00-03:00'::timestamptz)->>'status';`),
+      'closed',
+    );
+    assert.equal(
+      sql(`SET ROLE service_role; SELECT public.evaluate_store_operating_state('${resDist.tenant.id}','${resDist.store.id}','2026-12-21T20:00:00-03:00'::timestamptz)->>'status';`),
+      'open',
+    );
+    assert.equal(sql(`SELECT mode FROM public.delivery_area_modes WHERE store_id='${resDist.store.id}';`), 'SHADOW');
+    assert.equal(sql(`SELECT count(*) FROM public.delivery_zones WHERE store_id='${resDist.store.id}';`), '0');
+    assert.equal(sql(`SELECT count(*) FROM public.delivery_areas WHERE store_id='${resDist.store.id}' AND kind='distance_band' AND active;`), '2');
+    // Verify real PostGIS coverage decision for band 1 (~1km), band 2 (~4.5km) and outside (~15km).
+    const covNear = JSON.parse(
+      sql(`SET ROLE service_role; SELECT public.test_delivery_coverage('${resDist.tenant.id}','${resDist.store.id}',-46.3336,-23.9518);`),
+    );
+    assert.equal(covNear.decision, 'allowed');
+    assert.equal(covNear.feeCents, 500);
+    const covMid = JSON.parse(
+      sql(`SET ROLE service_role; SELECT public.test_delivery_coverage('${resDist.tenant.id}','${resDist.store.id}',-46.3336,-23.9200);`),
+    );
+    assert.equal(covMid.decision, 'allowed');
+    assert.equal(covMid.feeCents, 900);
+    const covFar = JSON.parse(
+      sql(`SET ROLE service_role; SELECT public.test_delivery_coverage('${resDist.tenant.id}','${resDist.store.id}',-46.3336,-23.8000);`),
+    );
+    assert.notEqual(covFar.decision, 'allowed');
+
+    // Overlapping shifts must roll back atomically (GiST exclusion constraint 23P01).
+    const uOverlap = randomUUID();
+    sql(
+      `INSERT INTO auth.users(id, email, created_at, email_confirmed_at, raw_user_meta_data)
+       VALUES ('${uOverlap}', 'overlap@test.local', now(), now(), '{"signup_source":"merchant-web"}');`,
+    );
+    const overlapPayload = {
+      ...distancePayload,
+      tenant: { name: 'Overlap Store', slug: 'overlap-store' },
+      setup: {
+        ...distancePayload.setup,
+        shifts: [
+          { opening: '11:00', closing: '15:00' },
+          { opening: '14:00', closing: '18:00' },
+        ],
+      },
+    };
+    assert.throws(() => asUser(uOverlap, 'overlap@test.local', `SELECT public.complete_onboarding('${JSON.stringify(overlapPayload)}');`));
+    assert.equal(sql(`SELECT count(*) FROM public.tenants WHERE slug='overlap-store';`), '0');
+
+    console.log('MVP-16F + MVP-16F.1 PostgreSQL: clean install, upgrade #80->#82, entrega bairro/distância, múltiplos turnos, concorrência, rollback, compatibilidade, privacidade e ACL aprovados.');
   } finally {
     stopDisposable(name);
   }

@@ -13,7 +13,12 @@ export const addressSchema = z.object({
   city: z.string().min(1, 'Cidade é obrigatória'),
   state: z.string().length(2, 'UF com 2 letras'),
   zipCode: z.string().min(8, 'CEP válido').optional(),
-});
+  latitude: z.number().finite().min(-90).max(90).optional(),
+  longitude: z.number().finite().min(-180).max(180).optional(),
+}).refine(
+  (v) => (v.latitude === undefined) === (v.longitude === undefined),
+  { message: 'Informe latitude e longitude juntas', path: ['latitude'] },
+);
 
 export type StoreAddress = z.infer<typeof addressSchema>;
 

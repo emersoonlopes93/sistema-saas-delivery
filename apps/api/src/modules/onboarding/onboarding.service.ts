@@ -1,5 +1,7 @@
 import {
   Injectable,
+  Inject,
+  Optional,
   BadRequestException,
   ConflictException,
   ForbiddenException,
@@ -9,12 +11,16 @@ import {
 } from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { OnboardingInput, OnboardingResponse } from '@saas/contracts';
+import { GEOCODING_PROVIDER, type GeocodingProvider } from '../orders/geocoding.provider.js';
 
 @Injectable()
 export class OnboardingService {
   private readonly logger = new Logger(OnboardingService.name);
 
-  constructor(private readonly supabaseService: SupabaseService) {}
+  constructor(
+    private readonly supabaseService: SupabaseService,
+    @Optional() @Inject(GEOCODING_PROVIDER) private readonly geocoding?: GeocodingProvider,
+  ) {}
 
   private async ensureOperationalOnboardingEligible(userId: string) {
     const admin = this.supabaseService.getAdminClient();
@@ -51,6 +57,8 @@ export class OnboardingService {
     if (error || !data) {
       this.logger.error(`Onboarding RPC failed: ${error?.code ?? 'unknown'}`);
       if (error?.code === '23505') throw new ConflictException('Este identificador de empresa já está em uso');
+      if (error?.code === '23P01') throw new BadRequestException('Os turnos informados não podem se sobrepor.');
+      if (error?.code === '22023') throw new BadRequestException('Revise horários, modalidades, entrega e pagamentos.');
       if (
         error?.code === '42501' ||
         error?.message?.includes('consumer_cannot_onboard') ||
@@ -106,6 +114,67 @@ export class OnboardingService {
     }
 
     throw new NotFoundException('CEP não encontrado.');
+  }
+
+  async autocompleteAddress(
+    userId: string,
+    query: { q: string; city?: string; state?: string },
+  ) {
+    if (!this.geocoding?.isAvailable() || !this.geocoding.autocompleteAddress) {
+      return { status: 'unavailable' as const, suggestions: [], attribution: '' };
+    }
+    const result = await this.geocoding.autocompleteAddress(
+      { text: query.q, city: query.city, state: query.state },
+      { tenantId: `onboarding:${userId}`, storeId: `onboarding:${userId}`, cityHint: query.city, stateHint: query.state },
+    );
+    if (result.status !== 'ok') {
+      return { status: 'unavailable' as const, suggestions: [], attribution: '' };
+    }
+    return result;
+  }
+
+  async geocodeAddress(
+    userId: string,
+    address: { street?: string; number?: string; neighborhood?: string; city?: string; state?: string; zipCode?: string },
+  ) {
+    if (!this.geocoding?.isAvailable()) {
+      return { status: 'unavailable' as const, coordinates: null };
+    }
+    const scope = { tenantId: `onboarding:${userId}`, storeId: `onboarding:${userId}` };
+    const cleanZip = address.zipCode?.replace(/\D/g, '') || undefined;
+    if (address.street && address.number && address.neighborhood && address.city && address.state && cleanZip?.length === 8) {
+      const exact = await this.geocoding.resolveAddress(
+        {
+          street: address.street,
+          number: address.number,
+          neighborhood: address.neighborhood,
+          city: address.city,
+          state: address.state.toUpperCase().slice(0, 2),
+          zipCode: cleanZip,
+        },
+        scope,
+      );
+      if (exact.status === 'resolved') {
+        return { status: 'resolved' as const, coordinates: exact.coordinates, precision: exact.precision };
+      }
+    }
+    if (this.geocoding.resolveApproximateLocation) {
+      const approx = await this.geocoding.resolveApproximateLocation(
+        {
+          street: address.street,
+          number: address.number,
+          neighborhood: address.neighborhood,
+          city: address.city,
+          state: address.state?.toUpperCase().slice(0, 2),
+          zipCode: cleanZip,
+        },
+        scope,
+      );
+      if (approx.status === 'resolved') {
+        return { status: 'resolved' as const, coordinates: approx.coordinates, precision: approx.precision };
+      }
+    }
+    return { status: 'not_found' as const, coordinates: null };
   }
 
   async getDraft(userId: string) {

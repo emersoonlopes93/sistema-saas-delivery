@@ -1,6 +1,7 @@
 'use client';
 
 import * as React from 'react';
+import dynamic from 'next/dynamic';
 import { useRouter } from 'next/navigation';
 import {
   Button,
@@ -11,15 +12,60 @@ import {
   Badge,
 } from '@saas/ui';
 import { ThemeToggle } from '@/components/theme-provider';
-import { Utensils, Building2, Store, ArrowRight, CheckCircle2, AlertCircle } from 'lucide-react';
+import { Utensils, Building2, Store, ArrowRight, CheckCircle2, AlertCircle, Plus, Trash2, Search, MapPin } from 'lucide-react';
 import { slugify } from '@saas/utils';
+import type { DeliveryAddressSuggestion } from '@saas/contracts';
 import { apiClient } from '@/lib/api-client';
 import { getSupabaseBrowserClient } from '@/lib/supabase';
+import type { StoreCoordinates } from './store-pin-map';
+
+const StorePinMap = dynamic(
+  () => import('./store-pin-map').then((m) => m.StorePinMap),
+  { ssr: false, loading: () => <div className="h-56 rounded-xl border border-border bg-muted/30 animate-pulse" /> },
+);
 
 const ONBOARDING_DRAFT_PREFIX = 'pedehub_onboarding_draft_v1';
 
-const INITIAL_SETUP = { delivery: false, pickup: true, cash: true, card: true, pix: true, days: [1,2,3,4,5,6], opening: '18:00', closing: '23:00', neighborhood: '', feeCents: 0 };
-type Setup = typeof INITIAL_SETUP;
+type ShiftDraft = { opening: string; closing: string };
+type DistanceBandDraft = { minKmText: string; maxKmText: string; feeText: string; minDistanceMeters: number; maxDistanceMeters: number; feeCents: number };
+type DeliveryMode = 'neighborhood' | 'distance_band';
+
+type Setup = {
+  delivery: boolean;
+  pickup: boolean;
+  cash: boolean;
+  card: boolean;
+  pix: boolean;
+  days: number[];
+  opening: string;
+  closing: string;
+  shifts: ShiftDraft[];
+  deliveryMode: DeliveryMode;
+  neighborhood: string;
+  feeCents: number;
+  distanceBands: Array<{ minDistanceMeters: number; maxDistanceMeters: number; feeCents: number }>;
+};
+
+const INITIAL_BANDS: DistanceBandDraft[] = [
+  { minKmText: '0', maxKmText: '3', feeText: '5,00', minDistanceMeters: 0, maxDistanceMeters: 3000, feeCents: 500 },
+];
+
+const INITIAL_SETUP: Setup = {
+  delivery: false,
+  pickup: true,
+  cash: true,
+  card: true,
+  pix: true,
+  days: [1, 2, 3, 4, 5, 6],
+  opening: '18:00',
+  closing: '23:00',
+  shifts: [{ opening: '18:00', closing: '23:00' }],
+  deliveryMode: 'neighborhood',
+  neighborhood: '',
+  feeCents: 0,
+  distanceBands: INITIAL_BANDS.map(({ minDistanceMeters, maxDistanceMeters, feeCents }) => ({ minDistanceMeters, maxDistanceMeters, feeCents })),
+};
+
 type OnboardingDraft = {
   step: 1 | 2 | 3;
   setup?: Setup;
@@ -31,6 +77,69 @@ type OnboardingDraft = {
   storeState: string;
 };
 
+function kmToText(meters: number): string {
+  return String(Number((meters / 1000).toFixed(2))).replace('.', ',');
+}
+
+function centsToText(cents: number): string {
+  return (cents / 100).toFixed(2).replace('.', ',');
+}
+
+function parseKmToMeters(raw: string): number {
+  const n = Number(raw.replace(',', '.'));
+  if (!Number.isFinite(n) || n < 0) return 0;
+  return Math.min(100_000, Math.round(n * 1000));
+}
+
+function parseBrlToCents(raw: string): number {
+  const n = Number(raw.replace(',', '.'));
+  if (!Number.isFinite(n) || n < 0) return 0;
+  return Math.min(100_000_000, Math.round(n * 100));
+}
+
+function toBandDrafts(bands?: Array<{ minDistanceMeters: number; maxDistanceMeters: number; feeCents: number }>): DistanceBandDraft[] {
+  if (!Array.isArray(bands) || bands.length === 0) return INITIAL_BANDS.map((b) => ({ ...b }));
+  return bands.slice(0, 5).map((b) => ({
+    minKmText: kmToText(b.minDistanceMeters),
+    maxKmText: kmToText(b.maxDistanceMeters),
+    feeText: centsToText(b.feeCents),
+    minDistanceMeters: b.minDistanceMeters,
+    maxDistanceMeters: b.maxDistanceMeters,
+    feeCents: b.feeCents,
+  }));
+}
+
+function hasShiftOverlap(days: number[], shifts: ShiftDraft[]): boolean {
+  const toMin = (hhmm: string) => {
+    const [h = 0, m = 0] = hhmm.split(':').map(Number);
+    return h * 60 + m;
+  };
+  const intervals: Array<[number, number]> = [];
+  for (const day of [...new Set(days)]) {
+    for (const s of shifts) {
+      const o = toMin(s.opening);
+      const c = toMin(s.closing);
+      const start = day * 1440 + o;
+      const end = day * 1440 + (c < o ? 1440 : 0) + c;
+      intervals.push([start, end]);
+      if (end > 7 * 1440) intervals.push([0, end - 7 * 1440]);
+    }
+  }
+  intervals.sort((a, b) => a[0] - b[0]);
+  for (let i = 1; i < intervals.length; i += 1) {
+    if (intervals[i]![0] < intervals[i - 1]![1]) return true;
+  }
+  return false;
+}
+
+function hasBandOverlap(bands: Array<{ minDistanceMeters: number; maxDistanceMeters: number }>): boolean {
+  const sorted = [...bands].sort((a, b) => a.minDistanceMeters - b.minDistanceMeters);
+  for (let i = 1; i < sorted.length; i += 1) {
+    if (sorted[i]!.minDistanceMeters < sorted[i - 1]!.maxDistanceMeters) return true;
+  }
+  return false;
+}
+
 function parseOnboardingDraft(raw: string): OnboardingDraft | null {
   try {
     const parsed = JSON.parse(raw) as unknown;
@@ -39,9 +148,29 @@ function parseOnboardingDraft(raw: string): OnboardingDraft | null {
     if (d.step !== 1 && d.step !== 2 && d.step !== 3) return null;
     const str = (key: string, max = 120) =>
       typeof d[key] === 'string' ? (d[key] as string).slice(0, max) : '';
+    let parsedSetup: Setup | undefined;
+    if (d.setup && typeof d.setup === 'object' && !Array.isArray(d.setup)) {
+      const rawSetup = d.setup as Partial<Setup>;
+      const opening = typeof rawSetup.opening === 'string' ? rawSetup.opening : INITIAL_SETUP.opening;
+      const closing = typeof rawSetup.closing === 'string' ? rawSetup.closing : INITIAL_SETUP.closing;
+      const shifts = Array.isArray(rawSetup.shifts) && rawSetup.shifts.length > 0
+        ? rawSetup.shifts.slice(0, 4)
+        : [{ opening, closing }];
+      parsedSetup = {
+        ...INITIAL_SETUP,
+        ...rawSetup,
+        opening: shifts[0]?.opening ?? opening,
+        closing: shifts[0]?.closing ?? closing,
+        shifts,
+        deliveryMode: rawSetup.deliveryMode === 'distance_band' ? 'distance_band' : 'neighborhood',
+        distanceBands: Array.isArray(rawSetup.distanceBands) && rawSetup.distanceBands.length > 0
+          ? rawSetup.distanceBands.slice(0, 5)
+          : INITIAL_SETUP.distanceBands,
+      };
+    }
     return {
       step: d.step,
-      setup: d.setup && typeof d.setup === 'object' ? { ...INITIAL_SETUP, ...d.setup } as Setup : undefined,
+      setup: parsedSetup,
       tenantName: str('tenantName'),
       tenantSlug: str('tenantSlug'),
       storeName: str('storeName'),
@@ -100,8 +229,19 @@ export default function OnboardingPage() {
   const [zipCode, setZipCode] = React.useState('');
   const [cepNotice, setCepNotice] = React.useState<string | null>(null);
   const [storeNeighborhood, setStoreNeighborhood] = React.useState('');
+  const [storeCoordinates, setStoreCoordinates] = React.useState<StoreCoordinates | null>(null);
+  const [geocodingMap, setGeocodingMap] = React.useState(false);
+
+  // Address autocomplete state
+  const [addressQuery, setAddressQuery] = React.useState('');
+  const [suggestions, setSuggestions] = React.useState<DeliveryAddressSuggestion[]>([]);
+  const [searchingAddress, setSearchingAddress] = React.useState(false);
+  const [autocompleteOpen, setAutocompleteOpen] = React.useState(false);
+
+  // Operational setup state
   const [setup, setSetup] = React.useState<Setup>(INITIAL_SETUP);
   const [feeText, setFeeText] = React.useState('0,00');
+  const [bandDrafts, setBandDrafts] = React.useState<DistanceBandDraft[]>(() => INITIAL_BANDS.map((b) => ({ ...b })));
   const lastCepLookedUpRef = React.useRef('');
   const savedSnapshot = React.useRef('');
   const draftRevision = React.useRef<string | null>(null);
@@ -121,10 +261,37 @@ export default function OnboardingPage() {
     setStoreCity('');
     setStoreState('');
     setStreet(''); setNumber(''); setZipCode(''); setCepNotice(null); setStoreNeighborhood('');
-    setSetup(INITIAL_SETUP); setFeeText('0,00'); lastCepLookedUpRef.current = ''; savedSnapshot.current = ''; savingRef.current = false; draftRevision.current = null; draftConflict.current = false;
+    setStoreCoordinates(null); setGeocodingMap(false);
+    setAddressQuery(''); setSuggestions([]); setAutocompleteOpen(false);
+    setSetup(INITIAL_SETUP); setFeeText('0,00'); setBandDrafts(INITIAL_BANDS.map((b) => ({ ...b })));
+    lastCepLookedUpRef.current = ''; savedSnapshot.current = ''; savingRef.current = false; draftRevision.current = null; draftConflict.current = false;
     setHasDraftConflict(false);
     setSavingDraft(false); setSaveNotice(null);
     setError(null);
+  }, []);
+
+  const triggerGeocode = React.useCallback(async (addr: {
+    street?: string;
+    number?: string;
+    neighborhood?: string;
+    city?: string;
+    state?: string;
+    zipCode?: string;
+  }) => {
+    setGeocodingMap(true);
+    try {
+      const res = await apiClient<{ status: string; coordinates?: StoreCoordinates | null }>('/onboarding/address-geocode', {
+        method: 'POST',
+        body: JSON.stringify(addr),
+      });
+      if (res.status === 'resolved' && res.coordinates) {
+        setStoreCoordinates(res.coordinates);
+      }
+    } catch {
+      // Non-fatal: user can still click/drag on map or proceed with neighborhood delivery
+    } finally {
+      setGeocodingMap(false);
+    }
   }, []);
 
   const resolveAndVerifyIdentity = React.useCallback(async (expectedEpoch: number) => {
@@ -168,20 +335,25 @@ export default function OnboardingPage() {
     clearForeignOnboardingDrafts(userId);
     setDraftUserId(userId);
 
+    const applyDraft = (draft: OnboardingDraft) => {
+      const nextSetup = draft.setup ?? INITIAL_SETUP;
+      setStep(draft.step === 3 ? 2 : draft.step);
+      setSetup(nextSetup);
+      setFeeText(centsToText(nextSetup.feeCents));
+      setBandDrafts(toBandDrafts(nextSetup.distanceBands));
+      setTenantName(draft.tenantName);
+      setTenantSlug(draft.tenantSlug);
+      setStoreName(draft.storeName);
+      setStoreSlug(draft.storeSlug);
+      setStoreCity(draft.storeCity);
+      setStoreState(draft.storeState);
+    };
+
     try {
       const raw = sessionStorage.getItem(`${ONBOARDING_DRAFT_PREFIX}:${userId}`);
       const draft = raw ? parseOnboardingDraft(raw) : null;
       if (draft && isCurrent()) {
-        const nextSetup = draft.setup ?? INITIAL_SETUP;
-        setStep(draft.step === 3 ? 2 : draft.step);
-        setSetup(nextSetup);
-        setFeeText((nextSetup.feeCents / 100).toFixed(2).replace('.', ','));
-        setTenantName(draft.tenantName);
-        setTenantSlug(draft.tenantSlug);
-        setStoreName(draft.storeName);
-        setStoreSlug(draft.storeSlug);
-        setStoreCity(draft.storeCity);
-        setStoreState(draft.storeState);
+        applyDraft(draft);
       }
     } catch {
       // Ignore storage access errors
@@ -207,23 +379,12 @@ export default function OnboardingPage() {
 
     // The server revision wins over a stale session; local data is a fallback only.
     try {
-      {
-        const remote = await apiClient<{ draft: unknown; updatedAt: string | null }>('/onboarding/draft');
-        if (isCurrent()) draftRevision.current = remote.updatedAt;
-        const draft = remote.draft ? parseOnboardingDraft(JSON.stringify(remote.draft)) : null;
-        if (draft && isCurrent()) {
-          const nextSetup = draft.setup ?? INITIAL_SETUP;
-          setStep(draft.step === 3 ? 2 : draft.step);
-          setSetup(nextSetup);
-          setFeeText((nextSetup.feeCents / 100).toFixed(2).replace('.', ','));
-          setTenantName(draft.tenantName);
-          setTenantSlug(draft.tenantSlug);
-          setStoreName(draft.storeName);
-          setStoreSlug(draft.storeSlug);
-          setStoreCity(draft.storeCity);
-          setStoreState(draft.storeState);
-          setSaveNotice('Sua configuração salva foi recuperada. Por segurança, preencha novamente telefone, endereço completo e documento (se desejar).');
-        }
+      const remote = await apiClient<{ draft: unknown; updatedAt: string | null }>('/onboarding/draft');
+      if (isCurrent()) draftRevision.current = remote.updatedAt;
+      const draft = remote.draft ? parseOnboardingDraft(JSON.stringify(remote.draft)) : null;
+      if (draft && isCurrent()) {
+        applyDraft(draft);
+        setSaveNotice('Sua configuração salva foi recuperada. Por segurança, preencha novamente telefone, endereço completo e documento (se desejar).');
       }
     } catch {
       if (isCurrent()) setSaveNotice('Não foi possível recuperar uma configuração salva. Você pode continuar nesta sessão.');
@@ -322,7 +483,8 @@ export default function OnboardingPage() {
           storeName,
           storeSlug,
           storeCity,
-          storeState, setup,
+          storeState,
+          setup,
         }),
       );
     } catch {
@@ -330,10 +492,57 @@ export default function OnboardingPage() {
     }
   }, [isHydrated, draftUserId, authState, step, tenantName, tenantSlug, storeName, storeSlug, storeCity, storeState, setup]);
 
+  const buildValidSetupForPayload = React.useCallback((includeCoordinates: boolean) => {
+    const effectiveShifts = setup.shifts.length > 0 ? setup.shifts : [{ opening: setup.opening, closing: setup.closing }];
+    const shiftsValid =
+      effectiveShifts.length >= 1 &&
+      effectiveShifts.every((s) => s.opening && s.closing && s.opening !== s.closing) &&
+      !hasShiftOverlap(setup.days, effectiveShifts);
+    if (!(setup.pickup || setup.delivery) || !(setup.cash || setup.card || setup.pix) || !setup.days.length || !shiftsValid) {
+      return null;
+    }
+    const base = {
+      delivery: setup.delivery,
+      pickup: setup.pickup,
+      cash: setup.cash,
+      card: setup.card,
+      pix: setup.pix,
+      days: setup.days,
+      opening: effectiveShifts[0]!.opening,
+      closing: effectiveShifts[0]!.closing,
+      shifts: effectiveShifts,
+      deliveryMode: setup.deliveryMode,
+      neighborhood: setup.neighborhood.trim(),
+      feeCents: setup.feeCents,
+    };
+    if (!setup.delivery) {
+      return base;
+    }
+    if (setup.deliveryMode === 'distance_band') {
+      const bands = setup.distanceBands;
+      if (!bands.length || bands.some((b) => b.minDistanceMeters < 0 || b.maxDistanceMeters <= b.minDistanceMeters) || hasBandOverlap(bands)) {
+        return null;
+      }
+      if (!includeCoordinates || !storeCoordinates) return null;
+      return { ...base, distanceBands: bands, storeCoordinates };
+    }
+    if (base.neighborhood.length < 2) return null;
+    return base;
+  }, [setup, storeCoordinates]);
+
   const saveDraft = async () => {
     if (!draftUserId || savingRef.current || draftConflict.current || authState !== 'ready' || completedRef.current) return;
-    const snapshot = JSON.stringify({step, tenantName, tenantSlug, storeName, storeSlug, storeCity, storeState,
-      ...((setup.pickup || setup.delivery) && (setup.cash || setup.card || setup.pix) && setup.days.length && setup.opening && setup.closing && setup.opening !== setup.closing && (!setup.delivery || setup.neighborhood.trim().length >= 2) ? {setup} : {})});
+    const validSetup = buildValidSetupForPayload(false);
+    const snapshot = JSON.stringify({
+      step,
+      tenantName,
+      tenantSlug,
+      storeName,
+      storeSlug,
+      storeCity,
+      storeState,
+      ...(validSetup ? { setup: validSetup } : {}),
+    });
     if (savedSnapshot.current === snapshot) return;
     savingRef.current = true;
     const epoch = sessionEpochRef.current;
@@ -343,19 +552,31 @@ export default function OnboardingPage() {
       const session = await getSupabaseBrowserClient()?.auth.getSession();
       const identity = session?.data.session;
       if (identity?.user.id !== draftUserId || epoch !== sessionEpochRef.current) return;
-      const response = await apiClient<{ updatedAt: string }>('/onboarding/draft', { method: 'PUT', body: JSON.stringify({...JSON.parse(snapshot), expectedUpdatedAt: draftRevision.current}), token: identity.access_token });
-      if (epoch === sessionEpochRef.current) { savedSnapshot.current = snapshot; draftRevision.current = response.updatedAt; }
-      if (epoch === sessionEpochRef.current) setSaveNotice('Configuração salva. Você pode continuar em outro dispositivo usando sua conta. Telefone, documento e endereço completo não são salvos no rascunho.');
+      const response = await apiClient<{ updatedAt: string }>('/onboarding/draft', {
+        method: 'PUT',
+        body: JSON.stringify({ ...JSON.parse(snapshot), expectedUpdatedAt: draftRevision.current }),
+        token: identity.access_token,
+      });
+      if (epoch === sessionEpochRef.current) {
+        savedSnapshot.current = snapshot;
+        draftRevision.current = response.updatedAt;
+        setSaveNotice('Configuração salva. Você pode continuar em outro dispositivo usando sua conta. Telefone, documento e endereço completo não são salvos no rascunho.');
+      }
     } catch (err) {
       if (epoch === sessionEpochRef.current) {
-        if ((err as {status?:number}).status === 409) {
+        if ((err as { status?: number }).status === 409) {
           draftConflict.current = true;
           setHasDraftConflict(true);
           setSaveNotice('Sua configuração mudou em outro dispositivo. Recarregue para recuperar a versão salva.');
-        } else setSaveNotice('Não foi possível salvar agora. Tente novamente antes de sair desta página.');
+        } else {
+          setSaveNotice('Não foi possível salvar agora. Tente novamente antes de sair desta página.');
+        }
       }
     } finally {
-      if (epoch === sessionEpochRef.current) { setSavingDraft(false); savingRef.current = false; }
+      if (epoch === sessionEpochRef.current) {
+        setSavingDraft(false);
+        savingRef.current = false;
+      }
     }
   };
 
@@ -365,6 +586,7 @@ export default function OnboardingPage() {
     return () => window.clearTimeout(timer);
   }, [authState, step, tenantName, tenantSlug, storeName, storeSlug, storeCity, storeState, setup, isLoading]);
 
+  // CEP lookup + map pin centering
   React.useEffect(() => {
     const cleanCep = zipCode.replace(/\D/g, '');
     if (cleanCep.length !== 8 || cleanCep === lastCepLookedUpRef.current || authState !== 'ready') return;
@@ -376,17 +598,89 @@ export default function OnboardingPage() {
     })
       .then((res) => {
         if (controller.signal.aborted) return;
+        const nextStreet = res.street || street;
+        const nextNeighborhood = res.neighborhood || storeNeighborhood;
+        const nextCity = res.city || storeCity;
+        const nextState = res.state || storeState;
         if (res.street) setStreet(res.street);
         if (res.neighborhood) setStoreNeighborhood(res.neighborhood);
         if (res.city) setStoreCity(res.city);
         if (res.state) setStoreState(res.state);
         setCepNotice('Endereço preenchido pelo CEP. Confira os dados e informe o número.');
+        void triggerGeocode({
+          street: nextStreet,
+          number,
+          neighborhood: nextNeighborhood,
+          city: nextCity,
+          state: nextState,
+          zipCode: cleanCep,
+        });
       })
       .catch(() => {
         if (!controller.signal.aborted) setCepNotice(null);
       });
     return () => controller.abort();
-  }, [zipCode, authState]);
+  }, [zipCode, authState, triggerGeocode]);
+
+  // Address autocomplete search
+  React.useEffect(() => {
+    const trimmed = addressQuery.trim();
+    if (step !== 2 || authState !== 'ready' || trimmed.length < 3) {
+      setSuggestions([]);
+      setSearchingAddress(false);
+      return;
+    }
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      setSearchingAddress(true);
+      const params = new URLSearchParams({ q: trimmed });
+      if (storeCity.trim()) params.set('city', storeCity.trim());
+      if (storeState.trim().length === 2) params.set('state', storeState.trim().toUpperCase());
+      apiClient<{ status: string; suggestions: DeliveryAddressSuggestion[] }>(`/onboarding/address-autocomplete?${params.toString()}`, {
+        signal: controller.signal,
+      })
+        .then((res) => {
+          if (controller.signal.aborted) return;
+          setSuggestions(res.status === 'ok' && Array.isArray(res.suggestions) ? res.suggestions : []);
+          setAutocompleteOpen(true);
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) setSuggestions([]);
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setSearchingAddress(false);
+        });
+    }, 350);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [addressQuery, step, authState, storeCity, storeState]);
+
+  const handleSelectSuggestion = (item: DeliveryAddressSuggestion) => {
+    setAutocompleteOpen(false);
+    setAddressQuery(item.label || '');
+    const cleanZip = (item.zipCode || '').replace(/\D/g, '');
+    if (cleanZip.length === 8) {
+      lastCepLookedUpRef.current = cleanZip;
+      setZipCode(`${cleanZip.slice(0, 5)}-${cleanZip.slice(5)}`);
+    }
+    if (item.street) setStreet(item.street);
+    if (item.number) setNumber(item.number);
+    if (item.neighborhood) setStoreNeighborhood(item.neighborhood);
+    if (item.city) setStoreCity(item.city);
+    if (item.state) setStoreState(item.state.toUpperCase().slice(0, 2));
+    setCepNotice('Endereço preenchido pela busca. Confira o número e ajuste o pino no mapa se necessário.');
+    void triggerGeocode({
+      street: item.street || street,
+      number: item.number || number,
+      neighborhood: item.neighborhood || storeNeighborhood,
+      city: item.city || storeCity,
+      state: item.state || storeState,
+      zipCode: cleanZip || zipCode.replace(/\D/g, ''),
+    });
+  };
+
   // Auto-generate slugs
   const handleTenantNameChange = (val: string) => {
     setTenantName(val);
@@ -413,12 +707,70 @@ export default function OnboardingPage() {
     setStep(2);
   };
 
+  const updateShifts = (nextShifts: ShiftDraft[]) => {
+    setSetup((prev) => ({
+      ...prev,
+      shifts: nextShifts,
+      opening: nextShifts[0]?.opening ?? prev.opening,
+      closing: nextShifts[0]?.closing ?? prev.closing,
+    }));
+  };
+
+  const handleAddShift = () => {
+    if (setup.shifts.length >= 4) return;
+    const hasMorning = setup.shifts.some((s) => s.opening < '15:00');
+    const suggested: ShiftDraft = hasMorning
+      ? { opening: '18:00', closing: '23:00' }
+      : { opening: '11:00', closing: '15:00' };
+    updateShifts([...setup.shifts, suggested]);
+  };
+
+  const syncBandDraftsToSetup = (nextDrafts: DistanceBandDraft[]) => {
+    setBandDrafts(nextDrafts);
+    setSetup((prev) => ({
+      ...prev,
+      distanceBands: nextDrafts.map(({ minDistanceMeters, maxDistanceMeters, feeCents }) => ({
+        minDistanceMeters,
+        maxDistanceMeters,
+        feeCents,
+      })),
+    }));
+  };
+
+  const handleAddBand = () => {
+    if (bandDrafts.length >= 5) return;
+    const last = bandDrafts[bandDrafts.length - 1];
+    const nextMin = last ? Math.min(99_000, last.maxDistanceMeters) : 0;
+    const nextMax = Math.min(100_000, nextMin + 3000);
+    const nextFee = last ? last.feeCents + 300 : 500;
+    syncBandDraftsToSetup([
+      ...bandDrafts,
+      {
+        minKmText: kmToText(nextMin),
+        maxKmText: kmToText(nextMax),
+        feeText: centsToText(nextFee),
+        minDistanceMeters: nextMin,
+        maxDistanceMeters: nextMax,
+        feeCents: nextFee,
+      },
+    ]);
+  };
+
   const handleFinalSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!isHydrated || isLoading || authState !== 'ready' || !draftUserId) return;
-    if (draftConflict.current) { setError('Recarregue a configuração mais recente antes de criar a loja.'); return; }
-    if (!(setup.delivery || setup.pickup) || !(setup.cash || setup.card || setup.pix) || !setup.days.length || !setup.opening || !setup.closing || setup.opening === setup.closing || (setup.delivery && setup.neighborhood.trim().length < 2)) {
-      setError('Revise os dias, horários, formas de receber pedidos e pagamentos.'); return;
+    if (draftConflict.current) {
+      setError('Recarregue a configuração mais recente antes de criar a loja.');
+      return;
+    }
+    if (setup.delivery && setup.deliveryMode === 'distance_band' && !storeCoordinates) {
+      setError('Volte à etapa 2 e confirme o pino da loja no mapa para usar entregas por faixa de distância.');
+      return;
+    }
+    const validSetup = buildValidSetupForPayload(true);
+    if (!validSetup) {
+      setError('Revise os dias, turnos (sem sobreposição), formas de receber pedidos, faixas/bairro e pagamentos.');
+      return;
     }
     const submitEpoch = sessionEpochRef.current;
     setIsLoading(true);
@@ -429,7 +781,7 @@ export default function OnboardingPage() {
       const identity = session?.data.session;
       if (identity?.user.id !== draftUserId || submitEpoch !== sessionEpochRef.current) return;
       const payload = {
-        setup,
+        setup: validSetup,
         tenant: {
           name: tenantName.trim(),
           slug: tenantSlug.trim(),
@@ -440,20 +792,24 @@ export default function OnboardingPage() {
           slug: storeSlug.trim(),
           phone: storePhone.trim(),
           address: {
-            street: street.trim(), number: number.trim(), zipCode: zipCode.replace(/\D/g, ''), neighborhood: storeNeighborhood.trim(),
+            street: street.trim(),
+            number: number.trim(),
+            zipCode: zipCode.replace(/\D/g, ''),
+            neighborhood: storeNeighborhood.trim(),
             city: storeCity.trim(),
             state: storeState.trim().toUpperCase().slice(0, 2),
+            ...(storeCoordinates ? { latitude: storeCoordinates.latitude, longitude: storeCoordinates.longitude } : {}),
           },
         },
       };
 
       const response: any = await apiClient('/onboarding', {
-        method: 'POST', token: identity.access_token,
+        method: 'POST',
+        token: identity.access_token,
         body: JSON.stringify(payload),
       });
       if (submitEpoch !== sessionEpochRef.current) return;
 
-      // Salva contexto ativo resolvido
       completedRef.current = true;
       localStorage.setItem('saas_tenant_id', response.tenant.id);
       localStorage.setItem('saas_tenant_name', response.tenant.name);
@@ -559,6 +915,7 @@ export default function OnboardingPage() {
             )}
           </div>
         )}
+
         <Card className="border-border shadow-xl">
           <CardContent className="pt-6">
             {step === 1 ? (
@@ -619,39 +976,117 @@ export default function OnboardingPage() {
                   <span>Dados da sua loja</span>
                 </div>
 
-                <div>
-                  <Label htmlFor="storeName" required>
-                    Nome da Loja
-                  </Label>
-                  <Input
-                    id="storeName"
-                    required
-                    placeholder="Ex: Unidade Matriz"
-                    value={storeName}
-                    onChange={(e) => handleStoreNameChange(e.target.value)}
-                    disabled={isLoading}
-                  />
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <Label htmlFor="storeName" required>
+                      Nome da Loja
+                    </Label>
+                    <Input
+                      id="storeName"
+                      required
+                      placeholder="Ex: Unidade Matriz"
+                      value={storeName}
+                      onChange={(e) => handleStoreNameChange(e.target.value)}
+                      disabled={isLoading}
+                    />
+                  </div>
+                  <div>
+                    <Label htmlFor="storePhone" required>
+                      Telefone / WhatsApp da Loja
+                    </Label>
+                    <Input
+                      id="storePhone"
+                      required
+                      placeholder="(11) 98765-4321"
+                      value={storePhone}
+                      onChange={(e) => setStorePhone(e.target.value)}
+                      disabled={isLoading}
+                    />
+                  </div>
                 </div>
 
-                <div>
-                  <Label htmlFor="storePhone" required>
-                    Telefone / WhatsApp da Loja
-                  </Label>
-                  <Input
-                    id="storePhone"
-                    required
-                    placeholder="(11) 98765-4321"
-                    value={storePhone}
-                    onChange={(e) => setStorePhone(e.target.value)}
-                    disabled={isLoading}
-                  />
+                {/* Busca rápida de endereço com autocomplete */}
+                <div className="relative space-y-1.5 border-t border-border pt-3">
+                  <Label htmlFor="addressSearch">Pesquisar endereço (opcional)</Label>
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                    <Input
+                      id="addressSearch"
+                      type="search"
+                      placeholder="Digite rua, número ou ponto de referência…"
+                      value={addressQuery}
+                      onChange={(e) => setAddressQuery(e.target.value)}
+                      onFocus={() => { if (suggestions.length > 0) setAutocompleteOpen(true); }}
+                      className="pl-9"
+                      autoComplete="off"
+                    />
+                  </div>
+                  {searchingAddress && <p className="text-xs text-muted-foreground">Buscando endereços…</p>}
+                  {autocompleteOpen && suggestions.length > 0 && (
+                    <ul
+                      role="listbox"
+                      aria-label="Sugestões de endereço"
+                      className="z-20 max-h-56 overflow-y-auto rounded-lg border border-border bg-card shadow-lg divide-y divide-border"
+                    >
+                      {suggestions.map((item, idx) => (
+                        <li key={item.suggestionId || `${item.label}-${idx}`}>
+                          <button
+                            type="button"
+                            className="flex w-full items-start gap-2 px-3 py-2.5 text-left text-sm hover:bg-muted/60"
+                            onClick={() => handleSelectSuggestion(item)}
+                          >
+                            <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
+                            <span className="break-words">{item.label}</span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+
+                {/* CEP primeiro + Número para poupar preenchimento manual */}
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <Label htmlFor="cep" required>CEP</Label>
+                    <Input
+                      id="cep"
+                      inputMode="numeric"
+                      required
+                      pattern="[0-9]{5}-?[0-9]{3}"
+                      value={zipCode}
+                      onChange={(e) => setZipCode(e.target.value)}
+                      placeholder="00000-000"
+                    />
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      {cepNotice || 'Digite o CEP para preencher automaticamente — depois informe o número.'}
+                    </p>
+                  </div>
+                  <div>
+                    <Label htmlFor="number" required>Número</Label>
+                    <Input
+                      id="number"
+                      required
+                      placeholder="Ex: 120"
+                      value={number}
+                      onChange={(e) => setNumber(e.target.value)}
+                    />
+                  </div>
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <Label htmlFor="street" required>Rua</Label>
+                    <Input id="street" required value={street} onChange={(e) => setStreet(e.target.value)} />
+                  </div>
+                  <div>
+                    <Label htmlFor="neighborhood" required>Bairro</Label>
+                    <Input id="neighborhood" required value={storeNeighborhood} onChange={(e) => setStoreNeighborhood(e.target.value)} />
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-3 gap-3">
                   <div className="col-span-2">
-                    <Label htmlFor="storeCity" required>
-                      Cidade
-                    </Label>
+                    <Label htmlFor="storeCity" required>Cidade</Label>
                     <Input
                       id="storeCity"
                       required
@@ -662,9 +1097,7 @@ export default function OnboardingPage() {
                     />
                   </div>
                   <div>
-                    <Label htmlFor="storeState" required>
-                      UF
-                    </Label>
+                    <Label htmlFor="storeState" required>UF</Label>
                     <Input
                       id="storeState"
                       required
@@ -677,16 +1110,22 @@ export default function OnboardingPage() {
                   </div>
                 </div>
 
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <div>
-                    <Label htmlFor="cep" required>CEP</Label>
-                    <Input id="cep" inputMode="numeric" required pattern="[0-9]{5}-?[0-9]{3}" value={zipCode} onChange={e=>setZipCode(e.target.value)} placeholder="00000-000" />
-                    {cepNotice && <p className="mt-1 text-xs text-muted-foreground">{cepNotice}</p>}
-                  </div>
-                  <div><Label htmlFor="street" required>Rua</Label><Input id="street" required value={street} onChange={e=>setStreet(e.target.value)} /></div>
-                  <div><Label htmlFor="number" required>Número</Label><Input id="number" required value={number} onChange={e=>setNumber(e.target.value)} /></div>
-                  <div><Label htmlFor="neighborhood" required>Bairro</Label><Input id="neighborhood" required value={storeNeighborhood} onChange={e=>setStoreNeighborhood(e.target.value)} /></div>
-                </div>
+                <StorePinMap
+                  coordinates={storeCoordinates}
+                  onChange={setStoreCoordinates}
+                  recentering={geocodingMap}
+                  onRecenter={() =>
+                    void triggerGeocode({
+                      street,
+                      number,
+                      neighborhood: storeNeighborhood,
+                      city: storeCity,
+                      state: storeState,
+                      zipCode: zipCode.replace(/\D/g, ''),
+                    })
+                  }
+                />
+
                 <div className="flex flex-col-reverse gap-2.5 pt-4 border-t border-border sm:flex-row sm:items-center sm:gap-3">
                   <Button
                     type="button"
@@ -710,25 +1149,307 @@ export default function OnboardingPage() {
               </form>
             ) : (
               <form onSubmit={handleFinalSubmit} data-hydrated={isHydrated ? 'true' : 'false'} data-draft-ready={authState === 'ready' && draftUserId ? 'true' : 'false'} className="space-y-5">
-                <fieldset className="space-y-3"><legend className="font-semibold mb-2">Quando sua loja abre?</legend>
-                  <div className="flex flex-wrap gap-2">{['Dom','Seg','Ter','Qua','Qui','Sex','Sáb'].map((day,i)=><label key={day} className="flex items-center gap-2 rounded-lg border border-border px-3 min-h-11 text-sm"><input type="checkbox" checked={setup.days.includes(i)} onChange={e=>setSetup(v=>({...v,days:e.target.checked?[...v.days,i]:v.days.filter(d=>d!==i)}))} />{day}</label>)}</div>
-                  <div className="grid grid-cols-2 gap-3"><div><Label htmlFor="open">Abre às</Label><Input id="open" type="time" required value={setup.opening} onChange={e=>setSetup(v=>({...v,opening:e.target.value}))}/></div><div><Label htmlFor="close">Fecha às</Label><Input id="close" type="time" required value={setup.closing} onChange={e=>setSetup(v=>({...v,closing:e.target.value}))}/></div></div>
-                  {setup.opening && setup.closing && setup.closing < setup.opening && (
-                    <p className="text-xs font-medium text-primary">
-                      Turno atravessa a meia-noite: abre às {setup.opening} e fecha às {setup.closing} do dia seguinte.
-                    </p>
+                <fieldset className="space-y-3">
+                  <legend className="font-semibold mb-2">Quando sua loja abre?</legend>
+                  <div className="flex flex-wrap gap-2">
+                    {['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'].map((day, i) => (
+                      <label key={day} className="flex items-center gap-2 rounded-lg border border-border px-3 min-h-11 text-sm">
+                        <input
+                          type="checkbox"
+                          checked={setup.days.includes(i)}
+                          onChange={(e) =>
+                            setSetup((v) => ({
+                              ...v,
+                              days: e.target.checked ? [...v.days, i] : v.days.filter((d) => d !== i),
+                            }))
+                          }
+                        />
+                        {day}
+                      </label>
+                    ))}
+                  </div>
+
+                  <div className="space-y-2.5">
+                    {setup.shifts.map((shift, idx) => (
+                      <div key={idx} className="rounded-lg border border-border p-3 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-muted-foreground">Turno {idx + 1}</span>
+                          {setup.shifts.length > 1 && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => updateShifts(setup.shifts.filter((_, i) => i !== idx))}
+                              className="h-7 px-2 text-xs gap-1"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              Remover
+                            </Button>
+                          )}
+                        </div>
+                        <div className="grid grid-cols-2 gap-3">
+                          <div>
+                            <Label htmlFor={idx === 0 ? 'open' : `open-${idx}`}>Abre às</Label>
+                            <Input
+                              id={idx === 0 ? 'open' : `open-${idx}`}
+                              type="time"
+                              required
+                              value={shift.opening}
+                              onChange={(e) => {
+                                const next = setup.shifts.map((s, i) => (i === idx ? { ...s, opening: e.target.value } : s));
+                                updateShifts(next);
+                              }}
+                            />
+                          </div>
+                          <div>
+                            <Label htmlFor={idx === 0 ? 'close' : `close-${idx}`}>Fecha às</Label>
+                            <Input
+                              id={idx === 0 ? 'close' : `close-${idx}`}
+                              type="time"
+                              required
+                              value={shift.closing}
+                              onChange={(e) => {
+                                const next = setup.shifts.map((s, i) => (i === idx ? { ...s, closing: e.target.value } : s));
+                                updateShifts(next);
+                              }}
+                            />
+                          </div>
+                        </div>
+                        {shift.opening && shift.closing && shift.closing < shift.opening && (
+                          <p className="text-xs font-medium text-primary">
+                            Turno atravessa a meia-noite: abre às {shift.opening} e fecha às {shift.closing} do dia seguinte.
+                          </p>
+                        )}
+                      </div>
+                    ))}
+                    {setup.shifts.length < 4 && (
+                      <Button type="button" size="sm" variant="outline" onClick={handleAddShift} className="gap-1.5">
+                        <Plus className="h-4 w-4" />
+                        Adicionar turno
+                      </Button>
+                    )}
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    Os turnos acima serão aplicados aos dias marcados. Você pode personalizar horários diferentes por dia depois no painel.
+                  </p>
+                </fieldset>
+
+                <fieldset className="space-y-3 border-t border-border pt-3">
+                  <legend className="font-semibold">Como recebe pedidos?</legend>
+                  <label className="flex items-center gap-2 min-h-11">
+                    <input
+                      type="checkbox"
+                      checked={setup.pickup}
+                      onChange={(e) => setSetup((v) => ({ ...v, pickup: e.target.checked }))}
+                    />
+                    Retirada na loja
+                  </label>
+                  <label className="flex items-center gap-2 min-h-11">
+                    <input
+                      type="checkbox"
+                      checked={setup.delivery}
+                      onChange={(e) => setSetup((v) => ({ ...v, delivery: e.target.checked }))}
+                    />
+                    Entregas
+                  </label>
+
+                  {setup.delivery && (
+                    <div className="space-y-3 rounded-xl border border-border bg-muted/20 p-3">
+                      <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Modelo de entrega">
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={setup.deliveryMode === 'neighborhood'}
+                          onClick={() => setSetup((v) => ({ ...v, deliveryMode: 'neighborhood' }))}
+                          className={`rounded-lg border px-3 py-2 text-sm font-medium transition-colors ${
+                            setup.deliveryMode === 'neighborhood'
+                              ? 'border-primary bg-primary/10 text-primary'
+                              : 'border-border bg-card text-foreground'
+                          }`}
+                        >
+                          Por bairro
+                        </button>
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={setup.deliveryMode === 'distance_band'}
+                          onClick={() => setSetup((v) => ({ ...v, deliveryMode: 'distance_band' }))}
+                          className={`rounded-lg border px-3 py-2 text-sm font-medium transition-colors ${
+                            setup.deliveryMode === 'distance_band'
+                              ? 'border-primary bg-primary/10 text-primary'
+                              : 'border-border bg-card text-foreground'
+                          }`}
+                        >
+                          Por faixa de distância
+                        </button>
+                      </div>
+
+                      {setup.deliveryMode === 'neighborhood' ? (
+                        <div className="grid gap-3 sm:grid-cols-2">
+                          <div>
+                            <Label htmlFor="deliveryNeighborhood" required>Primeiro bairro atendido</Label>
+                            <Input
+                              id="deliveryNeighborhood"
+                              required
+                              maxLength={100}
+                              value={setup.neighborhood}
+                              onChange={(e) => setSetup((v) => ({ ...v, neighborhood: e.target.value }))}
+                            />
+                          </div>
+                          <div>
+                            <Label htmlFor="fee" required>Taxa de entrega (R$)</Label>
+                            <Input
+                              id="fee"
+                              type="text"
+                              inputMode="decimal"
+                              required
+                              placeholder="0,00"
+                              value={feeText}
+                              onChange={(e) => {
+                                const raw = e.target.value.replace(/[^\d.,]/g, '');
+                                setFeeText(raw);
+                                setSetup((v) => ({ ...v, feeCents: parseBrlToCents(raw) }));
+                              }}
+                              onBlur={() => setFeeText(centsToText(setup.feeCents))}
+                            />
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="space-y-3">
+                          {!storeCoordinates ? (
+                            <div role="alert" className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs space-y-2">
+                              <p>Para configurar entregas por faixa de distância, confirme primeiro a posição da sua loja no mapa na Etapa 2.</p>
+                              <Button type="button" size="sm" variant="outline" onClick={() => setStep(2)}>
+                                Voltar à etapa 2 para marcar no mapa
+                              </Button>
+                            </div>
+                          ) : (
+                            <p className="text-xs text-muted-foreground">
+                              Centro de referência: pino confirmado na Etapa 2 ({storeCoordinates.latitude.toFixed(4)}, {storeCoordinates.longitude.toFixed(4)}).
+                            </p>
+                          )}
+
+                          <div className="space-y-2.5">
+                            {bandDrafts.map((band, idx) => (
+                              <div key={idx} className="rounded-lg border border-border bg-card p-3 space-y-2">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-xs font-semibold text-muted-foreground">Faixa {idx + 1}</span>
+                                  {bandDrafts.length > 1 && (
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      onClick={() => syncBandDraftsToSetup(bandDrafts.filter((_, i) => i !== idx))}
+                                      className="h-7 px-2 text-xs gap-1"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                      Remover
+                                    </Button>
+                                  )}
+                                </div>
+                                <div className="grid grid-cols-3 gap-2">
+                                  <div>
+                                    <Label htmlFor={`band-min-${idx}`} required>De (km)</Label>
+                                    <Input
+                                      id={`band-min-${idx}`}
+                                      type="text"
+                                      inputMode="decimal"
+                                      required
+                                      value={band.minKmText}
+                                      onChange={(e) => {
+                                        const raw = e.target.value.replace(/[^\d.,]/g, '');
+                                        const next = bandDrafts.map((b, i) =>
+                                          i === idx ? { ...b, minKmText: raw, minDistanceMeters: parseKmToMeters(raw) } : b,
+                                        );
+                                        syncBandDraftsToSetup(next);
+                                      }}
+                                    />
+                                  </div>
+                                  <div>
+                                    <Label htmlFor={`band-max-${idx}`} required>Até (km)</Label>
+                                    <Input
+                                      id={`band-max-${idx}`}
+                                      type="text"
+                                      inputMode="decimal"
+                                      required
+                                      value={band.maxKmText}
+                                      onChange={(e) => {
+                                        const raw = e.target.value.replace(/[^\d.,]/g, '');
+                                        const next = bandDrafts.map((b, i) =>
+                                          i === idx ? { ...b, maxKmText: raw, maxDistanceMeters: parseKmToMeters(raw) } : b,
+                                        );
+                                        syncBandDraftsToSetup(next);
+                                      }}
+                                    />
+                                  </div>
+                                  <div>
+                                    <Label htmlFor={`band-fee-${idx}`} required>Taxa (R$)</Label>
+                                    <Input
+                                      id={`band-fee-${idx}`}
+                                      type="text"
+                                      inputMode="decimal"
+                                      required
+                                      value={band.feeText}
+                                      onChange={(e) => {
+                                        const raw = e.target.value.replace(/[^\d.,]/g, '');
+                                        const next = bandDrafts.map((b, i) =>
+                                          i === idx ? { ...b, feeText: raw, feeCents: parseBrlToCents(raw) } : b,
+                                        );
+                                        syncBandDraftsToSetup(next);
+                                      }}
+                                      onBlur={() => {
+                                        const next = bandDrafts.map((b, i) =>
+                                          i === idx ? { ...b, feeText: centsToText(b.feeCents) } : b,
+                                        );
+                                        setBandDrafts(next);
+                                      }}
+                                    />
+                                  </div>
+                                </div>
+                              </div>
+                            ))}
+                            {bandDrafts.length < 5 && (
+                              <Button type="button" size="sm" variant="outline" onClick={handleAddBand} className="gap-1.5">
+                                <Plus className="h-4 w-4" />
+                                Adicionar faixa
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
+                      <p className="text-xs text-muted-foreground">
+                        Precisa de polígonos desenhados no mapa, áreas de exclusão ou regras avançadas? Você poderá personalizar tudo depois em <strong>Configurações → Áreas de Entrega</strong>.
+                      </p>
+                    </div>
                   )}
-                  <p className="text-xs text-muted-foreground">Você pode personalizar os horários de cada dia no painel.</p>
                 </fieldset>
-                <fieldset className="space-y-2 border-t border-border pt-3"><legend className="font-semibold">Como recebe pedidos?</legend>
-                  {([['pickup','Retirada na loja'],['delivery','Entregas por bairro']] as const).map(([key,label])=><label key={key} className="flex items-center gap-2 min-h-11"><input type="checkbox" checked={setup[key]} onChange={e=>setSetup(v=>({...v,[key]:e.target.checked}))}/>{label}</label>)}
-                  {setup.delivery && <div className="grid gap-3 sm:grid-cols-2"><div><Label htmlFor="deliveryNeighborhood" required>Primeiro bairro atendido</Label><Input id="deliveryNeighborhood" required maxLength={100} value={setup.neighborhood} onChange={e=>setSetup(v=>({...v,neighborhood:e.target.value}))}/></div><div><Label htmlFor="fee" required>Taxa de entrega (R$)</Label><Input id="fee" type="text" inputMode="decimal" required placeholder="0,00" value={feeText} onChange={e=>{const raw=e.target.value.replace(/[^\d.,]/g,'');setFeeText(raw);const parsed=Number(raw.replace(',','.'));setSetup(v=>({...v,feeCents:Number.isFinite(parsed)&&parsed>=0?Math.min(100000000,Math.round(parsed*100)):0}));}} onBlur={()=>setFeeText((setup.feeCents/100).toFixed(2).replace('.',','))}/></div><p className="text-xs text-muted-foreground sm:col-span-2">Adicione outros bairros ou configure entregas por distância no painel.</p></div>}
-                </fieldset>
-                <fieldset className="space-y-2 border-t border-border pt-3"><legend className="font-semibold">Como seus clientes pagam?</legend>
-                  {([['cash','Dinheiro'],['card','Cartão na entrega ou retirada'],['pix','Pix no recebimento']] as const).map(([key,label])=><label key={key} className="flex items-center gap-2 min-h-11"><input type="checkbox" checked={setup[key]} onChange={e=>setSetup(v=>({...v,[key]:e.target.checked}))}/>{label}</label>)}
+
+                <fieldset className="space-y-2 border-t border-border pt-3">
+                  <legend className="font-semibold">Como seus clientes pagam?</legend>
+                  {([
+                    ['cash', 'Dinheiro'],
+                    ['card', 'Cartão na entrega ou retirada'],
+                    ['pix', 'Pix no recebimento'],
+                  ] as const).map(([key, label]) => (
+                    <label key={key} className="flex items-center gap-2 min-h-11">
+                      <input
+                        type="checkbox"
+                        checked={setup[key]}
+                        onChange={(e) => setSetup((v) => ({ ...v, [key]: e.target.checked }))}
+                      />
+                      {label}
+                    </label>
+                  ))}
                   <p className="text-xs text-muted-foreground">Pagamentos online podem ser configurados posteriormente.</p>
                 </fieldset>
-                <div className="flex flex-col-reverse gap-2 sm:flex-row"><Button type="button" variant="outline" disabled={isLoading} onClick={()=>setStep(2)}>Voltar</Button><Button type="submit" variant="primary" className="flex-1 min-h-11" isLoading={isLoading} disabled={savingDraft || authState!=='ready' || isLoading}>Criar loja e acessar painel</Button></div>
+
+                <div className="flex flex-col-reverse gap-2 sm:flex-row">
+                  <Button type="button" variant="outline" disabled={isLoading} onClick={() => setStep(2)}>Voltar</Button>
+                  <Button type="submit" variant="primary" className="flex-1 min-h-11" isLoading={isLoading} disabled={savingDraft || authState !== 'ready' || isLoading}>
+                    Criar loja e acessar painel
+                  </Button>
+                </div>
               </form>
             )}
           </CardContent>

@@ -98,3 +98,99 @@ test('onboarding CEP lookup rejects malformed CEP before external call', async (
     await assert.rejects(() => service.lookupCep(bad), BadRequestException);
   }
 });
+
+test('wizard accepts multiple non-overlapping shifts and distance bands, and rejects overlaps or missing coordinates', async () => {
+  const ctrl = new OnboardingController({ executeOnboarding: async (_token: string, input: unknown) => input } as any);
+  const basePayload = {
+    tenant: { name: 'Loja Distancia', slug: 'loja-distancia' },
+    store: {
+      name: 'Loja Distancia',
+      slug: 'loja-distancia',
+      phone: '11999999999',
+      address: { city: 'Santos', state: 'SP', latitude: -23.9608, longitude: -46.3336 },
+    },
+    setup: {
+      delivery: true,
+      pickup: true,
+      cash: true,
+      card: true,
+      pix: true,
+      days: [1, 2, 3, 4, 5],
+      opening: '11:00',
+      closing: '15:00',
+      shifts: [
+        { opening: '11:00', closing: '15:00' },
+        { opening: '18:00', closing: '23:00' },
+      ],
+      deliveryMode: 'distance_band',
+      neighborhood: '',
+      feeCents: 0,
+      storeCoordinates: { latitude: -23.9608, longitude: -46.3336 },
+      distanceBands: [
+        { minDistanceMeters: 0, maxDistanceMeters: 3000, feeCents: 500 },
+        { minDistanceMeters: 3000, maxDistanceMeters: 6000, feeCents: 900 },
+      ],
+    },
+  };
+
+  const accepted = (await ctrl.setup({ id: 'a', accessToken: 'jwt' }, basePayload)) as any;
+  assert.equal(accepted.setup.shifts.length, 2);
+  assert.equal(accepted.setup.deliveryMode, 'distance_band');
+  assert.equal(accepted.setup.distanceBands.length, 2);
+
+  // Overlapping shifts rejected
+  await assert.rejects(
+    () =>
+      ctrl.setup(
+        { id: 'a', accessToken: 'jwt' },
+        {
+          ...basePayload,
+          setup: {
+            ...basePayload.setup,
+            shifts: [
+              { opening: '11:00', closing: '15:00' },
+              { opening: '14:30', closing: '18:00' },
+            ],
+          },
+        },
+      ),
+    BadRequestException,
+  );
+
+  // Distance band without storeCoordinates rejected
+  const { storeCoordinates: _omit, ...withoutCoords } = basePayload.setup;
+  await assert.rejects(
+    () => ctrl.setup({ id: 'a', accessToken: 'jwt' }, { ...basePayload, setup: withoutCoords }),
+    BadRequestException,
+  );
+
+  // Overlapping distance bands rejected
+  await assert.rejects(
+    () =>
+      ctrl.setup(
+        { id: 'a', accessToken: 'jwt' },
+        {
+          ...basePayload,
+          setup: {
+            ...basePayload.setup,
+            distanceBands: [
+              { minDistanceMeters: 0, maxDistanceMeters: 4000, feeCents: 500 },
+              { minDistanceMeters: 3000, maxDistanceMeters: 6000, feeCents: 900 },
+            ],
+          },
+        },
+      ),
+    BadRequestException,
+  );
+});
+
+test('onboarding autocomplete and geocode degrade gracefully when geocoding provider is unavailable', async () => {
+  const service = new OnboardingService({ getAdminClient: () => ({}) } as any);
+  const auto = await service.autocompleteAddress('user-1', { q: 'Av Ana Costa' });
+  assert.equal(auto.status, 'unavailable');
+  assert.deepEqual(auto.suggestions, []);
+
+  const geo = await service.geocodeAddress('user-1', { street: 'Av Ana Costa', city: 'Santos', state: 'SP' });
+  assert.equal(geo.status, 'unavailable');
+  assert.equal(geo.coordinates, null);
+});
