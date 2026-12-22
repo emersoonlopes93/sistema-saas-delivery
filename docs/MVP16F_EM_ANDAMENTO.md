@@ -2,13 +2,36 @@
 
 ## Escopo implementado
 
-- Cadastro responsivo, confirmação de e-mail e convites preservados; opção não obrigatória de ajuda por e-mail.
-- Assistente em três etapas (negócio, loja/endereço e operação), com seleção de dias e horário, retirada, entrega por bairro, taxa inicial e pagamento no recebimento. A primeira faixa por distância, coordenadas geográficas e horários individualizados continuam nas telas existentes do gestor; não há integração de pagamento online nem importação de catálogo nesta etapa.
-- A criação do tenant/loja e as configurações iniciais são feitas na mesma transação de onboarding, preservando o RPC anterior internamente e retornando sem alterar lojas existentes em retries.
-- Rascunho local e remoto com tentativa automática após pausa de 1,2s, salvamento manual e comparação de revisão para evitar sobrescrita entre dispositivos. Versão remota é preferida na retomada; senha, telefone, documento e endereço completo não são armazenados no rascunho. A retomada exige informar os campos obrigatórios novamente. Rascunhos são removidos na conclusão ou exclusão da conta; não existe rotina periódica de expurgo de contas inativas.
-- SaaS Admin: área Novos cadastros com paginação, estágios de confirmação/configuração e recorte dos últimos 30 dias. Apenas cadastros sinalizados pela tela merchant neste incremento; não inclui consumidores, equipe ou contas com vínculo de tenant. Acessível somente a quem possui gestão de empresas e MFA AAL2. E-mail somente após confirmação e opção voluntária de ajuda; não dispara mensagens. Não é uma ferramenta completa de CRM com campanhas, notas, responsáveis ou exportação; automação comercial permanece futura.
-- A migration candidata #80 contém RLS/ACL restritivos, RPC de atualização de rascunho com lock de identidade, e consulta privada dos cadastros. Nenhuma tabela nova expõe dados diretamente a clientes anon/authenticated.
+- **Cadastro (`/signup`):** interface responsiva (desktop e mobile), acessível, com toggle de visualização de senha, confirmação de e-mail, fluxos de convite (`?next=`) e proteção contra exposição de dados preservados. A opção de receber ajuda por e-mail (`merchant_contact_opt_in`) é voluntária e claramente opcional.
+  - **Avaliação de consentimento e identidade:** `merchant_contact_opt_in` e `signup_source` gravados em `auth.users.raw_user_meta_data` servem apenas como sinalização operacional voluntária do próprio usuário para eventual ajuda manual (sempre condicionada a `email_confirmed_at IS NOT NULL`). Metadados editáveis pelo usuário **não** são usados como prova de identidade nem como prova jurídica de consentimento de marketing; o isolamento contra consumidores, equipe interna e usuários de plataforma é garantido exclusivamente pelas tabelas protegidas (`tenant_memberships`, `store_memberships`, `identity_classifications`, `platform_users`, `consumer_accounts`).
+- **Onboarding operacional em três etapas (`/onboarding`):**
+  1. Negócio (nome, slug e documento opcional);
+  2. Loja e endereço completo (telefone/WhatsApp, cidade, UF, CEP, rua, número e bairro);
+  3. Operação (dias da semana, horário de abertura/fechamento, retirada e/ou entrega por bairro com primeiro bairro e taxa inicial, e formas de pagamento no recebimento).
+  - A criação do tenant/loja e as configurações iniciais (`store_order_settings`, `stores.settings`, `store_operating_hours`, `store_operating_status.schedule_enforced = true`, e `delivery_zones` + `delivery_area_modes = 'LEGACY'` somente quando entrega está habilitada) ocorrem atomicamente na mesma transação de `public.complete_onboarding`, preservando compatibilidade com clientes legados (sem `setup`) e sem mutar lojas existentes em retries idempotentes.
+  - Lojas configuradas somente para retirada não criam `delivery_zones` nem `delivery_area_modes`. Entrega por distância/polígonos, horários individualizados por dia, pagamentos online e importação de catálogo continuam nas telas existentes do gestor e não são marcados como configurados nesta etapa.
+- **Rascunho (`/onboarding/draft` e `public.merchant_onboarding_drafts`):**
+  - Salvamento automático após pausa de 1,2s e salvamento manual, com controle otimista por revisão (`expectedUpdatedAt` / lock de identidade `pg_advisory_xact_lock`) que evita sobrescrita silenciosa entre dispositivos e oferece botão explícito para recarregar a versão salva em caso de conflito (`409`).
+  - Por segurança, senha, telefone, documento e endereço completo (CEP, rua, número e bairro) não são armazenados no rascunho; na retomada o aviso informa explicitamente quais campos devem ser preenchidos novamente.
+  - **Retenção e expurgo:** rascunhos são removidos atomicamente na conclusão do onboarding ou na exclusão da conta (`ON DELETE CASCADE`). A tabela inclui índice em `updated_at` (`idx_merchant_onboarding_drafts_updated_at`), mas **não existe ainda rotina periódica automática de expurgo** de rascunhos de contas abandonadas (pendência explícita; janela recomendada de 30–90 dias).
+- **Novos cadastros no SaaS Admin (`/leads` e `GET /platform/signup-leads`):**
+  - Paginação (`20` itens por página), estágios (`awaiting_confirmation`, `awaiting_setup`, `onboarding_started`), estados de carregamento, vazio, erro com retry e visualização responsiva mobile.
+  - Recorte dos últimos 30 dias apenas para cadastros `merchant-web` sem vínculo de empresa/loja, excluindo consumidores, equipe interna, usuários de plataforma, contas excluídas (`deleted_at`) ou banidas (`banned_until`).
+  - Exige permissão `platform.tenants.manage` e MFA `aal2` tanto no backend (`@RequirePlatformPermissions` + `@RequirePrivilegedMfa`) quanto na interface.
+  - E-mail exibido somente quando confirmado (`email_confirmed_at IS NOT NULL`) e com opt-in voluntário; nenhuma mensagem automática é disparada.
+  - **Limitações frente a um CRM completo:** primeira versão operacional somente leitura; não inclui campanhas, disparos automáticos, notas internas, responsáveis, funil editável, tags ou exportação (previstos para fases posteriores / MVP-16H).
+
+## Banco de dados e correção da CI
+
+- **Migration candidata #81:** `supabase/migrations/20261222120000_mvp16f_onboarding_drafts.sql` (anteriormente numerada como #80 antes da integração de `20261222093000_store_operating_hours_closed_by_default.sql` na `main`).
+- **Compatibilidade `auth.users`:** colunas gerenciadas pelo GoTrue (`email_confirmed_at`, `deleted_at`, `banned_until`) são lidas de forma fail-closed via `pg_catalog.to_jsonb(u)`, garantindo compatibilidade tanto na imagem bare `supabase/postgres:17.11.0.011` dos testes descartáveis quanto nos ambientes Self-Hosted com GoTrue completo, sem nunca liberar contato ou onboarding sem evidência confiável de confirmação.
+- **Segurança/ACL:** RLS ativo em `merchant_onboarding_drafts`; `anon` e `authenticated` sem acesso direto à tabela ou às funções `list_merchant_signup_leads`, `save_merchant_onboarding_draft` e `complete_onboarding_before_setup`.
 
 ## Gates
 
-Builds locais API, Merchant Web e Platform Admin e testes direcionados de API aprovados. Teste PostgreSQL 17.11 adicionado à CI; o executor atual não tem Docker nem PostgreSQL local. Antes de merge e publicação operacional: CI verde incluindo teste PG, revisão de segurança, backup e restauração testada, gate de migrations em DEV, homologação real de cadastro, retomada, fluxo de entrega, ACL e admin em desktop e mobile. Dados/ambientes remotos permanecem intocados. A migration PROD exige gate independente.
+- Migration #81 **não aplicada** em DEV ou PROD.
+- Próximos gates independentes:
+  1. Revisão e merge da PR #117 na `main` com CI integral verde.
+  2. Pré-check (`scripts/migration-gate.cjs --target=self-hosted-dev`), backup lógico com ensaio de restauração e autorização explícita antes de aplicar a migration #81 no Supabase Self-Hosted DEV.
+  3. Deploy coordenado (API Dokploy + Merchant Web + Platform Admin na Vercel) e homologação real em DEV (cadastro com confirmação SMTP real, retomada, entrega/retirada, ACL e `/leads` com AAL2).
+  4. Gate independente para promoção em PROD.

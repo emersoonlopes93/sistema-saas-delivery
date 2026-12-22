@@ -4,6 +4,7 @@ CREATE TABLE public.merchant_onboarding_drafts (
   draft jsonb NOT NULL CHECK (jsonb_typeof(draft) = 'object' AND octet_length(draft::text) <= 4096),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
+CREATE INDEX idx_merchant_onboarding_drafts_updated_at ON public.merchant_onboarding_drafts (updated_at);
 ALTER TABLE public.merchant_onboarding_drafts ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.merchant_onboarding_drafts FROM PUBLIC, anon, authenticated;
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.merchant_onboarding_drafts TO service_role;
@@ -31,7 +32,20 @@ DECLARE
   fee integer;
 BEGIN
   IF uid IS NULL THEN RAISE EXCEPTION 'authenticated user required' USING ERRCODE='42501'; END IF;
-  IF cfg IS NOT NULL AND (public.is_operational_user_eligible(uid) IS NOT TRUE OR NOT EXISTS(SELECT 1 FROM auth.users WHERE id=uid AND email_confirmed_at IS NOT NULL)) THEN
+  IF cfg IS NOT NULL AND (
+    public.is_operational_user_eligible(uid) IS NOT TRUE
+    OR NOT EXISTS (
+      SELECT 1
+      FROM auth.users u
+      WHERE u.id = uid
+        AND NULLIF(pg_catalog.to_jsonb(u)->>'email_confirmed_at', '')::timestamptz IS NOT NULL
+        AND NULLIF(pg_catalog.to_jsonb(u)->>'deleted_at', '') IS NULL
+        AND (
+          NULLIF(pg_catalog.to_jsonb(u)->>'banned_until', '') IS NULL
+          OR (pg_catalog.to_jsonb(u)->>'banned_until')::timestamptz <= pg_catalog.clock_timestamp()
+        )
+    )
+  ) THEN
     RAISE EXCEPTION 'onboarding not eligible' USING ERRCODE='42501';
   END IF;
   IF cfg IS NULL THEN
@@ -63,7 +77,7 @@ BEGIN
   PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('identity:' || uid::text, 0));
   SELECT EXISTS (SELECT 1 FROM public.tenant_memberships WHERE user_id=uid AND status='active') INTO existed;
   IF existed AND NOT EXISTS (SELECT 1 FROM public.tenant_memberships m JOIN public.tenants t ON t.id=m.tenant_id
-    WHERE m.user_id=uid AND m.status='active' AND t.slug=payload#>>'{tenant,slug}')
+    WHERE m.user_id=uid AND m.status='active' AND t.slug=pg_catalog.btrim(payload#>>'{tenant,slug}'))
   THEN RAISE EXCEPTION 'onboarding already completed' USING ERRCODE='42501'; END IF;
   result := public.complete_onboarding_before_setup(payload - 'setup');
   IF NOT existed THEN
@@ -91,27 +105,35 @@ $$;
 REVOKE ALL ON FUNCTION public.complete_onboarding(jsonb) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.complete_onboarding(jsonb) TO authenticated, service_role;
 
--- Recent merchant signups only; unconfirmed addresses are never exposed. This is
--- a read-only operational funnel; no automatic outreach or marketing authorization.
+-- Recent merchant signups only; unconfirmed addresses are never exposed. GoTrue-managed
+-- columns on auth.users are read via to_jsonb(u) fail-closed so the function works across
+-- both bare Postgres bootstrap images and full Self-Hosted GoTrue schemas.
 CREATE FUNCTION public.list_merchant_signup_leads(p_offset integer DEFAULT 0)
 RETURNS TABLE(id uuid, created_at timestamptz, stage text, email text, business_name text, updated_at timestamptz)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
-  SELECT u.id,u.created_at,
-    CASE WHEN u.email_confirmed_at IS NULL THEN 'awaiting_confirmation'
+  SELECT u.id, u.created_at,
+    CASE WHEN NULLIF(uj.j->>'email_confirmed_at', '')::timestamptz IS NULL THEN 'awaiting_confirmation'
          WHEN d.user_id IS NOT NULL THEN 'onboarding_started' ELSE 'awaiting_setup' END,
-    CASE WHEN u.email_confirmed_at IS NOT NULL AND u.raw_user_meta_data->>'merchant_contact_opt_in'='true'
+    CASE WHEN NULLIF(uj.j->>'email_confirmed_at', '')::timestamptz IS NOT NULL
+          AND (uj.j->'raw_user_meta_data'->>'merchant_contact_opt_in') = 'true'
          THEN u.email::text ELSE NULL END,
-    left(d.draft->>'tenantName',120),d.updated_at
-  FROM auth.users u LEFT JOIN public.merchant_onboarding_drafts d ON d.user_id=u.id
-  WHERE u.raw_user_meta_data->>'signup_source'='merchant-web'
-    AND u.created_at >= now()-interval '30 days'
-    AND u.deleted_at IS NULL
-    AND (u.banned_until IS NULL OR u.banned_until <= now())
-    AND NOT EXISTS (SELECT 1 FROM public.tenant_memberships m WHERE m.user_id=u.id)
-    AND NOT EXISTS (SELECT 1 FROM public.identity_classifications i WHERE i.auth_user_id=u.id AND i.identity_kind <> 'operational')
-    AND NOT EXISTS (SELECT 1 FROM public.platform_users p WHERE p.user_id=u.id)
-    AND NOT EXISTS (SELECT 1 FROM public.consumer_accounts c WHERE c.auth_user_id=u.id)
-  ORDER BY u.created_at DESC,u.id LIMIT 21 OFFSET greatest(0,coalesce(p_offset,0));
+    left(d.draft->>'tenantName', 120), d.updated_at
+  FROM auth.users u
+  CROSS JOIN LATERAL (SELECT pg_catalog.to_jsonb(u) AS j) uj
+  LEFT JOIN public.merchant_onboarding_drafts d ON d.user_id = u.id
+  WHERE (uj.j->'raw_user_meta_data'->>'signup_source') = 'merchant-web'
+    AND u.created_at >= now() - interval '30 days'
+    AND NULLIF(uj.j->>'deleted_at', '') IS NULL
+    AND (
+      NULLIF(uj.j->>'banned_until', '') IS NULL
+      OR (uj.j->>'banned_until')::timestamptz <= pg_catalog.clock_timestamp()
+    )
+    AND NOT EXISTS (SELECT 1 FROM public.tenant_memberships m WHERE m.user_id = u.id)
+    AND NOT EXISTS (SELECT 1 FROM public.store_memberships sm WHERE sm.user_id = u.id)
+    AND NOT EXISTS (SELECT 1 FROM public.identity_classifications i WHERE i.auth_user_id = u.id AND i.identity_kind <> 'operational')
+    AND NOT EXISTS (SELECT 1 FROM public.platform_users p WHERE p.user_id = u.id)
+    AND NOT EXISTS (SELECT 1 FROM public.consumer_accounts c WHERE c.auth_user_id = u.id)
+  ORDER BY u.created_at DESC, u.id LIMIT 21 OFFSET greatest(0, coalesce(p_offset, 0));
 $$;
 REVOKE ALL ON FUNCTION public.list_merchant_signup_leads(integer) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.list_merchant_signup_leads(integer) TO service_role;
@@ -126,6 +148,7 @@ BEGIN
   IF public.is_operational_user_eligible(p_user_id) IS NOT TRUE
     OR EXISTS(SELECT 1 FROM public.platform_users WHERE user_id=p_user_id AND status<>'revoked')
     OR EXISTS(SELECT 1 FROM public.tenant_memberships WHERE user_id=p_user_id AND status='active')
+    OR EXISTS(SELECT 1 FROM public.store_memberships WHERE user_id=p_user_id AND status='active')
   THEN RAISE EXCEPTION 'onboarding draft unavailable' USING ERRCODE='42501'; END IF;
   SELECT updated_at INTO previous_at FROM public.merchant_onboarding_drafts WHERE user_id=p_user_id;
   IF previous_at IS DISTINCT FROM p_expected THEN RAISE EXCEPTION 'draft conflict' USING ERRCODE='40001'; END IF;

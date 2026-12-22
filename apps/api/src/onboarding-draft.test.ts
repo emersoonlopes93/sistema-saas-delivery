@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { BadRequestException, ForbiddenException, ConflictException } from '@nestjs/common';
 import { OnboardingController } from './modules/onboarding/onboarding.controller.js';
 import { OnboardingService } from './modules/onboarding/onboarding.service.js';
+import { PlatformTenantsService } from './modules/platform-admin/platform-tenants.service.js';
 
 const draft = {step: 2, tenantName: 'Teste', tenantSlug: 'teste', storeName: 'Matriz', storeSlug: 'matriz', storeCity: 'Santos', storeState: 'SP'};
 
@@ -50,5 +51,43 @@ test('wizard requires valid fulfillment, payment, hours and delivery area', asyn
   assert.deepEqual((await ctrl.setup({id:'a',accessToken:'jwt'},payload) as any).setup,payload.setup);
   for(const setup of [{...payload.setup,neighborhood:''},{...payload.setup,days:[]},{...payload.setup,cash:false},{...payload.setup,opening:'25:00'}]) {
     await assert.rejects(()=>ctrl.setup({id:'a',accessToken:'jwt'},{...payload,setup}),BadRequestException);
+  }
+  // Pickup-only setup must be accepted without neighborhood or fee
+  const pickupSetup = { delivery: false, pickup: true, cash: true, card: true, pix: true, days: [1, 2, 3], opening: '08:00', closing: '18:00', neighborhood: '', feeCents: 0 };
+  assert.deepEqual((await ctrl.setup({ id: 'a', accessToken: 'jwt' }, { ...payload, setup: pickupSetup }) as any).setup, pickupSetup);
+});
+
+test('signup leads service validates offset and computes hasMore pagination', async () => {
+  const rows21 = Array.from({ length: 21 }, (_, idx) => ({
+    id: `lead-${idx}`,
+    created_at: '2026-12-22T10:00:00Z',
+    stage: 'awaiting_setup',
+    email: null,
+    business_name: `Loja ${idx}`,
+    updated_at: null,
+  }));
+  let lastOffset = -1;
+  const service = new PlatformTenantsService({
+    getAdminClient: () => ({
+      rpc: async (name: string, args: { p_offset: number }) => {
+        assert.equal(name, 'list_merchant_signup_leads');
+        lastOffset = args.p_offset;
+        return { data: args.p_offset === 0 ? rows21 : rows21.slice(0, 3), error: null };
+      },
+    }),
+  } as any);
+
+  const page1 = await service.listSignupLeads('0');
+  assert.equal(lastOffset, 0);
+  assert.equal(page1.items.length, 20);
+  assert.equal(page1.hasMore, true);
+
+  const page2 = await service.listSignupLeads('20');
+  assert.equal(lastOffset, 20);
+  assert.equal(page2.items.length, 3);
+  assert.equal(page2.hasMore, false);
+
+  for (const invalid of ['-1', '1.5', 'abc', '100001']) {
+    await assert.rejects(() => service.listSignupLeads(invalid), BadRequestException);
   }
 });

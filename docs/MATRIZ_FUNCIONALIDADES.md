@@ -213,4 +213,4 @@ Migrations 62+63 ensaiadas em PostgreSQL 17.11 e na restauração 17.6, com retr
 
 **P0 checkout — localização:** busca de rua em índice postal, cotação direta sem autocomplete obrigatório e recuperação explícita por mapa/GPS com validação postal e reversa; localização confirmada tem proveniência própria e nunca altera faixas/taxas. Implementação em validação; migration #77 não aplicada.
 
-> **MVP-16F (candidato à homologação):** cadastro profissional, assistente inicial em três etapas, rascunho com revisão e visão de cadastros pendentes no SaaS Admin. Migration #80 não implantada; CI e validação DEV/PROD independentes. [Escopo e limites](MVP16F_EM_ANDAMENTO.md).
+> **MVP-16F (candidato à homologação — PR #117):** cadastro profissional, assistente inicial em três etapas, rascunho com revisão/conflito e visão de cadastros pendentes no SaaS Admin (AAL2). Migration candidata #81 (`20261222120000_mvp16f_onboarding_drafts.sql`) ainda não implantada em DEV/PROD; CI, backup/restauração e publicação DEV/PROD seguem gates independentes. [Escopo e limites](MVP16F_EM_ANDAMENTO.md).

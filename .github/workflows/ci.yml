@@ -316,6 +316,10 @@ jobs:
         if: needs.classify.outputs.run_pg == 'true' || needs.classify.outputs.full_ci == 'true'
         run: node scripts/mvp16f-onboarding-pg-test.cjs
 
+      - name: Verify MVP-16F signup, onboarding and SaaS Admin leads in browser
+        if: needs.classify.outputs.run_merchant_web == 'true' || needs.classify.outputs.run_platform_admin == 'true' || needs.classify.outputs.full_ci == 'true'
+        run: node scripts/mvp16f-browser-e2e.cjs
+
       - name: Verify MVP-18A backward compatibility and cross-version idempotency
         if: needs.classify.outputs.run_pg == 'true' || needs.classify.outputs.full_ci == 'true'
         env:

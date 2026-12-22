@@ -166,7 +166,7 @@ test('P2 Auth Local: signup, SMTP confirmation via Mailpit, PKCE callback, idemp
   await expect(page.locator('form[data-hydrated="true"]')).toBeVisible();
   await page.locator("#tenantName").fill('Restaurante Mail P2');
   await page.locator("#tenantSlug").fill(tenantSlug);
-  await page.getByRole('button', { name: "Continuar" }).click();
+  await page.getByRole('button', { name: 'Continuar', exact: true }).click();
 
   await expect(page.locator('form[data-hydrated="true"]')).toBeVisible();
   await page.getByLabel(/Nome da Loja/).fill('Loja Mail P2');
@@ -177,7 +177,7 @@ test('P2 Auth Local: signup, SMTP confirmation via Mailpit, PKCE callback, idemp
   await page.locator('#street').fill('Praça da Sé');
   await page.locator('#number').fill('10');
   await page.locator('#neighborhood').fill('Sé');
-  await page.getByRole('button', {name:'Continuar'}).click();
+  await page.getByRole('button', { name: 'Continuar', exact: true }).click();
   await Promise.all([
     page.waitForResponse((res) => res.url().endsWith('/api/onboarding') && res.request().method() === 'POST' && res.status() === 201),
     page.getByRole('button', { name: 'Criar loja e acessar painel' }).click(),

@@ -77,6 +77,7 @@ export default function OnboardingPage() {
   const [draftUserId, setDraftUserId] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [saveNotice, setSaveNotice] = React.useState<string | null>(null);
+  const [hasDraftConflict, setHasDraftConflict] = React.useState(false);
   const [savingDraft, setSavingDraft] = React.useState(false);
   const sessionEpochRef = React.useRef(0);
   const activeUserRef = React.useRef<string | null>(null);
@@ -118,6 +119,7 @@ export default function OnboardingPage() {
     setStoreState('');
     setStreet(''); setNumber(''); setZipCode(''); setStoreNeighborhood('');
     setSetup(INITIAL_SETUP); savedSnapshot.current = ''; savingRef.current = false; draftRevision.current = null; draftConflict.current = false;
+    setHasDraftConflict(false);
     setSavingDraft(false); setSaveNotice(null);
     setError(null);
   }, []);
@@ -213,7 +215,7 @@ export default function OnboardingPage() {
           setStoreSlug(draft.storeSlug);
           setStoreCity(draft.storeCity);
           setStoreState(draft.storeState);
-          setSaveNotice('Sua configuração salva foi recuperada. Preencha novamente telefone e documento, se necessário.');
+          setSaveNotice('Sua configuração salva foi recuperada. Por segurança, preencha novamente telefone, endereço completo e documento (se desejar).');
         }
       }
     } catch {
@@ -341,7 +343,8 @@ export default function OnboardingPage() {
       if (epoch === sessionEpochRef.current) {
         if ((err as {status?:number}).status === 409) {
           draftConflict.current = true;
-          setSaveNotice('Sua configuração mudou em outro dispositivo. Recarregue a página para recuperar a versão salva.');
+          setHasDraftConflict(true);
+          setSaveNotice('Sua configuração mudou em outro dispositivo. Recarregue para recuperar a versão salva.');
         } else setSaveNotice('Não foi possível salvar agora. Tente novamente antes de sair desta página.');
       }
     } finally {
@@ -470,10 +473,14 @@ export default function OnboardingPage() {
               1. Seu negócio
             </Badge>
             <div className="h-0.5 w-8 bg-border" />
-            <Badge variant={step === 2 ? 'default' : 'secondary'} className="px-3 py-1">
+            <Badge variant={step === 2 ? 'default' : step > 2 ? 'success' : 'secondary'} className="gap-1.5 px-3 py-1">
+              {step > 2 ? <CheckCircle2 className="h-3.5 w-3.5" /> : null}
               2. Sua loja
             </Badge>
-            <Badge variant={step === 3 ? 'default' : 'secondary'}>3. Operação</Badge>
+            <div className="h-0.5 w-8 bg-border" />
+            <Badge variant={step === 3 ? 'default' : 'secondary'} className="px-3 py-1">
+              3. Operação
+            </Badge>
           </div>
         </div>
 
@@ -500,7 +507,28 @@ export default function OnboardingPage() {
           </div>
         )}
 
-        {saveNotice && <p role="status" className="rounded-lg border border-border bg-card p-3 text-sm">{saveNotice}</p>}
+        {saveNotice && (
+          <div role="status" className="rounded-lg border border-border bg-card p-3 text-sm flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <span>{saveNotice}</span>
+            {hasDraftConflict && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  draftConflict.current = false;
+                  setHasDraftConflict(false);
+                  setError(null);
+                  setSaveNotice(null);
+                  setAuthState('checking');
+                  void resolveAndVerifyIdentity(++sessionEpochRef.current);
+                }}
+              >
+                Recarregar versão salva
+              </Button>
+            )}
+          </div>
+        )}
         <Card className="border-border shadow-xl">
           <CardContent className="pt-6">
             {step === 1 ? (
@@ -647,7 +675,7 @@ export default function OnboardingPage() {
                 </div>
               </form>
             ) : (
-              <form onSubmit={handleFinalSubmit} className="space-y-5">
+              <form onSubmit={handleFinalSubmit} data-hydrated={isHydrated ? 'true' : 'false'} data-draft-ready={authState === 'ready' && draftUserId ? 'true' : 'false'} className="space-y-5">
                 <fieldset className="space-y-3"><legend className="font-semibold mb-2">Quando sua loja abre?</legend>
                   <div className="flex flex-wrap gap-2">{['Dom','Seg','Ter','Qua','Qui','Sex','Sáb'].map((day,i)=><label key={day} className="flex items-center gap-2 rounded-lg border border-border px-3 min-h-11 text-sm"><input type="checkbox" checked={setup.days.includes(i)} onChange={e=>setSetup(v=>({...v,days:e.target.checked?[...v.days,i]:v.days.filter(d=>d!==i)}))} />{day}</label>)}</div>
                   <div className="grid grid-cols-2 gap-3"><div><Label htmlFor="open">Abre às</Label><Input id="open" type="time" required value={setup.opening} onChange={e=>setSetup(v=>({...v,opening:e.target.value}))}/></div><div><Label htmlFor="close">Fecha às</Label><Input id="close" type="time" required value={setup.closing} onChange={e=>setSetup(v=>({...v,closing:e.target.value}))}/></div></div>
@@ -655,7 +683,7 @@ export default function OnboardingPage() {
                 </fieldset>
                 <fieldset className="space-y-2 border-t border-border pt-3"><legend className="font-semibold">Como recebe pedidos?</legend>
                   {([['pickup','Retirada na loja'],['delivery','Entregas por bairro']] as const).map(([key,label])=><label key={key} className="flex items-center gap-2 min-h-11"><input type="checkbox" checked={setup[key]} onChange={e=>setSetup(v=>({...v,[key]:e.target.checked}))}/>{label}</label>)}
-                  {setup.delivery && <div className="grid gap-3 sm:grid-cols-2"><div><Label htmlFor="deliveryNeighborhood" required>Primeiro bairro atendido</Label><Input id="deliveryNeighborhood" required maxLength={100} value={setup.neighborhood} onChange={e=>setSetup(v=>({...v,neighborhood:e.target.value}))}/></div><div><Label htmlFor="fee" required>Taxa de entrega (R$)</Label><Input id="fee" type="number" step="0.01" min="0" max="1000000" required value={setup.feeCents/100} onChange={e=>setSetup(v=>({...v,feeCents:Math.round(Number(e.target.value)*100)}))}/></div><p className="text-xs text-muted-foreground sm:col-span-2">Adicione outros bairros ou configure entregas por distância no painel.</p></div>}
+                  {setup.delivery && <div className="grid gap-3 sm:grid-cols-2"><div><Label htmlFor="deliveryNeighborhood" required>Primeiro bairro atendido</Label><Input id="deliveryNeighborhood" required maxLength={100} value={setup.neighborhood} onChange={e=>setSetup(v=>({...v,neighborhood:e.target.value}))}/></div><div><Label htmlFor="fee" required>Taxa de entrega (R$)</Label><Input id="fee" type="number" step="0.01" min="0" max="1000000" required value={setup.feeCents/100} onChange={e=>{const parsed=Number(e.target.value);setSetup(v=>({...v,feeCents:Number.isFinite(parsed)&&parsed>=0?Math.round(parsed*100):0}));}}/></div><p className="text-xs text-muted-foreground sm:col-span-2">Adicione outros bairros ou configure entregas por distância no painel.</p></div>}
                 </fieldset>
                 <fieldset className="space-y-2 border-t border-border pt-3"><legend className="font-semibold">Como seus clientes pagam?</legend>
                   {([['cash','Dinheiro'],['card','Cartão na entrega ou retirada'],['pix','Pix no recebimento']] as const).map(([key,label])=><label key={key} className="flex items-center gap-2 min-h-11"><input type="checkbox" checked={setup[key]} onChange={e=>setSetup(v=>({...v,[key]:e.target.checked}))}/>{label}</label>)}
