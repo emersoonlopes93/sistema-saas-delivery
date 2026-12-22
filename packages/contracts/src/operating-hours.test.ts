@@ -53,6 +53,7 @@ test('MVP-12.1 checkout availability: hard blocks override outside-hours accept 
     ['paused', 'manual_pause'],
     ['closed', 'exception_closed'],
     ['paused', 'scheduled_break'],
+    ['closed', 'schedule_not_configured'],
   ] as const) {
     const state = makeState({
       status,
@@ -81,4 +82,23 @@ test('MVP-12.1 checkout availability: outside regular hours respects per-fulfill
   const pickup = evaluateStorefrontCheckoutAvailability(state, 'pickup');
   assert.equal(pickup.state, 'blocked');
   assert.equal(pickup.canConfirm, false);
+
+  const unconfigured = describeStoreOperatingState(
+    makeState({ status: 'closed', reason: 'schedule_not_configured', scheduleEnforced: true }),
+  );
+  assert.equal(unconfigured.badgeLabel, 'Fechada');
+  assert.match(unconfigured.reasonText, /não configurado/i);
+
+  const outsideSchedule = evaluateStorefrontCheckoutAvailability(
+    makeState({
+      status: 'closed',
+      reason: 'outside_schedule',
+      scheduleEnforced: true,
+      deliveryOutsideHoursPolicy: 'reject',
+      pickupOutsideHoursPolicy: 'reject',
+    }),
+    'delivery',
+  );
+  assert.equal(outsideSchedule.state, 'blocked');
+  assert.equal(outsideSchedule.canConfirm, false);
 });

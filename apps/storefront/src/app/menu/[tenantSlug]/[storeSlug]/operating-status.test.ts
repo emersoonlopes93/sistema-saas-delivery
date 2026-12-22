@@ -76,4 +76,19 @@ test("Storefront checkout respects outside-hours policies while preserving hard 
     evaluateStorefrontCheckoutAvailability(manualClosed, "pickup").canConfirm,
     false,
   );
+
+  const unconfigured = makeState({
+    status: "closed",
+    reason: "schedule_not_configured",
+    scheduleEnforced: true,
+    deliveryOutsideHoursPolicy: "accept",
+    pickupOutsideHoursPolicy: "accept",
+  });
+  const unconfiguredCheckout = evaluateStorefrontCheckoutAvailability(
+    unconfigured,
+    "delivery",
+  );
+  assert.equal(unconfiguredCheckout.canConfirm, false);
+  assert.equal(unconfiguredCheckout.badgeLabel, "Fechada");
+  assert.match(unconfiguredCheckout.reasonText, /não configurado/i);
 });

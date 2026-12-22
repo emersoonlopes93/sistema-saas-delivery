@@ -15,6 +15,7 @@ const HARD_BLOCK_REASONS = new Set([
   "manual_pause",
   "exception_closed",
   "scheduled_break",
+  "schedule_not_configured",
 ]);
 
 export function describeStoreOperatingState(
@@ -42,6 +43,7 @@ export function describeStoreOperatingState(
     exception_closed:
       "A loja está fechada hoje por horário especial ou feriado.",
     scheduled_break: "A loja está em intervalo programado no momento.",
+    schedule_not_configured: "Horário de funcionamento não configurado.",
     manual_open: "Loja aberta manualmente no momento.",
     schedule_not_enforced: "Atendendo normalmente.",
     exception: "Aberta em horário especial.",
