@@ -36,6 +36,10 @@ const parallelSql = async (db, statement) => {
 const GOTRUE_AUTH_BOOTSTRAP = `
   CREATE TABLE IF NOT EXISTS storage.objects(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), bucket_id text, name text, owner uuid, metadata jsonb);
   CREATE TABLE IF NOT EXISTS auth.sessions(id uuid PRIMARY KEY, user_id uuid NOT NULL REFERENCES auth.users, not_after timestamptz, created_at timestamptz DEFAULT now());
+  CREATE OR REPLACE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql STABLE AS $$
+    SELECT COALESCE(NULLIF(current_setting('request.jwt.claims', true), '')::jsonb, '{}'::jsonb);
+  $$;
+  GRANT USAGE ON SCHEMA public, auth TO authenticated;
   ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS email_confirmed_at timestamptz;
   ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
   ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS banned_until timestamptz;
@@ -140,8 +144,8 @@ async function main() {
         ('${uOld}', 'old@test.local', now() - interval '31 days', now() - interval '31 days', NULL, NULL, '{"signup_source":"merchant-web","merchant_contact_opt_in":true}'),
         ('${uOtherSource}', 'other@test.local', now(), now(), NULL, NULL, '{}');
     `);
-    sql(`INSERT INTO public.consumer_accounts(auth_user_id, email) VALUES ('${uConsumer}', 'consumer@test.local');`);
-    sql(`INSERT INTO public.platform_users(user_id, email, role, status) VALUES ('${uPlatform}', 'staff@test.local', 'platform_support', 'active');`);
+    sql(`INSERT INTO public.consumer_accounts(auth_user_id, full_name, email) VALUES ('${uConsumer}', 'Consumidor Teste', 'consumer@test.local');`);
+    sql(`INSERT INTO public.platform_users(user_id, email, full_name, role, status) VALUES ('${uPlatform}', 'staff@test.local', 'Equipe Plataforma', 'support', 'active');`);
 
     // Expected leads: uDelivery, uPickup, uLegacy, uNoOptIn, uUnconfirmed (5 total).
     // Excluded: preUpgradeUser (has tenant_membership), uConsumer, uPlatform, uBanned, uDeleted, uOld, uOtherSource.
