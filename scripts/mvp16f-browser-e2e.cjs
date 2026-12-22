@@ -291,9 +291,15 @@ async function testOnboarding(browser) {
       await page.getByRole('button', { name: /Av Ana Costa, 100 - Gonzaga/ }).click();
       assert.equal(await page.locator('#street').inputValue(), 'Av Ana Costa');
       assert.equal(await page.locator('#number').inputValue(), '100');
-      const regeocode = page.waitForResponse((r) => r.url().includes('/api/onboarding/address-geocode') && r.request().method() === 'POST');
+      const regeocode = page.waitForResponse(
+        (r) =>
+          r.url().includes('/api/onboarding/address-geocode') &&
+          r.request().method() === 'POST' &&
+          (r.request().postData() || '').includes('"250"'),
+      );
       await page.locator('#number').fill('250');
       await regeocode;
+      await page.waitForTimeout(100);
     } else {
       await page.locator('#cep').fill('11000-000');
       await page.locator('#street').fill('Av Ana Costa');
