@@ -7,6 +7,7 @@ import {
   ForbiddenException,
   InternalServerErrorException,
   NotFoundException,
+  ServiceUnavailableException,
   Logger,
 } from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
@@ -59,6 +60,9 @@ export class OnboardingService {
       if (error?.code === '23505') throw new ConflictException('Este identificador de empresa já está em uso');
       if (error?.code === '23P01') throw new BadRequestException('Os turnos informados não podem se sobrepor.');
       if (error?.code === '22023') throw new BadRequestException('Revise horários, modalidades, entrega e pagamentos.');
+      if (error?.code === 'PT409') {
+        throw new ServiceUnavailableException('Nenhum plano comercial ativo disponível para concluir o cadastro no momento.');
+      }
       if (
         error?.code === '42501' ||
         error?.message?.includes('consumer_cannot_onboard') ||
