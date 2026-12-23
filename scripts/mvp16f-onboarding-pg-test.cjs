@@ -392,7 +392,37 @@ async function main() {
     assert.throws(() => asUser(uOverlap, 'overlap@test.local', `SELECT public.complete_onboarding('${JSON.stringify(overlapPayload)}');`));
     assert.equal(sql(`SELECT count(*) FROM public.tenants WHERE slug='overlap-store';`), '0');
 
-    console.log('MVP-16F + MVP-16F.1 PostgreSQL: clean install, upgrade #80->#82, entrega bairro/distância, múltiplos turnos, concorrência, rollback, compatibilidade, privacidade e ACL aprovados.');
+    // 11. Migration #83: When legacy 'starter' plan is retired and a new public commercial plan is active (PROD scenario),
+    // onboarding dynamically binds the active public commercial plan instead of failing with PT409.
+    sql(`
+      UPDATE public.plans SET is_active = false WHERE code IN ('starter', 'pro', 'enterprise');
+      UPDATE public.plan_versions SET status = 'retired' WHERE plan_code IN ('starter', 'pro', 'enterprise');
+      WITH new_plan AS (
+        INSERT INTO public.plans(code, name, is_active) VALUES ('plano_faturamento', 'Plano por Faturamento', true) RETURNING id
+      )
+      INSERT INTO public.plan_versions(plan_id, plan_code, version, model, billing_cycle, status, is_public, effective_from)
+      SELECT id, 'plano_faturamento', 1, 'free', 'monthly', 'active', true, now() - interval '1 minute' FROM new_plan;
+    `);
+    const uRetiredStarter = randomUUID();
+    sql(
+      `INSERT INTO auth.users(id, email, created_at, email_confirmed_at, raw_user_meta_data)
+       VALUES ('${uRetiredStarter}', 'prodplan@test.local', now(), now(), '{"signup_source":"merchant-web"}');`,
+    );
+    const prodPlanPayload = {
+      tenant: { name: 'Loja Plano Ativo', slug: 'loja-plano-ativo' },
+      store: { name: 'Matriz Plano Ativo', slug: 'matriz-plano-ativo', phone: '11955554444', address: { city: 'Santos', state: 'SP' } },
+      setup: { delivery: false, pickup: true, cash: true, card: true, pix: true, days: [1, 2], opening: '18:00', closing: '23:00', neighborhood: '', feeCents: 0 },
+    };
+    const resProdPlan = JSON.parse(
+      asUser(uRetiredStarter, 'prodplan@test.local', `SELECT public.complete_onboarding('${JSON.stringify(prodPlanPayload)}');`),
+    );
+    assert.equal(
+      sql(`SELECT p.code || ':' || v.status FROM public.subscriptions s JOIN public.plans p ON p.id=s.plan_id JOIN public.plan_versions v ON v.id=s.plan_version_id WHERE s.tenant_id='${resProdPlan.tenant.id}';`),
+      'plano_faturamento:active',
+    );
+    assert.equal(sql(`SELECT has_function_privilege('authenticated','public.complete_onboarding_unchecked(jsonb)','EXECUTE');`), 'f');
+
+    console.log('MVP-16F + MVP-16F.1 + Migration #83 PostgreSQL: clean install, upgrade #80->#83, entrega bairro/distância, múltiplos turnos, resolução dinâmica de plano ativo, concorrência, rollback, compatibilidade, privacidade e ACL aprovados.');
   } finally {
     stopDisposable(name);
   }
