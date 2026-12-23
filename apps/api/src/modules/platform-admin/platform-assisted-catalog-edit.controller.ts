@@ -1,19 +1,77 @@
 import {
   BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException, Get, Header,
-  NotFoundException, Param, ParseUUIDPipe, Post, Query, Req, UnauthorizedException, UploadedFile, UseInterceptors,
+  NotFoundException, Optional, Param, ParseUUIDPipe, Post, Query, Req, UnauthorizedException, UploadedFile, UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import {
-  categoryInputSchema, groupInputSchema, optionInputSchema,
-  productInputSchema, unifiedCatalogQuerySchema, updateProductInputSchema, variantInputSchema,
+  cashbackSettingsInputSchema,
+  categoryInputSchema,
+  comboBasePriceSchema,
+  comboDefinitionInputSchema,
+  comboDraftCreateSchema,
+  comboDuplicateSchema,
+  comboMetadataUpdateSchema,
+  comboPublishSchema,
+  comboQuoteRequestSchema,
+  comboStatusSchema,
+  comboStoreConfigSchema,
+  commercialScheduleSchema,
+  conversionOverviewQuerySchema,
+  createCampaignInputSchema,
+  createConversionRuleInputSchema,
+  createCouponInputSchema,
+  createDeliveryAreaInputSchema,
+  createLoyaltyRewardInputSchema,
+  crmSegmentsQuerySchema,
+  duplicateProductSchema,
+  groupInputSchema,
+  labelInputSchema,
+  loyaltyPointsSettingsInputSchema,
+  optionInputSchema,
+  pizzaCreateSchema,
+  pizzaDefinitionSchema,
+  pizzaFlavorInputSchema,
+  pizzaSelectionSchema,
+  pizzaStoreSchema,
+  productInputSchema,
+  productLabelsInputSchema,
+  productSalesModeSchema,
+  publishProductInputSchema,
+  setConversionRuleStatusInputSchema,
+  setConversionRuleStoresInputSchema,
+  setStoreRuleApplicabilityInputSchema,
+  showcaseInputSchema,
+  showcaseStatusSchema,
+  showcaseStoreApplicabilitySchema,
+  storeVariantInputSchema,
+  structuredDeliveryAddressSchema,
+  testDeliveryPointInputSchema,
+  unifiedCatalogQuerySchema,
+  updateCampaignInputSchema,
+  updateConversionRuleInputSchema,
+  updateCouponInputSchema,
+  updateDeliveryAreaInputSchema,
+  updateLoyaltyRewardInputSchema,
+  updateProductInputSchema,
+  validateCouponInputSchema,
+  variantInputSchema,
   type AssistedCatalogEditAction,
 } from '@saas/contracts';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { CatalogService } from '../catalog/catalog.service.js';
+import { CombosService } from '../catalog/combos.service.js';
+import type { CommercialActor } from '../catalog/commercial-scope.js';
+import { LabelsService } from '../catalog/labels.service.js';
+import { PizzasService } from '../catalog/pizzas.service.js';
+import { ShowcasesService } from '../catalog/showcases.service.js';
+import { ConversionService } from '../conversion/conversion.service.js';
+import { DeliveryAreasService } from '../delivery-areas/delivery-areas.service.js';
 import { EntitlementsService } from '../entitlements/entitlements.service.js';
+import { MarketingService } from '../marketing/marketing.service.js';
 import { OperatingHoursService } from '../operating-hours/operating-hours.service.js';
+import { OrdersService } from '../orders/orders.service.js';
 import { PlatformAssistanceService } from './platform-assistance.service.js';
 import { PlatformAssistedCatalogConsentService } from './platform-assisted-catalog-consent.service.js';
 
@@ -27,16 +85,29 @@ const groupIdRe = new RegExp(`^/catalog/modifier-groups/(${uuidRe})$`);
 const groupOptionsRe = new RegExp(`^/catalog/modifier-groups/(${uuidRe})/options$`);
 const optionIdRe = new RegExp(`^/catalog/modifier-options/(${uuidRe})$`);
 
+const deliveryAreaFilterSchema = z.object({
+  limit: z.coerce.number().int().min(1).max(100).default(20),
+  offset: z.coerce.number().int().min(0).max(100000).default(0),
+  effect: z.enum(['allow', 'exclude']).optional(),
+  kind: z.enum(['polygon', 'multipolygon', 'radius', 'distance_band']).optional(),
+  active: z.enum(['true', 'false']).optional(),
+}).strict();
+
+const deliveryModeSchema = z.object({
+  mode: z.enum(['LEGACY', 'SHADOW']),
+  confirmed: z.boolean().optional(),
+}).strict().refine((v) => v.mode !== 'SHADOW' || v.confirmed === true, { message: 'Confirme o modo de simulação.' });
+
 const mutateBodySchema = z.object({
-  method: z.enum(['POST', 'PUT']),
+  method: z.enum(['POST', 'PUT', 'PATCH', 'DELETE']),
   endpoint: z.string().min(1).max(300),
   payload: z.unknown().optional(),
 }).strict();
 
-function parseSchema<T>(schema: z.ZodType<T>, value: unknown): T {
+function parseSchema<S extends z.ZodTypeAny>(schema: S, value: unknown): z.output<S> {
   const res = schema.safeParse(value);
   if (!res.success) {
-    throw new BadRequestException(res.error.issues[0]?.message || 'Dados de catálogo inválidos.');
+    throw new BadRequestException(res.error.issues[0]?.message || 'Dados inválidos.');
   }
   return res.data;
 }
@@ -55,12 +126,12 @@ function sha256Hex(raw: string | Buffer): string {
 }
 
 /**
- * Narrow, consented catalog edit gateway for MVP-15B.3-C.
- * Strictly separated from MVP-15B.2 read-only tokens and gateway.
- * All catalog mutations execute inside a single ACID PostgreSQL transaction
- * (`execute_assisted_catalog_edit_atomic`) with consent/approver/entitlement
- * revalidation, consistent lock ordering, optimistic concurrency, idempotency
- * and before/after audit before commit.
+ * Assisted edit gateway for MVP-15B.3-C + Super Admin direct panel editing.
+ * Core 10 catalog mutations execute inside the single ACID PostgreSQL RPC
+ * (`execute_assisted_catalog_edit_atomic`); extended catalog (pizzas, combos,
+ * showcases, labels, publish, availability, complements), conversion,
+ * delivery-areas and marketing mutations execute through domain services with
+ * session revalidation, entitlement checks and durable `platform_audit_logs`.
  */
 @Controller('platform/assistance/edit-gateway')
 export class PlatformAssistedCatalogEditController {
@@ -71,6 +142,14 @@ export class PlatformAssistedCatalogEditController {
     private readonly entitlements: EntitlementsService,
     private readonly operating: OperatingHoursService,
     private readonly supabase: SupabaseService,
+    @Optional() private readonly orders?: OrdersService,
+    @Optional() private readonly pizzas?: PizzasService,
+    @Optional() private readonly combos?: CombosService,
+    @Optional() private readonly showcases?: ShowcasesService,
+    @Optional() private readonly labels?: LabelsService,
+    @Optional() private readonly conversion?: ConversionService,
+    @Optional() private readonly deliveryAreas?: DeliveryAreasService,
+    @Optional() private readonly marketing?: MarketingService,
   ) {}
 
   private extractBearer(req: any): string {
@@ -90,19 +169,68 @@ export class PlatformAssistedCatalogEditController {
     return key;
   }
 
-  private async assertCatalogEntitlement(tenantId: string): Promise<void> {
+  private async assertModuleEntitlement(tenantId: string, requiredModule: 'catalog' | 'orders' | 'crm_loyalty'): Promise<void> {
     const access = await this.entitlements.getEntitlements(tenantId);
     if ((access.accessLevel !== 'full' && access.accessLevel !== 'grace') ||
-        !access.activeModules.includes('catalog')) {
-      throw new ForbiddenException('Módulo de catálogo não habilitado na assinatura.');
+        !access.activeModules.includes(requiredModule)) {
+      throw new ForbiddenException(`Módulo "${requiredModule}" não habilitado na assinatura.`);
     }
   }
 
-  private resolveAction(method: 'POST' | 'PUT', endpoint: string): {
+  private async assertCatalogEntitlement(tenantId: string): Promise<void> {
+    await this.assertModuleEntitlement(tenantId, 'catalog');
+  }
+
+  private async resolvePlatformActorUserId(actorPlatformUserId: string): Promise<string> {
+    const { data, error } = await this.supabase.getAdminClient()
+      .from('platform_users')
+      .select('user_id')
+      .eq('id', actorPlatformUserId)
+      .maybeSingle();
+    if (error || !data?.user_id) {
+      throw new ForbiddenException('Operador da plataforma inválido.');
+    }
+    return String(data.user_id);
+  }
+
+  private async recordExtendedAudit(input: {
+    actorPlatformUserId: string;
+    actorUserId: string;
+    sessionId: string;
+    requestId: string;
+    tenantId: string;
+    storeId: string;
+    method: string;
+    endpoint: string;
+    idempotencyKey: string;
+    correlationId?: string;
+  }): Promise<void> {
+    await this.supabase.getAdminClient().from('platform_audit_logs').insert({
+      actor_platform_user_id: input.actorPlatformUserId,
+      actor_user_id: input.actorUserId,
+      actor_role: 'platform_owner',
+      action: 'ASSISTED_PANEL_MUTATION',
+      entity_type: 'assisted_panel_endpoint',
+      entity_id: input.endpoint.slice(0, 120),
+      tenant_id: input.tenantId,
+      store_id: input.storeId,
+      correlation_id: (input.correlationId?.trim() || input.idempotencyKey).slice(0, 120),
+      reason: `${input.method} ${input.endpoint}`,
+      after_state: {
+        sessionId: input.sessionId,
+        requestId: input.requestId,
+        method: input.method,
+        endpoint: input.endpoint,
+        idempotencyKey: input.idempotencyKey,
+      },
+    });
+  }
+
+  private resolveCoreAction(method: 'POST' | 'PUT' | 'PATCH' | 'DELETE', endpoint: string): {
     action: AssistedCatalogEditAction;
     isUpdate: boolean;
     id: string | null;
-  } {
+  } | null {
     if (method === 'POST' && endpoint === '/catalog/categories') {
       return { action: 'catalog.category.create', isUpdate: false, id: null };
     }
@@ -140,7 +268,7 @@ export class PlatformAssistedCatalogEditController {
     if (method === 'PUT' && m) {
       return { action: 'catalog.modifier_option.update', isUpdate: true, id: m[1] };
     }
-    throw new ForbiddenException('Operação fora da allowlist de edição assistida.');
+    return null;
   }
 
   private parseMutationPayload(action: AssistedCatalogEditAction, isUpdate: boolean, rawPayload: unknown): Record<string, unknown> {
@@ -229,11 +357,107 @@ export class PlatformAssistedCatalogEditController {
     if (p === '/operating-hours/status' && !url.search) {
       return this.operating.getStatus(t, s);
     }
+
+    // Store details for active store (used by delivery-areas)
+    const storeDetailMatch = new RegExp(`^/stores/(${uuidRe})$`).exec(p);
+    if (storeDetailMatch && !url.search) {
+      if (storeDetailMatch[1] !== s) throw new ForbiddenException('Loja fora do escopo assistido.');
+      const { data, error } = await this.supabase.getAdminClient().from('stores')
+        .select('*').eq('tenant_id', t).eq('id', s).single();
+      if (error || !data) throw new NotFoundException('Loja não encontrada.');
+      return data;
+    }
+
+    // Dashboard metrics
+    if (p === '/orders/dashboard' && this.orders) {
+      await this.assertModuleEntitlement(t, 'orders');
+      const period = url.searchParams.get('period') ?? '7d';
+      if (!['today', '7d', '30d'].includes(period)) throw new BadRequestException('Período inválido.');
+      return this.orders.dashboardMetrics(t, s, period as 'today' | '7d' | '30d');
+    }
+
+    // Marketing & Coupons
+    if (p.startsWith('/marketing/') && this.marketing) {
+      await this.assertModuleEntitlement(t, 'crm_loyalty');
+      if (p === '/marketing/overview') return this.marketing.getOverview(t, s);
+      if (p === '/marketing/coupons') return this.marketing.listCoupons(t, s);
+      if (p === '/marketing/loyalty/cashback/settings') return this.marketing.getCashbackSettings(t, s);
+      if (p === '/marketing/loyalty/points/settings') return this.marketing.getPointsSettings(t, s);
+      if (p === '/marketing/loyalty/rewards') return this.marketing.listRewards(t, s);
+      if (p === '/marketing/segments') {
+        const parsed = parseSchema(crmSegmentsQuerySchema, Object.fromEntries(url.searchParams));
+        return this.marketing.getSegments(t, s, parsed);
+      }
+      if (p === '/marketing/campaigns') return this.marketing.listCampaigns(t, s);
+      throw new ForbiddenException('Leitura de marketing fora do escopo assistido.');
+    }
+
+    // Delivery Areas
+    if ((p === '/delivery-areas' || p.startsWith('/delivery-areas/')) && this.deliveryAreas) {
+      await this.assertCatalogEntitlement(t);
+      const actorUserId = await this.resolvePlatformActorUserId(ctx.actorPlatformUserId);
+      const scope = { tenantId: t, storeId: s, actorId: actorUserId };
+      if (p === '/delivery-areas') {
+        const f = parseSchema(deliveryAreaFilterSchema, Object.fromEntries(url.searchParams));
+        return this.deliveryAreas.list(scope, { ...f, limit: f.limit ?? 20, offset: f.offset ?? 0, active: f.active === undefined ? undefined : f.active === 'true' });
+      }
+      if (p === '/delivery-areas/mode') return this.deliveryAreas.getMode(scope);
+      if (p === '/delivery-areas/store-origin') return this.deliveryAreas.getStoreOrigin(scope);
+      const areaMatch = new RegExp(`^/delivery-areas/(${uuidRe})$`).exec(p);
+      if (areaMatch) return this.deliveryAreas.get(scope, areaMatch[1]);
+      throw new ForbiddenException('Leitura de áreas de entrega fora do escopo assistido.');
+    }
+
+    // Conversion
+    if (p.startsWith('/conversion/') && this.conversion) {
+      await this.assertCatalogEntitlement(t);
+      if (p === '/conversion/overview') {
+        return this.conversion.getOverview(t, s, parseSchema(conversionOverviewQuerySchema, Object.fromEntries(url.searchParams)));
+      }
+      if (p === '/conversion/rules') return this.conversion.listRules(t, s);
+      throw new ForbiddenException('Leitura de conversão fora do escopo assistido.');
+    }
+
     await this.assertCatalogEntitlement(t);
 
     const limit = Math.min(100, Math.max(1, Number(url.searchParams.get('limit') || 50)));
     const offset = Math.max(0, Number(url.searchParams.get('offset') || 0));
     const search = (url.searchParams.get('search') || '').slice(0, 100);
+
+    // Pizzas, Combos, Showcases, Labels, Creation Context
+    if (p === '/catalog/creation-context' && !url.search) {
+      return this.catalog.creationContext(t, s);
+    }
+    if (p === '/catalog/pizzas' && this.pizzas) {
+      return this.pizzas.list(t, s);
+    }
+    if (p === '/catalog/pizzas/flavors' && this.pizzas) {
+      return this.pizzas.flavors(t);
+    }
+    let m = new RegExp(`^/catalog/pizzas/(${uuidRe})$`).exec(p);
+    if (m && this.pizzas) return this.pizzas.getOne(t, s, m[1]);
+
+    if (p === '/catalog/combos' && this.combos) {
+      const status = url.searchParams.get('status') as 'draft' | 'published' | 'paused' | 'archived' | null;
+      return this.combos.list(t, s, { status: status || undefined, search: search || undefined, limit, offset });
+    }
+    m = new RegExp(`^/catalog/combos/(${uuidRe})$`).exec(p);
+    if (m && this.combos) return this.combos.get(t, s, m[1]);
+
+    if (p === '/catalog/showcases' && this.showcases) {
+      const status = url.searchParams.get('status') as 'draft' | 'active' | 'paused' | 'archived' | null;
+      return this.showcases.list(t, s, { status: status || undefined, search: search || undefined });
+    }
+    m = new RegExp(`^/catalog/showcases/(${uuidRe})$`).exec(p);
+    if (m && this.showcases) return this.showcases.get(t, s, m[1]);
+    m = new RegExp(`^/catalog/showcases/(${uuidRe})/preview$`).exec(p);
+    if (m && this.showcases) return this.showcases.preview(t, s, m[1]);
+
+    if (p === '/catalog/labels' && this.labels) {
+      return this.labels.list(t, url.searchParams.get('activeOnly') === 'true');
+    }
+    m = new RegExp(`^/catalog/labels/products/(${uuidRe})$`).exec(p);
+    if (m && this.labels) return this.labels.getProductLabels(t, m[1]);
 
     if (p === '/catalog/categories/overview' && !url.search) {
       return this.catalog.categoriesOverview(t, s);
@@ -260,7 +484,7 @@ export class PlatformAssistedCatalogEditController {
     if (p === '/catalog/modifier-groups') {
       return this.catalog.list('catalog_modifier_groups', t, {}, limit, offset, search);
     }
-    let m = categoryIdRe.exec(p);
+    m = categoryIdRe.exec(p);
     if (m) return this.catalog.get('catalog_categories', t, m[1]);
     m = productIdRe.exec(p);
     if (m) return this.catalog.get('catalog_products', t, m[1]);
@@ -276,7 +500,7 @@ export class PlatformAssistedCatalogEditController {
     if (m) return this.catalog.get('catalog_modifier_groups', t, m[1]);
     m = groupOptionsRe.exec(p);
     if (m) return this.catalog.list('catalog_modifier_options', t, { group_id: m[1] }, limit, offset);
-    throw new ForbiddenException('Leitura fora do escopo de catálogo em modo de edição.');
+    throw new ForbiddenException('Leitura fora do escopo assistido.');
   }
 
   @Post('mutate')
@@ -287,27 +511,404 @@ export class PlatformAssistedCatalogEditController {
     const token = this.extractBearer(req);
     const idempotencyKey = this.extractIdempotencyKey(req);
     const body = parseSchema(mutateBodySchema, rawBody);
-    const target = this.resolveAction(body.method, body.endpoint);
-    const parsedPayload = this.parseMutationPayload(target.action, target.isUpdate, body.payload);
 
-    const requestHash = sha256Hex(canonicalJson({
-      method: body.method,
-      endpoint: body.endpoint,
-      action: target.action,
-      targetId: target.id,
-      payload: parsedPayload,
-    }));
+    // 1. Core 10 catalog mutations continue using the single ACID PostgreSQL RPC.
+    const coreTarget = this.resolveCoreAction(body.method, body.endpoint);
+    if (coreTarget) {
+      const parsedPayload = this.parseMutationPayload(coreTarget.action, coreTarget.isUpdate, body.payload);
+      const requestHash = sha256Hex(canonicalJson({
+        method: body.method,
+        endpoint: body.endpoint,
+        action: coreTarget.action,
+        targetId: coreTarget.id,
+        payload: parsedPayload,
+      }));
+      const executed = await this.consent.executeAtomicEdit({
+        sessionToken: token,
+        idempotencyKey,
+        requestHash,
+        actionCode: coreTarget.action,
+        targetId: coreTarget.id,
+        payload: parsedPayload,
+        correlationId: req.correlationId,
+      });
+      return executed.responseBody;
+    }
 
-    const executed = await this.consent.executeAtomicEdit({
-      sessionToken: token,
+    // 2. Extended panel mutations (full catalog, pizzas, combos, showcases, labels,
+    //    conversion, delivery-areas, marketing/coupons) with full session validation + audit.
+    const ep = body.endpoint;
+    const method = body.method;
+    const isExtendedPrefix =
+      ep.startsWith('/catalog/') ||
+      ep.startsWith('/conversion/rules') ||
+      ep === '/delivery-areas' ||
+      ep.startsWith('/delivery-areas/') ||
+      ep.startsWith('/marketing/');
+    if (!isExtendedPrefix) {
+      throw new ForbiddenException('Operação fora da allowlist de edição assistida.');
+    }
+
+    const ctx = await this.consent.authorizeEditSession(token, null, req.correlationId);
+    if (ctx.approvedByTenantUserId !== null) {
+      throw new ForbiddenException('Operação fora do consentimento restrito aprovado pelo lojista.');
+    }
+    const actorUserId = await this.resolvePlatformActorUserId(ctx.actorPlatformUserId);
+    const t = ctx.tenantId;
+    const s = ctx.storeId;
+    const commercialActor: CommercialActor = { tenantId: t, storeId: s, userId: actorUserId, role: 'super_admin' };
+    const payload = body.payload;
+
+    const audit = () => this.recordExtendedAudit({
+      actorPlatformUserId: ctx.actorPlatformUserId,
+      actorUserId,
+      sessionId: ctx.sessionId,
+      requestId: ctx.requestId,
+      tenantId: t,
+      storeId: s,
+      method,
+      endpoint: ep,
       idempotencyKey,
-      requestHash,
-      actionCode: target.action,
-      targetId: target.id,
-      payload: parsedPayload,
       correlationId: req.correlationId,
     });
-    return executed.responseBody;
+
+    // Extended Catalog mutations
+    let m = new RegExp(`^/catalog/products/(${uuidRe})/sales-mode$`).exec(ep);
+    if (method === 'PUT' && m) {
+      await this.assertCatalogEntitlement(t);
+      const res = await this.catalog.setSalesMode(t, m[1], parseSchema(productSalesModeSchema, payload));
+      await audit();
+      return res;
+    }
+    m = new RegExp(`^/catalog/products/(${uuidRe})/duplicate$`).exec(ep);
+    if (method === 'POST' && m) {
+      await this.assertCatalogEntitlement(t);
+      const input = parseSchema(duplicateProductSchema, payload);
+      const res = await this.catalog.duplicateProduct(t, s, actorUserId, m[1], input.requestId);
+      await audit();
+      return res;
+    }
+    m = new RegExp(`^/catalog/products/(${uuidRe})/publish$`).exec(ep);
+    if (method === 'POST' && m) {
+      await this.assertCatalogEntitlement(t);
+      const res = await this.catalog.publishProduct(t, s, m[1], parseSchema(publishProductInputSchema, payload));
+      await audit();
+      return res;
+    }
+    m = new RegExp(`^/catalog/products/(${uuidRe})/variants/(${uuidRe})/availability$`).exec(ep);
+    if (method === 'PUT' && m) {
+      await this.assertCatalogEntitlement(t);
+      const res = await this.catalog.availability(t, s, m[1], m[2], parseSchema(storeVariantInputSchema, payload));
+      await audit();
+      return res;
+    }
+    m = new RegExp(`^/catalog/products/(${uuidRe})/modifier-groups/(${uuidRe})$`).exec(ep);
+    if (m && (method === 'POST' || method === 'DELETE')) {
+      await this.assertCatalogEntitlement(t);
+      const res = method === 'POST'
+        ? await this.catalog.associate(t, m[1], m[2])
+        : await this.catalog.disassociate(t, m[1], m[2]);
+      await audit();
+      return res;
+    }
+
+    // Pizzas
+    if (ep.startsWith('/catalog/pizzas') && this.pizzas) {
+      await this.assertCatalogEntitlement(t);
+      if (method === 'POST' && ep === '/catalog/pizzas') {
+        const res = await this.pizzas.create(commercialActor, parseSchema(pizzaCreateSchema, payload));
+        await audit();
+        return res;
+      }
+      m = new RegExp(`^/catalog/pizzas/flavors/(${uuidRe})$`).exec(ep);
+      if (method === 'PUT' && m) {
+        const res = await this.pizzas.saveFlavor(commercialActor, m[1], parseSchema(pizzaFlavorInputSchema, payload));
+        await audit();
+        return res;
+      }
+      m = new RegExp(`^/catalog/pizzas/(${uuidRe})/definition$`).exec(ep);
+      if (method === 'PUT' && m) {
+        const res = await this.pizzas.save(commercialActor, m[1], parseSchema(pizzaDefinitionSchema, payload), false);
+        await audit();
+        return res;
+      }
+      m = new RegExp(`^/catalog/pizzas/(${uuidRe})/publish$`).exec(ep);
+      if (method === 'POST' && m) {
+        const res = await this.pizzas.save(commercialActor, m[1], parseSchema(pizzaDefinitionSchema, payload), true);
+        await audit();
+        return res;
+      }
+      m = new RegExp(`^/catalog/pizzas/(${uuidRe})/store$`).exec(ep);
+      if (method === 'PUT' && m) {
+        const res = await this.pizzas.store(commercialActor, m[1], parseSchema(pizzaStoreSchema, payload));
+        await audit();
+        return res;
+      }
+      m = new RegExp(`^/catalog/pizzas/(${uuidRe})/status$`).exec(ep);
+      if (method === 'PUT' && m) {
+        const input = parseSchema(z.object({ expectedRevision: z.number().int().min(0), status: z.enum(['published', 'paused', 'archived']) }).strict(), payload);
+        const res = await this.pizzas.setStatus(commercialActor, m[1], input.expectedRevision, input.status);
+        await audit();
+        return res;
+      }
+      m = new RegExp(`^/catalog/pizzas/(${uuidRe})/quote$`).exec(ep);
+      if (method === 'POST' && m) {
+        return this.pizzas.quote(t, s, m[1], parseSchema(pizzaSelectionSchema, payload));
+      }
+    }
+
+    // Combos
+    if (ep.startsWith('/catalog/combos') && this.combos) {
+      await this.assertCatalogEntitlement(t);
+      if (method === 'POST' && ep === '/catalog/combos') {
+        const res = await this.combos.create(commercialActor, parseSchema(comboDraftCreateSchema, payload));
+        await audit();
+        return res;
+      }
+      m = new RegExp(`^/catalog/combos/(${uuidRe})$`).exec(ep);
+      if (method === 'PUT' && m) {
+        const res = await this.combos.updateMetadata(commercialActor, m[1], parseSchema(comboMetadataUpdateSchema, payload));
+        await audit();
+        return res;
+      }
+      m = new RegExp(`^/catalog/combos/(${uuidRe})/definition$`).exec(ep);
+      if (method === 'PUT' && m) {
+        const res = await this.combos.saveDraft(commercialActor, m[1], parseSchema(comboDefinitionInputSchema, payload));
+        await audit();
+        return res;
+      }
+      m = new RegExp(`^/catalog/combos/(${uuidRe})/publish$`).exec(ep);
+      if (method === 'POST' && m) {
+        const input = parseSchema(comboPublishSchema, payload);
+        const res = await this.combos.publish(commercialActor, m[1], input.expectedRevision);
+        await audit();
+        return res;
+      }
+      m = new RegExp(`^/catalog/combos/(${uuidRe})/preview$`).exec(ep);
+      if (method === 'POST' && m) {
+        return this.combos.preview(commercialActor, m[1], parseSchema(comboPublishSchema, payload).expectedRevision);
+      }
+      m = new RegExp(`^/catalog/combos/(${uuidRe})/status$`).exec(ep);
+      if (method === 'PUT' && m) {
+        const input = parseSchema(comboStatusSchema, payload);
+        const res = await this.combos.setStatus(commercialActor, m[1], input.status);
+        await audit();
+        return res;
+      }
+      m = new RegExp(`^/catalog/combos/(${uuidRe})/duplicate$`).exec(ep);
+      if (method === 'POST' && m) {
+        const input = parseSchema(comboDuplicateSchema, payload);
+        const res = await this.combos.duplicate(commercialActor, m[1], input.name);
+        await audit();
+        return res;
+      }
+      m = new RegExp(`^/catalog/combos/(${uuidRe})/base-price$`).exec(ep);
+      if (method === 'PUT' && m) {
+        const input = parseSchema(comboBasePriceSchema, payload);
+        const res = await this.combos.setBasePrice(commercialActor, m[1], input.basePriceCents);
+        await audit();
+        return res;
+      }
+      m = new RegExp(`^/catalog/combos/(${uuidRe})/schedule$`).exec(ep);
+      if (method === 'PUT' && m) {
+        const res = await this.combos.setSchedule(commercialActor, m[1], parseSchema(commercialScheduleSchema, payload));
+        await audit();
+        return res;
+      }
+      m = new RegExp(`^/catalog/combos/(${uuidRe})/store$`).exec(ep);
+      if (method === 'PUT' && m) {
+        const res = await this.combos.setStoreConfig(commercialActor, m[1], parseSchema(comboStoreConfigSchema, payload));
+        await audit();
+        return res;
+      }
+      m = new RegExp(`^/catalog/combos/(${uuidRe})/quote$`).exec(ep);
+      if (method === 'POST' && m) {
+        const input = parseSchema(comboQuoteRequestSchema, payload);
+        return this.combos.quote(t, s, { comboProductId: m[1], comboVersion: input.comboVersion, picks: input.picks });
+      }
+    }
+
+    // Showcases
+    if (ep.startsWith('/catalog/showcases') && this.showcases) {
+      await this.assertCatalogEntitlement(t);
+      if (method === 'POST' && ep === '/catalog/showcases') {
+        const res = await this.showcases.create(commercialActor, parseSchema(showcaseInputSchema, payload));
+        await audit();
+        return res;
+      }
+      m = new RegExp(`^/catalog/showcases/(${uuidRe})$`).exec(ep);
+      if (method === 'PUT' && m) {
+        const res = await this.showcases.update(commercialActor, m[1], parseSchema(showcaseInputSchema, payload));
+        await audit();
+        return res;
+      }
+      m = new RegExp(`^/catalog/showcases/(${uuidRe})/status$`).exec(ep);
+      if (method === 'PUT' && m) {
+        const input = parseSchema(showcaseStatusSchema, payload);
+        const res = await this.showcases.setStatus(commercialActor, m[1], input.status, input.expectedRevision);
+        await audit();
+        return res;
+      }
+      m = new RegExp(`^/catalog/showcases/(${uuidRe})/store$`).exec(ep);
+      if (method === 'PUT' && m) {
+        const input = parseSchema(showcaseStoreApplicabilitySchema, payload);
+        const res = await this.showcases.setStoreApplicability(commercialActor, m[1], input.applies);
+        await audit();
+        return res;
+      }
+    }
+
+    // Labels
+    if (ep.startsWith('/catalog/labels') && this.labels) {
+      await this.assertCatalogEntitlement(t);
+      if (method === 'POST' && ep === '/catalog/labels') {
+        const res = await this.labels.create(commercialActor, parseSchema(labelInputSchema, payload));
+        await audit();
+        return res;
+      }
+      m = new RegExp(`^/catalog/labels/(${uuidRe})$`).exec(ep);
+      if (method === 'PUT' && m) {
+        const res = await this.labels.update(commercialActor, m[1], parseSchema(labelInputSchema, payload));
+        await audit();
+        return res;
+      }
+      m = new RegExp(`^/catalog/labels/products/(${uuidRe})$`).exec(ep);
+      if (method === 'PUT' && m) {
+        const input = parseSchema(productLabelsInputSchema, payload);
+        const res = await this.labels.setProductLabels(commercialActor, m[1], input.labelIds);
+        await audit();
+        return res;
+      }
+    }
+
+    // Conversion
+    if (ep.startsWith('/conversion/rules') && this.conversion) {
+      await this.assertCatalogEntitlement(t);
+      if (method === 'POST' && ep === '/conversion/rules') {
+        const res = await this.conversion.createRule(commercialActor, parseSchema(createConversionRuleInputSchema, payload));
+        await audit();
+        return res;
+      }
+      m = new RegExp(`^/conversion/rules/(${uuidRe})$`).exec(ep);
+      if (method === 'PATCH' && m) {
+        const res = await this.conversion.updateRule(commercialActor, m[1], parseSchema(updateConversionRuleInputSchema, payload));
+        await audit();
+        return res;
+      }
+      m = new RegExp(`^/conversion/rules/(${uuidRe})/status$`).exec(ep);
+      if (method === 'PATCH' && m) {
+        const res = await this.conversion.setRuleStatus(commercialActor, m[1], parseSchema(setConversionRuleStatusInputSchema, payload));
+        await audit();
+        return res;
+      }
+      m = new RegExp(`^/conversion/rules/(${uuidRe})/stores$`).exec(ep);
+      if (method === 'PUT' && m) {
+        const parsed = parseSchema(setConversionRuleStoresInputSchema, payload);
+        const res = await this.conversion.setRuleStores(commercialActor, m[1], parsed.storeIds);
+        await audit();
+        return res;
+      }
+      m = new RegExp(`^/conversion/rules/(${uuidRe})/store-applicability$`).exec(ep);
+      if (method === 'PUT' && m) {
+        const parsed = parseSchema(setStoreRuleApplicabilityInputSchema, payload);
+        const res = await this.conversion.setStoreApplicability(commercialActor, m[1], s, parsed.applies);
+        await audit();
+        return res;
+      }
+    }
+
+    // Delivery Areas
+    if ((ep === '/delivery-areas' || ep.startsWith('/delivery-areas/')) && this.deliveryAreas) {
+      await this.assertCatalogEntitlement(t);
+      const scope = { tenantId: t, storeId: s, actorId: actorUserId };
+      if (method === 'PUT' && ep === '/delivery-areas/mode') {
+        const value = parseSchema(deliveryModeSchema, payload);
+        const res = await this.deliveryAreas.setMode(scope, value.mode);
+        await audit();
+        return res;
+      }
+      if (method === 'PUT' && ep === '/delivery-areas/checkout-method') {
+        const value = parseSchema(z.object({ method: z.enum(['neighborhood', 'distance_map']), confirmed: z.literal(true) }).strict(), payload);
+        const res = await this.deliveryAreas.activateCheckoutMethod(scope, value.method);
+        await audit();
+        return res;
+      }
+      if (method === 'POST' && ep === '/delivery-areas/preview-point') {
+        return this.deliveryAreas.previewPoint(scope, parseSchema(testDeliveryPointInputSchema, payload));
+      }
+      if (method === 'POST' && ep === '/delivery-areas/preview-address') {
+        return this.deliveryAreas.previewAddress(scope, parseSchema(structuredDeliveryAddressSchema, payload));
+      }
+      if (method === 'POST' && ep === '/delivery-areas/test-point') {
+        return this.deliveryAreas.testPoint(scope, parseSchema(testDeliveryPointInputSchema, payload));
+      }
+      if (method === 'POST' && ep === '/delivery-areas') {
+        const uuidKey = parseSchema(z.string().uuid(), idempotencyKey).toLowerCase();
+        const res = await this.deliveryAreas.create(scope, parseSchema(createDeliveryAreaInputSchema, payload), uuidKey);
+        await audit();
+        return res;
+      }
+      m = new RegExp(`^/delivery-areas/(${uuidRe})$`).exec(ep);
+      if (method === 'PATCH' && m) {
+        const input = parseSchema(updateDeliveryAreaInputSchema, payload);
+        const res = await this.deliveryAreas.update(scope, m[1], input.expectedVersion, input.area);
+        await audit();
+        return res;
+      }
+    }
+
+    // Marketing & Coupons
+    if (ep.startsWith('/marketing/') && this.marketing) {
+      await this.assertModuleEntitlement(t, 'crm_loyalty');
+      if (method === 'POST' && ep === '/marketing/coupons') {
+        const res = await this.marketing.createCoupon(t, s, actorUserId, parseSchema(createCouponInputSchema, payload));
+        await audit();
+        return res;
+      }
+      m = new RegExp(`^/marketing/coupons/(${uuidRe})$`).exec(ep);
+      if (method === 'PATCH' && m) {
+        const res = await this.marketing.updateCoupon(t, s, m[1], actorUserId, parseSchema(updateCouponInputSchema, payload));
+        await audit();
+        return res;
+      }
+      if (method === 'POST' && ep === '/marketing/coupons/validate') {
+        return this.marketing.validateCouponForStore(t, s, parseSchema(validateCouponInputSchema, payload));
+      }
+      if (method === 'PUT' && ep === '/marketing/loyalty/cashback/settings') {
+        const res = await this.marketing.upsertCashbackSettings(t, s, actorUserId, parseSchema(cashbackSettingsInputSchema, payload));
+        await audit();
+        return res;
+      }
+      if (method === 'PUT' && ep === '/marketing/loyalty/points/settings') {
+        const res = await this.marketing.upsertPointsSettings(t, s, actorUserId, parseSchema(loyaltyPointsSettingsInputSchema, payload));
+        await audit();
+        return res;
+      }
+      if (method === 'POST' && ep === '/marketing/loyalty/rewards') {
+        const res = await this.marketing.createReward(t, s, actorUserId, parseSchema(createLoyaltyRewardInputSchema, payload));
+        await audit();
+        return res;
+      }
+      m = new RegExp(`^/marketing/loyalty/rewards/(${uuidRe})$`).exec(ep);
+      if (method === 'PATCH' && m) {
+        const res = await this.marketing.updateReward(t, s, m[1], actorUserId, parseSchema(updateLoyaltyRewardInputSchema, payload));
+        await audit();
+        return res;
+      }
+      if (method === 'POST' && ep === '/marketing/campaigns') {
+        const res = await this.marketing.createCampaign(t, s, actorUserId, parseSchema(createCampaignInputSchema, payload));
+        await audit();
+        return res;
+      }
+      m = new RegExp(`^/marketing/campaigns/(${uuidRe})$`).exec(ep);
+      if (method === 'PATCH' && m) {
+        const res = await this.marketing.updateCampaign(t, s, m[1], actorUserId, parseSchema(updateCampaignInputSchema, payload));
+        await audit();
+        return res;
+      }
+    }
+
+    throw new ForbiddenException('Operação fora da allowlist de edição assistida.');
   }
 
   @Post('image/:productId')
@@ -318,6 +919,7 @@ export class PlatformAssistedCatalogEditController {
     @Req() req: any,
     @Param('productId', ParseUUIDPipe) productId: string,
     @UploadedFile() file: { buffer: Buffer; originalname: string; mimetype: string } | undefined,
+    @Query('kind') kind?: string,
   ) {
     this.assistance.verifyGatewaySecret(req.headers?.['x-assistance-gateway-secret']);
     const token = this.extractBearer(req);
@@ -325,6 +927,55 @@ export class PlatformAssistedCatalogEditController {
     if (!file || !file.buffer?.length) {
       throw new BadRequestException('Imagem inválida ou ausente.');
     }
+
+    // Pizza & Combo image uploads use their dedicated domain services + audit.
+    if (kind === 'pizza' && this.pizzas) {
+      const ctx = await this.consent.authorizeEditSession(token, 'catalog.image.upload', req.correlationId);
+      await this.assertCatalogEntitlement(ctx.tenantId);
+      const actorUserId = await this.resolvePlatformActorUserId(ctx.actorPlatformUserId);
+      const res = await this.pizzas.uploadImage(
+        { tenantId: ctx.tenantId, storeId: ctx.storeId, userId: actorUserId, role: 'super_admin' },
+        productId,
+        file,
+      );
+      await this.recordExtendedAudit({
+        actorPlatformUserId: ctx.actorPlatformUserId,
+        actorUserId,
+        sessionId: ctx.sessionId,
+        requestId: ctx.requestId,
+        tenantId: ctx.tenantId,
+        storeId: ctx.storeId,
+        method: 'POST',
+        endpoint: `/catalog/pizzas/${productId}/image`,
+        idempotencyKey,
+        correlationId: req.correlationId,
+      });
+      return res;
+    }
+    if (kind === 'combo' && this.combos) {
+      const ctx = await this.consent.authorizeEditSession(token, 'catalog.image.upload', req.correlationId);
+      await this.assertCatalogEntitlement(ctx.tenantId);
+      const actorUserId = await this.resolvePlatformActorUserId(ctx.actorPlatformUserId);
+      const res = await this.combos.uploadImage(
+        { tenantId: ctx.tenantId, storeId: ctx.storeId, userId: actorUserId, role: 'super_admin' },
+        productId,
+        file,
+      );
+      await this.recordExtendedAudit({
+        actorPlatformUserId: ctx.actorPlatformUserId,
+        actorUserId,
+        sessionId: ctx.sessionId,
+        requestId: ctx.requestId,
+        tenantId: ctx.tenantId,
+        storeId: ctx.storeId,
+        method: 'POST',
+        endpoint: `/catalog/combos/${productId}/image`,
+        idempotencyKey,
+        correlationId: req.correlationId,
+      });
+      return res;
+    }
+
     const expectedUpdatedAtRaw = req.headers?.['x-expected-updated-at'] ?? req.body?.expectedUpdatedAt;
     const expectedUpdatedAt = typeof expectedUpdatedAtRaw === 'string' && expectedUpdatedAtRaw.trim()
       ? expectedUpdatedAtRaw.trim()
@@ -415,10 +1066,60 @@ export class PlatformAssistedCatalogEditController {
   @Delete('image/:productId')
   @Header('Cache-Control', 'private, no-store')
   @Header('Referrer-Policy', 'no-referrer')
-  async removeImage(@Req() req: any, @Param('productId', ParseUUIDPipe) productId: string) {
+  async removeImage(
+    @Req() req: any,
+    @Param('productId', ParseUUIDPipe) productId: string,
+    @Query('kind') kind?: string,
+  ) {
     this.assistance.verifyGatewaySecret(req.headers?.['x-assistance-gateway-secret']);
     const token = this.extractBearer(req);
     const idempotencyKey = this.extractIdempotencyKey(req);
+
+    if (kind === 'pizza' && this.pizzas) {
+      const ctx = await this.consent.authorizeEditSession(token, 'catalog.image.remove', req.correlationId);
+      await this.assertCatalogEntitlement(ctx.tenantId);
+      const actorUserId = await this.resolvePlatformActorUserId(ctx.actorPlatformUserId);
+      const res = await this.pizzas.removeImage(
+        { tenantId: ctx.tenantId, storeId: ctx.storeId, userId: actorUserId, role: 'super_admin' },
+        productId,
+      );
+      await this.recordExtendedAudit({
+        actorPlatformUserId: ctx.actorPlatformUserId,
+        actorUserId,
+        sessionId: ctx.sessionId,
+        requestId: ctx.requestId,
+        tenantId: ctx.tenantId,
+        storeId: ctx.storeId,
+        method: 'DELETE',
+        endpoint: `/catalog/pizzas/${productId}/image`,
+        idempotencyKey,
+        correlationId: req.correlationId,
+      });
+      return res;
+    }
+    if (kind === 'combo' && this.combos) {
+      const ctx = await this.consent.authorizeEditSession(token, 'catalog.image.remove', req.correlationId);
+      await this.assertCatalogEntitlement(ctx.tenantId);
+      const actorUserId = await this.resolvePlatformActorUserId(ctx.actorPlatformUserId);
+      const res = await this.combos.removeImage(
+        { tenantId: ctx.tenantId, storeId: ctx.storeId, userId: actorUserId, role: 'super_admin' },
+        productId,
+      );
+      await this.recordExtendedAudit({
+        actorPlatformUserId: ctx.actorPlatformUserId,
+        actorUserId,
+        sessionId: ctx.sessionId,
+        requestId: ctx.requestId,
+        tenantId: ctx.tenantId,
+        storeId: ctx.storeId,
+        method: 'DELETE',
+        endpoint: `/catalog/combos/${productId}/image`,
+        idempotencyKey,
+        correlationId: req.correlationId,
+      });
+      return res;
+    }
+
     const expectedUpdatedAtRaw = req.headers?.['x-expected-updated-at'];
     const expectedUpdatedAt = typeof expectedUpdatedAtRaw === 'string' && expectedUpdatedAtRaw.trim()
       ? expectedUpdatedAtRaw.trim()

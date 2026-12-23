@@ -1,8 +1,12 @@
 import { Module } from '@nestjs/common';
 import { CatalogModule } from '../catalog/catalog.module.js';
+import { ConversionModule } from '../conversion/conversion.module.js';
+import { DeliveryAreasModule } from '../delivery-areas/delivery-areas.module.js';
 import { EntitlementsModule } from '../entitlements/entitlements.module.js';
+import { MarketingModule } from '../marketing/marketing.module.js';
 import { OrdersModule } from '../orders/orders.module.js';
 import { OperatingHoursModule } from '../operating-hours/operating-hours.module.js';
+import { StoresModule } from '../stores/stores.module.js';
 import { PlatformAssistanceReadController } from './platform-assistance-read.controller.js';
 import { PlatformAssistedCatalogEditController } from './platform-assisted-catalog-edit.controller.js';
 import { PlatformAssistedCatalogConsentService } from './platform-assisted-catalog-consent.service.js';
@@ -30,7 +34,16 @@ import { PlatformFood99FinancialController } from './platform-food99-financial.c
 import { PlatformFood99FinancialService } from './platform-food99-financial.service.js';
 
 @Module({
-  imports: [CatalogModule, OrdersModule, EntitlementsModule, OperatingHoursModule],
+  imports: [
+    CatalogModule,
+    ConversionModule,
+    DeliveryAreasModule,
+    EntitlementsModule,
+    MarketingModule,
+    OrdersModule,
+    OperatingHoursModule,
+    StoresModule,
+  ],
   controllers: [
     PlatformAdminController,
     PlatformInviteAcceptController,

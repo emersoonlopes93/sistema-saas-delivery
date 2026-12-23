@@ -10,5 +10,6 @@ import { DeliveryAreasService } from './delivery-areas.service.js';
     DeliveryPointRateGuard,
     { provide: GEOCODING_PROVIDER, useFactory: () => createDefaultGeocodingProvider() },
   ],
+  exports: [DeliveryAreasService],
 })
 export class DeliveryAreasModule {}

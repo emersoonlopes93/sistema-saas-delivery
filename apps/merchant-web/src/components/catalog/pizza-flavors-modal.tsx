@@ -37,8 +37,8 @@ export function PizzaFlavorsModal({
   onChanged?: () => void | Promise<void>;
   onFlavorCreated?: (flavor: PizzaFlavorItem) => void;
 }) {
-  const { tenantId, storeId, can, assistedEdit } = useMerchantAdmin();
-  const canManage = can(Permissions.CATALOG_COMMERCIAL_MANAGE) && !assistedEdit;
+  const { tenantId, storeId, can } = useMerchantAdmin();
+  const canManage = can(Permissions.CATALOG_COMMERCIAL_MANAGE);
 
   const [flavors, setFlavors] = React.useState<PizzaFlavorItem[]>([]);
   const [loading, setLoading] = React.useState(false);

@@ -162,9 +162,9 @@ export function PizzaEditorModal({
   initialTab?: PizzaEditorTab;
   onSaved?: (message?: string) => void | Promise<void>;
 }) {
-  const { tenantId, can, assistedEdit } = useMerchantAdmin();
-  const canCommercial = can(Permissions.CATALOG_COMMERCIAL_MANAGE) && !assistedEdit;
-  const canStoreManage = can(Permissions.CATALOG_STORE_COMMERCIAL_MANAGE) && !assistedEdit;
+  const { tenantId, can } = useMerchantAdmin();
+  const canCommercial = can(Permissions.CATALOG_COMMERCIAL_MANAGE);
+  const canStoreManage = can(Permissions.CATALOG_STORE_COMMERCIAL_MANAGE);
   const canInventoryView = can(Permissions.INVENTORY_VIEW);
 
   const guardRef = React.useRef(new BrandingContextGuard());

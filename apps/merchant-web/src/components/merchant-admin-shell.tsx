@@ -378,7 +378,18 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
     }
     if (assistedEdit) {
       const actions = assistedEdit.grantedActions;
-      if (permission === Permissions.CATALOG_VIEW || permission === Permissions.STORE_VIEW) return true;
+      if (
+        permission === Permissions.CATALOG_VIEW ||
+        permission === Permissions.STORE_VIEW ||
+        permission === Permissions.STORE_SETTINGS_MANAGE ||
+        permission === Permissions.ORDERS_VIEW ||
+        permission === Permissions.CRM_VIEW ||
+        permission === Permissions.CRM_MANAGE ||
+        permission === Permissions.LOYALTY_VIEW ||
+        permission === Permissions.LOYALTY_MANAGE ||
+        permission === Permissions.CATALOG_COMMERCIAL_MANAGE ||
+        permission === Permissions.CATALOG_STORE_COMMERCIAL_MANAGE
+      ) return true;
       if (permission === Permissions.CATALOG_CREATE) return actions.some(a => a.endsWith('.create'));
       if (permission === Permissions.CATALOG_UPDATE) return actions.some(a => a.endsWith('.update') || a.startsWith('catalog.image.'));
       if (permission === Permissions.CATALOG_MANAGE_MODIFIERS) return actions.some(a => a.startsWith('catalog.modifier_'));
@@ -508,7 +519,7 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
     {
       id: 'overview',
       title: 'Visão geral',
-      items: [{ href: '/dashboard', label: 'Visão geral', icon: LayoutDashboard, show: role !== 'driver' && !assistedEdit }],
+      items: [{ href: '/dashboard', label: 'Visão geral', icon: LayoutDashboard, show: role !== 'driver' }],
     },
     {
       id: 'catalog',
@@ -516,7 +527,7 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
       items: [
         { href: '/catalog/products', label: 'Produtos', icon: Package, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },
         { href: '/catalog/modifiers', label: 'Complementos', icon: ShoppingBag, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },
-        { href: '/catalog/showcases', label: 'Vitrines e destaques', icon: Sparkles, show: catalogEnabled && !assistedEdit && can(Permissions.CATALOG_VIEW) },
+        { href: '/catalog/showcases', label: 'Vitrines e destaques', icon: Sparkles, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },
       ],
     },
     {
@@ -559,7 +570,7 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
       id: 'marketing',
       title: 'Marketing & Fidelidade',
       items: [
-        { href: '/marketing/conversion', label: 'Conversão', icon: TrendingUp, show: catalogEnabled && !assistedEdit && can(Permissions.CATALOG_VIEW) },
+        { href: '/marketing/conversion', label: 'Conversão', icon: TrendingUp, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },
         { href: '/marketing', label: 'Visão geral', icon: Sparkles, show: crmLoyaltyEnabled && can(Permissions.CRM_VIEW) },
         { href: '/marketing/coupons', label: 'Cupons', icon: TicketPercent, show: crmLoyaltyEnabled && can(Permissions.CRM_VIEW) },
         { href: '/marketing/loyalty', label: 'Cashback e pontos', icon: Award, show: crmLoyaltyEnabled && can(Permissions.LOYALTY_VIEW) },
@@ -581,6 +592,12 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
           label: 'Plano e assinatura',
           icon: CreditCard,
           show: can(Permissions.TENANT_VIEW),
+        },
+        {
+          href: '/settings/delivery-areas',
+          label: 'Áreas de entrega',
+          icon: Truck,
+          show: Boolean(assistedEdit) && catalogEnabled && can(Permissions.STORE_SETTINGS_MANAGE),
         },
         {
           href: '/settings',

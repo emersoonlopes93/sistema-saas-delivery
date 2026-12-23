@@ -108,15 +108,16 @@ async function request<T>(
         const obj = headers as Record<string, string>;
         return obj[name] ?? obj[name.toLowerCase()];
       };
-      const idempotencyKey = getHeader('x-idempotency-key') || (
+      const idempotencyKey = getHeader('x-idempotency-key') || getHeader('idempotency-key') || (
         typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
           ? crypto.randomUUID()
           : `${Date.now()}-${Math.random().toString(16).slice(2)}`
       );
       const expectedUpdatedAt = getHeader('x-expected-updated-at');
-      const imgMatch = /^\/catalog\/products\/([0-9a-fA-F-]{36})\/image$/.exec(cleanEndpoint);
+      const imgMatch = /^\/catalog\/(products|pizzas|combos)\/([0-9a-fA-F-]{36})\/image$/.exec(cleanEndpoint);
       if (imgMatch && (method === 'POST' || method === 'DELETE')) {
-        const response = await fetch(`/api/assistance/edit-image?productId=${imgMatch[1]}`, {
+        const kindParam = imgMatch[1] === 'pizzas' ? '&kind=pizza' : imgMatch[1] === 'combos' ? '&kind=combo' : '';
+        const response = await fetch(`/api/assistance/edit-image?productId=${imgMatch[2]}${kindParam}`, {
           method,
           credentials: 'same-origin',
           cache: 'no-store',
@@ -137,7 +138,7 @@ async function request<T>(
         }
         return data as T;
       }
-      if (method === 'POST' || method === 'PUT') {
+      if (method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE') {
         let payload: unknown = undefined;
         if (typeof rest.body === 'string' && rest.body.length > 0) {
           payload = JSON.parse(rest.body);

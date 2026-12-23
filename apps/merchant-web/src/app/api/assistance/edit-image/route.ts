@@ -17,11 +17,13 @@ export async function POST(request: NextRequest) {
   }
   const productId = request.nextUrl.searchParams.get('productId') || '';
   if (!uuidRe.test(productId)) return NextResponse.json({ message: 'Produto inválido.' }, { status: 400, headers: noStoreHeaders() });
+  const rawKind = request.nextUrl.searchParams.get('kind');
+  const kindQs = rawKind === 'pizza' || rawKind === 'combo' ? `?kind=${rawKind}` : '';
   try {
     const { url, secret } = gatewayConfig();
     const form = await request.formData();
     const expectedUpdatedAt = request.headers.get('x-expected-updated-at')?.trim();
-    const upstream = await fetch(`${url}/platform/assistance/edit-gateway/image/${productId}`, {
+    const upstream = await fetch(`${url}/platform/assistance/edit-gateway/image/${productId}${kindQs}`, {
       method: 'POST',
       headers: {
         'x-assistance-gateway-secret': secret,
@@ -52,10 +54,12 @@ export async function DELETE(request: NextRequest) {
   }
   const productId = request.nextUrl.searchParams.get('productId') || '';
   if (!uuidRe.test(productId)) return NextResponse.json({ message: 'Produto inválido.' }, { status: 400, headers: noStoreHeaders() });
+  const rawKind = request.nextUrl.searchParams.get('kind');
+  const kindQs = rawKind === 'pizza' || rawKind === 'combo' ? `?kind=${rawKind}` : '';
   try {
     const { url, secret } = gatewayConfig();
     const expectedUpdatedAt = request.headers.get('x-expected-updated-at')?.trim();
-    const upstream = await fetch(`${url}/platform/assistance/edit-gateway/image/${productId}`, {
+    const upstream = await fetch(`${url}/platform/assistance/edit-gateway/image/${productId}${kindQs}`, {
       method: 'DELETE',
       headers: {
         'x-assistance-gateway-secret': secret,

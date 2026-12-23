@@ -468,12 +468,12 @@ export function UnifiedCatalogView({
     setError('');
     setNotice('');
     if (kind === 'pizza') {
-      if (!canCommercial || isAssistedEdit) return;
+      if (!canCommercial) return;
       setPizzaModal({ open: true, initialCategoryId: targetCategoryId, initialTab: 'info' });
       return;
     }
     if (kind === 'combo') {
-      if (!canCommercial || isAssistedEdit) return;
+      if (!canCommercial) return;
       setComboModal({ open: true, initialCategoryId: targetCategoryId });
       return;
     }
@@ -514,7 +514,7 @@ export function UnifiedCatalogView({
   }
 
   async function handleDuplicateItem(item: UnifiedCatalogItem) {
-    if (actionBusyRef.current || isAssistedEdit) return;
+    if (actionBusyRef.current) return;
     actionBusyRef.current = true;
     const epoch = copyEpochRef.current;
     const contextStore = storeId;
@@ -561,7 +561,7 @@ export function UnifiedCatalogView({
   }
 
   async function handleChangeStatus(item: UnifiedCatalogItem, nextNormalized: 'active' | 'paused' | 'archived') {
-    if (actionBusyRef.current || isAssistedEdit) return;
+    if (actionBusyRef.current || (isAssistedEdit && item.product_kind === 'simple')) return;
     if (
       nextNormalized === 'archived' &&
       !window.confirm(`Arquivar "${item.name}"? Os pedidos anteriores serão preservados.`)
@@ -688,8 +688,8 @@ export function UnifiedCatalogView({
     effectiveCreateKind === 'simple'
       ? canCreate
       : effectiveCreateKind === 'mixed'
-        ? canCreate || (canCommercial && !isAssistedEdit)
-        : canCommercial && !isAssistedEdit;
+        ? canCreate || canCommercial
+        : canCommercial;
 
   const altCreateDetailsRef = React.useRef<HTMLDetailsElement>(null);
 
@@ -795,7 +795,7 @@ export function UnifiedCatalogView({
                         Novo produto tradicional
                       </button>
                     )}
-                    {canCommercial && !isAssistedEdit && (
+                    {canCommercial && (
                       <>
                         <button
                           type="button"
@@ -1040,7 +1040,7 @@ export function UnifiedCatalogView({
                         <Edit3 className="h-3.5 w-3.5" />
                       </button>
                     )}
-                    {(canCreate || (canCommercial && !isAssistedEdit)) && (
+                    {(canCreate || canCommercial) && (
                       <button
                         type="button"
                         aria-label={`Novo item em ${cat.name}`}
@@ -1244,7 +1244,7 @@ export function UnifiedCatalogView({
                             <span className="hidden sm:inline">Categoria</span>
                           </Button>
                         )}
-                        {(canCreate || (canCommercial && !isAssistedEdit)) && (
+                        {(canCreate || canCommercial) && (
                           <Button
                             type="button"
                             variant="outline"
@@ -1275,29 +1275,28 @@ export function UnifiedCatalogView({
                           const supportsInlineComplements =
                             item.product_kind === 'simple' || item.product_kind === 'pizza';
                           const showExternalStorePrices =
-                            item.product_kind === 'pizza' && canStoreCommercial && !isAssistedEdit;
+                            item.product_kind === 'pizza' && canStoreCommercial;
                           const canToggleStatus =
-                            (item.product_kind === 'simple' ? canUpdate : canCommercial) &&
-                            !isAssistedEdit &&
+                            (item.product_kind === 'simple' ? canUpdate && !isAssistedEdit : canCommercial) &&
                             (item.commercial_status === 'active' ||
                               item.commercial_status === 'paused');
                           const itemMenuKey = `${item.product_kind}:${item.id}`;
 
                           const rowActions: ActionItem[] = [];
                           if (item.product_kind === 'pizza') {
-                            if (canCommercial && !isAssistedEdit) {
+                            if (canCommercial) {
                               rowActions.push({
                                 label: 'Configurar pizza',
                                 run: () => openEditorForItem(item, 'info'),
                               });
                             }
-                            if (canStoreCommercial && !isAssistedEdit && !showExternalStorePrices) {
+                            if (canStoreCommercial && !showExternalStorePrices) {
                               rowActions.push({
                                 label: 'Disponibilidade e preços',
                                 run: () => openEditorForItem(item, 'store'),
                               });
                             }
-                            if (canCommercial && !isAssistedEdit) {
+                            if (canCommercial) {
                               rowActions.push({
                                 label: 'Etiquetas comerciais',
                                 run: () =>
@@ -1333,13 +1332,13 @@ export function UnifiedCatalogView({
                               }
                             }
                           } else if (item.product_kind === 'combo') {
-                            if ((canCommercial || canStoreCommercial) && !isAssistedEdit) {
+                            if (canCommercial || canStoreCommercial) {
                               rowActions.push({
                                 label: 'Editar combo',
                                 run: () => openEditorForItem(item),
                               });
                             }
-                            if (canCommercial && !isAssistedEdit) {
+                            if (canCommercial) {
                               rowActions.push({
                                 label: 'Duplicar combo',
                                 run: () => void handleDuplicateItem(item),
@@ -1385,13 +1384,13 @@ export function UnifiedCatalogView({
                                 run: () => openEditorForItem(item),
                               });
                             }
-                            if (canCreate && canModifiers && canCommercial && !isAssistedEdit) {
+                            if (canCreate && canModifiers && canCommercial) {
                               rowActions.push({
                                 label: 'Duplicar produto',
                                 run: () => void handleDuplicateItem(item),
                               });
                             }
-                            if (canCommercial && !isAssistedEdit) {
+                            if (canCommercial) {
                               rowActions.push({
                                 label: 'Etiquetas comerciais',
                                 run: () =>
@@ -1724,7 +1723,7 @@ export function UnifiedCatalogView({
               </div>
             </button>
           )}
-          {canCommercial && !isAssistedEdit && (
+          {canCommercial && (
             <>
               <button
                 type="button"

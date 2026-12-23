@@ -19,7 +19,7 @@ export async function POST(request: NextRequest) {
     const upstream = await assistanceEditGatewayRequest('mutate', token, { body, idempotencyKey });
     const payload = await upstream.json().catch(() => ({ message: 'Falha na mutação assistida.' }));
     return NextResponse.json(payload, {
-      status: [200,201,400,401,403,404,409,429].includes(upstream.status) ? upstream.status : 502,
+      status: [200,201,400,401,403,404,409,422,429].includes(upstream.status) ? upstream.status : 502,
       headers: noStoreHeaders(),
     });
   } catch {

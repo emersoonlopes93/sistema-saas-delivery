@@ -176,8 +176,8 @@ test('MVP-15B.3-C: gateway requires idempotency, expectedUpdatedAt on update, an
     method: 'POST', endpoint: '/catalog/categories', payload: { name: 'Nova Cat', slug: 'nova-cat' },
   });
   assert.equal(created.id, CAT_ID);
-  assert.equal(rpcCalls.length, 1);
-  assert.equal(rpcCalls[0].fn, 'execute_assisted_catalog_edit_atomic');
+  const execCalls = rpcCalls.filter((c) => c.fn === 'execute_assisted_catalog_edit_atomic');
+  assert.equal(execCalls.length, 1);
 
   // 5. SQL error mapping for optimistic concurrency, protected field, status change, idempotency reuse, audit failure
   const conflictSvc = makeService({ executeError: { code: 'P0409', message: 'optimistic_concurrency_conflict' } });
