@@ -99,6 +99,25 @@ async function setupMockMerchantSession(page, { role = 'owner' } = {}) {
       body: JSON.stringify({ items: [], unreadCount: 0 }),
     }),
   );
+  await page.route('**/api/catalog/import/capabilities**', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        formats: { csv: true, xlsx: true, photoPdf: false },
+        limits: {
+          maxCsvBytes: 2097152,
+          maxXlsxBytes: 5242880,
+          maxMediaBytes: 10485760,
+          maxMediaPdfPages: 10,
+          maxRows: 500,
+          maxColumns: 40,
+        },
+        mediaNotice:
+          'A leitura automática por foto ou PDF ainda não está ativada neste ambiente.',
+      }),
+    }),
+  );
   await page.route('**/api/catalog/import/history**', (route) =>
     route.fulfill({
       status: 200,
@@ -265,11 +284,17 @@ test.describe('MVP-16G Importação de cardápio (Desktop e Mobile)', () => {
     await page.goto('/catalog/import');
 
     await expect(page.getByRole('heading', { name: 'Importar cardápio' })).toBeVisible();
-    await expect(page.getByRole('button', { name: /Baixar planilha-modelo/i })).toBeVisible();
+    await expect(page.getByRole('button', { name: /Modelo Excel/i })).toBeVisible();
+    await expect(page.getByRole('button', { name: /Modelo CSV/i })).toBeVisible();
 
-    // Testa acesso por teclado no botão de baixar modelo
-    await page.getByRole('button', { name: /Baixar planilha-modelo/i }).focus();
-    await expect(page.getByRole('button', { name: /Baixar planilha-modelo/i })).toBeFocused();
+    // Testa aba Foto ou PDF quando flag está desligada (estado honesto, sem simular)
+    await page.getByRole('tab', { name: /Foto ou PDF/i }).click();
+    await expect(page.getByText(/Recurso ainda não ativado neste ambiente/i)).toBeVisible();
+    await page.getByRole('tab', { name: /Planilha/i }).click();
+
+    // Testa acesso por teclado no botão de baixar modelo CSV
+    await page.getByRole('button', { name: /Modelo CSV/i }).focus();
+    await expect(page.getByRole('button', { name: /Modelo CSV/i })).toBeFocused();
 
     // Envia arquivo CSV de teste
     await page.locator('#menu-import-file-input').setInputFiles({
@@ -294,7 +319,7 @@ test.describe('MVP-16G Importação de cardápio (Desktop e Mobile)', () => {
     await expect(page.getByText('R$ 12,00')).toBeVisible();
 
     // Confirma importação (padrão seguro: rascunho + ignorar duplicados)
-    await page.getByRole('button', { name: /Confirmar e importar 2 produto/i }).click();
+    await page.getByRole('button', { name: /Confirmar e importar 2 item/i }).click();
 
     await expect(page.getByText('Importação concluída com sucesso!')).toBeVisible();
     expect(commitPayload.publishMode).toBe('draft');

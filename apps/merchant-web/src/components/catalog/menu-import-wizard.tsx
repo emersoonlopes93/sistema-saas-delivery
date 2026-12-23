@@ -7,12 +7,14 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  Camera,
   CheckCircle2,
   Download,
   Edit3,
   FileSpreadsheet,
   FileUp,
   Info,
+  Layers,
   Loader2,
   RefreshCw,
   Trash2,
@@ -23,12 +25,16 @@ import {
   generateMenuImportCsvTemplate,
   MENU_IMPORT_LIMITATIONS_NOTICE,
   MENU_IMPORT_MAX_FILE_BYTES,
+  MENU_IMPORT_MAX_MEDIA_BYTES,
   MENU_IMPORT_MAX_ROWS,
+  MENU_IMPORT_MAX_XLSX_BYTES,
   parseMenuImportPriceToCents,
+  type MenuImportCapabilitiesResponse,
   type MenuImportColumnMapping,
   type MenuImportCommitResponse,
   type MenuImportDuplicatePolicy,
   type MenuImportHistoryItem,
+  type MenuImportPreviewModifierGroup,
   type MenuImportPreviewResponse,
   type MenuImportPreviewRow,
   type MenuImportPublishMode,
@@ -40,8 +46,10 @@ import { formatCurrencyCentsBRL } from '@saas/utils';
 import { useMerchantAdmin } from '@/components/merchant-admin-shell';
 import { PageHeader } from '@/components/page-header';
 import { apiClient } from '@/lib/api-client';
+import { getAccessToken } from '@/lib/auth';
 
 type WizardStep = 'upload' | 'mapping' | 'review' | 'result';
+type SourceTab = 'spreadsheet' | 'media';
 type ReviewFilter = 'all' | 'ready' | 'duplicate' | 'error';
 
 interface EditableRow extends MenuImportPreviewRow {
@@ -49,17 +57,30 @@ interface EditableRow extends MenuImportPreviewRow {
   edited?: boolean;
 }
 
+const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001/api';
+
 const MAPPING_FIELDS: Array<{
   key: keyof MenuImportColumnMapping;
   label: string;
   required: boolean;
   hint: string;
 }> = [
-  { key: 'category', label: 'Categoria', required: true, hint: 'Ex.: Lanches, Bebidas, Sobremesas' },
+  { key: 'category', label: 'Categoria', required: true, hint: 'Ex.: Lanches, Bebidas, Açaí' },
   { key: 'name', label: 'Nome do produto', required: true, hint: 'Ex.: X-Burger Clássico' },
+  {
+    key: 'variantName',
+    label: 'Tamanho / Variação',
+    required: false,
+    hint: 'Opcional (ex.: 300ml, 500ml, P, M, G)',
+  },
   { key: 'price', label: 'Preço', required: true, hint: 'Ex.: 29,90 ou R$ 29,90' },
   { key: 'description', label: 'Descrição', required: false, hint: 'Ingredientes ou detalhes do item' },
-  { key: 'available', label: 'Disponibilidade na loja', required: false, hint: 'Sim / Não (padrão: disponível)' },
+  {
+    key: 'available',
+    label: 'Disponibilidade na loja',
+    required: false,
+    hint: 'Sim / Não (padrão: disponível)',
+  },
   { key: 'internalCode', label: 'Código / SKU', required: false, hint: 'Opcional, para controle interno' },
 ];
 
@@ -79,6 +100,7 @@ function revalidateEditableRow(row: EditableRow): EditableRow {
   const errors: MenuImportRowIssue[] = [];
   const category = row.category.trim();
   const name = row.name.trim();
+  const variantName = row.variantName?.trim() || null;
   const description = row.description?.trim() || null;
   const internalCode = row.internalCode?.trim() || null;
 
@@ -118,10 +140,12 @@ function revalidateEditableRow(row: EditableRow): EditableRow {
     ...row,
     category,
     name,
+    variantName,
     description,
     internalCode,
     priceCents,
     errors,
+    uncertainFields: [],
     status,
   };
 }
@@ -139,23 +163,31 @@ export function MenuImportWizard() {
     stores.find((s) => s.id === storeId)?.name || 'Unidade ativa';
 
   const [step, setStep] = React.useState<WizardStep>('upload');
+  const [sourceTab, setSourceTab] = React.useState<SourceTab>('spreadsheet');
+  const [capabilities, setCapabilities] = React.useState<MenuImportCapabilitiesResponse | null>(null);
+  const [mediaConsent, setMediaConsent] = React.useState(false);
+
   const [selectedFile, setSelectedFile] = React.useState<File | null>(null);
+  const [selectedSheet, setSelectedSheet] = React.useState<string>('');
   const [dragActive, setDragActive] = React.useState(false);
   const [preview, setPreview] = React.useState<MenuImportPreviewResponse | null>(null);
   const [mapping, setMapping] = React.useState<MenuImportColumnMapping>({
     category: null,
     name: null,
+    variantName: null,
     price: null,
     description: null,
     available: null,
     internalCode: null,
   });
   const [rows, setRows] = React.useState<EditableRow[]>([]);
+  const [modifierGroups, setModifierGroups] = React.useState<MenuImportPreviewModifierGroup[]>([]);
   const [filter, setFilter] = React.useState<ReviewFilter>('all');
   const [editingRowNumber, setEditingRowNumber] = React.useState<number | null>(null);
   const [editDraft, setEditDraft] = React.useState<{
     category: string;
     name: string;
+    variantName: string;
     priceRaw: string;
     description: string;
     available: boolean;
@@ -164,7 +196,9 @@ export function MenuImportWizard() {
 
   const [duplicatePolicy, setDuplicatePolicy] = React.useState<MenuImportDuplicatePolicy>('skip');
   const [publishMode, setPublishMode] = React.useState<MenuImportPublishMode>('draft');
-  const [idempotencyKey, setIdempotencyKey] = React.useState<string>(() => generateClientIdempotencyKey());
+  const [idempotencyKey, setIdempotencyKey] = React.useState<string>(() =>
+    generateClientIdempotencyKey(),
+  );
   const [result, setResult] = React.useState<MenuImportCommitResponse | null>(null);
 
   const [busy, setBusy] = React.useState(false);
@@ -172,40 +206,49 @@ export function MenuImportWizard() {
   const [statusMessage, setStatusMessage] = React.useState<string | null>(null);
   const [history, setHistory] = React.useState<MenuImportHistoryItem[]>([]);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
+  const mediaInputRef = React.useRef<HTMLInputElement>(null);
 
-  // Carrega histórico recente da loja
-  const loadHistory = React.useCallback(async () => {
+  const loadMeta = React.useCallback(async () => {
     if (!tenantId || !storeId || !catalogEnabled || !can(Permissions.CATALOG_VIEW)) return;
     try {
-      const res = await apiClient<{ items: MenuImportHistoryItem[] }>('/catalog/import/history', {
-        tenantId,
-        storeId,
-      });
-      setHistory(Array.isArray(res.items) ? res.items : []);
+      const [capRes, histRes] = await Promise.all([
+        apiClient<MenuImportCapabilitiesResponse>('/catalog/import/capabilities', {
+          tenantId,
+          storeId,
+        }).catch(() => null),
+        apiClient<{ items: MenuImportHistoryItem[] }>('/catalog/import/history', {
+          tenantId,
+          storeId,
+        }).catch(() => null),
+      ]);
+      if (capRes) setCapabilities(capRes);
+      if (histRes && Array.isArray(histRes.items)) setHistory(histRes.items);
     } catch {
-      // Histórico é informativo; falha silenciosa sem poluir a tela
+      // Metadados opcionais; não bloqueiam a tela
     }
   }, [tenantId, storeId, catalogEnabled, can]);
 
   React.useEffect(() => {
-    void loadHistory();
-  }, [loadHistory]);
+    void loadMeta();
+  }, [loadMeta]);
 
-  // Limpa estado se o lojista trocar de unidade/empresa
   React.useEffect(() => {
     setStep('upload');
     setSelectedFile(null);
+    setSelectedSheet('');
     setPreview(null);
     setRows([]);
+    setModifierGroups([]);
     setResult(null);
     setErrorMessage(null);
     setStatusMessage(null);
     setEditingRowNumber(null);
     setEditDraft(null);
+    setMediaConsent(false);
     setIdempotencyKey(generateClientIdempotencyKey());
   }, [tenantId, storeId]);
 
-  const handleDownloadTemplate = () => {
+  const handleDownloadCsvTemplate = () => {
     const csv = generateMenuImportCsvTemplate();
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
@@ -216,22 +259,64 @@ export function MenuImportWizard() {
     link.click();
     link.remove();
     URL.revokeObjectURL(url);
-    setStatusMessage('Planilha-modelo baixada. Preencha seus produtos e envie o arquivo CSV aqui.');
+    setStatusMessage('Planilha modelo CSV baixada. Preencha seus produtos e envie o arquivo aqui.');
+  };
+
+  const handleDownloadXlsxTemplate = async () => {
+    setErrorMessage(null);
+    setStatusMessage('Preparando planilha modelo em Excel (.xlsx)...');
+    try {
+      const token = await getAccessToken();
+      const res = await fetch(`${API_URL}/catalog/import/template?format=xlsx`, {
+        method: 'GET',
+        headers: {
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...(tenantId ? { 'x-tenant-id': tenantId } : {}),
+          ...(storeId ? { 'x-store-id': storeId } : {}),
+        },
+      });
+      if (!res.ok) {
+        throw new Error('Não foi possível baixar o modelo Excel agora. Tente o modelo CSV.');
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'modelo-cardapio-pedehub.xlsx';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+      setStatusMessage(
+        'Planilha modelo Excel (.xlsx) baixada com abas de Cardápio, Complementos e Instruções.',
+      );
+    } catch (err) {
+      setStatusMessage(null);
+      setErrorMessage(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível baixar o modelo Excel agora. Tente novamente.',
+      );
+    }
   };
 
   const requestServerPreview = async (
     file: File,
     overrideMapping?: MenuImportColumnMapping,
+    sheetName?: string,
     targetStep: 'mapping' | 'review' = 'mapping',
   ) => {
     setBusy(true);
     setErrorMessage(null);
-    setStatusMessage(null);
+    setStatusMessage('Lendo sua planilha com segurança...');
     try {
       const formData = new FormData();
       formData.append('file', file);
       if (overrideMapping) {
         formData.append('columnMapping', JSON.stringify(overrideMapping));
+      }
+      if (sheetName) {
+        formData.append('sheetName', sheetName);
       }
       const data = await apiClient<MenuImportPreviewResponse>('/catalog/import/preview', {
         method: 'POST',
@@ -240,40 +325,47 @@ export function MenuImportWizard() {
         storeId,
       });
       setPreview(data);
+      setSelectedSheet(data.selectedSheet ?? '');
       setMapping({
         category: data.mapping.category,
         name: data.mapping.name,
+        variantName: data.mapping.variantName ?? null,
         price: data.mapping.price,
         description: data.mapping.description,
         available: data.mapping.available,
         internalCode: data.mapping.internalCode,
       });
       setRows(data.rows.map((r) => ({ ...r })));
+      setModifierGroups(data.modifierGroups ? [...data.modifierGroups] : []);
       setIdempotencyKey(generateClientIdempotencyKey());
       setEditingRowNumber(null);
       setEditDraft(null);
 
-      // Se todas as colunas obrigatórias já foram reconhecidas automaticamente na primeira leitura,
-      // o usuário ainda pode conferir/ajustar o mapeamento ou seguir direto para a prévia.
       const hasRequiredMapped = Boolean(data.mapping.category && data.mapping.name && data.mapping.price);
       if (targetStep === 'mapping' && hasRequiredMapped && !overrideMapping) {
         setStep('review');
-        setStatusMessage('Colunas identificadas automaticamente. Confira os produtos antes de importar.');
+        setStatusMessage(
+          data.sheets && data.sheets.length > 1
+            ? `Aba "${data.selectedSheet}" lida automaticamente. Você pode trocar de aba ou ajustar as colunas se precisar.`
+            : 'Colunas identificadas automaticamente. Confira os produtos antes de importar.',
+        );
       } else {
         setStep(targetStep);
+        setStatusMessage(null);
       }
     } catch (err) {
       const msg =
         err instanceof Error && err.message
           ? err.message
-          : 'Não foi possível ler o arquivo enviado. Verifique se está no formato CSV UTF-8.';
+          : 'Não foi possível ler o arquivo enviado. Verifique se está no formato Excel (.xlsx) ou CSV UTF-8.';
       setErrorMessage(msg);
+      setStatusMessage(null);
     } finally {
       setBusy(false);
     }
   };
 
-  const handleFileChosen = (file: File | null | undefined) => {
+  const handleSpreadsheetChosen = (file: File | null | undefined) => {
     if (!file) return;
     setErrorMessage(null);
     setStatusMessage(null);
@@ -281,17 +373,74 @@ export function MenuImportWizard() {
       setErrorMessage('O arquivo selecionado está vazio.');
       return;
     }
-    if (file.size > MENU_IMPORT_MAX_FILE_BYTES) {
-      setErrorMessage('O arquivo ultrapassa o limite de 2 MB. Divida em planilhas menores.');
+    const lowerName = file.name.toLowerCase();
+    const isXlsx = lowerName.endsWith('.xlsx');
+    const isCsv = lowerName.endsWith('.csv') || lowerName.endsWith('.txt');
+    if (!isXlsx && !isCsv) {
+      setErrorMessage(
+        'Escolha uma planilha Excel (.xlsx) ou CSV (.csv). Para fotos ou PDF, use a aba "Foto ou PDF".',
+      );
       return;
     }
-    const lowerName = file.name.toLowerCase();
-    if (!lowerName.endsWith('.csv') && !lowerName.endsWith('.txt')) {
-      setErrorMessage('Nesta versão aceitamos apenas arquivos CSV (.csv). No Excel ou Google Sheets, escolha "Salvar como CSV UTF-8".');
+    const maxLimit = isXlsx ? MENU_IMPORT_MAX_XLSX_BYTES : MENU_IMPORT_MAX_FILE_BYTES;
+    if (file.size > maxLimit) {
+      const maxMb = Math.round(maxLimit / (1024 * 1024));
+      setErrorMessage(`O arquivo ultrapassa o limite de ${maxMb} MB. Divida em planilhas menores.`);
       return;
     }
     setSelectedFile(file);
-    void requestServerPreview(file, undefined, 'mapping');
+    void requestServerPreview(file, undefined, undefined, 'mapping');
+  };
+
+  const handleMediaChosen = async (file: File | null | undefined) => {
+    if (!file) return;
+    setErrorMessage(null);
+    setStatusMessage(null);
+    if (!mediaConsent) {
+      setErrorMessage('Marque a caixa de confirmação antes de enviar a foto ou o PDF.');
+      return;
+    }
+    if (file.size === 0) {
+      setErrorMessage('O arquivo selecionado está vazio.');
+      return;
+    }
+    if (file.size > MENU_IMPORT_MAX_MEDIA_BYTES) {
+      setErrorMessage('O arquivo ultrapassa o limite de 10 MB.');
+      return;
+    }
+
+    setBusy(true);
+    setStatusMessage('Lendo seu cardápio... Isso pode levar alguns segundos.');
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      formData.append('externalProcessingConsent', 'true');
+      const data = await apiClient<MenuImportPreviewResponse>('/catalog/import/preview-media', {
+        method: 'POST',
+        body: formData,
+        tenantId,
+        storeId,
+      });
+      setPreview(data);
+      setRows(data.rows.map((r) => ({ ...r })));
+      setModifierGroups(data.modifierGroups ? [...data.modifierGroups] : []);
+      setIdempotencyKey(generateClientIdempotencyKey());
+      setEditingRowNumber(null);
+      setEditDraft(null);
+      setStep('review');
+      setStatusMessage(
+        'Leitura concluída! Confira todos os itens, preços e tamanhos com atenção antes de confirmar.',
+      );
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Não foi possível ler o cardápio agora. Tente uma foto mais nítida ou use uma planilha.',
+      );
+      setStatusMessage(null);
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleApplyMapping = async (e: React.FormEvent) => {
@@ -301,7 +450,13 @@ export function MenuImportWizard() {
       setErrorMessage('Selecione as colunas de Categoria, Nome do produto e Preço para continuar.');
       return;
     }
-    await requestServerPreview(selectedFile, mapping, 'review');
+    await requestServerPreview(selectedFile, mapping, selectedSheet || undefined, 'review');
+  };
+
+  const handleChangeSheet = async (nextSheet: string) => {
+    if (!selectedFile || !nextSheet || nextSheet === selectedSheet) return;
+    setSelectedSheet(nextSheet);
+    await requestServerPreview(selectedFile, undefined, nextSheet, 'mapping');
   };
 
   const startEditRow = (row: EditableRow) => {
@@ -309,6 +464,7 @@ export function MenuImportWizard() {
     setEditDraft({
       category: row.category,
       name: row.name,
+      variantName: row.variantName ?? '',
       priceRaw: row.priceCents !== null ? centsToInputText(row.priceCents) : row.priceRaw,
       description: row.description ?? '',
       available: row.available,
@@ -325,6 +481,7 @@ export function MenuImportWizard() {
           ...row,
           category: editDraft.category,
           name: editDraft.name,
+          variantName: editDraft.variantName.trim() || null,
           priceRaw: editDraft.priceRaw,
           description: editDraft.description.trim() || null,
           available: editDraft.available,
@@ -344,6 +501,11 @@ export function MenuImportWizard() {
       setEditingRowNumber(null);
       setEditDraft(null);
     }
+    setIdempotencyKey(generateClientIdempotencyKey());
+  };
+
+  const removeModifierGroup = (groupId: string) => {
+    setModifierGroups((prev) => prev.filter((g) => g.id !== groupId));
     setIdempotencyKey(generateClientIdempotencyKey());
   };
 
@@ -376,13 +538,13 @@ export function MenuImportWizard() {
     if (!preview || busy) return;
     const submittable = rows.filter((r) => r.status !== 'error' && r.priceCents !== null);
     if (submittable.length === 0) {
-      setErrorMessage('Corrija os erros ou adicione pelo menos um produto válido antes de confirmar.');
+      setErrorMessage('Corrija os erros ou adicione pelo menos um item válido antes de confirmar.');
       return;
     }
 
     setBusy(true);
     setErrorMessage(null);
-    setStatusMessage('Importando seu cardápio com segurança...');
+    setStatusMessage('Salvando seu cardápio com segurança...');
 
     try {
       const response = await apiClient<MenuImportCommitResponse>('/catalog/import/commit', {
@@ -391,7 +553,7 @@ export function MenuImportWizard() {
         storeId,
         body: JSON.stringify({
           idempotencyKey,
-          sourceType: 'csv',
+          sourceType: preview.sourceType,
           fileName: preview.fileName,
           fileHash: preview.fileHash,
           duplicatePolicy,
@@ -400,18 +562,34 @@ export function MenuImportWizard() {
             rowNumber: r.rowNumber,
             category: r.category,
             name: r.name,
+            variantName: r.variantName ?? null,
             priceCents: r.priceCents!,
             description: r.description,
             available: r.available,
             internalCode: r.internalCode,
             ...(r.duplicateResolution ? { duplicateResolution: r.duplicateResolution } : {}),
           })),
+          ...(modifierGroups.length > 0
+            ? {
+                modifierGroups: modifierGroups.map((g) => ({
+                  name: g.name,
+                  description: g.description ?? null,
+                  required: g.required,
+                  minQuantity: g.minQuantity,
+                  maxQuantity: g.maxQuantity,
+                  freeQuantity: g.freeQuantity,
+                  maxPerOption: g.maxPerOption,
+                  linkedProductNames: g.linkedProductNames,
+                  options: g.options,
+                })),
+              }
+            : {}),
         }),
       });
       setResult(response);
       setStep('result');
       setStatusMessage(null);
-      void loadHistory();
+      void loadMeta();
     } catch (err) {
       const msg =
         err instanceof Error && err.message
@@ -427,8 +605,10 @@ export function MenuImportWizard() {
   const resetWizard = () => {
     setStep('upload');
     setSelectedFile(null);
+    setSelectedSheet('');
     setPreview(null);
     setRows([]);
+    setModifierGroups([]);
     setResult(null);
     setFilter('all');
     setEditingRowNumber(null);
@@ -437,6 +617,7 @@ export function MenuImportWizard() {
     setStatusMessage(null);
     setIdempotencyKey(generateClientIdempotencyKey());
     if (fileInputRef.current) fileInputRef.current.value = '';
+    if (mediaInputRef.current) mediaInputRef.current.value = '';
   };
 
   if (loading) {
@@ -453,7 +634,7 @@ export function MenuImportWizard() {
         <PageHeader
           eyebrow="Cardápio"
           title="Importar cardápio"
-          description="Cadastre vários produtos de uma vez usando uma planilha CSV."
+          description="Cadastre categorias, produtos, variações e complementos em poucos passos."
           action={
             <Link href="/catalog/products">
               <Button variant="outline" size="sm" className="gap-1.5">
@@ -482,12 +663,14 @@ export function MenuImportWizard() {
     );
   }
 
+  const photoPdfEnabled = capabilities?.formats.photoPdf ?? false;
+
   return (
     <div className="mx-auto max-w-5xl space-y-6 pb-10">
       <PageHeader
         eyebrow="Cardápio"
         title="Importar cardápio"
-        description={`Envie uma planilha CSV, confira todos os produtos e confirme antes de salvar · Unidade: ${activeStoreName}`}
+        description={`Envie uma planilha Excel (.xlsx) ou CSV, confira todos os itens e confirme antes de salvar · Unidade: ${activeStoreName}`}
         action={
           <Link href="/catalog/products">
             <Button variant="outline" size="sm" className="gap-1.5">
@@ -501,8 +684,8 @@ export function MenuImportWizard() {
       {/* Indicador de etapas */}
       <nav aria-label="Etapas da importação" className="flex flex-wrap items-center gap-2">
         {[
-          { id: 'upload', label: '1. Enviar CSV' },
-          { id: 'mapping', label: '2. Colunas' },
+          { id: 'upload', label: '1. Enviar arquivo' },
+          { id: 'mapping', label: '2. Abas e colunas' },
           { id: 'review', label: '3. Revisar e confirmar' },
           { id: 'result', label: '4. Resultado' },
         ].map((item, idx) => {
@@ -562,80 +745,213 @@ export function MenuImportWizard() {
         <div className="grid gap-6 lg:grid-cols-3">
           <Card className="lg:col-span-2">
             <CardContent className="space-y-5 pt-6">
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <div>
-                  <h2 className="text-base font-semibold text-foreground">
-                    Envie sua planilha de cardápio (CSV)
-                  </h2>
-                  <p className="text-sm text-muted-foreground">
-                    Formato aceito nesta versão: arquivo <strong>.csv</strong> (UTF-8), até 2 MB e {MENU_IMPORT_MAX_ROWS} produtos por vez.
-                  </p>
-                </div>
+              {/* Seletor de origem */}
+              <div className="flex flex-wrap gap-2" role="tablist" aria-label="Tipo de arquivo do cardápio">
                 <Button
                   type="button"
-                  variant="outline"
                   size="sm"
-                  onClick={handleDownloadTemplate}
-                  className="shrink-0 gap-1.5"
+                  role="tab"
+                  aria-selected={sourceTab === 'spreadsheet'}
+                  variant={sourceTab === 'spreadsheet' ? 'primary' : 'outline'}
+                  onClick={() => {
+                    setSourceTab('spreadsheet');
+                    setErrorMessage(null);
+                  }}
+                  className="gap-1.5"
                 >
-                  <Download className="h-4 w-4" />
-                  Baixar planilha-modelo
+                  <FileSpreadsheet className="h-4 w-4" />
+                  Planilha (Excel ou CSV)
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  role="tab"
+                  aria-selected={sourceTab === 'media'}
+                  variant={sourceTab === 'media' ? 'primary' : 'outline'}
+                  onClick={() => {
+                    setSourceTab('media');
+                    setErrorMessage(null);
+                  }}
+                  className="gap-1.5"
+                >
+                  <Camera className="h-4 w-4" />
+                  Foto ou PDF do cardápio
                 </Button>
               </div>
 
-              <div
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  setDragActive(true);
-                }}
-                onDragLeave={() => setDragActive(false)}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  setDragActive(false);
-                  const dropped = e.dataTransfer.files?.[0];
-                  handleFileChosen(dropped);
-                }}
-                className={`flex flex-col items-center justify-center rounded-2xl border-2 border-dashed p-8 text-center transition-colors ${
-                  dragActive
-                    ? 'border-primary bg-primary/5'
-                    : 'border-border bg-muted/20 hover:border-primary/50'
-                }`}
-              >
-                <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-primary/10 text-primary">
-                  {busy ? (
-                    <Loader2 className="h-6 w-6 animate-spin" aria-hidden="true" />
+              {sourceTab === 'spreadsheet' ? (
+                <>
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div>
+                      <h2 className="text-base font-semibold text-foreground">
+                        Envie sua planilha de cardápio
+                      </h2>
+                      <p className="text-sm text-muted-foreground">
+                        Aceita <strong>Excel (.xlsx)</strong> até 5 MB ou <strong>CSV (.csv)</strong> até 2 MB, com até {MENU_IMPORT_MAX_ROWS} linhas.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={handleDownloadXlsxTemplate}
+                        className="shrink-0 gap-1.5"
+                      >
+                        <Download className="h-4 w-4" />
+                        Modelo Excel (.xlsx)
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={handleDownloadCsvTemplate}
+                        className="shrink-0 gap-1.5"
+                      >
+                        <Download className="h-4 w-4" />
+                        Modelo CSV
+                      </Button>
+                    </div>
+                  </div>
+
+                  <div
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setDragActive(true);
+                    }}
+                    onDragLeave={() => setDragActive(false)}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setDragActive(false);
+                      handleSpreadsheetChosen(e.dataTransfer.files?.[0]);
+                    }}
+                    className={`flex flex-col items-center justify-center rounded-2xl border-2 border-dashed p-8 text-center transition-colors ${
+                      dragActive
+                        ? 'border-primary bg-primary/5'
+                        : 'border-border bg-muted/20 hover:border-primary/50'
+                    }`}
+                  >
+                    <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-primary/10 text-primary">
+                      {busy ? (
+                        <Loader2 className="h-6 w-6 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <FileUp className="h-6 w-6" aria-hidden="true" />
+                      )}
+                    </div>
+                    <p className="text-sm font-medium text-foreground">
+                      {busy
+                        ? 'Lendo sua planilha...'
+                        : 'Toque para escolher Excel (.xlsx) ou CSV, ou arraste aqui'}
+                    </p>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      O modelo Excel já vem pronto com abas de Cardápio (com tamanhos) e Complementos.
+                    </p>
+                    <input
+                      ref={fileInputRef}
+                      id="menu-import-file-input"
+                      type="file"
+                      accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                      disabled={busy}
+                      onChange={(e) => handleSpreadsheetChosen(e.target.files?.[0])}
+                      className="sr-only"
+                    />
+                    <Button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => fileInputRef.current?.click()}
+                      className="mt-4 gap-2"
+                    >
+                      <Upload className="h-4 w-4" />
+                      Selecionar planilha
+                    </Button>
+                  </div>
+                </>
+              ) : (
+                <div className="space-y-4">
+                  <div>
+                    <h2 className="text-base font-semibold text-foreground">
+                      Leitura de foto ou PDF do cardápio físico
+                    </h2>
+                    <p className="text-sm text-muted-foreground">
+                      {capabilities?.mediaNotice ||
+                        'A leitura automática por foto ou PDF ainda não está ativada neste ambiente.'}
+                    </p>
+                  </div>
+
+                  {!photoPdfEnabled ? (
+                    <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-amber-900 dark:text-amber-200 space-y-3">
+                      <div className="flex items-start gap-2.5">
+                        <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0" />
+                        <div className="space-y-1">
+                          <p className="font-semibold">
+                            Recurso ainda não ativado neste ambiente
+                          </p>
+                          <p className="text-xs opacity-90">
+                            Para evitar cobranças inesperadas ou envio de arquivos sem configuração, a leitura de fotos e PDFs permanece desligada até ser habilitada pela administração. Enquanto isso, você pode importar seu cardápio usando Excel (.xlsx) ou CSV.
+                          </p>
+                        </div>
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setSourceTab('spreadsheet')}
+                      >
+                        Usar planilha Excel ou CSV
+                      </Button>
+                    </div>
                   ) : (
-                    <FileUp className="h-6 w-6" aria-hidden="true" />
+                    <div className="space-y-4">
+                      <label className="flex items-start gap-2.5 rounded-xl border border-border bg-muted/30 p-3.5 text-xs text-foreground cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={mediaConsent}
+                          onChange={(e) => setMediaConsent(e.target.checked)}
+                          className="mt-0.5 h-4 w-4 rounded border-input"
+                        />
+                        <span>
+                          Concordo em enviar esta imagem ou PDF para leitura segura dos itens do cardápio. O arquivo não fica salvo após a leitura e eu vou revisar tudo antes de criar os produtos.
+                        </span>
+                      </label>
+
+                      <div className="flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-border bg-muted/20 p-8 text-center">
+                        <Camera className="mb-3 h-10 w-10 text-primary" aria-hidden="true" />
+                        <p className="text-sm font-medium text-foreground">
+                          Tire uma foto nítida do cardápio ou escolha um PDF (até 10 MB)
+                        </p>
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          Nunca inventamos preços ou tamanhos — qualquer campo pouco legível aparecerá destacado para você preencher.
+                        </p>
+                        <input
+                          ref={mediaInputRef}
+                          id="menu-import-media-input"
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp,application/pdf"
+                          disabled={busy || !mediaConsent}
+                          onChange={(e) => void handleMediaChosen(e.target.files?.[0])}
+                          className="sr-only"
+                        />
+                        <Button
+                          type="button"
+                          disabled={busy || !mediaConsent}
+                          onClick={() => mediaInputRef.current?.click()}
+                          className="mt-4 gap-2"
+                        >
+                          {busy ? (
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                          ) : (
+                            <Camera className="h-4 w-4" />
+                          )}
+                          Escolher foto ou PDF
+                        </Button>
+                      </div>
+                    </div>
                   )}
                 </div>
-                <p className="text-sm font-medium text-foreground">
-                  {busy ? 'Lendo sua planilha...' : 'Toque para escolher o arquivo CSV ou arraste aqui'}
-                </p>
-                <p className="mt-1 text-xs text-muted-foreground">
-                  Funciona pelo celular e pelo computador. No Excel ou Google Sheets, use “Salvar como CSV (UTF-8)”.
-                </p>
-                <input
-                  ref={fileInputRef}
-                  id="menu-import-file-input"
-                  type="file"
-                  accept=".csv,text/csv"
-                  disabled={busy}
-                  onChange={(e) => handleFileChosen(e.target.files?.[0])}
-                  className="sr-only"
-                />
-                <Button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => fileInputRef.current?.click()}
-                  className="mt-4 gap-2"
-                >
-                  <Upload className="h-4 w-4" />
-                  Selecionar arquivo CSV
-                </Button>
-              </div>
+              )}
 
               <div className="rounded-xl border border-border bg-muted/30 p-4 text-xs text-muted-foreground space-y-2">
-                <p className="font-semibold text-foreground">O que esta versão importa com segurança:</p>
+                <p className="font-semibold text-foreground">O que é importado com segurança:</p>
                 <ul className="list-disc space-y-1 pl-4">
                   {MENU_IMPORT_LIMITATIONS_NOTICE.map((line) => (
                     <li key={line}>{line}</li>
@@ -653,19 +969,19 @@ export function MenuImportWizard() {
                   <span>Como funciona</span>
                 </div>
                 <ol className="list-decimal space-y-2 pl-4 text-xs text-muted-foreground">
-                  <li>Baixe a planilha-modelo ou use a sua própria planilha em CSV.</li>
-                  <li>Confira o mapeamento das colunas e a prévia dos produtos.</li>
-                  <li>Corrija preços ou nomes com erro direto na tela antes de confirmar.</li>
-                  <li>Escolha se deseja salvar como rascunho ou publicar os itens disponíveis.</li>
+                  <li>Baixe o modelo Excel (.xlsx) ou use sua própria planilha.</li>
+                  <li>Se tiver várias abas ou nomes diferentes de colunas, ajuste na próxima tela.</li>
+                  <li>Revise produtos, tamanhos e complementos e corrija qualquer erro inline.</li>
+                  <li>Escolha entre salvar como rascunho ou publicar os itens disponíveis.</li>
                 </ol>
               </CardContent>
             </Card>
 
             <Card className="border-dashed">
               <CardContent className="space-y-2 pt-5 text-xs text-muted-foreground">
-                <p className="font-semibold text-foreground">Em breve: mais formas de importar</p>
+                <p className="font-semibold text-foreground">Trazendo cardápio de outra plataforma?</p>
                 <p>
-                  Estamos preparando a arquitetura para futuras importações de arquivos de outras plataformas (como iFood e 99Food) e leitura de cardápio físico por foto ou PDF com revisão humana.
+                  Se você já tem seus produtos em outra ferramenta ou planilha própria, exporte o arquivo em <strong>Excel (.xlsx)</strong> ou <strong>CSV</strong> e envie aqui. Nosso mapeamento ajuda a relacionar cada coluna sem precisar digitar tudo novamente.
                 </p>
               </CardContent>
             </Card>
@@ -673,7 +989,7 @@ export function MenuImportWizard() {
         </div>
       )}
 
-      {/* ETAPA 2: MAPEAMENTO DE COLUNAS */}
+      {/* ETAPA 2: ABAS E MAPEAMENTO DE COLUNAS */}
       {step === 'mapping' && preview && (
         <Card>
           <CardContent className="space-y-5 pt-6">
@@ -683,13 +999,37 @@ export function MenuImportWizard() {
                   Confira as colunas da planilha
                 </h2>
                 <p className="text-sm text-muted-foreground">
-                  Arquivo: <strong>{preview.fileName}</strong> · {preview.summary.totalRows} linha(s) encontrada(s). Indique qual coluna corresponde a cada campo.
+                  Arquivo: <strong>{preview.fileName}</strong> · {preview.summary.totalRows} linha(s) encontrada(s).
                 </p>
               </div>
               <Button type="button" variant="outline" size="sm" onClick={resetWizard}>
                 Trocar arquivo
               </Button>
             </div>
+
+            {preview.sheets && preview.sheets.length > 1 && (
+              <div className="rounded-xl border border-primary/25 bg-primary/5 p-4 space-y-2">
+                <Label htmlFor="sheet-selector">Esta planilha tem várias abas. Qual aba contém seus produtos?</Label>
+                <select
+                  id="sheet-selector"
+                  value={selectedSheet}
+                  disabled={busy}
+                  onChange={(e) => void handleChangeSheet(e.target.value)}
+                  className="h-10 w-full max-w-sm rounded-lg border border-input bg-background px-3 text-sm text-foreground"
+                >
+                  {preview.sheets.map((s) => (
+                    <option key={s} value={s}>
+                      {s}
+                    </option>
+                  ))}
+                </select>
+                {modifierGroups.length > 0 && (
+                  <p className="text-xs text-muted-foreground">
+                    Também identificamos automaticamente a aba de complementos com {modifierGroups.length} grupo(s).
+                  </p>
+                )}
+              </div>
+            )}
 
             <form onSubmit={handleApplyMapping} className="space-y-4">
               <div className="grid gap-4 sm:grid-cols-2">
@@ -733,7 +1073,7 @@ export function MenuImportWizard() {
 
               {preview.unsupportedColumnsNotice.length > 0 && (
                 <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3.5 text-xs text-amber-900 dark:text-amber-200 space-y-1">
-                  <p className="font-semibold">Colunas não incluídas nesta importação:</p>
+                  <p className="font-semibold">Colunas ou avisos importantes:</p>
                   <ul className="list-disc pl-4 space-y-0.5">
                     {preview.unsupportedColumnsNotice.map((msg) => (
                       <li key={msg}>{msg}</li>
@@ -764,7 +1104,7 @@ export function MenuImportWizard() {
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <Card>
               <CardContent className="p-4">
-                <p className="text-xs text-muted-foreground">Linhas na lista</p>
+                <p className="text-xs text-muted-foreground">Itens / Variações</p>
                 <p className="mt-1 text-2xl font-bold text-foreground">{summaryCounts.total}</p>
               </CardContent>
             </Card>
@@ -816,7 +1156,7 @@ export function MenuImportWizard() {
             </div>
           )}
 
-          {/* Barra de filtros + ajuste de colunas */}
+          {/* Barra de filtros + ajuste de colunas/abas */}
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex flex-wrap gap-2" role="tablist" aria-label="Filtrar produtos da prévia">
               {(
@@ -839,14 +1179,18 @@ export function MenuImportWizard() {
               ))}
             </div>
             <div className="flex flex-wrap gap-2">
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => setStep('mapping')}
-              >
-                Ajustar colunas
-              </Button>
+              {(preview.sourceType === 'csv' || preview.sourceType === 'xlsx') && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setStep('mapping')}
+                >
+                  {preview.sheets && preview.sheets.length > 1
+                    ? 'Trocar aba / colunas'
+                    : 'Ajustar colunas'}
+                </Button>
+              )}
               <Button type="button" size="sm" variant="outline" onClick={resetWizard}>
                 Trocar arquivo
               </Button>
@@ -865,13 +1209,14 @@ export function MenuImportWizard() {
               {filteredRows.map((row) => {
                 const isEditing = editingRowNumber === row.rowNumber && editDraft !== null;
                 const effDup = row.duplicateResolution ?? duplicatePolicy;
+                const hasUncertain = Boolean(row.uncertainFields && row.uncertainFields.length > 0);
                 return (
                   <Card
                     key={row.rowNumber}
                     className={
                       row.status === 'error'
                         ? 'border-destructive/40'
-                        : row.status === 'duplicate'
+                        : row.status === 'duplicate' || hasUncertain
                           ? 'border-amber-500/40'
                           : 'border-border'
                     }
@@ -895,7 +1240,7 @@ export function MenuImportWizard() {
                               Cancelar
                             </Button>
                           </div>
-                          <div className="grid gap-3 sm:grid-cols-3">
+                          <div className="grid gap-3 sm:grid-cols-4">
                             <div>
                               <Label htmlFor={`edit-cat-${row.rowNumber}`} required>
                                 Categoria
@@ -917,6 +1262,19 @@ export function MenuImportWizard() {
                                 value={editDraft.name}
                                 onChange={(e) =>
                                   setEditDraft({ ...editDraft, name: e.target.value })
+                                }
+                              />
+                            </div>
+                            <div>
+                              <Label htmlFor={`edit-var-${row.rowNumber}`}>
+                                Tamanho / Variação
+                              </Label>
+                              <Input
+                                id={`edit-var-${row.rowNumber}`}
+                                placeholder="Ex.: 300ml, G (opcional)"
+                                value={editDraft.variantName}
+                                onChange={(e) =>
+                                  setEditDraft({ ...editDraft, variantName: e.target.value })
                                 }
                               />
                             </div>
@@ -1001,6 +1359,11 @@ export function MenuImportWizard() {
                               <span className="rounded-md bg-muted px-2 py-0.5 text-xs text-muted-foreground">
                                 {row.category || 'Sem categoria'}
                               </span>
+                              {row.variantName && (
+                                <span className="rounded-md bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">
+                                  {row.variantName}
+                                </span>
+                              )}
                               <span className="text-xs text-muted-foreground">
                                 {row.available ? 'Disponível' : 'Indisponível'}
                               </span>
@@ -1025,6 +1388,12 @@ export function MenuImportWizard() {
                             {row.description && (
                               <p className="text-xs text-muted-foreground line-clamp-2">
                                 {row.description}
+                              </p>
+                            )}
+
+                            {hasUncertain && (
+                              <p className="text-xs font-medium text-amber-700 dark:text-amber-300">
+                                Confira com atenção: alguns dados deste item ficaram pouco legíveis na leitura.
                               </p>
                             )}
 
@@ -1092,6 +1461,65 @@ export function MenuImportWizard() {
                 );
               })}
             </div>
+          )}
+
+          {/* Grupos de complementos detectados */}
+          {modifierGroups.length > 0 && (
+            <Card>
+              <CardContent className="space-y-3 pt-5">
+                <div className="flex items-center gap-2">
+                  <Layers className="h-4 w-4 text-primary" />
+                  <h3 className="text-sm font-semibold text-foreground">
+                    Grupos de complementos ({modifierGroups.length})
+                  </h3>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  Grupos com o mesmo nome de um grupo já existente serão reutilizados sem sobrescrever suas opções atuais.
+                </p>
+                <div className="space-y-2.5">
+                  {modifierGroups.map((group) => (
+                    <div
+                      key={group.id}
+                      className="flex flex-col gap-2 rounded-xl border border-border p-3.5 sm:flex-row sm:items-start sm:justify-between"
+                    >
+                      <div className="space-y-1 text-xs">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-semibold text-foreground">{group.name}</span>
+                          <Badge variant={group.willCreateGroup ? 'secondary' : 'outline'}>
+                            {group.willCreateGroup ? 'Novo grupo' : 'Reutilizar existente'}
+                          </Badge>
+                          <span className="text-muted-foreground">
+                            {group.required ? 'Obrigatório' : 'Opcional'} · mín. {group.minQuantity} / máx. {group.maxQuantity}
+                            {group.freeQuantity > 0 ? ` · ${group.freeQuantity} grátis` : ''}
+                          </span>
+                        </div>
+                        <p className="text-muted-foreground">
+                          Opções:{' '}
+                          {group.options
+                            .map((o) => `${o.name} (${formatCurrencyCentsBRL(o.priceCents)})`)
+                            .join(', ')}
+                        </p>
+                        {group.linkedProductNames.length > 0 && (
+                          <p className="text-muted-foreground">
+                            Vinculado a: {group.linkedProductNames.join(', ')}
+                          </p>
+                        )}
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => removeModifierGroup(group.id)}
+                        aria-label={`Remover grupo ${group.name}`}
+                        className="w-fit text-destructive hover:bg-destructive/10 hover:text-destructive"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              </CardContent>
+            </Card>
           )}
 
           {/* Decisões explícitas + confirmação */}
@@ -1168,7 +1596,7 @@ export function MenuImportWizard() {
                     <span>
                       <strong className="block text-foreground">Publicar produtos disponíveis</strong>
                       <span className="text-xs text-muted-foreground">
-                        Publica nesta unidade apenas os itens marcados como disponíveis na planilha.
+                        Publica nesta unidade apenas os itens marcados como disponíveis.
                       </span>
                     </span>
                   </label>
@@ -1177,19 +1605,25 @@ export function MenuImportWizard() {
 
               <div className="rounded-xl bg-muted/40 p-3.5 text-xs text-muted-foreground space-y-1">
                 <p>
-                  <strong>Como salvamos:</strong> os produtos válidos são importados um a um com segurança. Se alguma linha falhar, as demais já criadas são mantidas e você verá o relatório exato ao final.
+                  <strong>Como salvamos:</strong> os produtos válidos são importados de forma segura item a item (agrupando automaticamente tamanhos do mesmo produto). Se alguma linha falhar, as demais já salvas são mantidas e você verá o relatório exato ao final.
                 </p>
                 {summaryCounts.error > 0 && (
                   <p className="text-destructive font-medium">
-                    Existem {summaryCounts.error} linha(s) com erro. Elas não serão importadas a menos que você clique em “Corrigir” acima.
+                    Existem {summaryCounts.error} item(ns) com erro. Eles não serão importados a menos que você clique em “Corrigir” acima.
                   </p>
                 )}
               </div>
 
               <div className="flex flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-between">
-                <Button type="button" variant="outline" onClick={() => setStep('mapping')} disabled={busy}>
-                  Voltar às colunas
-                </Button>
+                {(preview.sourceType === 'csv' || preview.sourceType === 'xlsx') ? (
+                  <Button type="button" variant="outline" onClick={() => setStep('mapping')} disabled={busy}>
+                    Voltar às colunas
+                  </Button>
+                ) : (
+                  <Button type="button" variant="outline" onClick={resetWizard} disabled={busy}>
+                    Enviar outro arquivo
+                  </Button>
+                )}
                 <Button
                   type="button"
                   disabled={busy || summaryCounts.willImport === 0}
@@ -1204,7 +1638,7 @@ export function MenuImportWizard() {
                   ) : (
                     <>
                       <CheckCircle2 className="h-4 w-4" />
-                      Confirmar e importar {summaryCounts.willImport} produto(s)
+                      Confirmar e importar {summaryCounts.willImport} item(ns)
                     </>
                   )}
                 </Button>
@@ -1247,7 +1681,16 @@ export function MenuImportWizard() {
                     {result.idempotentReplay
                       ? 'Esta importação já havia sido processada anteriormente. Exibindo o resultado salvo sem criar duplicados.'
                       : result.summary.createdProductsCount > 0
-                        ? `Criamos ${result.summary.createdProductsCount} produto(s) no seu catálogo.`
+                        ? `Criamos ${result.summary.createdProductsCount} produto(s)${
+                            result.summary.createdVariantsCount &&
+                            result.summary.createdVariantsCount > result.summary.createdProductsCount
+                              ? ` (${result.summary.createdVariantsCount} variações)`
+                              : ''
+                          }${
+                            result.summary.createdModifierGroupsCount
+                              ? ` e ${result.summary.createdModifierGroupsCount} grupo(s) de complementos`
+                              : ''
+                          } no seu catálogo.`
                         : 'Nenhum novo produto foi criado nesta tentativa.'}
                   </p>
                 </div>
@@ -1295,7 +1738,7 @@ export function MenuImportWizard() {
                 </Link>
                 <Button type="button" variant="outline" onClick={resetWizard} className="gap-2">
                   <RefreshCw className="h-4 w-4" />
-                  Importar outra planilha
+                  Importar outro arquivo
                 </Button>
               </div>
             </CardContent>
@@ -1304,11 +1747,11 @@ export function MenuImportWizard() {
           {result.rows.length > 0 && (
             <Card>
               <CardContent className="space-y-3 pt-5">
-                <h3 className="text-sm font-semibold text-foreground">Detalhes por linha</h3>
+                <h3 className="text-sm font-semibold text-foreground">Detalhes por item</h3>
                 <div className="divide-y divide-border">
                   {result.rows.map((row) => (
                     <div
-                      key={`${row.rowNumber}-${row.name}`}
+                      key={`${row.rowNumber}-${row.name}-${row.variantName ?? ''}`}
                       className="flex flex-col gap-1 py-2.5 text-sm sm:flex-row sm:items-center sm:justify-between"
                     >
                       <div className="min-w-0">
@@ -1316,6 +1759,11 @@ export function MenuImportWizard() {
                           Linha {row.rowNumber}
                         </span>
                         <span className="font-medium text-foreground">{row.name}</span>
+                        {row.variantName && (
+                          <span className="ml-1.5 text-xs font-medium text-primary">
+                            · {row.variantName}
+                          </span>
+                        )}
                         <span className="ml-2 text-xs text-muted-foreground">({row.category})</span>
                         <p className="text-xs text-muted-foreground">{row.message}</p>
                       </div>
@@ -1350,7 +1798,7 @@ export function MenuImportWizard() {
         </div>
       )}
 
-      {/* Histórico recente (apenas na etapa inicial) */}
+      {/* Histórico recente */}
       {step === 'upload' && history.length > 0 && (
         <Card>
           <CardContent className="space-y-3 pt-5">

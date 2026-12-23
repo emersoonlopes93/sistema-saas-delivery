@@ -1,11 +1,13 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import 'reflect-metadata';
-import { BadRequestException, ConflictException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ServiceUnavailableException } from '@nestjs/common';
 import { MENU_IMPORT_MAX_FILE_BYTES } from '@saas/contracts';
 import { Permissions } from '@saas/permissions';
 import { MenuImportService } from './modules/catalog/menu-import.service.js';
 import { MenuImportController } from './modules/catalog/menu-import.controller.js';
+import { MenuMediaExtractorService } from './modules/catalog/menu-media-extractor.service.js';
+import { generateMenuImportXlsxTemplate, parseMenuXlsxWorkbook } from './modules/catalog/menu-xlsx-reader.js';
 import { PERMISSIONS_KEY } from './core/guards/permissions.guard.js';
 import { MODULE_KEY } from './core/guards/entitlements.guard.js';
 
@@ -21,6 +23,8 @@ function createMockSupabase(initial?: {
     catalog_categories: [...(initial?.categories ?? [])],
     catalog_products: [...(initial?.products ?? [])],
     catalog_variants: [...(initial?.variants ?? [])],
+    catalog_modifier_groups: [],
+    catalog_modifier_options: [],
     catalog_menu_imports: [...(initial?.imports ?? [])],
     audit_logs: [],
   };
@@ -157,12 +161,22 @@ function createMockCatalogService(options?: { failProductName?: string }) {
     variants: [] as any[],
     availabilities: [] as any[],
     published: [] as any[],
+    modifierGroups: [] as any[],
+    modifierOptions: [] as any[],
+    associations: [] as any[],
   };
 
   const catalog = {
     async create(table: string, tenantId: string, value: any) {
-      const rec = { id: `cat-${seq++}`, tenant_id: tenantId, ...value };
+      const rec = { id: `${table}-${seq++}`, tenant_id: tenantId, ...value };
       if (table === 'catalog_categories') calls.categories.push(rec);
+      if (table === 'catalog_modifier_groups') calls.modifierGroups.push(rec);
+      if (table === 'catalog_modifier_options') calls.modifierOptions.push(rec);
+      return rec;
+    },
+    async associate(tenantId: string, productId: string, groupId: string) {
+      const rec = { tenantId, productId, groupId };
+      calls.associations.push(rec);
       return rec;
     },
     async createProduct(tenantId: string, value: any) {
@@ -229,8 +243,8 @@ describe('MVP-16G MenuImportService preview, tenant isolation & limits', () => {
       () =>
         service.previewCsv('tenant-1', {
           buffer: Buffer.from('a,b\n1,2'),
-          originalname: 'cardapio.xlsx',
-          mimetype: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          originalname: 'cardapio.pdf',
+          mimetype: 'application/pdf',
         }),
       /Formato não suportado/i,
     );
@@ -366,5 +380,181 @@ describe('MVP-16G MenuImportService commit, idempotency, duplicates, publish & p
     const failedRow = result.rows.find((r) => r.outcome === 'failed');
     assert.ok(failedRow);
     assert.doesNotMatch(failedRow.message, /unexpected internal db error/i);
+  });
+});
+
+describe('MVP-16G.2 XLSX reader/template, variants, modifier groups & opt-in media extraction', () => {
+  it('generates and parses the 3-sheet XLSX template with variants and Complementos sheet', async () => {
+    const xlsxBuf = generateMenuImportXlsxTemplate();
+    const wb = parseMenuXlsxWorkbook(xlsxBuf);
+    assert.deepEqual(wb.sheets, ['Cardapio', 'Complementos', 'Instrucoes']);
+    assert.equal(wb.selectedSheet, 'Cardapio');
+    assert.equal(wb.sheet.rows.length, 5);
+    assert.ok(wb.complementsSheet);
+    assert.equal(wb.complementsSheet!.rows.length, 4);
+
+    // Rejeita XLSX corrompido
+    assert.throws(() => parseMenuXlsxWorkbook(Buffer.from('not-a-zip-file-at-all-1234567890')), BadRequestException);
+
+    const { supabase } = createMockSupabase();
+    const { catalog, calls } = createMockCatalogService();
+    const service = new MenuImportService(supabase, catalog);
+
+    const preview = await service.previewCsv('tenant-a', {
+      buffer: xlsxBuf,
+      originalname: 'modelo.xlsx',
+      mimetype: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    });
+
+    assert.equal(preview.sourceType, 'xlsx');
+    assert.deepEqual(preview.sheets, ['Cardapio', 'Complementos', 'Instrucoes']);
+    assert.equal(preview.summary.totalRows, 5);
+    assert.equal(preview.summary.readyRows, 5); // Açaí 300ml e 500ml NÃO são duplicados entre si!
+    assert.equal(preview.summary.duplicateRows, 0);
+    assert.equal(preview.summary.uniqueProductsCount, 4);
+    assert.equal(preview.modifierGroups?.length, 2);
+
+    // Commit agrupa Açaí (300ml + 500ml) em 1 produto com 2 variações e cria/vincula grupos de complementos
+    const commit = await service.commitImport('tenant-a', 'store-1', 'user-1', {
+      idempotencyKey: 'imp-xlsx-v2-0001',
+      sourceType: 'xlsx',
+      fileName: 'modelo.xlsx',
+      fileHash: preview.fileHash,
+      duplicatePolicy: 'skip',
+      publishMode: 'draft',
+      items: preview.rows.map((r) => ({
+        rowNumber: r.rowNumber,
+        category: r.category,
+        name: r.name,
+        variantName: r.variantName ?? null,
+        priceCents: r.priceCents!,
+        description: r.description,
+        available: r.available,
+        internalCode: r.internalCode,
+      })),
+      modifierGroups: preview.modifierGroups!.map((g) => ({
+        name: g.name,
+        description: g.description,
+        required: g.required,
+        minQuantity: g.minQuantity,
+        maxQuantity: g.maxQuantity,
+        freeQuantity: g.freeQuantity,
+        maxPerOption: g.maxPerOption,
+        linkedProductNames: g.linkedProductNames,
+        options: g.options,
+      })),
+    });
+
+    assert.equal(commit.status, 'completed');
+    assert.equal(commit.summary.createdProductsCount, 4);
+    assert.equal(commit.summary.createdVariantsCount, 5);
+    assert.equal(commit.summary.createdModifierGroupsCount, 2);
+    assert.equal(commit.summary.createdModifierOptionsCount, 4);
+    assert.equal(commit.summary.linkedModifierGroupsCount, 2);
+    assert.equal(calls.products.length, 4);
+    assert.equal(calls.variants.length, 5);
+    assert.equal(calls.modifierGroups.length, 2);
+    assert.equal(calls.associations.length, 2);
+  });
+
+  it('enforces opt-in flag, explicit consent, magic bytes, and uncertain field highlighting for photo/PDF', async () => {
+    const extractor = new MenuMediaExtractorService();
+    const { supabase } = createMockSupabase();
+    const { catalog } = createMockCatalogService();
+    const service = new MenuImportService(supabase, catalog, extractor);
+
+    // Flag desligada por padrão -> 503 sem chamada externa
+    assert.equal(service.getCapabilities().formats.photoPdf, false);
+    await assert.rejects(
+      () =>
+        service.previewMedia(
+          'tenant-a',
+          {
+            buffer: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0]),
+            originalname: 'cardapio.png',
+            mimetype: 'image/png',
+          },
+          true,
+        ),
+      ServiceUnavailableException,
+    );
+
+    // Injeta provedor mockado (zero chamadas externas / custo zero)
+    extractor.setProviderForTesting({
+      async extract() {
+        return {
+          items: [
+            {
+              category: 'Lanches',
+              name: 'X-Tudo da Casa',
+              priceRaw: '',
+              description: 'Pão, carne, bacon e ovo',
+              uncertainFields: ['price'],
+            },
+          ],
+          modifierGroups: [
+            {
+              name: 'Molhos',
+              required: false,
+              minQuantity: 0,
+              maxQuantity: 2,
+              freeQuantity: 1,
+              maxPerOption: 1,
+              linkedProductNames: ['X-Tudo da Casa'],
+              options: [{ name: 'Maionese Verde', priceRaw: '2,00' }],
+            },
+          ],
+          warnings: ['O preço de 1 item estava borrado na foto.'],
+        };
+      },
+    });
+
+    assert.equal(service.getCapabilities().formats.photoPdf, true);
+
+    // Sem consentimento explícito -> 400
+    await assert.rejects(
+      () =>
+        service.previewMedia(
+          'tenant-a',
+          {
+            buffer: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0]),
+            originalname: 'cardapio.png',
+            mimetype: 'image/png',
+          },
+          false,
+        ),
+      /concorda com o envio/i,
+    );
+
+    // Arquivo falso (magic bytes inválidos) -> 400
+    await assert.rejects(
+      () =>
+        service.previewMedia(
+          'tenant-a',
+          {
+            buffer: Buffer.from('not-an-image'),
+            originalname: 'fake.png',
+            mimetype: 'image/png',
+          },
+          true,
+        ),
+      /Formato não reconhecido/i,
+    );
+
+    // Imagem PNG válida com consentimento -> retorna prévia com erro no preço ausente e uncertainFields
+    const mediaPreview = await service.previewMedia(
+      'tenant-a',
+      {
+        buffer: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0]),
+        originalname: 'cardapio.png',
+        mimetype: 'image/png',
+      },
+      true,
+    );
+    assert.equal(mediaPreview.sourceType, 'photo_ocr');
+    assert.equal(mediaPreview.rows.length, 1);
+    assert.equal(mediaPreview.rows[0]!.status, 'error');
+    assert.deepEqual(mediaPreview.rows[0]!.uncertainFields, ['price']);
+    assert.equal(mediaPreview.modifierGroups?.length, 1);
   });
 });

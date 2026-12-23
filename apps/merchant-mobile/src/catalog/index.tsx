@@ -1,6 +1,7 @@
 import { Navigate, Route, Routes } from "react-router-dom";
 import { AdvancedCatalogRoutes } from "../catalog-advanced";
 import { CategoriesScreen } from "./categories-screen";
+import { MenuImportScreen } from "./menu-import-screen";
 import {
   ConversionScreen,
   LabelsScreen,
@@ -17,6 +18,7 @@ export function CatalogRoutes() {
       <Routes>
         <Route index element={<UnifiedCatalogScreen />} />
         <Route path="unified" element={<UnifiedCatalogScreen />} />
+        <Route path="import" element={<MenuImportScreen />} />
         <Route path="categories" element={<CategoriesScreen />} />
         <Route path="products/new" element={<ProductEditorScreen />} />
         <Route path="products/:id" element={<ProductEditorScreen />} />

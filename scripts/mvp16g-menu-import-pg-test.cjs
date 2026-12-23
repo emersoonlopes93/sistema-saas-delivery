@@ -109,12 +109,14 @@ async function main() {
     const idemKey = 'imp-key-idempotent-001';
     const hash = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4';
 
-    // Inserção válida para Tenant A
+    // Inserção válida para Tenant A (csv e xlsx via migration #86)
     sql(`
       INSERT INTO public.catalog_menu_imports (
         tenant_id, store_id, user_id, idempotency_key, source_type, file_name, file_hash, status
       ) VALUES (
         '${tenantA}', '${storeA}', '${userA}', '${idemKey}', 'csv', 'cardapio.csv', '${hash}', 'completed'
+      ), (
+        '${tenantA}', '${storeA}', '${userA}', 'imp-key-xlsx-001', 'xlsx', 'cardapio.xlsx', '${hash}', 'completed'
       );
     `);
 

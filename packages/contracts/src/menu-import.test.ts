@@ -5,6 +5,7 @@ import {
   generateMenuImportCsvTemplate,
   MENU_IMPORT_MAX_ROWS,
   menuImportCommitRequestSchema,
+  menuImportModifierGroupDraftSchema,
   parseCsvContent,
   parseMenuImportAvailability,
   parseMenuImportPriceToCents,
@@ -23,19 +24,30 @@ describe('menu-import contracts & CSV utilities', () => {
     assert.equal(escapeCsvCell('Normal'), 'Normal');
   });
 
-  it('generates a valid UTF-8 BOM template parseable back to sample products', () => {
+  it('generates a valid UTF-8 BOM template with variants parseable back to sample products', () => {
     const template = generateMenuImportCsvTemplate();
     assert.ok(template.startsWith('\uFEFF'));
     const parsed = parseCsvContent(template);
     assert.equal(parsed.delimiter, ';');
-    assert.deepEqual(parsed.headers, ['Categoria', 'Produto', 'Descricao', 'Preco', 'Disponivel', 'Codigo']);
-    assert.equal(parsed.rows.length, 4);
+    assert.deepEqual(parsed.headers, [
+      'Categoria',
+      'Produto',
+      'Tamanho',
+      'Descricao',
+      'Preco',
+      'Disponivel',
+      'Codigo',
+    ]);
+    assert.equal(parsed.rows.length, 5);
     assert.equal(parsed.rows[0]!.values[1], 'X-Burger Clássico');
-    assert.equal(parsed.rows[3]!.values[4], 'Não');
+    assert.equal(parsed.rows[1]!.values[2], '300ml');
+    assert.equal(parsed.rows[2]!.values[2], '500ml');
+    assert.equal(parsed.rows[4]!.values[5], 'Não');
   });
 
   it('parses both semicolon and comma CSV with quoted newlines and ignores blank lines', () => {
-    const csv = 'Categoria,Nome,Descricao,Preco\nLanches,"X-Bacon","Com bacon,\ncheddar",32.50\n\nBebidas,Suco Natural,"Laranja 300ml",10.00\n';
+    const csv =
+      'Categoria,Nome,Descricao,Preco\nLanches,"X-Bacon","Com bacon,\ncheddar",32.50\n\nBebidas,Suco Natural,"Laranja 300ml",10.00\n';
     const parsed = parseCsvContent(csv);
     assert.equal(parsed.delimiter, ',');
     assert.equal(parsed.rows.length, 2);
@@ -48,14 +60,18 @@ describe('menu-import contracts & CSV utilities', () => {
     assert.throws(() => parseCsvContent('   '), /vazio/i);
     assert.throws(() => parseCsvContent('Categoria;Produto;Preco\n'), /sem nenhum produto/i);
     assert.throws(() => parseCsvContent('Categoria;Produto\nLanches;"Sem fechar'), /aspas abertas/i);
-    const overLimit = ['Categoria;Produto;Preco', ...Array.from({ length: MENU_IMPORT_MAX_ROWS + 1 }, (_, i) => `Cat;Prod ${i};10,00`)].join('\n');
+    const overLimit = [
+      'Categoria;Produto;Preco',
+      ...Array.from({ length: MENU_IMPORT_MAX_ROWS + 1 }, (_, i) => `Cat;Prod ${i};10,00`),
+    ].join('\n');
     assert.throws(() => parseCsvContent(overLimit), /ultrapassa o limite/i);
   });
 
-  it('suggests column mapping from varied Portuguese and English headers', () => {
+  it('suggests column mapping including variantName from varied headers', () => {
     const mapping = suggestMenuImportColumnMapping([
       'Seção',
       'Nome do Item',
+      'Tamanho',
       'Valor (R$)',
       'Ingredientes',
       'Status',
@@ -64,6 +80,7 @@ describe('menu-import contracts & CSV utilities', () => {
     assert.deepEqual(mapping, {
       category: 'Seção',
       name: 'Nome do Item',
+      variantName: 'Tamanho',
       price: 'Valor (R$)',
       description: 'Ingredientes',
       available: 'Status',
@@ -93,23 +110,72 @@ describe('menu-import contracts & CSV utilities', () => {
     assert.deepEqual(parseMenuImportAvailability('talvez'), { valid: false, value: true });
   });
 
-  it('validates commit request schema with safe defaults', () => {
+  it('validates modifier group drafts and rejects inconsistent min/max limits', () => {
+    const valid = menuImportModifierGroupDraftSchema.parse({
+      name: 'Adicionais',
+      required: false,
+      minQuantity: 0,
+      maxQuantity: 3,
+      freeQuantity: 1,
+      maxPerOption: 2,
+      linkedProductNames: ['X-Burger Clássico'],
+      options: [
+        { name: 'Bacon', priceCents: 400 },
+        { name: 'Cheddar', priceCents: 350 },
+      ],
+    });
+    assert.equal(valid.options.length, 2);
+
+    assert.throws(() =>
+      menuImportModifierGroupDraftSchema.parse({
+        name: 'Inválido',
+        minQuantity: 5,
+        maxQuantity: 2,
+        options: [{ name: 'Item', priceCents: 100 }],
+      }),
+    );
+  });
+
+  it('validates commit request schema with xlsx source, variants, and modifierGroups', () => {
     const parsed = menuImportCommitRequestSchema.parse({
-      idempotencyKey: 'imp-12345678',
-      fileName: 'cardapio.csv',
+      idempotencyKey: 'imp-xlsx-12345678',
+      sourceType: 'xlsx',
+      fileName: 'cardapio.xlsx',
       fileHash: 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4',
       items: [
         {
           rowNumber: 2,
-          category: 'Lanches',
-          name: 'X-Burger',
-          priceCents: 2500,
+          category: 'Açaí',
+          name: 'Açaí no Copo',
+          variantName: '300ml',
+          priceCents: 1600,
+          available: true,
+        },
+        {
+          rowNumber: 3,
+          category: 'Açaí',
+          name: 'Açaí no Copo',
+          variantName: '500ml',
+          priceCents: 2200,
           available: true,
         },
       ],
+      modifierGroups: [
+        {
+          name: 'Coberturas',
+          required: false,
+          minQuantity: 0,
+          maxQuantity: 2,
+          freeQuantity: 1,
+          maxPerOption: 1,
+          linkedProductNames: ['Açaí no Copo'],
+          options: [{ name: 'Leite Condensado', priceCents: 200 }],
+        },
+      ],
     });
+    assert.equal(parsed.sourceType, 'xlsx');
     assert.equal(parsed.duplicatePolicy, 'skip');
     assert.equal(parsed.publishMode, 'draft');
-    assert.equal(parsed.sourceType, 'csv');
+    assert.equal(parsed.modifierGroups?.length, 1);
   });
 });

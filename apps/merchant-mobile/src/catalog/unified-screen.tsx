@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Copy,
   Edit3,
+  FileSpreadsheet,
   Layers,
   MoreVertical,
   PauseCircle,
@@ -623,6 +624,18 @@ export function UnifiedCatalogScreen() {
           >
             <Plus size={18} /> Produto simples
           </button>
+          {canCreate && canUpdate && (
+            <button
+              type="button"
+              className="ds-btn ds-btn-outline ds-btn-full"
+              onClick={() => {
+                setShowNewItemSheet(false);
+                navigate("/catalog/import");
+              }}
+            >
+              <FileSpreadsheet size={18} /> Importar cardápio (Excel / CSV)
+            </button>
+          )}
           {canCommercial && (
             <>
               <button

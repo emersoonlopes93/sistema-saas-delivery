@@ -1,11 +1,17 @@
 import { z } from 'zod';
 
-export const MENU_IMPORT_MAX_FILE_BYTES = 2 * 1024 * 1024; // 2 MB
+export const MENU_IMPORT_MAX_FILE_BYTES = 2 * 1024 * 1024; // 2 MB (CSV)
+export const MENU_IMPORT_MAX_XLSX_BYTES = 5 * 1024 * 1024; // 5 MB (XLSX)
+export const MENU_IMPORT_MAX_MEDIA_BYTES = 10 * 1024 * 1024; // 10 MB (Foto / PDF)
+export const MENU_IMPORT_MAX_MEDIA_PDF_PAGES = 10;
 export const MENU_IMPORT_MAX_ROWS = 500;
 export const MENU_IMPORT_MAX_COLUMNS = 40;
+export const MENU_IMPORT_MAX_MODIFIER_GROUPS = 50;
+export const MENU_IMPORT_MAX_MODIFIER_OPTIONS_PER_GROUP = 100;
 
 export const MENU_IMPORT_SOURCE_TYPES = [
   'csv',
+  'xlsx',
   'ifood_file',
   'nine9food_file',
   'photo_ocr',
@@ -15,7 +21,7 @@ export const MENU_IMPORT_SOURCE_TYPES = [
 
 export type MenuImportSourceType = (typeof MENU_IMPORT_SOURCE_TYPES)[number];
 
-export const MENU_IMPORT_ACTIVE_SOURCES = ['csv'] as const;
+export const MENU_IMPORT_ACTIVE_SOURCES = ['csv', 'xlsx', 'photo_ocr', 'pdf_ocr'] as const;
 export type MenuImportActiveSourceType = (typeof MENU_IMPORT_ACTIVE_SOURCES)[number];
 
 export const menuImportDuplicatePolicySchema = z.enum(['skip', 'create_copy']);
@@ -28,6 +34,7 @@ export const menuImportColumnMappingSchema = z
   .object({
     category: z.string().trim().max(120).nullable().optional(),
     name: z.string().trim().max(120).nullable().optional(),
+    variantName: z.string().trim().max(120).nullable().optional(),
     price: z.string().trim().max(120).nullable().optional(),
     description: z.string().trim().max(120).nullable().optional(),
     available: z.string().trim().max(120).nullable().optional(),
@@ -37,19 +44,94 @@ export const menuImportColumnMappingSchema = z
 
 export type MenuImportColumnMapping = z.infer<typeof menuImportColumnMappingSchema>;
 
+export const menuImportModifierOptionDraftSchema = z
+  .object({
+    name: z
+      .string()
+      .trim()
+      .min(2, 'Informe o nome da opção de complemento (mínimo 2 caracteres).')
+      .max(120, 'Nome da opção muito longo (máximo 120 caracteres).'),
+    priceCents: z
+      .number()
+      .int('Preço adicional inválido.')
+      .min(0, 'O preço adicional não pode ser negativo.')
+      .max(100_000_000, 'O preço adicional é alto demais.'),
+    description: z.string().trim().max(1000).nullable().optional(),
+    maxQuantity: z.number().int().min(1).max(100).nullable().optional(),
+    active: z.boolean().default(true),
+  })
+  .strict();
+
+export type MenuImportModifierOptionDraft = z.infer<typeof menuImportModifierOptionDraftSchema>;
+
+export const menuImportModifierGroupDraftSchema = z
+  .object({
+    name: z
+      .string()
+      .trim()
+      .min(2, 'Informe o nome do grupo de complementos (mínimo 2 caracteres).')
+      .max(120, 'Nome do grupo muito longo (máximo 120 caracteres).'),
+    description: z.string().trim().max(1000).nullable().optional(),
+    required: z.boolean().default(false),
+    minQuantity: z.number().int().min(0).max(100).default(0),
+    maxQuantity: z.number().int().min(1).max(100).default(1),
+    freeQuantity: z.number().int().min(0).max(100).default(0),
+    maxPerOption: z.number().int().min(1).max(100).default(1),
+    linkedProductNames: z.array(z.string().trim().min(1).max(120)).max(200).default([]),
+    options: z
+      .array(menuImportModifierOptionDraftSchema)
+      .min(1, 'Cada grupo de complementos precisa ter pelo menos uma opção.')
+      .max(MENU_IMPORT_MAX_MODIFIER_OPTIONS_PER_GROUP),
+  })
+  .strict()
+  .refine(
+    (v) =>
+      v.minQuantity <= v.maxQuantity &&
+      v.freeQuantity <= v.maxQuantity &&
+      v.maxPerOption <= v.maxQuantity,
+    { message: 'Os limites mínimo, máximo e grátis do grupo de complementos são inconsistentes.' },
+  );
+
+export type MenuImportModifierGroupDraft = z.infer<typeof menuImportModifierGroupDraftSchema>;
+
 export const menuImportCommitItemSchema = z
   .object({
-    rowNumber: z.number().int().min(2).max(MENU_IMPORT_MAX_ROWS + 100),
-    category: z.string().trim().min(2, 'Informe a categoria (mínimo 2 caracteres).').max(120, 'Categoria muito longa (máximo 120 caracteres).'),
-    name: z.string().trim().min(2, 'Informe o nome do produto (mínimo 2 caracteres).').max(120, 'Nome do produto muito longo (máximo 120 caracteres).'),
+    rowNumber: z.number().int().min(1).max(MENU_IMPORT_MAX_ROWS + 200),
+    category: z
+      .string()
+      .trim()
+      .min(2, 'Informe a categoria (mínimo 2 caracteres).')
+      .max(120, 'Categoria muito longa (máximo 120 caracteres).'),
+    name: z
+      .string()
+      .trim()
+      .min(2, 'Informe o nome do produto (mínimo 2 caracteres).')
+      .max(120, 'Nome do produto muito longo (máximo 120 caracteres).'),
+    variantName: z
+      .string()
+      .trim()
+      .min(1)
+      .max(120, 'Nome da variação muito longo (máximo 120 caracteres).')
+      .nullable()
+      .optional(),
     priceCents: z
       .number()
       .int('Preço inválido.')
       .min(0, 'O preço não pode ser negativo.')
       .max(100_000_000, 'O preço informado é alto demais.'),
-    description: z.string().trim().max(4000, 'Descrição muito longa (máximo 4.000 caracteres).').nullable().optional(),
+    description: z
+      .string()
+      .trim()
+      .max(4000, 'Descrição muito longa (máximo 4.000 caracteres).')
+      .nullable()
+      .optional(),
     available: z.boolean().default(true),
-    internalCode: z.string().trim().max(100, 'Código muito longo (máximo 100 caracteres).').nullable().optional(),
+    internalCode: z
+      .string()
+      .trim()
+      .max(100, 'Código muito longo (máximo 100 caracteres).')
+      .nullable()
+      .optional(),
     duplicateResolution: menuImportDuplicatePolicySchema.optional(),
   })
   .strict();
@@ -77,7 +159,11 @@ export const menuImportCommitRequestSchema = z
     items: z
       .array(menuImportCommitItemSchema)
       .min(1, 'Selecione pelo menos um produto válido para importar.')
-      .max(MENU_IMPORT_MAX_ROWS, `O limite por importação é de ${MENU_IMPORT_MAX_ROWS} produtos.`),
+      .max(MENU_IMPORT_MAX_ROWS, `O limite por importação é de ${MENU_IMPORT_MAX_ROWS} linhas.`),
+    modifierGroups: z
+      .array(menuImportModifierGroupDraftSchema)
+      .max(MENU_IMPORT_MAX_MODIFIER_GROUPS)
+      .optional(),
   })
   .strict();
 
@@ -85,13 +171,32 @@ export type MenuImportCommitRequest = z.infer<typeof menuImportCommitRequestSche
 
 export type MenuImportRowStatus = 'ready' | 'duplicate' | 'error';
 
+export type MenuImportUncertainField =
+  | 'category'
+  | 'name'
+  | 'variantName'
+  | 'price'
+  | 'description';
+
 export interface MenuImportRowIssue {
-  field: 'category' | 'name' | 'price' | 'description' | 'available' | 'internalCode' | 'row';
+  field:
+    | 'category'
+    | 'name'
+    | 'variantName'
+    | 'price'
+    | 'description'
+    | 'available'
+    | 'internalCode'
+    | 'row';
   message: string;
 }
 
 export interface MenuImportDuplicateInfo {
-  reason: 'existing_name_in_category' | 'existing_code' | 'duplicate_in_file_name' | 'duplicate_in_file_code';
+  reason:
+    | 'existing_name_in_category'
+    | 'existing_code'
+    | 'duplicate_in_file_name'
+    | 'duplicate_in_file_code';
   message: string;
   existingProductId?: string;
   existingProductName?: string;
@@ -102,6 +207,7 @@ export interface MenuImportPreviewRow {
   rowNumber: number;
   category: string;
   name: string;
+  variantName?: string | null;
   priceRaw: string;
   priceCents: number | null;
   description: string | null;
@@ -111,8 +217,15 @@ export interface MenuImportPreviewRow {
   status: MenuImportRowStatus;
   errors: MenuImportRowIssue[];
   warnings: string[];
+  uncertainFields?: MenuImportUncertainField[];
   duplicate: MenuImportDuplicateInfo | null;
   willCreateCategory: boolean;
+}
+
+export interface MenuImportPreviewModifierGroup extends MenuImportModifierGroupDraft {
+  id: string;
+  willCreateGroup: boolean;
+  warnings: string[];
 }
 
 export interface MenuImportPreviewResponse {
@@ -120,11 +233,14 @@ export interface MenuImportPreviewResponse {
   fileName: string;
   fileHash: string;
   delimiter: ';' | ',';
+  sheets?: string[];
+  selectedSheet?: string;
   headers: string[];
   sampleValues: Record<string, string[]>;
   mapping: {
     category: string | null;
     name: string | null;
+    variantName?: string | null;
     price: string | null;
     description: string | null;
     available: string | null;
@@ -133,6 +249,7 @@ export interface MenuImportPreviewResponse {
   unmappedHeaders: string[];
   unsupportedColumnsNotice: string[];
   limitationsNotice: string[];
+  modifierGroups?: MenuImportPreviewModifierGroup[];
   summary: {
     totalRows: number;
     readyRows: number;
@@ -140,6 +257,8 @@ export interface MenuImportPreviewResponse {
     errorRows: number;
     newCategoriesCount: number;
     newCategories: string[];
+    uniqueProductsCount?: number;
+    modifierGroupsCount?: number;
   };
   rows: MenuImportPreviewRow[];
 }
@@ -147,6 +266,7 @@ export interface MenuImportPreviewResponse {
 export interface MenuImportCommitRowResult {
   rowNumber: number;
   name: string;
+  variantName?: string | null;
   category: string;
   outcome: 'created_draft' | 'created_published' | 'skipped_duplicate' | 'failed';
   productId?: string;
@@ -163,7 +283,11 @@ export interface MenuImportCommitResponse {
     totalSubmitted: number;
     createdCategoriesCount: number;
     createdProductsCount: number;
+    createdVariantsCount?: number;
     publishedProductsCount: number;
+    createdModifierGroupsCount?: number;
+    createdModifierOptionsCount?: number;
+    linkedModifierGroupsCount?: number;
     skippedRowsCount: number;
     failedRowsCount: number;
   };
@@ -184,6 +308,23 @@ export interface MenuImportHistoryItem {
   skippedRowsCount: number;
   failedRowsCount: number;
   createdAt: string;
+}
+
+export interface MenuImportCapabilitiesResponse {
+  formats: {
+    csv: boolean;
+    xlsx: boolean;
+    photoPdf: boolean;
+  };
+  limits: {
+    maxCsvBytes: number;
+    maxXlsxBytes: number;
+    maxMediaBytes: number;
+    maxMediaPdfPages: number;
+    maxRows: number;
+    maxColumns: number;
+  };
+  mediaNotice: string;
 }
 
 const FORMULA_TRIGGER_PATTERN = /^[\s\u0000-\u001F]*[=+\-@\t\r]/;
@@ -312,7 +453,9 @@ export function parseCsvContent(
       currentRow.push(currentField);
       currentField = '';
       if (currentRow.length > maxColumns) {
-        throw new Error(`O arquivo possui mais de ${maxColumns} colunas. Use a planilha-modelo simplificada.`);
+        throw new Error(
+          `O arquivo possui mais de ${maxColumns} colunas. Use a planilha-modelo simplificada.`,
+        );
       }
     } else if (ch === '\r') {
       if (withoutBom[i + 1] === '\n') i++;
@@ -331,7 +474,9 @@ export function parseCsvContent(
   }
 
   if (inQuotes) {
-    throw new Error('O arquivo CSV tem aspas abertas sem fechamento. Salve novamente como CSV UTF-8.');
+    throw new Error(
+      'O arquivo CSV tem aspas abertas sem fechamento. Salve novamente como CSV UTF-8.',
+    );
   }
 
   if (currentField.length > 0 || currentRow.length > 0) {
@@ -348,7 +493,6 @@ export function parseCsvContent(
     return trimmed || `Coluna ${idx + 1}`;
   });
 
-  // Garante unicidade dos nomes de cabeçalho preservando legibilidade
   const seenHeaders = new Map<string, number>();
   const headers = headerRow.map((header) => {
     const key = normalizeMenuImportText(header);
@@ -368,7 +512,7 @@ export function parseCsvContent(
     });
     if (dataRows.length > maxRows) {
       throw new Error(
-        `O arquivo ultrapassa o limite de ${maxRows} produtos por importação. Divida em planilhas menores.`,
+        `O arquivo ultrapassa o limite de ${maxRows} linhas por importação. Divida em planilhas menores.`,
       );
     }
   }
@@ -401,6 +545,18 @@ const HEADER_ALIASES: Record<keyof MenuImportColumnMapping, string[]> = {
     'name',
     'product',
     'product name',
+  ],
+  variantName: [
+    'tamanho',
+    'variacao',
+    'tamanho / variacao',
+    'tamanho/variacao',
+    'opcao',
+    'porcao',
+    'volume',
+    'size',
+    'variant',
+    'variation',
   ],
   price: [
     'preco',
@@ -445,11 +601,12 @@ const HEADER_ALIASES: Record<keyof MenuImportColumnMapping, string[]> = {
 };
 
 /**
- * Sugere automaticamente o mapeamento das colunas do CSV para os campos do catálogo.
+ * Sugere automaticamente o mapeamento das colunas da planilha para os campos do catálogo.
  */
 export function suggestMenuImportColumnMapping(headers: string[]): {
   category: string | null;
   name: string | null;
+  variantName: string | null;
   price: string | null;
   description: string | null;
   available: string | null;
@@ -458,6 +615,7 @@ export function suggestMenuImportColumnMapping(headers: string[]): {
   const result = {
     category: null as string | null,
     name: null as string | null,
+    variantName: null as string | null,
     price: null as string | null,
     description: null as string | null,
     available: null as string | null,
@@ -477,7 +635,7 @@ export function suggestMenuImportColumnMapping(headers: string[]): {
     }
   }
 
-  // 2. Match parcial seguro (quando o nome da coluna contém o termo principal)
+  // 2. Match parcial seguro
   for (const field of Object.keys(HEADER_ALIASES) as Array<keyof MenuImportColumnMapping>) {
     if (result[field]) continue;
     const aliases = HEADER_ALIASES[field];
@@ -513,10 +671,8 @@ export function parseMenuImportPriceToCents(raw: string): number | null {
     const lastComma = normalized.lastIndexOf(',');
     const lastDot = normalized.lastIndexOf('.');
     if (lastComma > lastDot) {
-      // Formato BR: 1.250,50
       normalized = normalized.replace(/\./g, '').replace(',', '.');
     } else {
-      // Formato US: 1,250.50
       normalized = normalized.replace(/,/g, '');
     }
   } else if (hasComma) {
@@ -541,23 +697,42 @@ export function parseMenuImportPriceToCents(raw: string): number | null {
 export function parseMenuImportAvailability(raw: string): { valid: boolean; value: boolean } {
   const norm = normalizeMenuImportText(raw);
   if (!norm) return { valid: true, value: true };
-  if (['sim', 's', 'true', '1', 'ativo', 'ativa', 'disponivel', 'yes', 'y', 'habilitado'].includes(norm)) {
+  if (
+    ['sim', 's', 'true', '1', 'ativo', 'ativa', 'disponivel', 'yes', 'y', 'habilitado'].includes(
+      norm,
+    )
+  ) {
     return { valid: true, value: true };
   }
-  if (['nao', 'n', 'false', '0', 'inativo', 'inativa', 'indisponivel', 'pausado', 'pausada', 'no', 'desabilitado'].includes(norm)) {
+  if (
+    [
+      'nao',
+      'n',
+      'false',
+      '0',
+      'inativo',
+      'inativa',
+      'indisponivel',
+      'pausado',
+      'pausada',
+      'no',
+      'desabilitado',
+    ].includes(norm)
+  ) {
     return { valid: true, value: false };
   }
   return { valid: false, value: true };
 }
 
 /**
- * Gera a planilha-modelo CSV com BOM UTF-8, delimitador ';' (padrão Excel pt-BR)
- * e proteção contra execução de fórmulas.
+ * Gera a planilha-modelo CSV com BOM UTF-8, delimitador ';' (padrão Excel pt-BR),
+ * exemplos de produtos simples e com variações, e proteção contra fórmulas.
  */
 export function generateMenuImportCsvTemplate(): string {
   const headers = [
     'Categoria',
     'Produto',
+    'Tamanho',
     'Descricao',
     'Preco',
     'Disponivel',
@@ -567,22 +742,34 @@ export function generateMenuImportCsvTemplate(): string {
     [
       'Lanches',
       'X-Burger Clássico',
+      '',
       'Pão brioche, hambúrguer 150g, queijo cheddar e maionese da casa',
       '28,90',
       'Sim',
       'LAN-001',
     ],
     [
-      'Lanches',
-      'X-Salada Especial',
-      'Hambúrguer 150g, queijo prato, alface americana, tomate e molho especial',
-      '31,50',
+      'Açaí',
+      'Açaí no Copo',
+      '300ml',
+      'Açaí cremoso batido na hora',
+      '16,00',
       'Sim',
-      'LAN-002',
+      'ACA-300',
+    ],
+    [
+      'Açaí',
+      'Açaí no Copo',
+      '500ml',
+      'Açaí cremoso batido na hora',
+      '22,00',
+      'Sim',
+      'ACA-500',
     ],
     [
       'Bebidas',
       'Refrigerante Lata 350ml',
+      '',
       'Servido bem gelado',
       '7,00',
       'Sim',
@@ -591,6 +778,7 @@ export function generateMenuImportCsvTemplate(): string {
     [
       'Sobremesas',
       'Brownie de Chocolate',
+      '',
       'Fatia artesanal de brownie meio amargo (pausado até reposição)',
       '14,90',
       'Não',
@@ -607,7 +795,7 @@ export function generateMenuImportCsvTemplate(): string {
 }
 
 export const MENU_IMPORT_LIMITATIONS_NOTICE = [
-  'Esta primeira versão importa categorias e produtos simples (nome, descrição, preço único, disponibilidade nesta loja e código opcional).',
-  'Variações múltiplas, grupos de complementos, combos, pizzas fracionadas e fotos podem ser adicionados depois diretamente no catálogo.',
+  'Importa categorias, produtos simples, tamanhos/variações de preço e grupos de complementos (na aba Complementos do modelo Excel ou quando identificados).',
+  'Combos, pizzas fracionadas e fotos de produtos devem ser ajustados depois diretamente no catálogo.',
   'Produtos já existentes na sua loja nunca são sobrescritos automaticamente.',
 ] as const;

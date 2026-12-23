@@ -58,6 +58,15 @@ Nenhum dado de cardápio é enviado a serviços externos ou provedores de IA nes
 
 ## 4. Roteiro Simples de Homologação (Celular e Computador)
 
+### MVP-16G.2 — Evolução: Excel (.xlsx), Variações, Complementos, Foto/PDF Opt-in e App Gestor Android
+> **Estado atual (MVP-16G.2):** Implementado e validado localmente na branch `feat/mvp16g2-menu-import-v2` (sobre PR #120 + `main@225e685`). Migration `#86` (`20261224120000_mvp16g2_menu_import_xlsx_source.sql`) validada apenas em PostgreSQL 17.11 descartável; **não aplicada** em bancos remotos.
+
+- **Planilhas CSV e Excel (.xlsx):** leitor e gerador OOXML/XLSX puro em Node.js (`node:zlib`, sem dependências npm externas), com proteção contra ZIP-bomb, XXE, fórmulas sem valor salvo e limites (5 MB / 500 linhas / 40 colunas). Suporte a **múltiplas abas** com seletor na tela e modelo `.xlsx` com 3 abas (`Cardapio`, `Complementos`, `Instrucoes`).
+- **Variações (tamanhos/preços) e Grupos de complementos:** coluna opcional `Tamanho / Variação` agrupa automaticamente múltiplas variações no mesmo produto; aba `Complementos` cria/reutiliza grupos, opções, obrigatoriedade e limites mínimo/máximo/grátis sem sobrescrever opções existentes.
+- **Migração de outras plataformas (iFood / 99Food):** sem arquivos oficiais de cardápio validados no repositório, nenhum selo de compatibilidade específica é anunciado; a interface orienta a exportar em Excel/CSV e importar com mapeamento assistido.
+- **Foto e PDF do cardápio físico (opt-in, desligado por padrão):** implementado via `MenuMediaExtractorService` atrás de `MENU_IMPORT_AI_EXTRACTION_ENABLED=false` (API Gemini `gemini-2.5-flash` via `fetch` nativo, ~US\$ 0,002–0,01/cardápio somente se ativado). Exige consentimento explícito do lojista, não grava arquivo nem PII em logs, valida assinatura mágica e páginas (≤ 10 MB / ≤ 10 páginas), destaca campos incertos e exige revisão humana. Enquanto desligada, a interface informa honestamente a indisponibilidade sem simular leitura.
+- **Aplicativo Android do Gestor (`apps/merchant-mobile`):** tela integrada `/catalog/import` acessível em **Catálogo → Novo item → Importar cardápio (Excel / CSV)**, reutilizando Design System Light/Dark, `useSession`, `epoch`, `useCan` e `useOnline`. APKs homologados preservados intactos; geração de novo APK de teste permanece gate separado.
+
 ### Pré-requisitos
 - Conta de teste com permissão de gerenciamento de catálogo (`owner`, `admin` ou `manager`) em ambiente de homologação (não usar cardápio real de produção).
 
