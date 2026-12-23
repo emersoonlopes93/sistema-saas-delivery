@@ -991,6 +991,38 @@ export class IntegrationsService {
     };
   }
 
+  private async findOtherActive99FoodAuthTurn(
+    excludeStoreId: string,
+    windowMs: number,
+  ): Promise<{ storeId: string; remainingSeconds: number } | null> {
+    try {
+      const cutoffMs = Date.now() - windowMs;
+      const { data } = await this.db
+        .from('integration_connections')
+        .select('store_id,status,provider,updated_at')
+        .eq('provider', '99food')
+        .eq('status', 'awaiting_authorization')
+        .limit(20);
+      if (!Array.isArray(data)) return null;
+      for (const row of data) {
+        if (String(row?.status ?? '') !== 'awaiting_authorization') continue;
+        const rowStoreId = String(row?.store_id ?? '');
+        if (!rowStoreId || rowStoreId === excludeStoreId) continue;
+        const updatedMs = row?.updated_at ? Date.parse(String(row.updated_at)) : NaN;
+        if (Number.isFinite(updatedMs) && updatedMs >= cutoffMs) {
+          const remainingSeconds = Math.max(
+            1,
+            Math.ceil((updatedMs + windowMs - Date.now()) / 1000),
+          );
+          return { storeId: rowStoreId, remainingSeconds };
+        }
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
   async start99FoodSelfService(
     tenantId: string,
     storeId: string,
@@ -999,6 +1031,15 @@ export class IntegrationsService {
   ): Promise<Start99FoodAuthorizationResponse> {
     const mode = this.nine9Food.hasPlatformCredentials() ? 'live_api' : 'sandbox_simulation';
     this.assertEnvironmentReady(input.environment, mode === 'live_api');
+
+    if (mode === 'live_api') {
+      const activeTurn = await this.findOtherActive99FoodAuthTurn(storeId, 3 * 60_000);
+      if (activeTurn) {
+        throw new ConflictException(
+          `Outro estabelecimento está concluindo a conexão com a 99Food agora. Aguarde cerca de ${activeTurn.remainingSeconds}s e tente novamente.`,
+        );
+      }
+    }
 
     const { data: existing } = await this.db
       .from('integration_connections')
@@ -1032,6 +1073,7 @@ export class IntegrationsService {
       default_delivery_fee_cents: existing?.default_delivery_fee_cents ?? 0,
       provider_fee_rate_bps: existing?.provider_fee_rate_bps ?? 1200,
       last_error: null,
+      updated_at: new Date().toISOString(),
       created_by_user_id: existing?.created_by_user_id ?? actorUserId,
     };
 
@@ -1381,6 +1423,23 @@ export class IntegrationsService {
               };
             }
           }
+        }
+      }
+
+      // Check 4: Turno exclusivo (sem outra loja em awaiting_authorization) + exatamente 1 loja unbound -> vínculo automático seguro
+      if (unbound.length === 1) {
+        const concurrentTurn = await this.findOtherActive99FoodAuthTurn(storeId, 15 * 60_000);
+        if (!concurrentTurn) {
+          return this.completeShopBind(
+            conn,
+            tenantId,
+            storeId,
+            actorUserId,
+            unbound[0].shopId,
+            unbound[0].shopName,
+            parsedSession,
+            false,
+          );
         }
       }
 

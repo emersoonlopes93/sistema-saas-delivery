@@ -877,7 +877,11 @@ test('IntegrationsService self-service 1-click flow supports auto-bind, multi-sh
       if (table === 'integration_connections') {
         return {
           select: (cols?: string) => {
-            if (cols && cols.includes('tenant_id') && cols.includes('external_store_id')) {
+            if (
+              cols &&
+              ((cols.includes('tenant_id') && cols.includes('external_store_id')) ||
+                cols.includes('updated_at'))
+            ) {
               return createBuilder({
                 data: mode === 'cross_tenant' ? [otherTenantRow] : rows,
                 error: null,
@@ -1001,14 +1005,15 @@ test('IntegrationsService self-service 1-click flow supports auto-bind, multi-sh
     environment: 'production',
   });
 
-  // D. Cross-tenant shop conflict blocked on bind (verify never exposes or auto-binds global shops)
+  // D. Cross-tenant shop conflict blocked on verify and bind
   mode = 'cross_tenant';
-  const crossVerifyRes = await svc.verify99FoodSelfService(TENANT_ID, STORE_ID, USER_ID, {
-    state: started2.state,
-  });
-  assert.equal(crossVerifyRes.authorized, false);
-  assert.equal(crossVerifyRes.state, 'AUTHORIZED_SHOP_SELECTION_REQUIRED');
-  assert.equal(crossVerifyRes.candidates.length, 0);
+  await assert.rejects(
+    () =>
+      svc.verify99FoodSelfService(TENANT_ID, STORE_ID, USER_ID, {
+        state: started2.state,
+      }),
+    ConflictException,
+  );
   await assert.rejects(
     () =>
       svc.bind99FoodSelfServiceShop(TENANT_ID, STORE_ID, USER_ID, {
@@ -1063,18 +1068,27 @@ test('IntegrationsService self-service 1-click flow supports auto-bind, multi-sh
   assert.equal(reconnected.status, 'connected');
   assert.equal(reconnected.externalStoreName, 'Filial Sul');
 
-  // I. Single unbound shop in global app list NEVER auto-binds in live mode
+  // I. Single unbound shop in global app list auto-binds when exclusive turn is held (and blocks concurrent store)
   mode = 'single';
+  rows[0].external_store_id = null;
+  rows[0].external_store_name = null;
+  rows[0].status = 'disconnected';
   const started3 = await svc.start99FoodSelfService(TENANT_ID, STORE_ID, USER_ID, {
     environment: 'production',
   });
+  await assert.rejects(
+    () =>
+      svc.start99FoodSelfService('tenant-other', 'store-other', USER_ID, {
+        environment: 'production',
+      }),
+    ConflictException,
+  );
   const singleRes = await svc.verify99FoodSelfService(TENANT_ID, STORE_ID, USER_ID, {
     state: started3.state,
   });
-  assert.equal(singleRes.authorized, false);
-  assert.equal(singleRes.state, 'AUTHORIZED_SHOP_SELECTION_REQUIRED');
-  assert.equal(singleRes.requiresShopIdConfirmation, true);
-  assert.equal(singleRes.candidates.length, 0);
+  assert.equal(singleRes.authorized, true);
+  assert.equal(singleRes.state, 'CONNECTED');
+  assert.equal(singleRes.connection.externalStoreId, 'shop-single-1');
 
   // J. RBAC permissions enforced on new self-service controller endpoints
   const reflector = new Reflector();
@@ -2963,7 +2977,18 @@ test('MVP-10.1 (19-20): authorizationBindStatus webhook enables 1-click self-ser
       throw new Error(`Unexpected fetch ${u}`);
     }) as typeof fetch;
 
-    // 19a. Sem webhook de correlação, pede confirmação do shop_id
+    // 19a. Sem webhook de correlação mas com outra loja em turno concorrente, pede confirmação do shop_id
+    db.connections.push({
+      id: 'conn-concurrent-other',
+      tenant_id: 'tenant-other',
+      store_id: 'store-other',
+      provider: '99food',
+      status: 'awaiting_authorization',
+      environment: 'production',
+      mode: 'live_api',
+      enabled: true,
+      updated_at: new Date(Date.now() - 4 * 60_000).toISOString(),
+    });
     const started = await svc.start99FoodSelfService(TENANT_ID, STORE_ID, USER_ID, {
       environment: 'production',
     });

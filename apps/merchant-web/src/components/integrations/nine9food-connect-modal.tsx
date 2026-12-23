@@ -207,9 +207,13 @@ export function Nine9FoodConnectModal({
   const [selectedShopId, setSelectedShopId] = React.useState<string>('');
   const [requiresShopIdInput, setRequiresShopIdInput] = React.useState(false);
   const [confirmedShopId, setConfirmedShopId] = React.useState('');
-  const [selectedEnvironment, setSelectedEnvironment] = React.useState<'sandbox' | 'production'>(
-    connection?.environment === 'production' ? 'production' : 'sandbox',
-  );
+  const [selectedEnvironment, setSelectedEnvironment] = React.useState<'sandbox' | 'production'>(() => {
+    if (connection?.environment === 'production') return 'production';
+    if (connection?.mode === 'live_api' && connection?.sandboxEndpointConfigured === false) {
+      return 'production';
+    }
+    return 'sandbox';
+  });
   const [showConfig, setShowConfig] = React.useState(false);
   const [showSupportAssociate, setShowSupportAssociate] = React.useState(false);
 
@@ -243,10 +247,23 @@ export function Nine9FoodConnectModal({
   React.useEffect(() => {
     setAutoAcceptOrders(connection?.autoAcceptOrders ?? false);
     setSyncMenuAvailability(connection?.syncMenuAvailability ?? true);
-    if (connection?.environment === 'production' || connection?.environment === 'sandbox') {
+    const activeConn = localConnection ?? connection;
+    const sandboxAvailable =
+      Boolean(activeConn?.sandboxEndpointConfigured) ||
+      activeConn?.mode === 'sandbox_simulation';
+    if (!sandboxAvailable && activeConn?.mode === 'live_api') {
+      setSelectedEnvironment('production');
+    } else if (connection?.environment === 'production' || connection?.environment === 'sandbox') {
       setSelectedEnvironment(connection.environment);
     }
-  }, [connection?.autoAcceptOrders, connection?.syncMenuAvailability, connection?.environment]);
+  }, [
+    connection?.autoAcceptOrders,
+    connection?.syncMenuAvailability,
+    connection?.environment,
+    connection?.mode,
+    connection?.sandboxEndpointConfigured,
+    localConnection,
+  ]);
 
   // Inicializa ou restaura a sessão apenas ao abrir o modal ou trocar a loja ativa.
   React.useEffect(() => {
@@ -889,48 +906,42 @@ export function Nine9FoodConnectModal({
                 </p>
               </div>
 
-              <div className="space-y-2 rounded-xl border border-border bg-muted/20 p-3">
-                <p className="text-xs font-semibold text-foreground">Ambiente de conexão</p>
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setSelectedEnvironment('sandbox')}
-                    className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
-                      selectedEnvironment === 'sandbox'
-                        ? 'border-primary bg-primary/10 text-primary'
-                        : 'border-border text-muted-foreground hover:text-foreground'
-                    }`}
-                  >
-                    Sandbox / Homologação (padrão)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedEnvironment('production')}
-                    className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
-                      selectedEnvironment === 'production'
-                        ? 'border-amber-500 bg-amber-500/10 text-amber-700 dark:text-amber-300'
-                        : 'border-border text-muted-foreground hover:text-foreground'
-                    }`}
-                  >
-                    Produção
-                  </button>
-                </div>
-                {selectedEnvironment === 'sandbox' &&
-                  effectiveConnection?.mode === 'live_api' &&
-                  effectiveConnection?.sandboxEndpointConfigured === false && (
+              {(Boolean(effectiveConnection?.sandboxEndpointConfigured) ||
+                effectiveConnection?.mode === 'sandbox_simulation') && (
+                <div className="space-y-2 rounded-xl border border-border bg-muted/20 p-3">
+                  <p className="text-xs font-semibold text-foreground">Ambiente de conexão</p>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedEnvironment('sandbox')}
+                      className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
+                        selectedEnvironment === 'sandbox'
+                          ? 'border-primary bg-primary/10 text-primary'
+                          : 'border-border text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      Sandbox / Homologação (padrão)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedEnvironment('production')}
+                      className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
+                        selectedEnvironment === 'production'
+                          ? 'border-amber-500 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                          : 'border-border text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      Produção
+                    </button>
+                  </div>
+                  {selectedEnvironment === 'production' && (
                     <p className="text-xs text-amber-700 dark:text-amber-300">
-                      Esta conta 99Food não possui endpoint sandbox separado configurado
-                      (NINE9FOOD_SANDBOX_BASE_URL). Chamadas sandbox permanecem bloqueadas para
-                      evitar acesso acidental à produção.
+                      Atenção: o ambiente de Produção conecta diretamente à API oficial de pedidos
+                      reais da 99Food.
                     </p>
                   )}
-                {selectedEnvironment === 'production' && (
-                  <p className="text-xs text-amber-700 dark:text-amber-300">
-                    Atenção: o ambiente de Produção conecta diretamente à API oficial de pedidos
-                    reais da 99Food.
-                  </p>
-                )}
-              </div>
+                </div>
+              )}
 
               <div className="flex flex-wrap items-center gap-2">
                 {canManage && (
