@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Redefinir senha — PedeHub</title>
+</head>
+<body style="margin:0;padding:0;background-color:#F8FAFC;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#0F172A;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#F8FAFC;padding:32px 16px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;background-color:#FFFFFF;border:1px solid #E2E8F0;border-radius:16px;overflow:hidden;box-shadow:0 4px 12px rgba(15,23,42,0.05);">
+          <tr>
+            <td style="background-color:#F97316;padding:24px 32px;text-align:center;">
+              <span style="font-size:22px;font-weight:700;color:#FFFFFF;letter-spacing:-0.02em;">PedeHub</span>
+              <p style="margin:4px 0 0;font-size:13px;color:#FFEDD5;">Sistema SaaS Delivery &amp; Gestão</p>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:32px;">
+              <h1 style="margin:0 0 12px;font-size:22px;font-weight:700;color:#0F172A;">Redefinição de senha</h1>
+              <p style="margin:0 0 16px;font-size:15px;line-height:1.6;color:#475569;">
+                Recebemos uma solicitação para redefinir a senha da sua conta associada ao e-mail <strong>{{ .Email }}</strong>.
+              </p>
+
+              <table role="presentation" cellspacing="0" cellpadding="0" style="margin:24px 0;">
+                <tr>
+                  <td align="center" style="border-radius:10px;background-color:#F97316;">
+                    <a href="{{ .ConfirmationURL }}" target="_blank" style="display:inline-block;padding:14px 28px;font-size:15px;font-weight:600;color:#FFFFFF;text-decoration:none;border-radius:10px;">
+                      Criar nova senha
+                    </a>
+                  </td>
+                </tr>
+              </table>
+
+              <div style="margin:24px 0;padding:16px;background-color:#FFF7ED;border:1px solid #FED7AA;border-radius:10px;text-align:center;">
+                <p style="margin:0 0 6px;font-size:13px;color:#9A3412;">Ou utilize o código de verificação:</p>
+                <p style="margin:0;font-size:26px;font-weight:700;letter-spacing:6px;color:#EA580C;font-family:'Courier New',Courier,monospace;">{{ .Token }}</p>
+              </div>
+
+              <p style="margin:0;font-size:12px;line-height:1.5;word-break:break-all;color:#64748B;">
+                Link direto: <a href="{{ .ConfirmationURL }}" style="color:#EA580C;text-decoration:underline;">{{ .ConfirmationURL }}</a>
+              </p>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:20px 32px;background-color:#F8FAFC;border-top:1px solid #E2E8F0;text-align:center;">
+              <p style="margin:0;font-size:12px;line-height:1.5;color:#94A3B8;">
+                Se você não solicitou a troca de senha, ignore este e-mail. Sua senha atual continuará ativa.
+              </p>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>

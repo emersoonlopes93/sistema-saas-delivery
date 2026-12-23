@@ -205,6 +205,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const handlers = useRef({ logout, select, reload });
   handlers.current = { logout, select, reload };
   useEffect(() => {
+    if (!browserTest) {
+      void SplashScreen.hide().catch(() => undefined);
+    }
     let active = true;
     const accept = (next: Session | null) => {
       if (!active || (next && !sessionWritesPermitted())) return;
@@ -249,7 +252,6 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       })
       .finally(() => {
         if (active) setLoading(false);
-        if (!browserTest) void SplashScreen.hide();
       });
     const invalid = () => {
       setError("Sua sessão está inválida ou expirou. Entre novamente.");

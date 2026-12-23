@@ -95,7 +95,8 @@ import type { Order } from "./order-types";
 import { App } from "@capacitor/app";
 import { PrintingScreen } from "./printing-screen";
 import loginHeroImg from "./assets/login-hero.jpg";
-import { PedeHubLogo, PedeHubMark } from "./ui/brand";
+import { PedeHubLogo } from "./ui/brand";
+import { AnimatedSplash } from "./ui/AnimatedSplash";
 import {
   ChannelBadge,
   HeroMetricCard,
@@ -199,6 +200,13 @@ const IS_PROD_ENV = APP_ENV === "production" || APP_ENV === "prod";
 
 export function MobileApp() {
   const { session, loading, scope, error } = useSession();
+  const [bootSplash, setBootSplash] = useState(() => !browserTest);
+
+  useEffect(() => {
+    if (!bootSplash) return;
+    const timer = window.setTimeout(() => setBootSplash(false), 1200);
+    return () => window.clearTimeout(timer);
+  }, [bootSplash]);
   const navigate = useNavigate();
   const location = useLocation();
   useKeyboardOpen();
@@ -297,18 +305,8 @@ export function MobileApp() {
     navOrdersQ.data?.items.filter((o) => o.operational_status === "pending")
       .length ?? 0;
 
-  if (loading) {
-    return (
-      <div className="welcome">
-        <div className="context-picker-head">
-          <PedeHubMark size={54} />
-          <h1>PedeHub Gestor</h1>
-        </div>
-        <Message error={Boolean(error)}>
-          {error || "Validando sessão segura…"}
-        </Message>
-      </div>
-    );
+  if (loading || bootSplash) {
+    return <AnimatedSplash error={error} />;
   }
   if (!session) return <Login />;
   if (window.location.hash === "#/recover") return <PasswordRecovery />;
