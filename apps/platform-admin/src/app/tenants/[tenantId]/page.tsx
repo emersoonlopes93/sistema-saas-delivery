@@ -110,11 +110,17 @@ export default function PlatformTenantDetailPage() {
     setError('');
     setNotice('');
     try {
+      const isPlanChange = subAction === 'change_plan' || subAction === 'change_plan_now';
       await platformApiClient(`/platform/tenants/${tenantId}/subscription`, {
         method: 'POST',
         body: JSON.stringify({
-          action: subAction,
-          ...(subAction === 'change_plan' ? { planVersionId: selectedVersionId, effectiveMode: 'period_end' } : {}),
+          action: isPlanChange ? 'change_plan' : subAction,
+          ...(isPlanChange
+            ? {
+                planVersionId: selectedVersionId,
+                effectiveMode: subAction === 'change_plan_now' ? 'immediate' : 'period_end',
+              }
+            : {}),
           ...(subAction === 'set_addons' ? { activeAddOnCodes: selectedAddOnCodes } : {}),
           ...(subAction === 'start_trial' && subDays ? { trialDays: Number(subDays) } : {}),
           ...(['enter_grace', 'mark_past_due'].includes(subAction) && subDays ? { graceDays: Number(subDays) } : {}),
@@ -124,7 +130,13 @@ export default function PlatformTenantDetailPage() {
       setSubModalOpen(false);
       setSubReason('');
       setSubDays('');
-      setNotice(['change_plan', 'set_addons'].includes(subAction) ? 'Alteração agendada para a próxima competência.' : 'Operação de assinatura registrada.');
+      setNotice(
+        subAction === 'change_plan_now'
+          ? 'Plano alterado imediatamente.'
+          : ['change_plan', 'set_addons'].includes(subAction)
+            ? 'Alteração agendada para a próxima competência.'
+            : 'Operação de assinatura registrada.',
+      );
       await load();
     } catch (err: any) {
       setError(err?.message || 'Falha ao atualizar assinatura.');
@@ -629,6 +641,7 @@ export default function PlatformTenantDetailPage() {
               className="mt-1 h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
             >
               <option value="change_plan">Agendar troca de plano</option>
+              <option value="change_plan_now">Trocar plano imediatamente</option>
               <option value="set_addons">Agendar adicionais</option>
               <option value="apply_scheduled_change">Efetivar alterações com vigência iniciada</option>
               <option value="start_trial">Iniciar período de teste</option>
@@ -640,7 +653,7 @@ export default function PlatformTenantDetailPage() {
             </select>
           </div>
 
-          {subAction === 'change_plan' && (
+          {(subAction === 'change_plan' || subAction === 'change_plan_now') && (
             <div>
               <Label htmlFor="sub-plan">Plano e versão de destino</Label>
               <select
@@ -659,6 +672,11 @@ export default function PlatformTenantDetailPage() {
                   ),
                 )}
               </select>
+              {subAction === 'change_plan_now' && (
+                <p className="mt-1.5 text-xs text-amber-600">
+                  A troca entra em vigor imediatamente e libera os módulos do novo plano na hora.
+                </p>
+              )}
             </div>
           )}
 
