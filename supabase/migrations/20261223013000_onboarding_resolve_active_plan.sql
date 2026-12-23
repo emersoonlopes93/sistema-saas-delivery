@@ -70,7 +70,8 @@ BEGIN
     (p.code = 'starter') DESC,
     v.is_public DESC,
     v.effective_from DESC,
-    p.created_at ASC
+    v.created_at ASC,
+    p.id ASC
   LIMIT 1;
 
   IF v_starter_plan IS NULL THEN
