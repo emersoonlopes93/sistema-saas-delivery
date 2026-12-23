@@ -5,6 +5,7 @@ export * from './store.js';
 export * from './memberships.js';
 export * from './onboarding.js';
 export * from './catalog.js';
+export * from './menu-import.js';
 export * from './entitlements.js';
 export * from './audit.js';
 export * from './orders.js';

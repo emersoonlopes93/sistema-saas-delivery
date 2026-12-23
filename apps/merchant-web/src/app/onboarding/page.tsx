@@ -865,7 +865,7 @@ export default function OnboardingPage() {
       localStorage.setItem('saas_store_slug', response.store.slug);
       clearForeignOnboardingDrafts(null);
 
-      router.push('/dashboard');
+      router.push('/dashboard?onboarding=done');
     } catch (err: any) {
       if (submitEpoch === sessionEpochRef.current) {
         setError(err.message || 'Falha ao concluir onboarding');

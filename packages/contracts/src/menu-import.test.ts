@@ -1,0 +1,115 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  escapeCsvCell,
+  generateMenuImportCsvTemplate,
+  MENU_IMPORT_MAX_ROWS,
+  menuImportCommitRequestSchema,
+  parseCsvContent,
+  parseMenuImportAvailability,
+  parseMenuImportPriceToCents,
+  suggestMenuImportColumnMapping,
+} from './menu-import.js';
+
+describe('menu-import contracts & CSV utilities', () => {
+  it('protects CSV cells against spreadsheet formula injection', () => {
+    assert.equal(escapeCsvCell('=SUM(A1:A2)'), "'=SUM(A1:A2)");
+    assert.equal(escapeCsvCell('+CMD()'), "'+CMD()");
+    assert.equal(escapeCsvCell('-10+20'), "'-10+20");
+    assert.equal(escapeCsvCell('@IMPORT()'), "'@IMPORT()");
+    assert.equal(escapeCsvCell('  =1+1'), "'  =1+1");
+    assert.equal(escapeCsvCell('X-Burger; Especial'), '"X-Burger; Especial"');
+    assert.equal(escapeCsvCell('X-Burger "Casa"'), '"X-Burger ""Casa"""');
+    assert.equal(escapeCsvCell('Normal'), 'Normal');
+  });
+
+  it('generates a valid UTF-8 BOM template parseable back to sample products', () => {
+    const template = generateMenuImportCsvTemplate();
+    assert.ok(template.startsWith('\uFEFF'));
+    const parsed = parseCsvContent(template);
+    assert.equal(parsed.delimiter, ';');
+    assert.deepEqual(parsed.headers, ['Categoria', 'Produto', 'Descricao', 'Preco', 'Disponivel', 'Codigo']);
+    assert.equal(parsed.rows.length, 4);
+    assert.equal(parsed.rows[0]!.values[1], 'X-Burger Clássico');
+    assert.equal(parsed.rows[3]!.values[4], 'Não');
+  });
+
+  it('parses both semicolon and comma CSV with quoted newlines and ignores blank lines', () => {
+    const csv = 'Categoria,Nome,Descricao,Preco\nLanches,"X-Bacon","Com bacon,\ncheddar",32.50\n\nBebidas,Suco Natural,"Laranja 300ml",10.00\n';
+    const parsed = parseCsvContent(csv);
+    assert.equal(parsed.delimiter, ',');
+    assert.equal(parsed.rows.length, 2);
+    assert.equal(parsed.rows[0]!.rowNumber, 2);
+    assert.equal(parsed.rows[0]!.values[2], 'Com bacon,\ncheddar');
+    assert.equal(parsed.rows[1]!.rowNumber, 4);
+  });
+
+  it('rejects empty, header-only, unclosed quotes, and over-limit CSVs', () => {
+    assert.throws(() => parseCsvContent('   '), /vazio/i);
+    assert.throws(() => parseCsvContent('Categoria;Produto;Preco\n'), /sem nenhum produto/i);
+    assert.throws(() => parseCsvContent('Categoria;Produto\nLanches;"Sem fechar'), /aspas abertas/i);
+    const overLimit = ['Categoria;Produto;Preco', ...Array.from({ length: MENU_IMPORT_MAX_ROWS + 1 }, (_, i) => `Cat;Prod ${i};10,00`)].join('\n');
+    assert.throws(() => parseCsvContent(overLimit), /ultrapassa o limite/i);
+  });
+
+  it('suggests column mapping from varied Portuguese and English headers', () => {
+    const mapping = suggestMenuImportColumnMapping([
+      'Seção',
+      'Nome do Item',
+      'Valor (R$)',
+      'Ingredientes',
+      'Status',
+      'SKU',
+    ]);
+    assert.deepEqual(mapping, {
+      category: 'Seção',
+      name: 'Nome do Item',
+      price: 'Valor (R$)',
+      description: 'Ingredientes',
+      available: 'Status',
+      internalCode: 'SKU',
+    });
+  });
+
+  it('parses Brazilian and US prices to integer cents and rejects invalid values', () => {
+    assert.equal(parseMenuImportPriceToCents('29,90'), 2990);
+    assert.equal(parseMenuImportPriceToCents('R$ 29,90'), 2990);
+    assert.equal(parseMenuImportPriceToCents('1.250,50'), 125050);
+    assert.equal(parseMenuImportPriceToCents('1,250.50'), 125050);
+    assert.equal(parseMenuImportPriceToCents('29.9'), 2990);
+    assert.equal(parseMenuImportPriceToCents('30'), 3000);
+    assert.equal(parseMenuImportPriceToCents('0,00'), 0);
+    assert.equal(parseMenuImportPriceToCents('-5,00'), null);
+    assert.equal(parseMenuImportPriceToCents('abc'), null);
+    assert.equal(parseMenuImportPriceToCents('10,999'), null);
+  });
+
+  it('parses availability tokens safely', () => {
+    assert.deepEqual(parseMenuImportAvailability(''), { valid: true, value: true });
+    assert.deepEqual(parseMenuImportAvailability('Sim'), { valid: true, value: true });
+    assert.deepEqual(parseMenuImportAvailability('Ativo'), { valid: true, value: true });
+    assert.deepEqual(parseMenuImportAvailability('Não'), { valid: true, value: false });
+    assert.deepEqual(parseMenuImportAvailability('Pausado'), { valid: true, value: false });
+    assert.deepEqual(parseMenuImportAvailability('talvez'), { valid: false, value: true });
+  });
+
+  it('validates commit request schema with safe defaults', () => {
+    const parsed = menuImportCommitRequestSchema.parse({
+      idempotencyKey: 'imp-12345678',
+      fileName: 'cardapio.csv',
+      fileHash: 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4',
+      items: [
+        {
+          rowNumber: 2,
+          category: 'Lanches',
+          name: 'X-Burger',
+          priceCents: 2500,
+          available: true,
+        },
+      ],
+    });
+    assert.equal(parsed.duplicatePolicy, 'skip');
+    assert.equal(parsed.publishMode, 'draft');
+    assert.equal(parsed.sourceType, 'csv');
+  });
+});

@@ -79,6 +79,7 @@ const PAGE_BREADCRUMBS: { href: string; label: string }[] = [
   { href: '/orders', label: 'Central de pedidos' },
   { href: '/catalog/products/new', label: 'Novo produto' },
   { href: '/catalog/products', label: 'Produtos' },
+  { href: '/catalog/import', label: 'Importar cardápio' },
   { href: '/catalog/combos', label: 'Combos' },
   { href: '/catalog/pizzas', label: 'Pizzas' },
   { href: '/catalog/showcases', label: 'Vitrines e destaques' },
@@ -515,6 +516,7 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
       title: 'Cardápio',
       items: [
         { href: '/catalog/products', label: 'Produtos', icon: Package, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },
+        { href: '/catalog/import', label: 'Importar cardápio', icon: FileSpreadsheet, show: catalogEnabled && !assisted && can(Permissions.CATALOG_CREATE) && can(Permissions.CATALOG_UPDATE) },
         { href: '/catalog/modifiers', label: 'Complementos', icon: ShoppingBag, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },
         { href: '/catalog/showcases', label: 'Vitrines e destaques', icon: Sparkles, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },
       ],

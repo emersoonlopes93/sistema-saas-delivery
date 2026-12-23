@@ -1,6 +1,7 @@
 'use client';
 
 import * as React from 'react';
+import Link from 'next/link';
 import { createPortal } from 'react-dom';
 import dynamic from 'next/dynamic';
 import {
@@ -9,6 +10,7 @@ import {
   ChevronDown,
   ChevronRight,
   Edit3,
+  FileSpreadsheet,
   FolderPlus,
   Layers,
   MoreHorizontal,
@@ -744,6 +746,15 @@ export function UnifiedCatalogView({
                 </span>
               )}
             </Button>
+
+            {canCreate && canUpdate && !isAssistedEdit && (
+              <Link href="/catalog/import">
+                <Button type="button" variant="outline" size="sm" className="gap-1.5">
+                  <FileSpreadsheet className="h-4 w-4 text-primary" />
+                  <span>Importar cardápio</span>
+                </Button>
+              </Link>
+            )}
 
             {canCreate && (
               <Button

@@ -1,0 +1,75 @@
+# MVP-16G — Importação de Cardápio
+
+> **Estado atual:** Implementado e validado localmente na branch `feat/mvp16g-menu-import` (estágio **3 — Implementada**).  
+> **Gates independentes pendentes:** revisão/CI e merge na `main`, aplicação da migration `#85` (`20261223120000_mvp16g_catalog_menu_imports.sql`) no Supabase Self-Hosted DEV (após backup lógico testado por restauração e pré-check), publicação coordenada (API + Merchant Web) e homologação humana.
+
+---
+
+## 1. Objetivo e Escopo da Primeira Entrega
+
+Reduzir o esforço inicial do lojista para cadastrar seu cardápio, oferecendo um fluxo guiado de **importação por arquivo CSV** com conferência, correção inline e confirmação explícita antes de salvar qualquer produto.
+
+### Formatos e Limites Suportados
+- **Formato inicial:** CSV UTF-8 (`.csv`), com detecção automática de delimitador (`;` ou `,`) e suporte a BOM UTF-8 (compatível com Excel pt-BR e Google Sheets).
+- **Planilha-modelo:** disponível para download direto na tela (`/catalog/import`) e via `GET /api/catalog/import/template`, com exemplos realistas e proteção contra CSV Formula Injection (`escapeCsvCell`).
+- **XLSX:** não incluído nesta versão para evitar novas dependências de parsing de planilha sem necessidade; a interface orienta claramente como salvar a planilha em `.csv` (UTF-8).
+- **Limites no servidor:** máximo **2 MB** por arquivo, **500 produtos** e **40 colunas** por importação; arquivos binários (NUL bytes), extensões inválidas ou codificação UTF-8 quebrada são rejeitados com mensagem amigável.
+
+### Campos Suportados
+| Campo | Obrigatório | Comportamento |
+| --- | --- | --- |
+| **Categoria** | Sim | 2 a 120 caracteres. Reutiliza categoria existente pelo nome normalizado ou cria nova automaticamente (`default_product_kind = 'simple'`). |
+| **Nome do produto** | Sim | 2 a 120 caracteres. |
+| **Preço** | Sim | Aceita `29,90`, `29.90`, `R$ 29,90`, `1.250,50` etc.; convertido para centavos inteiros (`0..100.000.000`). |
+| **Descrição** | Não | Até 4.000 caracteres. |
+| **Disponibilidade na loja** | Não | Padrão `Sim` (`true`). Aceita `Sim/Não`, `Ativo/Pausado`, `Disponível/Indisponível`, `1/0`, `true/false`. Aplicada à loja ativa em `catalog_store_variants`. |
+| **Código / SKU** | Não | Até 100 caracteres. Validado contra códigos/SKUs já existentes na empresa e dentro do próprio arquivo. |
+
+### Limitações Declaradas Explicitamente na Interface
+- Esta versão importa **categorias e produtos simples** (preço único via variação `Padrão`).
+- **Variações múltiplas, grupos de complementos, combos, pizzas fracionadas e fotos** não são importados automaticamente nesta entrega; caso o CSV contenha colunas extras com esses temas, a interface avisa explicitamente antes da confirmação quais colunas não serão importadas (nenhum dado é descartado silenciosamente).
+- **Alcance mobile:** a primeira entrega está disponível no **Gestor Web responsivo** (`/catalog/import`), utilizável pelo navegador do celular e do computador. O aplicativo Android nativo (`apps/merchant-mobile`) foi preservado sem alterações nesta etapa para manter intactos os APKs já homologados.
+
+---
+
+## 2. Segurança, Integridade e Multi-Tenant
+
+- **Autenticação e permissões:** todos os endpoints ficam sob `AuthGuard`, `TenantGuard`, `StoreGuard`, `PermissionsGuard` e `EntitlementsGuard` (`@RequireModule('catalog')`), exigindo `catalog:create` + `catalog:update` para prévia/execução e `catalog:view` para modelo/histórico.
+- **Contexto autoritativo no servidor:** `tenantId`, `storeId` e `userId` vêm exclusivamente dos guards autenticados; nunca de campos enviados pelo navegador.
+- **Reutilização do domínio existente:** toda gravação reutiliza `CatalogService` (`create`, `createProduct`, `createVariant`, `availability` e `publishProduct` via RPC `publish_catalog_product`).
+- **Idempotência durável:** migration `20261223120000_mvp16g_catalog_menu_imports.sql` cria `public.catalog_menu_imports` com `UNIQUE (tenant_id, idempotency_key)`, RLS ativo e acesso exclusivo de `service_role`. Reenvios com a mesma chave (ex.: queda de rede ou clique duplo) retornam o resultado salvo (`idempotentReplay: true`) sem duplicar produtos; reuso da chave com outro arquivo ou outra loja retorna `409 Conflict`.
+- **Duplicados sem sobrescrita:** produtos existentes **nunca são sobrescritos**. O padrão seguro é `skip` (ignorar duplicados), com opção explícita por item ou global de criar como novo produto separado (`create_copy`, omitindo código/SKU conflitante).
+- **Publicação explícita:** o padrão seguro é `draft` (salvar como rascunho). Somente quando o lojista marca explicitamente **"Publicar produtos disponíveis"** os itens com `available = true` passam pela rota oficial `publishProduct`.
+- **Importação linha a linha (parcial segura):** cada linha válida é salva individualmente; se uma linha falhar por conflito inesperado, as demais permanecem salvas e o resultado exibe contadores exatos e orientações amigáveis por linha, sem expor detalhes internos.
+- **Auditoria:** cada importação registra resumo em `audit_logs` (`action = 'catalog_menu_import'`).
+
+---
+
+## 3. Arquitetura Preparada para Fontes Futuras
+
+A tabela `catalog_menu_imports` e os contratos em `@saas/contracts` já preveem o campo `source_type` com suporte futuro a:
+- `ifood_file` e `nine9food_file`: importação de arquivos exportados oficialmente quando houver formato suportado e autorizado.
+- `photo_ocr` e `pdf_ocr`: leitura assistida de cardápio físico por foto ou PDF, sempre passando pela mesma etapa obrigatória de revisão humana e confirmação antes de salvar.
+- `website`: importação estruturada apenas quando houver forma permitida e tecnicamente confiável.
+
+Nenhum dado de cardápio é enviado a serviços externos ou provedores de IA nesta versão, nem há scraping ou uso de credenciais de terceiros.
+
+---
+
+## 4. Roteiro Simples de Homologação (Celular e Computador)
+
+### Pré-requisitos
+- Conta de teste com permissão de gerenciamento de catálogo (`owner`, `admin` ou `manager`) em ambiente de homologação (não usar cardápio real de produção).
+
+### Cenários no Computador (Desktop)
+1. **Acesso pelo catálogo:** abra **Cardápio → Produtos** e clique em **Importar cardápio** (ou acesse pelo menu lateral **Cardápio → Importar cardápio**).
+2. **Download do modelo:** clique em **Baixar planilha-modelo**, abra no Excel ou Google Sheets e verifique os 4 produtos de exemplo com acentos corretos.
+3. **Teste de erro e correção inline:** altere o preço de uma linha para um texto inválido (ex.: `abc`), salve como **CSV UTF-8** e envie o arquivo. Confira se o sistema destaca a linha com erro, clique em **Corrigir**, informe `19,90` e salve.
+4. **Teste de coluna extra:** adicione uma coluna `Complementos` no CSV e reenvie. Confirme que aparece o aviso claro de que essa coluna não será importada nesta versão.
+5. **Confirmação segura (rascunho):** mantenha **Ignorar duplicados** e **Salvar como rascunho** marcados e clique em **Confirmar e importar**. Verifique o resumo final e abra **Ver meu cardápio** para confirmar que os produtos entraram como **Rascunho** e não foram publicados automaticamente.
+6. **Teste de duplicado:** reenvie a mesma planilha e confirme que os itens já criados aparecem como **Possível duplicado** e são ignorados sem alterar os produtos existentes.
+7. **Publicação explícita:** envie um CSV com 2 produtos novos (um com `Disponível = Sim` e outro com `Não`), marque **Publicar produtos disponíveis** e confirme. Verifique que apenas o produto disponível foi publicado na unidade ativa.
+
+### Cenários no Celular (Navegador Responsivo)
+8. **Fluxo mobile:** acesse o Gestor Web pelo celular, abra **Cardápio → Importar cardápio**, selecione o CSV pelo seletor de arquivos do aparelho, revise os cartões sem rolagem horizontal, corrija uma linha e confirme a importação.
+9. **Atalho pós-onboarding (opcional):** ao concluir um novo cadastro de loja no onboarding, confirme que o painel exibe o cartão de boas-vindas com o atalho **Importar cardápio (CSV)**.
