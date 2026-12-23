@@ -508,7 +508,7 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
     {
       id: 'overview',
       title: 'Visão geral',
-      items: [{ href: '/dashboard', label: 'Visão geral', icon: LayoutDashboard, show: role !== 'driver' }],
+      items: [{ href: '/dashboard', label: 'Visão geral', icon: LayoutDashboard, show: role !== 'driver' && !assistedEdit }],
     },
     {
       id: 'catalog',
@@ -516,7 +516,7 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
       items: [
         { href: '/catalog/products', label: 'Produtos', icon: Package, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },
         { href: '/catalog/modifiers', label: 'Complementos', icon: ShoppingBag, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },
-        { href: '/catalog/showcases', label: 'Vitrines e destaques', icon: Sparkles, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },
+        { href: '/catalog/showcases', label: 'Vitrines e destaques', icon: Sparkles, show: catalogEnabled && !assistedEdit && can(Permissions.CATALOG_VIEW) },
       ],
     },
     {
@@ -559,7 +559,7 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
       id: 'marketing',
       title: 'Marketing & Fidelidade',
       items: [
-        { href: '/marketing/conversion', label: 'Conversão', icon: TrendingUp, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },
+        { href: '/marketing/conversion', label: 'Conversão', icon: TrendingUp, show: catalogEnabled && !assistedEdit && can(Permissions.CATALOG_VIEW) },
         { href: '/marketing', label: 'Visão geral', icon: Sparkles, show: crmLoyaltyEnabled && can(Permissions.CRM_VIEW) },
         { href: '/marketing/coupons', label: 'Cupons', icon: TicketPercent, show: crmLoyaltyEnabled && can(Permissions.CRM_VIEW) },
         { href: '/marketing/loyalty', label: 'Cashback e pontos', icon: Award, show: crmLoyaltyEnabled && can(Permissions.LOYALTY_VIEW) },
@@ -586,7 +586,7 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
           href: '/settings',
           label: 'Configurações',
           icon: Settings2,
-          show: catalogEnabled && (can(Permissions.STORE_SETTINGS_MANAGE) || can(Permissions.STORE_UPDATE) || can(Permissions.TENANT_UPDATE) || can(Permissions.TENANT_VIEW) || can(Permissions.STORE_VIEW) || can(Permissions.TENANT_MEMBERS_MANAGE)),
+          show: catalogEnabled && !assistedEdit && (can(Permissions.STORE_SETTINGS_MANAGE) || can(Permissions.STORE_UPDATE) || can(Permissions.TENANT_UPDATE) || can(Permissions.TENANT_VIEW) || can(Permissions.STORE_VIEW) || can(Permissions.TENANT_MEMBERS_MANAGE)),
         },
       ],
     },
@@ -599,7 +599,7 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
           href: '/support',
           label: 'Ajuda e Suporte',
           icon: LifeBuoy,
-          show: can(Permissions.STORE_VIEW),
+          show: !assistedEdit && can(Permissions.STORE_VIEW),
         },
       ],
     },
@@ -775,7 +775,7 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
     router.replace(getDefaultHomeForRole(role));
   };
 
-  const isRoleRouteAllowed = isRouteAllowedForRole(pathname, role);
+  const isRoleRouteAllowed = isRouteAllowedForRole(pathname, role, { assisted: Boolean(assisted || assistedEdit) });
   // Conta exclusivamente de entregador: nunca renderiza o painel administrativo; orienta/redireciona ao app oficial.
   const driverOnly = !assisted && !assistedEdit && !loading && !error && isDriverOnlyAccount(memberships);
   const driverAppUrl = resolveDriverAppUrl(process.env.NEXT_PUBLIC_DRIVER_APP_URL);

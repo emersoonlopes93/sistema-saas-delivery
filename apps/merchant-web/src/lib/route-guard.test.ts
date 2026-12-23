@@ -34,6 +34,11 @@ test('MVP-20/22 Web Route Guard: driver só acessa /deliveries e é redirecionad
   assert.equal(isRouteAllowedForRole('/dashboard', 'manager'), true);
   assert.equal(isRouteAllowedForRole('/orders', 'attendant'), true);
   assert.equal(isRouteAllowedForRole('/deliveries', null), false);
+
+  // Sessões assistidas (leitura ou edição de catálogo) não possuem tenant membership (role === null)
+  assert.equal(isRouteAllowedForRole('/catalog/products', null, { assisted: true }), true);
+  assert.equal(isRouteAllowedForRole('/catalog/modifiers', null, { assisted: true }), true);
+  assert.equal(isRouteAllowedForRole('/dashboard', null, { assisted: true }), true);
 });
 
 test('MVP-20/22 Web: conta somente entregador é identificada; vínculos administrativos preservam o painel', () => {
