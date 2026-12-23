@@ -42,6 +42,11 @@ test('every route is guarded or is in the reviewed allowlist', () => {
 const USER_ONLY_AUTH_ALLOWLIST = new Set([
   'POST /onboarding',
   'GET /onboarding/user-tenants',
+  'GET /onboarding/draft',
+  'PUT /onboarding/draft',
+  'GET /onboarding/cep/:cep',
+  'GET /onboarding/address-autocomplete',
+  'POST /onboarding/address-geocode',
   'POST /payments/online/providers/mercado_pago/oauth/complete',
   'POST /platform/invites/accept',
   'POST /team/invitations/accept',

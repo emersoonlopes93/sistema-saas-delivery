@@ -1,18 +1,26 @@
 import {
   Injectable,
+  Inject,
+  Optional,
+  BadRequestException,
   ConflictException,
   ForbiddenException,
   InternalServerErrorException,
+  NotFoundException,
   Logger,
 } from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { OnboardingInput, OnboardingResponse } from '@saas/contracts';
+import { GEOCODING_PROVIDER, type GeocodingProvider } from '../orders/geocoding.provider.js';
 
 @Injectable()
 export class OnboardingService {
   private readonly logger = new Logger(OnboardingService.name);
 
-  constructor(private readonly supabaseService: SupabaseService) {}
+  constructor(
+    private readonly supabaseService: SupabaseService,
+    @Optional() @Inject(GEOCODING_PROVIDER) private readonly geocoding?: GeocodingProvider,
+  ) {}
 
   private async ensureOperationalOnboardingEligible(userId: string) {
     const admin = this.supabaseService.getAdminClient();
@@ -36,7 +44,7 @@ export class OnboardingService {
 
   async executeOnboarding(
     accessToken: string,
-    input: OnboardingInput,
+    input: OnboardingInput & { setup?: unknown },
     userId?: string,
   ): Promise<OnboardingResponse> {
     if (userId) {
@@ -49,6 +57,8 @@ export class OnboardingService {
     if (error || !data) {
       this.logger.error(`Onboarding RPC failed: ${error?.code ?? 'unknown'}`);
       if (error?.code === '23505') throw new ConflictException('Este identificador de empresa já está em uso');
+      if (error?.code === '23P01') throw new BadRequestException('Os turnos informados não podem se sobrepor.');
+      if (error?.code === '22023') throw new BadRequestException('Revise horários, modalidades, entrega e pagamentos.');
       if (
         error?.code === '42501' ||
         error?.message?.includes('consumer_cannot_onboard') ||
@@ -59,6 +69,131 @@ export class OnboardingService {
       throw new InternalServerErrorException('Falha ao concluir a configuração inicial');
     }
     return data as OnboardingResponse;
+  }
+
+  async lookupCep(rawCep: string) {
+    const cep = String(rawCep ?? '').replace(/\D/g, '');
+    if (!/^\d{8}$/.test(cep)) {
+      throw new BadRequestException('CEP inválido. Informe 8 dígitos.');
+    }
+
+    const fetchJson = async (url: string) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 4000);
+      try {
+        const res = await fetch(url, { signal: controller.signal, headers: { Accept: 'application/json' } });
+        if (!res.ok) return null;
+        return (await res.json()) as Record<string, unknown>;
+      } catch {
+        return null;
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    const via = await fetchJson(`https://viacep.com.br/ws/${cep}/json/`);
+    if (via && via.erro !== true && typeof via.localidade === 'string' && typeof via.uf === 'string') {
+      return {
+        cep,
+        street: typeof via.logradouro === 'string' ? via.logradouro : '',
+        neighborhood: typeof via.bairro === 'string' ? via.bairro : '',
+        city: via.localidade,
+        state: via.uf.toUpperCase().slice(0, 2),
+      };
+    }
+
+    const br = await fetchJson(`https://brasilapi.com.br/api/cep/v1/${cep}`);
+    if (br && typeof br.city === 'string' && typeof br.state === 'string') {
+      return {
+        cep,
+        street: typeof br.street === 'string' ? br.street : '',
+        neighborhood: typeof br.neighborhood === 'string' ? br.neighborhood : '',
+        city: br.city,
+        state: br.state.toUpperCase().slice(0, 2),
+      };
+    }
+
+    throw new NotFoundException('CEP não encontrado.');
+  }
+
+  async autocompleteAddress(
+    userId: string,
+    query: { q: string; city?: string; state?: string },
+  ) {
+    if (!this.geocoding?.isAvailable() || !this.geocoding.autocompleteAddress) {
+      return { status: 'unavailable' as const, suggestions: [], attribution: '' };
+    }
+    const result = await this.geocoding.autocompleteAddress(
+      { text: query.q, city: query.city, state: query.state },
+      { tenantId: `onboarding:${userId}`, storeId: `onboarding:${userId}`, cityHint: query.city, stateHint: query.state },
+    );
+    if (result.status !== 'ok') {
+      return { status: 'unavailable' as const, suggestions: [], attribution: '' };
+    }
+    return result;
+  }
+
+  async geocodeAddress(
+    userId: string,
+    address: { street?: string; number?: string; neighborhood?: string; city?: string; state?: string; zipCode?: string },
+  ) {
+    if (!this.geocoding?.isAvailable()) {
+      return { status: 'unavailable' as const, coordinates: null };
+    }
+    const scope = { tenantId: `onboarding:${userId}`, storeId: `onboarding:${userId}` };
+    const cleanZip = address.zipCode?.replace(/\D/g, '') || undefined;
+    if (address.street && address.number && address.neighborhood && address.city && address.state && cleanZip?.length === 8) {
+      const exact = await this.geocoding.resolveAddress(
+        {
+          street: address.street,
+          number: address.number,
+          neighborhood: address.neighborhood,
+          city: address.city,
+          state: address.state.toUpperCase().slice(0, 2),
+          zipCode: cleanZip,
+        },
+        scope,
+      );
+      if (exact.status === 'resolved') {
+        return { status: 'resolved' as const, coordinates: exact.coordinates, precision: exact.precision };
+      }
+    }
+    if (this.geocoding.resolveApproximateLocation) {
+      const approx = await this.geocoding.resolveApproximateLocation(
+        {
+          street: address.street,
+          number: address.number,
+          neighborhood: address.neighborhood,
+          city: address.city,
+          state: address.state?.toUpperCase().slice(0, 2),
+          zipCode: cleanZip,
+        },
+        scope,
+      );
+      if (approx.status === 'resolved') {
+        return { status: 'resolved' as const, coordinates: approx.coordinates, precision: approx.precision };
+      }
+    }
+    return { status: 'not_found' as const, coordinates: null };
+  }
+
+  async getDraft(userId: string) {
+    await this.ensureOperationalOnboardingEligible(userId);
+    const { data, error } = await this.supabaseService.getAdminClient()
+      .from('merchant_onboarding_drafts').select('draft,updated_at').eq('user_id', userId).maybeSingle();
+    if (error) throw new InternalServerErrorException('Não foi possível recuperar sua configuração.');
+    return { draft: data?.draft ?? null, updatedAt: data?.updated_at ?? null };
+  }
+
+  async saveDraft(userId: string, draft: Record<string, unknown>, expectedUpdatedAt: string | null = null) {
+    await this.ensureOperationalOnboardingEligible(userId);
+    const { data, error } = await this.supabaseService.getAdminClient().rpc('save_merchant_onboarding_draft', {
+      p_user_id: userId, p_draft: draft, p_expected: expectedUpdatedAt,
+    });
+    if (error?.code === '40001') throw new ConflictException('A configuração mudou em outro dispositivo. Recarregue para recuperar a versão salva.');
+    if (error?.code === '42501') throw new ForbiddenException('Esta configuração não está mais disponível.');
+    if (error || !data) throw new InternalServerErrorException('Não foi possível salvar sua configuração.');
+    return { saved: true, updatedAt: data as string };
   }
 
   async getUserTenants(userId: string, accessToken: string) {

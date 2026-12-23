@@ -111,6 +111,13 @@ export class PlatformAdminController {
 
   /* ---- Tenants & Lojas ---- */
 
+  @Get('signup-leads')
+  @RequirePlatformPermissions(PlatformPermissions.TENANTS_MANAGE)
+  @RequirePrivilegedMfa()
+  listSignupLeads(@Query('offset') offset?: string) {
+    return this.tenantsService.listSignupLeads(offset);
+  }
+
   @Get('tenant-options')
   @RequirePlatformPermissions(PlatformPermissions.BILLING_MANAGE)
   @RequirePrivilegedMfa()
