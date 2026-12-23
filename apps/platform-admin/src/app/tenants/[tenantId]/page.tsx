@@ -59,12 +59,12 @@ export default function PlatformTenantDetailPage() {
   const [ownerInspectionReason, setOwnerInspectionReason] = React.useState('');
   const [ownerInspectBusy, setOwnerInspectBusy] = React.useState(false);
 
-  // MVP-15B.3-B: this is a CONSENT REQUEST, never an edit session.
+  // Direct audited catalog edit session for platform owner (no tenant pre-approval wait).
   const [editConsentOpen, setEditConsentOpen] = React.useState(false);
   const [editConsentStoreId, setEditConsentStoreId] = React.useState('');
   const [editConsentReason, setEditConsentReason] = React.useState('');
-  const [editConsentMinutes, setEditConsentMinutes] = React.useState(15);
-  const [editConsentActions, setEditConsentActions] = React.useState<AssistedCatalogEditAction[]>([]);
+  const [editConsentMinutes, setEditConsentMinutes] = React.useState(30);
+  const [editConsentActions, setEditConsentActions] = React.useState<AssistedCatalogEditAction[]>([...ASSISTED_CATALOG_EDIT_ACTIONS]);
   const [editConsentBusy, setEditConsentBusy] = React.useState(false);
   const editConsentKey = React.useRef<string | null>(null);
   const [editConsentRequests, setEditConsentRequests] = React.useState<any[]>([]);
@@ -158,20 +158,29 @@ export default function PlatformTenantDetailPage() {
     }
   }
 
-  async function requestCatalogEditConsent(e: React.FormEvent) {
+  async function startDirectCatalogEdit(e: React.FormEvent) {
     e.preventDefault();
     if (!tenantId || !isPlatformOwner || !detail) return;
     setEditConsentBusy(true); setError(''); setNotice('');
     try {
       if (profile?.aal !== 'aal2' || !profile.isMfaVerified) {
-        throw new Error('Solicitar edição exige MFA AAL2.');
+        throw new Error('Editar catálogo exige MFA AAL2.');
       }
       const store = (detail.stores ?? []).find((s: any) => s.id === editConsentStoreId && s.status === 'active');
       if (!store) throw new Error('Selecione uma loja ativa.');
       if (!editConsentActions.length) throw new Error('Selecione ao menos uma operação do catálogo.');
+      const target = process.env.NEXT_PUBLIC_MERCHANT_WEB_URL;
+      if (!target) throw new Error('Destino do painel do cliente não configurado.');
+      const merchantUrl = new URL(target);
+      if (merchantUrl.username || merchantUrl.password || merchantUrl.search || merchantUrl.hash ||
+          merchantUrl.pathname !== '/' ||
+          (merchantUrl.protocol !== 'https:' &&
+            !(process.env.NODE_ENV === 'development' && merchantUrl.hostname === 'localhost'))) {
+        throw new Error('Endereço do painel do cliente inválido.');
+      }
       if (!editConsentKey.current) editConsentKey.current = crypto.randomUUID();
-      const result = await platformApiClient<{ id: string; status: string }>(
-        '/platform/assistance/catalog-consent/requests', {
+      const session = await platformApiClient<{ requestId: string; sessionId: string; handoffCode: string }>(
+        '/platform/assistance/catalog-consent/direct-sessions', {
           method: 'POST',
           headers: { 'x-idempotency-key': editConsentKey.current },
           body: JSON.stringify({
@@ -181,15 +190,23 @@ export default function PlatformTenantDetailPage() {
           }),
         },
       );
-      if (result.status !== 'pending') throw new Error('Solicitação sem confirmação pendente.');
+      if (!session.handoffCode || !/^[A-Za-z0-9_-]{43}$/.test(session.handoffCode)) {
+        throw new Error('Handoff de edição não confirmado pela API.');
+      }
       editConsentKey.current = null;
-      setEditConsentOpen(false);
-      setEditConsentReason(''); setEditConsentActions([]);
-      setNotice('Solicitação registrada. O owner/admin da empresa deve autorizá-la em Suporte → Autorizações de assistência. Nenhuma edição foi habilitada.');
-      await load();
+      const form = document.createElement('form');
+      form.action = new URL('/api/assistance/edit-handoff', merchantUrl.origin).href;
+      form.method = 'POST';
+      form.enctype = 'application/x-www-form-urlencoded';
+      const code = document.createElement('input');
+      code.type = 'hidden';
+      code.name = 'handoffCode';
+      code.value = session.handoffCode;
+      form.appendChild(code);
+      document.body.appendChild(form);
+      form.submit();
     } catch (err: any) {
-      setError(err?.message || 'Não foi possível solicitar autorização.');
-    } finally {
+      setError(err?.message || 'Não foi possível abrir o painel em modo de edição.');
       setEditConsentBusy(false);
     }
   }
@@ -338,7 +355,7 @@ export default function PlatformTenantDetailPage() {
                   Acessar painel do cliente
                 </Button>
                 <Button variant="outline" onClick={() => setEditConsentOpen(true)}>
-                  Solicitar autorização para editar catálogo
+                  Editar cardápio do cliente
                 </Button>
               </>
             ) : can(PlatformPermissions.SUPPORT_ACCESS_REQUEST) ? (
@@ -465,7 +482,7 @@ export default function PlatformTenantDetailPage() {
       {isPlatformOwner && editConsentRequests.length > 0 && (
         <Card>
           <CardContent className="space-y-3 p-6">
-            <h2 className="text-base font-semibold">Solicitações de Edição Assistida de Catálogo</h2>
+            <h2 className="text-base font-semibold">Histórico de Edição Assistida de Catálogo</h2>
             <div className="divide-y divide-border">
               {editConsentRequests.map((reqItem: any) => {
                 const isExpired = reqItem.expires_at ? Date.parse(reqItem.expires_at) <= Date.now() : false;
@@ -476,7 +493,8 @@ export default function PlatformTenantDetailPage() {
                       <div>
                         <p className="font-medium">{reqItem.reason}</p>
                         <p className="text-xs text-muted-foreground">
-                          Status: {isExpired && reqItem.status === 'approved' ? 'expired' : reqItem.status}
+                          Modo: {reqItem.authorization_mode === 'platform_owner_direct' ? 'Direto (Super Admin)' : 'Consentido'}
+                          {' · '}Status: {isExpired && reqItem.status === 'approved' ? 'expired' : reqItem.status}
                           {' · '}Ações: {(reqItem.approved_actions ?? reqItem.requested_actions ?? []).join(', ')}
                           {reqItem.expires_at ? ` · Expira: ${new Date(reqItem.expires_at).toLocaleString('pt-BR')}` : ''}
                         </p>
@@ -683,11 +701,11 @@ export default function PlatformTenantDetailPage() {
       <ModalForm
         open={editConsentOpen}
         onOpenChange={setEditConsentOpen}
-        title="Solicitar edição assistida do catálogo"
-        description="A edição NÃO será ativada agora. O responsável do tenant deverá aprovar ações específicas e o impacto no catálogo compartilhado entre lojas."
-        submitLabel="Enviar solicitação ao lojista"
+        title="Editar cardápio do estabelecimento"
+        description="Exclusivo do proprietário com MFA AAL2. Abre o painel do cliente diretamente em modo de edição assistida (5–30 minutos), com auditoria e histórico de todas as alterações."
+        submitLabel="Abrir painel para editar cardápio"
         isLoading={editConsentBusy}
-        onSubmit={requestCatalogEditConsent}
+        onSubmit={startDirectCatalogEdit}
       >
         <div className="space-y-4">
           <div>
@@ -702,19 +720,19 @@ export default function PlatformTenantDetailPage() {
             </select>
           </div>
           <div>
-            <Label htmlFor="edit-consent-reason" required>Justificativa</Label>
+            <Label htmlFor="edit-consent-reason" required>Justificativa (registrada na auditoria)</Label>
             <textarea id="edit-consent-reason" required minLength={10} maxLength={500}
               value={editConsentReason} onChange={e => setEditConsentReason(e.target.value)}
               className="mt-1 min-h-20 w-full rounded-md border border-input bg-background p-3 text-sm"
               placeholder="Descreva o trabalho que a equipe realizará no cardápio..." />
           </div>
           <div>
-            <Label htmlFor="edit-consent-duration">Tempo solicitado (5–30 minutos)</Label>
+            <Label htmlFor="edit-consent-duration">Duração da sessão (5–30 minutos)</Label>
             <Input id="edit-consent-duration" type="number" min={5} max={30} required
               value={editConsentMinutes} onChange={e => setEditConsentMinutes(Number(e.target.value))} />
           </div>
           <fieldset className="space-y-2">
-            <legend className="text-sm font-medium">Ações solicitadas (autorização individual)</legend>
+            <legend className="text-sm font-medium">Ações habilitadas nesta sessão</legend>
             {ASSISTED_CATALOG_EDIT_ACTIONS.map(action => {
               const detail = ASSISTED_CATALOG_ACTION_DETAILS[action];
               return (
@@ -736,7 +754,7 @@ export default function PlatformTenantDetailPage() {
           </fieldset>
           <p className="text-xs text-amber-700">
             ATENÇÃO: produtos, variantes, categorias e complementos são compartilhados pelo tenant.
-            As alterações futuras poderão afetar outras lojas. O lojista deverá reconhecer esse impacto.
+            Todas as alterações feitas nesta sessão ficam gravadas na auditoria e no histórico de edições.
           </p>
         </div>
       </ModalForm>

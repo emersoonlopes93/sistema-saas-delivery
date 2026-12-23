@@ -20,6 +20,18 @@ import { PlatformAssistedCatalogConsentService } from './platform-assisted-catal
 export class PlatformCatalogConsentController {
   constructor(private readonly consent: PlatformAssistedCatalogConsentService) {}
 
+  @Post('direct-sessions')
+  @RequirePlatformPermissions(PlatformPermissions.SUPPORT_ACCESS_APPROVE)
+  @RequirePrivilegedMfa()
+  @Header('Cache-Control', 'private, no-store')
+  @Header('Referrer-Policy', 'no-referrer')
+  startDirect(@Req() req: any, @Body() body: unknown) {
+    return this.consent.startDirectSession(
+      req.platformUser as PlatformAuthenticatedUser,
+      body, req.headers['x-idempotency-key'], req.correlationId,
+    );
+  }
+
   @Post('requests')
   @RequirePlatformPermissions(PlatformPermissions.SUPPORT_ACCESS_APPROVE)
   @RequirePrivilegedMfa()

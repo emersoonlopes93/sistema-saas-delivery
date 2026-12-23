@@ -93,7 +93,7 @@ export class PlatformAssistedCatalogConsentService {
     this.platformOwner(actor);
     const status = this.parseStatus(rawStatus);
     let q = this.db.from('support_assistance_edit_requests')
-      .select('id,tenant_id,store_id,ticket_id,impact_scope,requested_actions,requested_duration_minutes,reason,status,approved_actions,approved_duration_minutes,tenant_shared_catalog_impact_acknowledged,created_at,approved_at,expires_at,revoked_at')
+      .select('id,tenant_id,store_id,ticket_id,authorization_mode,impact_scope,requested_actions,requested_duration_minutes,reason,status,approved_actions,approved_duration_minutes,tenant_shared_catalog_impact_acknowledged,created_at,approved_at,expires_at,revoked_at')
       .eq('requested_by_platform_user_id', actor.platformUserId)
       .order('created_at', { ascending: false }).limit(50);
     if (status) q = q.eq('status', status);
@@ -114,7 +114,7 @@ export class PlatformAssistedCatalogConsentService {
     this.tenantApprover(role);
     const status = this.parseStatus(rawStatus);
     let q = this.db.from('support_assistance_edit_requests')
-      .select('id,tenant_id,store_id,ticket_id,impact_scope,requested_actions,requested_duration_minutes,reason,status,approved_actions,approved_duration_minutes,tenant_shared_catalog_impact_acknowledged,created_at,approved_at,expires_at,revoked_at')
+      .select('id,tenant_id,store_id,ticket_id,authorization_mode,impact_scope,requested_actions,requested_duration_minutes,reason,status,approved_actions,approved_duration_minutes,tenant_shared_catalog_impact_acknowledged,created_at,approved_at,expires_at,revoked_at')
       .eq('tenant_id', tenantId)
       .order('created_at', { ascending: false }).limit(50);
     if (status) q = q.eq('status', status);
@@ -177,6 +177,50 @@ export class PlatformAssistedCatalogConsentService {
     if (allowlist.size > 0 && !allowlist.has(tenantId)) {
       throw new ForbiddenException('Edição assistida restrita aos estabelecimentos autorizados neste ambiente.');
     }
+  }
+
+  async startDirectSession(
+    actor: PlatformAuthenticatedUser,
+    rawBody: unknown,
+    idempotencyHeader: unknown,
+    correlationId?: string,
+  ) {
+    this.assertEditEnabled();
+    this.platformOwner(actor);
+    const input = requestAssistedCatalogEditSchema.safeParse(rawBody);
+    if (!input.success) throw new BadRequestException('Solicitação de edição assistida inválida.');
+    if (typeof idempotencyHeader !== 'string' ||
+        !/^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$/.test(idempotencyHeader)) {
+      throw new BadRequestException('Header x-idempotency-key (UUID) obrigatório.');
+    }
+    const data = input.data;
+    this.assertTenantAllowedForEdit(data.tenantId);
+    const handoffCode = generateOpaqueSecret();
+    const { data: result, error } = await this.db.rpc('start_direct_assisted_catalog_edit_atomic', {
+      p_actor_platform_user_id: actor.platformUserId,
+      p_tenant_id: data.tenantId,
+      p_store_id: data.storeId,
+      p_ticket_id: data.ticketId ?? null,
+      p_reason: data.reason,
+      p_actions: data.actions,
+      p_duration_minutes: data.durationMinutes,
+      p_client_request_id: idempotencyHeader,
+      p_handoff_hash: sha256Hex(handoffCode),
+      p_correlation_id: this.correlation(correlationId),
+    });
+    if (error) this.failure(error);
+    const row = Array.isArray(result) ? result[0] : result;
+    if (!row || typeof row.session_id !== 'string' || typeof row.request_id !== 'string') {
+      throw new InternalServerErrorException('Sessão direta de edição não confirmada.');
+    }
+    return {
+      requestId: row.request_id as string,
+      sessionId: row.session_id as string,
+      handoffCode,
+      handoffExpiresAt: row.handoff_expires_at as string,
+      expiresAt: row.session_expires_at as string,
+      grantedActions: (row.granted_actions ?? []) as AssistedCatalogEditAction[],
+    };
   }
 
   async openSession(actor: PlatformAuthenticatedUser, requestId: string, correlationId?: string) {
@@ -339,7 +383,7 @@ export class PlatformAssistedCatalogConsentService {
       tenantSlug: row.tenant_slug as string,
       storeId: row.store_id as string,
       actorPlatformUserId: row.actor_platform_user_id as string,
-      approvedByTenantUserId: row.approved_by_tenant_user_id as string,
+      approvedByTenantUserId: (row.approved_by_tenant_user_id as string | null) ?? null,
       grantedActions: (row.granted_actions ?? []) as AssistedCatalogEditAction[],
       expiresAt: row.expires_at as string,
     };

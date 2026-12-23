@@ -461,3 +461,97 @@ test('MVP-15B.3-C: ambiguous image upload RPC result never triggers premature de
     delete process.env.ASSISTED_CATALOG_EDIT_ALLOWED_TENANT_IDS;
   }
 });
+
+test('Direct platform-owner catalog edit session: bypasses tenant approval while preserving AAL2, flag, allowlist and hashed handoff', async () => {
+  const rpcCalls: Array<{ fn: string; params: Record<string, unknown> }> = [];
+  const directSupabase: any = {
+    getAdminClient: () => ({
+      rpc: async (fn: string, params: Record<string, unknown>) => {
+        rpcCalls.push({ fn, params });
+        if (fn === 'start_direct_assisted_catalog_edit_atomic') {
+          return {
+            data: [{
+              request_id: '22222222-2222-4222-8222-222222222222',
+              session_id: '11111111-1111-4111-8111-111111111111',
+              handoff_expires_at: new Date(Date.now() + 60_000).toISOString(),
+              session_expires_at: new Date(Date.now() + 900_000).toISOString(),
+              granted_actions: params.p_actions,
+            }],
+            error: null,
+          };
+        }
+        if (fn === 'authorize_assisted_catalog_edit_atomic') {
+          return {
+            data: [{
+              session_id: '11111111-1111-4111-8111-111111111111',
+              request_id: '22222222-2222-4222-8222-222222222222',
+              tenant_id: TENANT_ID,
+              tenant_name: 'Tenant Direto',
+              tenant_slug: 'tenant-direto',
+              store_id: STORE_ID,
+              actor_platform_user_id: '33333333-3333-4333-8333-333333333333',
+              approved_by_tenant_user_id: null,
+              granted_actions: ['catalog.product.update'],
+              expires_at: new Date(Date.now() + 600_000).toISOString(),
+            }],
+            error: null,
+          };
+        }
+        return { data: null, error: null };
+      },
+    }),
+  };
+  const service = new PlatformAssistedCatalogConsentService(directSupabase);
+  const ownerActor: any = {
+    platformUserId: '33333333-3333-4333-8333-333333333333',
+    userId: 'u-owner',
+    email: 'owner@pedehub.com',
+    fullName: 'Owner',
+    role: 'platform_owner',
+    mfaEnforced: true,
+    aal: 'aal2',
+    isMfaVerified: true,
+  };
+  const payload = {
+    tenantId: TENANT_ID,
+    storeId: STORE_ID,
+    impactScope: 'tenant_shared_catalog',
+    reason: 'Ajuste emergencial de preços e itens do cardápio via suporte.',
+    actions: ['catalog.product.update', 'catalog.variant.update'],
+    durationMinutes: 15,
+  };
+
+  // Fail-closed when flag is off
+  process.env.ASSISTED_CATALOG_EDIT_ENABLED = 'false';
+  await assert.rejects(() => service.startDirectSession(ownerActor, payload, IDEM_KEY), ForbiddenException);
+
+  // Fail-closed for AAL1 or non-owner
+  process.env.ASSISTED_CATALOG_EDIT_ENABLED = 'true';
+  await assert.rejects(() => service.startDirectSession({ ...ownerActor, aal: 'aal1' }, payload, IDEM_KEY), ForbiddenException);
+  await assert.rejects(() => service.startDirectSession({ ...ownerActor, role: 'support' }, payload, IDEM_KEY), ForbiddenException);
+
+  // Allowlist still enforced when configured
+  process.env.ASSISTED_CATALOG_EDIT_ALLOWED_TENANT_IDS = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
+  try {
+    await assert.rejects(() => service.startDirectSession(ownerActor, payload, IDEM_KEY), ForbiddenException);
+  } finally {
+    delete process.env.ASSISTED_CATALOG_EDIT_ALLOWED_TENANT_IDS;
+  }
+
+  // Happy path: starts direct session with hashed handoff (never plaintext)
+  const started = await service.startDirectSession(ownerActor, payload, IDEM_KEY, 'corr-direct-1');
+  assert.equal(started.requestId, '22222222-2222-4222-8222-222222222222');
+  assert.equal(started.sessionId, '11111111-1111-4111-8111-111111111111');
+  assert.match(started.handoffCode, /^[A-Za-z0-9_-]{43}$/);
+  assert.deepEqual(started.grantedActions, payload.actions);
+
+  const startCall = rpcCalls.find((c) => c.fn === 'start_direct_assisted_catalog_edit_atomic')!;
+  assert.ok(startCall);
+  assert.match(String(startCall.params.p_handoff_hash), /^[0-9a-f]{64}$/);
+  assert.ok(!JSON.stringify(startCall.params).includes(started.handoffCode));
+
+  // authorizeEditSession accepts null approved_by_tenant_user_id for direct sessions
+  const ctx = await service.authorizeEditSession(TOKEN, 'catalog.product.update', 'corr-direct-2');
+  assert.equal(ctx.approvedByTenantUserId, null);
+  assert.equal(ctx.tenantId, TENANT_ID);
+});
