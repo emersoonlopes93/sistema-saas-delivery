@@ -41,7 +41,11 @@ export class MenuImportController {
   @Get('template')
   @RequirePermissions(Permissions.CATALOG_VIEW)
   @Header('Cache-Control', 'no-store')
-  downloadTemplate(@Query('format') format: string | undefined, @Res({ passthrough: true }) res: any) {
+  downloadTemplate(
+    @Query('format') format: string | undefined,
+    @Query('kind') kind: string | undefined,
+    @Res({ passthrough: true }) res: any,
+  ) {
     if (format === 'xlsx') {
       const template = this.menuImport.getTemplateXlsx();
       res.setHeader(
@@ -51,7 +55,9 @@ export class MenuImportController {
       res.setHeader('Content-Disposition', `attachment; filename="${template.filename}"`);
       return new StreamableFile(template.buffer);
     }
-    const template = this.menuImport.getTemplateCsv();
+    const csvKind =
+      kind === 'pizzas' || kind === 'combos' ? kind : 'products';
+    const template = this.menuImport.getTemplateCsv(csvKind);
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="${template.filename}"`);
     return template.content;
@@ -70,7 +76,12 @@ export class MenuImportController {
     @Body('columnMapping') columnMapping?: string,
     @Body('sheetName') sheetName?: string,
   ) {
-    return this.menuImport.previewCsv(req.tenant.id, file, columnMapping, sheetName);
+    return this.menuImport.previewCsv(req.tenant.id, file, columnMapping, sheetName, {
+      tenantId: req.tenant.id,
+      storeId: req.store.id,
+      userId: req.user.id,
+      role: req.tenant.role,
+    });
   }
 
   @Post('preview-media')
@@ -87,13 +98,24 @@ export class MenuImportController {
   ) {
     const consented =
       externalProcessingConsent === true || externalProcessingConsent === 'true';
-    return this.menuImport.previewMedia(req.tenant.id, file, consented);
+    return this.menuImport.previewMedia(req.tenant.id, file, consented, {
+      tenantId: req.tenant.id,
+      storeId: req.store.id,
+      userId: req.user.id,
+      role: req.tenant.role,
+    });
   }
 
   @Post('commit')
   @RequirePermissions(Permissions.CATALOG_CREATE, Permissions.CATALOG_UPDATE)
   commit(@Req() req: any, @Body() body: unknown) {
-    return this.menuImport.commitImport(req.tenant.id, req.store.id, req.user.id, body);
+    return this.menuImport.commitImport(
+      req.tenant.id,
+      req.store.id,
+      req.user.id,
+      body,
+      req.tenant.role,
+    );
   }
 
   @Get('history')

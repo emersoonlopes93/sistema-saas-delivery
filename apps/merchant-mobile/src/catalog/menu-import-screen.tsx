@@ -17,8 +17,12 @@ import {
   parseMenuImportPriceToCents,
   type MenuImportCapabilitiesResponse,
   type MenuImportCommitResponse,
+  type MenuImportCsvTemplateKind,
   type MenuImportDuplicatePolicy,
+  type MenuImportPizzaPricingPolicy,
+  type MenuImportPreviewCombo,
   type MenuImportPreviewModifierGroup,
+  type MenuImportPreviewPizza,
   type MenuImportPreviewResponse,
   type MenuImportPreviewRow,
   type MenuImportPublishMode,
@@ -95,6 +99,8 @@ export function MenuImportScreen() {
   const [selectedSheet, setSelectedSheet] = useState("");
   const [rows, setRows] = useState<MobileRow[]>([]);
   const [modifierGroups, setModifierGroups] = useState<MenuImportPreviewModifierGroup[]>([]);
+  const [pizzas, setPizzas] = useState<MenuImportPreviewPizza[]>([]);
+  const [combos, setCombos] = useState<MenuImportPreviewCombo[]>([]);
   const [editingRow, setEditingRow] = useState<MobileRow | null>(null);
 
   const [duplicatePolicy, setDuplicatePolicy] = useState<MenuImportDuplicatePolicy>("skip");
@@ -116,6 +122,8 @@ export function MenuImportScreen() {
     setPreview(null);
     setRows([]);
     setModifierGroups([]);
+    setPizzas([]);
+    setCombos([]);
     setResult(null);
     setError("");
     setNotice("");
@@ -139,25 +147,55 @@ export function MenuImportScreen() {
     };
   }, [online, can, scopeKey]);
 
+  const canImportStructured = preview?.structuredAccess?.canImportPizzas !== false;
+
   const counts = useMemo(() => {
     const ready = rows.filter((r) => r.status === "ready").length;
     const duplicate = rows.filter((r) => r.status === "duplicate").length;
     const err = rows.filter((r) => r.status === "error").length;
-    const willImport = rows.filter((r) => {
+    const willImportSimple = rows.filter((r) => {
       if (r.status === "error") return false;
       if (r.status === "ready") return true;
       return (r.duplicateResolution ?? duplicatePolicy) === "create_copy";
     }).length;
-    return { total: rows.length, ready, duplicate, err, willImport };
-  }, [rows, duplicatePolicy]);
+    const willImportPizzas = canImportStructured
+      ? pizzas.filter(
+          (p) =>
+            p.status !== "error" &&
+            (p.status === "ready" || (p.duplicateResolution ?? duplicatePolicy) === "create_copy"),
+        ).length
+      : 0;
+    const willImportCombos = canImportStructured
+      ? combos.filter(
+          (c) =>
+            c.status !== "error" &&
+            (c.status === "ready" || (c.duplicateResolution ?? duplicatePolicy) === "create_copy"),
+        ).length
+      : 0;
+    return {
+      total: rows.length,
+      ready,
+      duplicate,
+      err,
+      willImport: willImportSimple + willImportPizzas + willImportCombos,
+      willImportPizzas,
+      willImportCombos,
+    };
+  }, [rows, pizzas, combos, duplicatePolicy, canImportStructured]);
 
-  function downloadCsvTemplate() {
-    const csv = generateMenuImportCsvTemplate();
+  function downloadCsvTemplate(kind: MenuImportCsvTemplateKind = "products") {
+    const csv = generateMenuImportCsvTemplate(kind);
+    const filename =
+      kind === "pizzas"
+        ? "modelo-pizzas-pedehub.csv"
+        : kind === "combos"
+          ? "modelo-combos-pedehub.csv"
+          : "modelo-cardapio-pedehub.csv";
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = "modelo-cardapio-pedehub.csv";
+    a.download = filename;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -199,6 +237,8 @@ export function MenuImportScreen() {
       setSelectedSheet(res.selectedSheet ?? "");
       setRows(res.rows.map((r) => ({ ...r })));
       setModifierGroups(res.modifierGroups ? [...res.modifierGroups] : []);
+      setPizzas(res.pizzas ? [...res.pizzas] : []);
+      setCombos(res.combos ? [...res.combos] : []);
       setIdempotencyKey(`imp-${randomId()}`);
       setStep("review");
       setNotice("");
@@ -241,6 +281,8 @@ export function MenuImportScreen() {
       setPreview(res);
       setRows(res.rows.map((r) => ({ ...r })));
       setModifierGroups(res.modifierGroups ? [...res.modifierGroups] : []);
+      setPizzas(res.pizzas ? [...res.pizzas] : []);
+      setCombos(res.combos ? [...res.combos] : []);
       setIdempotencyKey(`imp-${randomId()}`);
       setStep("review");
       setNotice("Revise os itens e preços identificados antes de confirmar.");
@@ -259,14 +301,16 @@ export function MenuImportScreen() {
   async function confirmImport() {
     if (!preview || !online || busy) return;
     const valid = rows.filter((r) => r.status !== "error" && r.priceCents !== null);
-    if (valid.length === 0) {
+    const validPizzas = canImportStructured ? pizzas.filter((p) => p.status !== "error") : [];
+    const validCombos = canImportStructured ? combos.filter((c) => c.status !== "error") : [];
+    if (valid.length === 0 && validPizzas.length === 0 && validCombos.length === 0) {
       setError("Corrija os erros antes de confirmar a importação.");
       return;
     }
     const generation = epoch.generation;
     setBusy(true);
     setError("");
-    setNotice("Salvando produtos no seu cardápio...");
+    setNotice("Salvando cardápio...");
     try {
       const res = await api<MenuImportCommitResponse>("/catalog/import/commit", {
         method: "POST",
@@ -303,6 +347,37 @@ export function MenuImportScreen() {
                 })),
               }
             : {}),
+          ...(validPizzas.length > 0
+            ? {
+                pizzas: validPizzas.map((p) => ({
+                  id: p.id,
+                  category: p.category,
+                  name: p.name,
+                  description: p.description ?? null,
+                  available: p.available,
+                  pricingPolicy: p.pricingPolicy,
+                  sizes: p.sizes,
+                  flavors: p.flavors,
+                  ...(p.duplicateResolution ? { duplicateResolution: p.duplicateResolution } : {}),
+                })),
+              }
+            : {}),
+          ...(validCombos.length > 0
+            ? {
+                combos: validCombos.map((c) => ({
+                  id: c.id,
+                  category: c.category,
+                  name: c.name,
+                  description: c.description ?? null,
+                  available: c.available,
+                  pricingMode: c.pricingMode,
+                  basePriceCents: c.basePriceCents,
+                  discountValue: c.discountValue,
+                  groups: c.groups,
+                  ...(c.duplicateResolution ? { duplicateResolution: c.duplicateResolution } : {}),
+                })),
+              }
+            : {}),
         },
         timeoutMs: 90_000,
       });
@@ -330,6 +405,8 @@ export function MenuImportScreen() {
     setSelectedSheet("");
     setRows([]);
     setModifierGroups([]);
+    setPizzas([]);
+    setCombos([]);
     setResult(null);
     setError("");
     setNotice("");
@@ -398,7 +475,7 @@ export function MenuImportScreen() {
                 <strong>Enviar planilha Excel (.xlsx) ou CSV</strong>
               </div>
               <p className="muted" style={{ fontSize: 13 }}>
-                Importa categorias, produtos, variações de tamanho e grupos de complementos (na aba Complementos do Excel). Tudo entra para conferência antes de salvar.
+                Importa categorias, produtos, variações, complementos, pizzas com sabores e combos. Tudo entra como rascunho para conferência antes de salvar.
               </p>
               <input
                 ref={sheetInputRef}
@@ -419,14 +496,32 @@ export function MenuImportScreen() {
                 <Upload size={16} />
                 <span>{busy ? "Lendo planilha..." : "Selecionar arquivo (.xlsx ou .csv)"}</span>
               </button>
-              <button
-                type="button"
-                className="btn"
-                onClick={downloadCsvTemplate}
-              >
-                <Download size={16} />
-                <span>Baixar planilha modelo (CSV)</span>
-              </button>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => downloadCsvTemplate("products")}
+                >
+                  <Download size={16} />
+                  <span>Modelo CSV Produtos</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => downloadCsvTemplate("pizzas")}
+                >
+                  <Download size={16} />
+                  <span>Modelo CSV Pizzas</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => downloadCsvTemplate("combos")}
+                >
+                  <Download size={16} />
+                  <span>Modelo CSV Combos</span>
+                </button>
+              </div>
             </div>
           ) : (
             <div className="card stack">
@@ -496,9 +591,19 @@ export function MenuImportScreen() {
               </button>
             </div>
             <p className="muted" style={{ fontSize: 12.5 }}>
-              {counts.total} item(ns) · {counts.ready} pronto(s) · {counts.duplicate} duplicado(s) · {counts.err} erro(s)
+              {counts.total} produto(s) · {counts.ready} pronto(s) · {counts.duplicate} duplicado(s) · {counts.err} erro(s)
+              {pizzas.length > 0 ? ` · ${pizzas.length} pizza(s)` : ""}
+              {combos.length > 0 ? ` · ${combos.length} combo(s)` : ""}
               {modifierGroups.length > 0 ? ` · ${modifierGroups.length} grupo(s) de complementos` : ""}
             </p>
+            {preview.structuredNotice && (
+              <Message>{preview.structuredNotice}</Message>
+            )}
+            {(pizzas.length > 0 || combos.length > 0) &&
+              preview.structuredAccess &&
+              !preview.structuredAccess.canImportPizzas && (
+                <Message error>{preview.structuredAccess.reason}</Message>
+              )}
             {preview.sheets && preview.sheets.length > 1 && file && (
               <Field label="Aba da planilha">
                 <select
@@ -577,6 +682,115 @@ export function MenuImportScreen() {
             </div>
           ))}
 
+          {pizzas.map((pizza) => (
+            <div key={pizza.id} className="card stack" style={{ gap: 8 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                <div>
+                  <StatusBadge
+                    tone={
+                      pizza.status === "ready"
+                        ? "success"
+                        : pizza.status === "duplicate"
+                          ? "warn"
+                          : "danger"
+                    }
+                  >
+                    Pizza · {pizza.status === "ready" ? "Pronta" : pizza.status === "duplicate" ? "Duplicada" : "Corrigir"}
+                  </StatusBadge>
+                  <strong style={{ display: "block", marginTop: 4 }}>{pizza.name}</strong>
+                  <small className="muted">{pizza.category}</small>
+                </div>
+                <button
+                  type="button"
+                  className="compact-btn"
+                  onClick={() => setPizzas((prev) => prev.filter((p) => p.id !== pizza.id))}
+                >
+                  <Trash2 size={14} /> Remover
+                </button>
+              </div>
+              <Field label="Regra de cobrança">
+                <select
+                  value={pizza.pricingPolicy}
+                  onChange={(e) =>
+                    setPizzas((prev) =>
+                      prev.map((p) =>
+                        p.id === pizza.id
+                          ? { ...p, pricingPolicy: e.target.value as MenuImportPizzaPricingPolicy }
+                          : p,
+                      ),
+                    )
+                  }
+                >
+                  <option value="highest">Cobrar o sabor mais caro</option>
+                  <option value="proportional">Cobrar a média dos sabores</option>
+                </select>
+              </Field>
+              <div className="stack" style={{ gap: 4 }}>
+                {pizza.flavors.map((flv, fIdx) => (
+                  <div key={`${pizza.id}-mflv-${fIdx}`} style={{ fontSize: 12.5 }}>
+                    <strong>{flv.name}</strong>
+                    {flv.willReuseFlavor && <small className="muted"> · Reutilizar existente</small>}
+                    <div className="muted">
+                      {pizza.sizes
+                        .map((sz) => {
+                          const price = flv.pricesBySize[sz.name];
+                          return `${sz.name}: ${typeof price === "number" ? money(price) : "—"}`;
+                        })
+                        .join(" · ")}
+                    </div>
+                  </div>
+                ))}
+              </div>
+              {pizza.errors.length > 0 && (
+                <small style={{ color: "var(--danger-ink)" }}>
+                  {pizza.errors.map((e) => e.message).join(" ")}
+                </small>
+              )}
+            </div>
+          ))}
+
+          {combos.map((combo) => (
+            <div key={combo.id} className="card stack" style={{ gap: 6 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                <div>
+                  <StatusBadge
+                    tone={
+                      combo.status === "ready"
+                        ? "success"
+                        : combo.status === "duplicate"
+                          ? "warn"
+                          : "danger"
+                    }
+                  >
+                    Combo · {combo.status === "ready" ? "Pronto" : combo.status === "duplicate" ? "Duplicado" : "Ajustar"}
+                  </StatusBadge>
+                  <strong style={{ display: "block", marginTop: 4 }}>{combo.name}</strong>
+                  <small className="muted">
+                    {combo.category} · {money(combo.basePriceCents)}
+                  </small>
+                </div>
+                <button
+                  type="button"
+                  className="compact-btn"
+                  onClick={() => setCombos((prev) => prev.filter((c) => c.id !== combo.id))}
+                >
+                  <Trash2 size={14} /> Remover
+                </button>
+              </div>
+              {combo.groups.map((grp, gIdx) => (
+                <div key={`${combo.id}-mgrp-${gIdx}`} style={{ fontSize: 12 }}>
+                  <strong>{grp.name}</strong> ({grp.kind === "fixed" ? "Fixo" : "Escolha"}):{" "}
+                  {grp.items.map((it) => it.productName).join(", ")}
+                </div>
+              ))}
+              {combo.errors.length > 0 && (
+                <small style={{ color: "var(--danger-ink)" }}>
+                  {combo.errors.map((e) => e.message).join(" ")}
+                </small>
+              )}
+            </div>
+          ))}
+
           <div className="card stack">
             <Field label="Possíveis duplicados">
               <select
@@ -623,10 +837,20 @@ export function MenuImportScreen() {
                 : "Não foi possível importar"}
           </strong>
           <p className="muted" style={{ fontSize: 13 }}>
-            {result.summary.createdProductsCount} produto(s) criado(s) ·{" "}
-            {result.summary.publishedProductsCount} publicado(s) ·{" "}
-            {result.summary.skippedRowsCount} ignorado(s) ·{" "}
-            {result.summary.failedRowsCount} com erro.
+            {result.summary.createdProductsCount} produto(s)
+            {(result.summary.createdPizzasCount ?? 0) > 0
+              ? ` · ${result.summary.createdPizzasCount} pizza(s)`
+              : ""}
+            {(result.summary.createdCombosCount ?? 0) > 0
+              ? ` · ${result.summary.createdCombosCount} combo(s)`
+              : ""}
+            {" · "}
+            {result.summary.publishedProductsCount +
+              (result.summary.publishedPizzasCount ?? 0) +
+              (result.summary.publishedCombosCount ?? 0)}{" "}
+            publicado(s) · {result.summary.skippedRowsCount + (result.summary.skippedStructuredCount ?? 0)}{" "}
+            ignorado(s) · {result.summary.failedRowsCount + (result.summary.failedStructuredCount ?? 0)}{" "}
+            com erro.
           </p>
           <button
             type="button"

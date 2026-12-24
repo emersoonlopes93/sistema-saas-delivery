@@ -39,12 +39,52 @@ export interface ExtractedMediaModifierGroup {
   options: Array<{ name: string; priceRaw: string }>;
 }
 
+export interface ExtractedMediaPizza {
+  category: string;
+  name: string;
+  pricingPolicy?: 'highest' | 'proportional';
+  sizes: Array<{
+    name: string;
+    slices?: number | null;
+    divisions?: number[];
+  }>;
+  flavors: Array<{
+    name: string;
+    description?: string | null;
+    pricesBySize: Record<string, string>;
+  }>;
+  uncertainFields?: string[];
+}
+
+export interface ExtractedMediaCombo {
+  category: string;
+  name: string;
+  pricingMode?: 'fixed' | 'fixed_plus_surcharges' | 'sum_discount_fixed' | 'sum_discount_percent';
+  basePriceRaw?: string;
+  discountRaw?: string;
+  groups: Array<{
+    name: string;
+    kind: 'fixed' | 'choice';
+    minQuantity?: number;
+    maxQuantity?: number;
+    items: Array<{
+      productName: string;
+      variantName?: string | null;
+      quantity?: number;
+      surchargeRaw?: string;
+    }>;
+  }>;
+  uncertainFields?: string[];
+}
+
 export interface ExtractedMediaResult {
   sourceType: 'photo_ocr' | 'pdf_ocr';
   fileName: string;
   fileHash: string;
   items: ExtractedMediaItem[];
   modifierGroups: ExtractedMediaModifierGroup[];
+  pizzas: ExtractedMediaPizza[];
+  combos: ExtractedMediaCombo[];
   warnings: string[];
 }
 
@@ -57,6 +97,8 @@ export interface MenuMediaExtractorProvider {
   }): Promise<{
     items: ExtractedMediaItem[];
     modifierGroups: ExtractedMediaModifierGroup[];
+    pizzas?: ExtractedMediaPizza[];
+    combos?: ExtractedMediaCombo[];
     warnings?: string[];
   }>;
 }
@@ -77,7 +119,7 @@ export class MenuMediaExtractorService {
   getConfig() {
     const enabledFlag = process.env.MENU_IMPORT_AI_EXTRACTION_ENABLED === 'true';
     const apiKey = (process.env.MENU_IMPORT_AI_API_KEY || '').trim();
-    const model = (process.env.MENU_IMPORT_AI_MODEL || 'gemini-2.5-flash').trim();
+    const model = (process.env.MENU_IMPORT_AI_MODEL || 'gemini-3.5-flash-lite').trim();
     const timeoutMs = Math.max(
       5_000,
       Math.min(60_000, Number(process.env.MENU_IMPORT_AI_TIMEOUT_MS || 30_000) || 30_000),
@@ -189,6 +231,8 @@ export class MenuMediaExtractorService {
   }): Promise<{
     items: ExtractedMediaItem[];
     modifierGroups: ExtractedMediaModifierGroup[];
+    pizzas: ExtractedMediaPizza[];
+    combos: ExtractedMediaCombo[];
     warnings: string[];
   }> {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
@@ -196,13 +240,18 @@ export class MenuMediaExtractorService {
     )}:generateContent?key=${encodeURIComponent(input.apiKey)}`;
 
     const prompt = [
-      'Você está lendo um cardápio físico de restaurante em português.',
-      'Extraia APENAS os itens visíveis no arquivo. NUNCA invente preços, nomes, tamanhos ou complementos.',
-      'Se algum campo estiver ilegível ou ausente, deixe vazio ("") e inclua o nome do campo em "uncertainFields" (valores permitidos: "category", "name", "variantName", "price", "description").',
+      'Você está lendo um cardápio físico de restaurante ou pizzaria em português.',
+      'Extraia APENAS os itens visíveis no arquivo. NUNCA invente preços, nomes, tamanhos, divisões, sabores ou complementos.',
+      'Se o cardápio tiver PIZZAS vendidas por tamanho e lista de sabores (ex.: Média, Grande, Família com sabores Calabresa, Mussarela...), coloque-as em "pizzas" (não repita cada sabor como produto simples em "items").',
+      'Se o cardápio tiver COMBOS claros (ex.: Combo X-Burger + Refrigerante), coloque-os em "combos".',
+      'Demais pratos, lanches, bebidas, açaís e sobremesas vão em "items".',
+      'Se algum campo estiver ilegível ou ausente, deixe vazio ("") e inclua o nome do campo em "uncertainFields".',
       'Retorne exclusivamente um objeto JSON no formato:',
       '{',
       '  "items": [{ "category": "string", "name": "string", "variantName": "string ou vazio", "priceRaw": "ex: 29,90 ou vazio", "description": "string ou vazio", "uncertainFields": [] }],',
       '  "modifierGroups": [{ "name": "string", "required": false, "minQuantity": 0, "maxQuantity": 3, "freeQuantity": 0, "maxPerOption": 1, "linkedProductNames": [], "options": [{ "name": "string", "priceRaw": "ex: 4,00" }] }],',
+      '  "pizzas": [{ "category": "ex: Pizzas Tradicionais", "name": "ex: Pizza Tradicional", "pricingPolicy": "highest ou proportional", "sizes": [{ "name": "ex: Grande", "slices": 8, "divisions": [1, 2] }], "flavors": [{ "name": "ex: Calabresa", "description": "ingredientes ou vazio", "pricesBySize": { "Grande": "59,90" } }], "uncertainFields": [] }],',
+      '  "combos": [{ "category": "Combos", "name": "string", "pricingMode": "fixed", "basePriceRaw": "ex: 34,90", "groups": [{ "name": "ex: Lanche", "kind": "fixed ou choice", "minQuantity": 1, "maxQuantity": 1, "items": [{ "productName": "string", "variantName": "", "quantity": 1, "surchargeRaw": "0,00" }] }], "uncertainFields": [] }],',
       '  "warnings": ["avisos curtos em português se houver trechos ilegíveis"]',
       '}',
     ].join('\n');
@@ -311,7 +360,87 @@ export class MenuMediaExtractorService {
           .slice(0, 10)
       : [];
 
-    return { items, modifierGroups, warnings };
+    const pizzas: ExtractedMediaPizza[] = Array.isArray(parsed?.pizzas)
+      ? parsed.pizzas.slice(0, 30).map((p: any) => ({
+          category: typeof p?.category === 'string' && p.category.trim() ? p.category.trim() : 'Pizzas',
+          name: typeof p?.name === 'string' && p.name.trim() ? p.name.trim() : 'Pizza',
+          pricingPolicy: p?.pricingPolicy === 'proportional' ? 'proportional' : 'highest',
+          sizes: Array.isArray(p?.sizes)
+            ? p.sizes
+                .filter((s: any) => typeof s?.name === 'string' && s.name.trim().length > 0)
+                .slice(0, 10)
+                .map((s: any) => ({
+                  name: s.name.trim(),
+                  slices: typeof s?.slices === 'number' && Number.isFinite(s.slices) ? Math.trunc(s.slices) : null,
+                  divisions: Array.isArray(s?.divisions)
+                    ? s.divisions.filter((d: any) => d === 1 || d === 2 || d === 3 || d === 4)
+                    : [1, 2],
+                }))
+            : [],
+          flavors: Array.isArray(p?.flavors)
+            ? p.flavors
+                .filter((f: any) => typeof f?.name === 'string' && f.name.trim().length > 0)
+                .slice(0, 120)
+                .map((f: any) => {
+                  const pricesBySize: Record<string, string> = {};
+                  if (f?.pricesBySize && typeof f.pricesBySize === 'object') {
+                    for (const [k, v] of Object.entries(f.pricesBySize)) {
+                      if (typeof k === 'string' && k.trim()) {
+                        pricesBySize[k.trim()] = typeof v === 'string' ? v.trim() : typeof v === 'number' ? String(v) : '';
+                      }
+                    }
+                  }
+                  return {
+                    name: f.name.trim(),
+                    description: typeof f?.description === 'string' && f.description.trim() ? f.description.trim() : null,
+                    pricesBySize,
+                  };
+                })
+            : [],
+          uncertainFields: Array.isArray(p?.uncertainFields)
+            ? p.uncertainFields.filter((u: any) => typeof u === 'string').slice(0, 20)
+            : [],
+        }))
+      : [];
+
+    const combos: ExtractedMediaCombo[] = Array.isArray(parsed?.combos)
+      ? parsed.combos.slice(0, 40).map((c: any) => ({
+          category: typeof c?.category === 'string' && c.category.trim() ? c.category.trim() : 'Combos',
+          name: typeof c?.name === 'string' ? c.name.trim() : '',
+          pricingMode:
+            c?.pricingMode === 'fixed_plus_surcharges' ||
+            c?.pricingMode === 'sum_discount_fixed' ||
+            c?.pricingMode === 'sum_discount_percent'
+              ? c.pricingMode
+              : 'fixed',
+          basePriceRaw: typeof c?.basePriceRaw === 'string' ? c.basePriceRaw.trim() : '',
+          discountRaw: typeof c?.discountRaw === 'string' ? c.discountRaw.trim() : '',
+          groups: Array.isArray(c?.groups)
+            ? c.groups.slice(0, 10).map((g: any) => ({
+                name: typeof g?.name === 'string' ? g.name.trim() : 'Itens do combo',
+                kind: g?.kind === 'choice' ? 'choice' : 'fixed',
+                minQuantity: typeof g?.minQuantity === 'number' ? g.minQuantity : 1,
+                maxQuantity: typeof g?.maxQuantity === 'number' ? g.maxQuantity : 1,
+                items: Array.isArray(g?.items)
+                  ? g.items
+                      .filter((it: any) => typeof it?.productName === 'string' && it.productName.trim().length > 0)
+                      .slice(0, 40)
+                      .map((it: any) => ({
+                        productName: it.productName.trim(),
+                        variantName: typeof it?.variantName === 'string' && it.variantName.trim() ? it.variantName.trim() : null,
+                        quantity: typeof it?.quantity === 'number' ? it.quantity : 1,
+                        surchargeRaw: typeof it?.surchargeRaw === 'string' ? it.surchargeRaw.trim() : '0,00',
+                      }))
+                  : [],
+              }))
+            : [],
+          uncertainFields: Array.isArray(c?.uncertainFields)
+            ? c.uncertainFields.filter((u: any) => typeof u === 'string').slice(0, 20)
+            : [],
+        }))
+      : [];
+
+    return { items, modifierGroups, pizzas, combos, warnings };
   }
 
   async extractFromMedia(
@@ -368,9 +497,12 @@ export class MenuMediaExtractorService {
       );
     }
 
-    if (!extracted.items.length) {
+    const pizzas = extracted.pizzas ?? [];
+    const combos = extracted.combos ?? [];
+
+    if (!extracted.items.length && !pizzas.length && !combos.length) {
       throw new BadRequestException(
-        'Não foi possível identificar produtos legíveis no arquivo enviado. Tente uma imagem mais nítida ou use nossa planilha modelo.',
+        'Não foi possível identificar produtos, pizzas ou combos legíveis no arquivo enviado. Tente uma imagem mais nítida ou use nossa planilha modelo.',
       );
     }
 
@@ -380,6 +512,8 @@ export class MenuMediaExtractorService {
       fileHash,
       items: extracted.items,
       modifierGroups: extracted.modifierGroups ?? [],
+      pizzas,
+      combos,
       warnings: extracted.warnings ?? [],
     };
   }

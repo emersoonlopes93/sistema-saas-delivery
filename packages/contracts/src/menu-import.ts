@@ -8,6 +8,12 @@ export const MENU_IMPORT_MAX_ROWS = 500;
 export const MENU_IMPORT_MAX_COLUMNS = 40;
 export const MENU_IMPORT_MAX_MODIFIER_GROUPS = 50;
 export const MENU_IMPORT_MAX_MODIFIER_OPTIONS_PER_GROUP = 100;
+export const MENU_IMPORT_MAX_PIZZAS = 30;
+export const MENU_IMPORT_MAX_PIZZA_SIZES = 10;
+export const MENU_IMPORT_MAX_PIZZA_FLAVORS = 120;
+export const MENU_IMPORT_MAX_COMBOS = 40;
+export const MENU_IMPORT_MAX_COMBO_GROUPS = 10;
+export const MENU_IMPORT_MAX_COMBO_ITEMS_PER_GROUP = 40;
 
 export const MENU_IMPORT_SOURCE_TYPES = [
   'csv',
@@ -138,6 +144,184 @@ export const menuImportCommitItemSchema = z
 
 export type MenuImportCommitItem = z.infer<typeof menuImportCommitItemSchema>;
 
+export const menuImportPizzaPricingPolicySchema = z.enum(['highest', 'proportional']);
+export type MenuImportPizzaPricingPolicy = z.infer<typeof menuImportPizzaPricingPolicySchema>;
+
+export const menuImportPizzaDivisionSchema = z.union([
+  z.literal(1),
+  z.literal(2),
+  z.literal(3),
+  z.literal(4),
+]);
+export type MenuImportPizzaDivision = z.infer<typeof menuImportPizzaDivisionSchema>;
+
+export const menuImportPizzaSizeDraftSchema = z
+  .object({
+    name: z
+      .string()
+      .trim()
+      .min(1, 'Informe o nome do tamanho da pizza.')
+      .max(80, 'Nome do tamanho muito longo (máximo 80 caracteres).'),
+    diameterCm: z.number().int().min(1).max(120).nullable().optional(),
+    slices: z.number().int().min(1).max(48).nullable().optional(),
+    divisions: z
+      .array(menuImportPizzaDivisionSchema)
+      .min(1, 'Escolha pelo menos uma quantidade de sabores (1 a 4).')
+      .max(4)
+      .default([1, 2]),
+  })
+  .strict();
+
+export type MenuImportPizzaSizeDraft = z.infer<typeof menuImportPizzaSizeDraftSchema>;
+
+export const menuImportPizzaFlavorDraftSchema = z
+  .object({
+    name: z
+      .string()
+      .trim()
+      .min(2, 'Informe o nome do sabor (mínimo 2 caracteres).')
+      .max(120, 'Nome do sabor muito longo (máximo 120 caracteres).'),
+    description: z.string().trim().max(400).nullable().optional(),
+    pricesBySize: z.record(
+      z.string().min(1).max(80),
+      z
+        .number()
+        .int('Preço inválido.')
+        .min(0, 'O preço não pode ser negativo.')
+        .max(100_000_000, 'O preço informado é alto demais.')
+        .nullable(),
+    ),
+    existingFlavorId: z.string().uuid().nullable().optional(),
+    willReuseFlavor: z.boolean().optional(),
+  })
+  .strict();
+
+export type MenuImportPizzaFlavorDraft = z.infer<typeof menuImportPizzaFlavorDraftSchema>;
+
+export const menuImportPizzaCommitSchema = z
+  .object({
+    id: z.string().trim().min(1).max(80),
+    category: z
+      .string()
+      .trim()
+      .min(2, 'Informe a categoria da pizza (mínimo 2 caracteres).')
+      .max(120, 'Categoria muito longa (máximo 120 caracteres).'),
+    name: z
+      .string()
+      .trim()
+      .min(2, 'Informe o nome da pizza (mínimo 2 caracteres).')
+      .max(120, 'Nome da pizza muito longo (máximo 120 caracteres).'),
+    description: z.string().trim().max(4000).nullable().optional(),
+    available: z.boolean().default(true),
+    pricingPolicy: menuImportPizzaPricingPolicySchema.default('highest'),
+    sizes: z
+      .array(menuImportPizzaSizeDraftSchema)
+      .min(1, 'Adicione pelo menos um tamanho para a pizza.')
+      .max(MENU_IMPORT_MAX_PIZZA_SIZES),
+    flavors: z
+      .array(menuImportPizzaFlavorDraftSchema)
+      .min(1, 'Adicione pelo menos um sabor para a pizza.')
+      .max(MENU_IMPORT_MAX_PIZZA_FLAVORS),
+    duplicateResolution: menuImportDuplicatePolicySchema.optional(),
+  })
+  .strict();
+
+export type MenuImportPizzaCommit = z.infer<typeof menuImportPizzaCommitSchema>;
+
+export const menuImportComboPricingModeSchema = z.enum([
+  'fixed',
+  'fixed_plus_surcharges',
+  'sum_discount_fixed',
+  'sum_discount_percent',
+]);
+export type MenuImportComboPricingMode = z.infer<typeof menuImportComboPricingModeSchema>;
+
+/**
+ * Espaço estruturado para evolução futura: hoje o motor de combos aceita apenas
+ * produtos simples (`simple`). Referências a pizzas (`pizza`) são preservadas na
+ * revisão e sinalizadas para ajuste manual até a evolução do motor de combos.
+ */
+export const menuImportComboComponentKindSchema = z.enum(['simple', 'pizza']);
+export type MenuImportComboComponentKind = z.infer<typeof menuImportComboComponentKindSchema>;
+
+export const menuImportComboResolutionStatusSchema = z.enum([
+  'matched_catalog',
+  'matched_import',
+  'unsupported_pizza',
+  'not_found',
+]);
+export type MenuImportComboResolutionStatus = z.infer<typeof menuImportComboResolutionStatusSchema>;
+
+export const menuImportComboItemDraftSchema = z
+  .object({
+    productName: z
+      .string()
+      .trim()
+      .min(2, 'Informe o nome do produto do combo.')
+      .max(120, 'Nome do produto muito longo.'),
+    variantName: z.string().trim().max(120).nullable().optional(),
+    componentKind: menuImportComboComponentKindSchema.default('simple'),
+    resolvedProductId: z.string().uuid().nullable().optional(),
+    resolvedVariantId: z.string().uuid().nullable().optional(),
+    quantity: z.number().int().min(1).max(20).default(1),
+    surchargeCents: z.number().int().min(0).max(100_000_000).default(0),
+    isDefault: z.boolean().default(false),
+    resolutionStatus: menuImportComboResolutionStatusSchema.optional(),
+  })
+  .strict();
+
+export type MenuImportComboItemDraft = z.infer<typeof menuImportComboItemDraftSchema>;
+
+export const menuImportComboGroupDraftSchema = z
+  .object({
+    name: z
+      .string()
+      .trim()
+      .min(2, 'Informe o nome da etapa do combo.')
+      .max(120, 'Nome da etapa muito longo.'),
+    kind: z.enum(['fixed', 'choice']),
+    minQuantity: z.number().int().min(0).max(20).default(1),
+    maxQuantity: z.number().int().min(1).max(20).default(1),
+    items: z
+      .array(menuImportComboItemDraftSchema)
+      .min(1, 'Cada etapa do combo precisa de pelo menos um produto.')
+      .max(MENU_IMPORT_MAX_COMBO_ITEMS_PER_GROUP),
+  })
+  .strict()
+  .refine((g) => g.minQuantity <= g.maxQuantity, {
+    message: 'A quantidade mínima da etapa não pode ser maior que a máxima.',
+  });
+
+export type MenuImportComboGroupDraft = z.infer<typeof menuImportComboGroupDraftSchema>;
+
+export const menuImportComboCommitSchema = z
+  .object({
+    id: z.string().trim().min(1).max(80),
+    category: z
+      .string()
+      .trim()
+      .min(2, 'Informe a categoria do combo (mínimo 2 caracteres).')
+      .max(120, 'Categoria muito longa (máximo 120 caracteres).'),
+    name: z
+      .string()
+      .trim()
+      .min(2, 'Informe o nome do combo (mínimo 2 caracteres).')
+      .max(120, 'Nome do combo muito longo (máximo 120 caracteres).'),
+    description: z.string().trim().max(4000).nullable().optional(),
+    available: z.boolean().default(true),
+    pricingMode: menuImportComboPricingModeSchema.default('fixed'),
+    basePriceCents: z.number().int().min(0).max(100_000_000).default(0),
+    discountValue: z.number().int().min(0).max(100_000_000).default(0),
+    groups: z
+      .array(menuImportComboGroupDraftSchema)
+      .min(1, 'Adicione pelo menos uma etapa ao combo.')
+      .max(MENU_IMPORT_MAX_COMBO_GROUPS),
+    duplicateResolution: menuImportDuplicatePolicySchema.optional(),
+  })
+  .strict();
+
+export type MenuImportComboCommit = z.infer<typeof menuImportComboCommitSchema>;
+
 export const menuImportCommitRequestSchema = z
   .object({
     idempotencyKey: z
@@ -158,14 +342,29 @@ export const menuImportCommitRequestSchema = z
     publishMode: menuImportPublishModeSchema.default('draft'),
     items: z
       .array(menuImportCommitItemSchema)
-      .min(1, 'Selecione pelo menos um produto válido para importar.')
-      .max(MENU_IMPORT_MAX_ROWS, `O limite por importação é de ${MENU_IMPORT_MAX_ROWS} linhas.`),
+      .max(MENU_IMPORT_MAX_ROWS, `O limite por importação é de ${MENU_IMPORT_MAX_ROWS} linhas.`)
+      .default([]),
     modifierGroups: z
       .array(menuImportModifierGroupDraftSchema)
       .max(MENU_IMPORT_MAX_MODIFIER_GROUPS)
       .optional(),
+    pizzas: z
+      .array(menuImportPizzaCommitSchema)
+      .max(MENU_IMPORT_MAX_PIZZAS, `O limite por importação é de ${MENU_IMPORT_MAX_PIZZAS} pizzas.`)
+      .optional(),
+    combos: z
+      .array(menuImportComboCommitSchema)
+      .max(MENU_IMPORT_MAX_COMBOS, `O limite por importação é de ${MENU_IMPORT_MAX_COMBOS} combos.`)
+      .optional(),
   })
-  .strict();
+  .strict()
+  .refine(
+    (v) =>
+      v.items.length > 0 ||
+      (v.pizzas?.length ?? 0) > 0 ||
+      (v.combos?.length ?? 0) > 0,
+    { message: 'Selecione pelo menos um produto, pizza ou combo válido para importar.' },
+  );
 
 export type MenuImportCommitRequest = z.infer<typeof menuImportCommitRequestSchema>;
 
@@ -228,6 +427,36 @@ export interface MenuImportPreviewModifierGroup extends MenuImportModifierGroupD
   warnings: string[];
 }
 
+export interface MenuImportStructuredIssue {
+  field: string;
+  message: string;
+}
+
+export interface MenuImportPreviewPizza extends MenuImportPizzaCommit {
+  status: MenuImportRowStatus;
+  errors: MenuImportStructuredIssue[];
+  warnings: string[];
+  uncertainFields?: string[];
+  duplicate: MenuImportDuplicateInfo | null;
+  willCreateCategory: boolean;
+}
+
+export interface MenuImportPreviewCombo extends MenuImportComboCommit {
+  status: MenuImportRowStatus;
+  errors: MenuImportStructuredIssue[];
+  warnings: string[];
+  uncertainFields?: string[];
+  duplicate: MenuImportDuplicateInfo | null;
+  willCreateCategory: boolean;
+  hasUnsupportedPizzaComponent?: boolean;
+}
+
+export interface MenuImportStructuredAccess {
+  canImportPizzas: boolean;
+  canImportCombos: boolean;
+  reason?: string;
+}
+
 export interface MenuImportPreviewResponse {
   sourceType: MenuImportActiveSourceType;
   fileName: string;
@@ -250,6 +479,10 @@ export interface MenuImportPreviewResponse {
   unsupportedColumnsNotice: string[];
   limitationsNotice: string[];
   modifierGroups?: MenuImportPreviewModifierGroup[];
+  pizzas?: MenuImportPreviewPizza[];
+  combos?: MenuImportPreviewCombo[];
+  structuredAccess?: MenuImportStructuredAccess;
+  structuredNotice?: string;
   summary: {
     totalRows: number;
     readyRows: number;
@@ -259,6 +492,11 @@ export interface MenuImportPreviewResponse {
     newCategories: string[];
     uniqueProductsCount?: number;
     modifierGroupsCount?: number;
+    pizzasCount?: number;
+    readyPizzasCount?: number;
+    pizzaFlavorsCount?: number;
+    combosCount?: number;
+    readyCombosCount?: number;
   };
   rows: MenuImportPreviewRow[];
 }
@@ -267,6 +505,16 @@ export interface MenuImportCommitRowResult {
   rowNumber: number;
   name: string;
   variantName?: string | null;
+  category: string;
+  outcome: 'created_draft' | 'created_published' | 'skipped_duplicate' | 'failed';
+  productId?: string;
+  message: string;
+}
+
+export interface MenuImportCommitStructuredResult {
+  id: string;
+  kind: 'pizza' | 'combo';
+  name: string;
   category: string;
   outcome: 'created_draft' | 'created_published' | 'skipped_duplicate' | 'failed';
   productId?: string;
@@ -288,10 +536,20 @@ export interface MenuImportCommitResponse {
     createdModifierGroupsCount?: number;
     createdModifierOptionsCount?: number;
     linkedModifierGroupsCount?: number;
+    createdPizzasCount?: number;
+    publishedPizzasCount?: number;
+    createdPizzaFlavorsCount?: number;
+    reusedPizzaFlavorsCount?: number;
+    createdCombosCount?: number;
+    publishedCombosCount?: number;
+    skippedStructuredCount?: number;
+    failedStructuredCount?: number;
     skippedRowsCount: number;
     failedRowsCount: number;
   };
   rows: MenuImportCommitRowResult[];
+  pizzaResults?: MenuImportCommitStructuredResult[];
+  comboResults?: MenuImportCommitStructuredResult[];
 }
 
 export interface MenuImportHistoryItem {
@@ -724,11 +982,168 @@ export function parseMenuImportAvailability(raw: string): { valid: boolean; valu
   return { valid: false, value: true };
 }
 
+export type MenuImportCsvTemplateKind = 'products' | 'pizzas' | 'combos';
+
 /**
  * Gera a planilha-modelo CSV com BOM UTF-8, delimitador ';' (padrão Excel pt-BR),
- * exemplos de produtos simples e com variações, e proteção contra fórmulas.
+ * exemplos claros e proteção contra fórmulas.
+ * Suporta modelos de produtos simples/variações, pizzas fracionadas e combos.
  */
-export function generateMenuImportCsvTemplate(): string {
+export function generateMenuImportCsvTemplate(
+  kind: MenuImportCsvTemplateKind = 'products',
+): string {
+  if (kind === 'pizzas') {
+    const headers = [
+      'Categoria',
+      'Pizza',
+      'Cobranca',
+      'Tamanho',
+      'Fatias',
+      'Divisoes',
+      'Sabor',
+      'Descricao do sabor',
+      'Preco',
+      'Disponivel',
+    ];
+    const sampleRows = [
+      [
+        'Pizzas Tradicionais',
+        'Pizza Tradicional',
+        'Maior preco',
+        'Media',
+        '6',
+        '1,2',
+        'Mussarela',
+        'Molho de tomate artesanal, mussarela e orégano',
+        '44,90',
+        'Sim',
+      ],
+      [
+        'Pizzas Tradicionais',
+        'Pizza Tradicional',
+        'Maior preco',
+        'Grande',
+        '8',
+        '1,2,3',
+        'Mussarela',
+        'Molho de tomate artesanal, mussarela e orégano',
+        '56,90',
+        'Sim',
+      ],
+      [
+        'Pizzas Tradicionais',
+        'Pizza Tradicional',
+        'Maior preco',
+        'Media',
+        '6',
+        '1,2',
+        'Calabresa',
+        'Calabresa fatiada, cebola roxa e orégano',
+        '46,90',
+        'Sim',
+      ],
+      [
+        'Pizzas Tradicionais',
+        'Pizza Tradicional',
+        'Maior preco',
+        'Grande',
+        '8',
+        '1,2,3',
+        'Calabresa',
+        'Calabresa fatiada, cebola roxa e orégano',
+        '59,90',
+        'Sim',
+      ],
+      [
+        'Pizzas Tradicionais',
+        'Pizza Tradicional',
+        'Maior preco',
+        'Media',
+        '6',
+        '1,2',
+        'Frango com Catupiry',
+        'Frango desfiado temperado com requeijão cremoso',
+        '49,90',
+        'Sim',
+      ],
+      [
+        'Pizzas Tradicionais',
+        'Pizza Tradicional',
+        'Maior preco',
+        'Grande',
+        '8',
+        '1,2,3',
+        'Frango com Catupiry',
+        'Frango desfiado temperado com requeijão cremoso',
+        '62,90',
+        'Sim',
+      ],
+    ];
+    const lines = [
+      headers.map((h) => escapeCsvCell(h, ';')).join(';'),
+      ...sampleRows.map((row) => row.map((cell) => escapeCsvCell(cell, ';')).join(';')),
+    ];
+    return `\uFEFF${lines.join('\r\n')}\r\n`;
+  }
+
+  if (kind === 'combos') {
+    const headers = [
+      'Categoria',
+      'Combo',
+      'Tipo de preco',
+      'Preco base',
+      'Desconto',
+      'Etapa',
+      'Tipo da etapa',
+      'Minimo',
+      'Maximo',
+      'Produto',
+      'Tamanho',
+      'Quantidade',
+      'Acrescimo',
+      'Disponivel',
+    ];
+    const sampleRows = [
+      [
+        'Combos',
+        'Combo Clássico',
+        'Fixo',
+        '34,90',
+        '0',
+        'Lanche principal',
+        'Fixo',
+        '1',
+        '1',
+        'X-Burger Clássico',
+        '',
+        '1',
+        '0,00',
+        'Sim',
+      ],
+      [
+        'Combos',
+        'Combo Clássico',
+        'Fixo',
+        '34,90',
+        '0',
+        'Escolha a bebida',
+        'Escolha',
+        '1',
+        '1',
+        'Refrigerante Lata 350ml',
+        '',
+        '1',
+        '0,00',
+        'Sim',
+      ],
+    ];
+    const lines = [
+      headers.map((h) => escapeCsvCell(h, ';')).join(';'),
+      ...sampleRows.map((row) => row.map((cell) => escapeCsvCell(cell, ';')).join(';')),
+    ];
+    return `\uFEFF${lines.join('\r\n')}\r\n`;
+  }
+
   const headers = [
     'Categoria',
     'Produto',
@@ -795,7 +1210,7 @@ export function generateMenuImportCsvTemplate(): string {
 }
 
 export const MENU_IMPORT_LIMITATIONS_NOTICE = [
-  'Importa categorias, produtos simples, tamanhos/variações de preço e grupos de complementos (na aba Complementos do modelo Excel ou quando identificados).',
-  'Combos, pizzas fracionadas e fotos de produtos devem ser ajustados depois diretamente no catálogo.',
-  'Produtos já existentes na sua loja nunca são sobrescritos automaticamente.',
+  'Importa categorias, produtos simples, tamanhos/variações de preço, grupos de complementos, pizzas fracionadas (tamanhos, divisões e sabores) e combos.',
+  'Combos que incluem pizzas ainda exigem ajuste manual após a importação; fotos de produtos podem ser adicionadas depois diretamente no catálogo.',
+  'Tudo entra como rascunho por padrão e só é publicado se você escolher publicar agora. Itens já existentes nunca são sobrescritos automaticamente.',
 ] as const;

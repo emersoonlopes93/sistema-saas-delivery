@@ -32,9 +32,13 @@ import {
   type MenuImportCapabilitiesResponse,
   type MenuImportColumnMapping,
   type MenuImportCommitResponse,
+  type MenuImportCsvTemplateKind,
   type MenuImportDuplicatePolicy,
   type MenuImportHistoryItem,
+  type MenuImportPizzaPricingPolicy,
+  type MenuImportPreviewCombo,
   type MenuImportPreviewModifierGroup,
+  type MenuImportPreviewPizza,
   type MenuImportPreviewResponse,
   type MenuImportPreviewRow,
   type MenuImportPublishMode,
@@ -94,6 +98,47 @@ function generateClientIdempotencyKey(): string {
     return `imp-${crypto.randomUUID()}`;
   }
   return `imp-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
+}
+
+function formatPizzaDivisionsLabel(divisions: number[]): string {
+  if (divisions.length === 1 && divisions[0] === 1) return 'Somente inteira';
+  const max = Math.max(...divisions);
+  if (divisions.includes(1)) return `Inteira até ${max} sabores`;
+  return `${divisions.join(', ')} sabores`;
+}
+
+function comboPricingModeLabel(mode: MenuImportPreviewCombo['pricingMode']): string {
+  switch (mode) {
+    case 'fixed':
+      return 'Preço fixo';
+    case 'fixed_plus_surcharges':
+      return 'Preço fixo + acréscimos';
+    case 'sum_discount_fixed':
+      return 'Soma com desconto (R$)';
+    case 'sum_discount_percent':
+      return 'Soma com desconto (%)';
+  }
+}
+
+function revalidateEditablePizza(pizza: MenuImportPreviewPizza): MenuImportPreviewPizza {
+  const errors: Array<{ field: string; message: string }> = [];
+  const category = pizza.category.trim();
+  const name = pizza.name.trim();
+  if (category.length < 2) errors.push({ field: 'category', message: 'Informe a categoria da pizza.' });
+  if (name.length < 2) errors.push({ field: 'name', message: 'Informe o nome da pizza.' });
+  if (pizza.sizes.length === 0) errors.push({ field: 'sizes', message: 'Adicione pelo menos um tamanho.' });
+  if (pizza.flavors.length === 0) errors.push({ field: 'flavors', message: 'Adicione pelo menos um sabor.' });
+  for (const sz of pizza.sizes) {
+    const hasPrice = pizza.flavors.some((f) => typeof f.pricesBySize[sz.name] === 'number');
+    if (!hasPrice) {
+      errors.push({
+        field: `size:${sz.name}`,
+        message: `Informe o preço de pelo menos um sabor no tamanho "${sz.name}".`,
+      });
+    }
+  }
+  const status = errors.length > 0 ? 'error' : pizza.duplicate ? 'duplicate' : 'ready';
+  return { ...pizza, category, name, errors, status };
 }
 
 function revalidateEditableRow(row: EditableRow): EditableRow {
@@ -182,6 +227,9 @@ export function MenuImportWizard() {
   });
   const [rows, setRows] = React.useState<EditableRow[]>([]);
   const [modifierGroups, setModifierGroups] = React.useState<MenuImportPreviewModifierGroup[]>([]);
+  const [pizzas, setPizzas] = React.useState<MenuImportPreviewPizza[]>([]);
+  const [combos, setCombos] = React.useState<MenuImportPreviewCombo[]>([]);
+  const [dismissPizzeriaBanner, setDismissPizzeriaBanner] = React.useState(false);
   const [filter, setFilter] = React.useState<ReviewFilter>('all');
   const [editingRowNumber, setEditingRowNumber] = React.useState<number | null>(null);
   const [editDraft, setEditDraft] = React.useState<{
@@ -239,6 +287,9 @@ export function MenuImportWizard() {
     setPreview(null);
     setRows([]);
     setModifierGroups([]);
+    setPizzas([]);
+    setCombos([]);
+    setDismissPizzeriaBanner(false);
     setResult(null);
     setErrorMessage(null);
     setStatusMessage(null);
@@ -248,18 +299,30 @@ export function MenuImportWizard() {
     setIdempotencyKey(generateClientIdempotencyKey());
   }, [tenantId, storeId]);
 
-  const handleDownloadCsvTemplate = () => {
-    const csv = generateMenuImportCsvTemplate();
+  const handleDownloadCsvTemplate = (kind: MenuImportCsvTemplateKind = 'products') => {
+    const csv = generateMenuImportCsvTemplate(kind);
+    const filename =
+      kind === 'pizzas'
+        ? 'modelo-pizzas-pedehub.csv'
+        : kind === 'combos'
+          ? 'modelo-combos-pedehub.csv'
+          : 'modelo-cardapio-pedehub.csv';
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = 'modelo-cardapio-pedehub.csv';
+    link.download = filename;
     document.body.appendChild(link);
     link.click();
     link.remove();
     URL.revokeObjectURL(url);
-    setStatusMessage('Planilha modelo CSV baixada. Preencha seus produtos e envie o arquivo aqui.');
+    setStatusMessage(
+      kind === 'pizzas'
+        ? 'Planilha modelo CSV de Pizzas baixada. Preencha tamanhos, divisões e sabores e envie aqui.'
+        : kind === 'combos'
+          ? 'Planilha modelo CSV de Combos baixada. Preencha etapas e produtos e envie aqui.'
+          : 'Planilha modelo CSV baixada. Preencha seus produtos e envie o arquivo aqui.',
+    );
   };
 
   const handleDownloadXlsxTemplate = async () => {
@@ -337,17 +400,25 @@ export function MenuImportWizard() {
       });
       setRows(data.rows.map((r) => ({ ...r })));
       setModifierGroups(data.modifierGroups ? [...data.modifierGroups] : []);
+      setPizzas(data.pizzas ? [...data.pizzas] : []);
+      setCombos(data.combos ? [...data.combos] : []);
+      setDismissPizzeriaBanner(false);
       setIdempotencyKey(generateClientIdempotencyKey());
       setEditingRowNumber(null);
       setEditDraft(null);
 
+      const hasStructuredOnly =
+        data.rows.length === 0 &&
+        ((data.pizzas?.length ?? 0) > 0 || (data.combos?.length ?? 0) > 0);
       const hasRequiredMapped = Boolean(data.mapping.category && data.mapping.name && data.mapping.price);
-      if (targetStep === 'mapping' && hasRequiredMapped && !overrideMapping) {
+      if (targetStep === 'mapping' && (hasRequiredMapped || hasStructuredOnly) && !overrideMapping) {
         setStep('review');
         setStatusMessage(
-          data.sheets && data.sheets.length > 1
-            ? `Aba "${data.selectedSheet}" lida automaticamente. Você pode trocar de aba ou ajustar as colunas se precisar.`
-            : 'Colunas identificadas automaticamente. Confira os produtos antes de importar.',
+          hasStructuredOnly
+            ? 'Estrutura de pizzas/combos identificada automaticamente. Confira os dados antes de importar.'
+            : data.sheets && data.sheets.length > 1
+              ? `Aba "${data.selectedSheet}" lida automaticamente. Você pode trocar de aba ou ajustar as colunas se precisar.`
+              : 'Colunas identificadas automaticamente. Confira os produtos antes de importar.',
         );
       } else {
         setStep(targetStep);
@@ -424,6 +495,9 @@ export function MenuImportWizard() {
       setPreview(data);
       setRows(data.rows.map((r) => ({ ...r })));
       setModifierGroups(data.modifierGroups ? [...data.modifierGroups] : []);
+      setPizzas(data.pizzas ? [...data.pizzas] : []);
+      setCombos(data.combos ? [...data.combos] : []);
+      setDismissPizzeriaBanner(false);
       setIdempotencyKey(generateClientIdempotencyKey());
       setEditingRowNumber(null);
       setEditDraft(null);
@@ -509,6 +583,63 @@ export function MenuImportWizard() {
     setIdempotencyKey(generateClientIdempotencyKey());
   };
 
+  const removePizza = (pizzaId: string) => {
+    setPizzas((prev) => prev.filter((p) => p.id !== pizzaId));
+    setIdempotencyKey(generateClientIdempotencyKey());
+  };
+
+  const updatePizzaField = (
+    pizzaId: string,
+    patch: Partial<Pick<MenuImportPreviewPizza, 'name' | 'category' | 'pricingPolicy' | 'available'>>,
+  ) => {
+    setPizzas((prev) =>
+      prev.map((p) => (p.id === pizzaId ? revalidateEditablePizza({ ...p, ...patch }) : p)),
+    );
+    setIdempotencyKey(generateClientIdempotencyKey());
+  };
+
+  const updatePizzaFlavorPrice = (
+    pizzaId: string,
+    flavorIndex: number,
+    sizeName: string,
+    rawValue: string,
+  ) => {
+    const trimmed = rawValue.trim();
+    const parsed = trimmed ? parseMenuImportPriceToCents(trimmed) : null;
+    setPizzas((prev) =>
+      prev.map((p) => {
+        if (p.id !== pizzaId) return p;
+        const nextFlavors = p.flavors.map((f, idx) =>
+          idx === flavorIndex
+            ? { ...f, pricesBySize: { ...f.pricesBySize, [sizeName]: parsed } }
+            : f,
+        );
+        return revalidateEditablePizza({ ...p, flavors: nextFlavors });
+      }),
+    );
+    setIdempotencyKey(generateClientIdempotencyKey());
+  };
+
+  const removePizzaFlavor = (pizzaId: string, flavorIndex: number) => {
+    setPizzas((prev) =>
+      prev.map((p) => {
+        if (p.id !== pizzaId) return p;
+        return revalidateEditablePizza({
+          ...p,
+          flavors: p.flavors.filter((_, idx) => idx !== flavorIndex),
+        });
+      }),
+    );
+    setIdempotencyKey(generateClientIdempotencyKey());
+  };
+
+  const removeCombo = (comboId: string) => {
+    setCombos((prev) => prev.filter((c) => c.id !== comboId));
+    setIdempotencyKey(generateClientIdempotencyKey());
+  };
+
+  const canImportStructured = preview?.structuredAccess?.canImportPizzas !== false;
+
   const setRowDuplicateResolution = (rowNumber: number, policy: MenuImportDuplicatePolicy) => {
     setRows((prev) =>
       prev.map((r) => (r.rowNumber === rowNumber ? { ...r, duplicateResolution: policy } : r)),
@@ -520,14 +651,37 @@ export function MenuImportWizard() {
     const ready = rows.filter((r) => r.status === 'ready').length;
     const duplicate = rows.filter((r) => r.status === 'duplicate').length;
     const error = rows.filter((r) => r.status === 'error').length;
-    const willImport = rows.filter((r) => {
+    const willImportSimple = rows.filter((r) => {
       if (r.status === 'error') return false;
       if (r.status === 'ready') return true;
       const eff = r.duplicateResolution ?? duplicatePolicy;
       return eff === 'create_copy';
     }).length;
-    return { total: rows.length, ready, duplicate, error, willImport };
-  }, [rows, duplicatePolicy]);
+    const willImportPizzas = canImportStructured
+      ? pizzas.filter(
+          (p) =>
+            p.status !== 'error' &&
+            (p.status === 'ready' || (p.duplicateResolution ?? duplicatePolicy) === 'create_copy'),
+        ).length
+      : 0;
+    const willImportCombos = canImportStructured
+      ? combos.filter(
+          (c) =>
+            c.status !== 'error' &&
+            (c.status === 'ready' || (c.duplicateResolution ?? duplicatePolicy) === 'create_copy'),
+        ).length
+      : 0;
+    return {
+      total: rows.length,
+      ready,
+      duplicate,
+      error,
+      willImportSimple,
+      willImportPizzas,
+      willImportCombos,
+      willImport: willImportSimple + willImportPizzas + willImportCombos,
+    };
+  }, [rows, pizzas, combos, duplicatePolicy, canImportStructured]);
 
   const filteredRows = React.useMemo(() => {
     if (filter === 'all') return rows;
@@ -537,8 +691,21 @@ export function MenuImportWizard() {
   const handleConfirmImport = async () => {
     if (!preview || busy) return;
     const submittable = rows.filter((r) => r.status !== 'error' && r.priceCents !== null);
-    if (submittable.length === 0) {
-      setErrorMessage('Corrija os erros ou adicione pelo menos um item válido antes de confirmar.');
+    const submittablePizzas = canImportStructured
+      ? pizzas.filter((p) => p.status !== 'error')
+      : [];
+    const submittableCombos = canImportStructured
+      ? combos.filter((c) => c.status !== 'error')
+      : [];
+
+    if (
+      submittable.length === 0 &&
+      submittablePizzas.length === 0 &&
+      submittableCombos.length === 0
+    ) {
+      setErrorMessage(
+        'Corrija os erros ou adicione pelo menos um produto, pizza ou combo válido antes de confirmar.',
+      );
       return;
     }
 
@@ -584,6 +751,37 @@ export function MenuImportWizard() {
                 })),
               }
             : {}),
+          ...(submittablePizzas.length > 0
+            ? {
+                pizzas: submittablePizzas.map((p) => ({
+                  id: p.id,
+                  category: p.category,
+                  name: p.name,
+                  description: p.description ?? null,
+                  available: p.available,
+                  pricingPolicy: p.pricingPolicy,
+                  sizes: p.sizes,
+                  flavors: p.flavors,
+                  ...(p.duplicateResolution ? { duplicateResolution: p.duplicateResolution } : {}),
+                })),
+              }
+            : {}),
+          ...(submittableCombos.length > 0
+            ? {
+                combos: submittableCombos.map((c) => ({
+                  id: c.id,
+                  category: c.category,
+                  name: c.name,
+                  description: c.description ?? null,
+                  available: c.available,
+                  pricingMode: c.pricingMode,
+                  basePriceCents: c.basePriceCents,
+                  discountValue: c.discountValue,
+                  groups: c.groups,
+                  ...(c.duplicateResolution ? { duplicateResolution: c.duplicateResolution } : {}),
+                })),
+              }
+            : {}),
         }),
       });
       setResult(response);
@@ -609,6 +807,9 @@ export function MenuImportWizard() {
     setPreview(null);
     setRows([]);
     setModifierGroups([]);
+    setPizzas([]);
+    setCombos([]);
+    setDismissPizzeriaBanner(false);
     setResult(null);
     setFilter('all');
     setEditingRowNumber(null);
@@ -799,17 +1000,37 @@ export function MenuImportWizard() {
                         className="shrink-0 gap-1.5"
                       >
                         <Download className="h-4 w-4" />
-                        Modelo Excel (.xlsx)
+                        Modelo Excel completo (.xlsx)
                       </Button>
                       <Button
                         type="button"
                         variant="outline"
                         size="sm"
-                        onClick={handleDownloadCsvTemplate}
+                        onClick={() => handleDownloadCsvTemplate('products')}
                         className="shrink-0 gap-1.5"
                       >
                         <Download className="h-4 w-4" />
-                        Modelo CSV
+                        CSV Produtos
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => handleDownloadCsvTemplate('pizzas')}
+                        className="shrink-0 gap-1.5"
+                      >
+                        <Download className="h-4 w-4" />
+                        CSV Pizzas
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => handleDownloadCsvTemplate('combos')}
+                        className="shrink-0 gap-1.5"
+                      >
+                        <Download className="h-4 w-4" />
+                        CSV Combos
                       </Button>
                     </div>
                   </div>
@@ -844,7 +1065,7 @@ export function MenuImportWizard() {
                         : 'Toque para escolher Excel (.xlsx) ou CSV, ou arraste aqui'}
                     </p>
                     <p className="mt-1 text-xs text-muted-foreground">
-                      O modelo Excel já vem pronto com abas de Cardápio (com tamanhos) e Complementos.
+                      O modelo Excel já vem pronto com abas de Cardápio, Complementos, Pizzas (com sabores e divisões) e Combos.
                     </p>
                     <input
                       ref={fileInputRef}
@@ -1156,6 +1377,59 @@ export function MenuImportWizard() {
             </div>
           )}
 
+          {/* Banner inteligente para pizzarias */}
+          {preview.structuredNotice && !dismissPizzeriaBanner && (
+            <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-amber-950 dark:text-amber-100 space-y-3">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-600 dark:text-amber-400" />
+                <div className="space-y-1">
+                  <p className="font-semibold">Você vende pizzas com vários sabores?</p>
+                  <p className="text-xs opacity-90">{preview.structuredNotice}</p>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={handleDownloadXlsxTemplate}
+                  className="gap-1.5 bg-background"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Baixar modelo Excel completo
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => handleDownloadCsvTemplate('pizzas')}
+                  className="gap-1.5 bg-background"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Baixar CSV de Pizzas
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setDismissPizzeriaBanner(true)}
+                >
+                  Continuar mesmo assim
+                </Button>
+              </div>
+            </div>
+          )}
+
+          {/* Aviso de permissão para pizzas/combos */}
+          {(pizzas.length > 0 || combos.length > 0) &&
+            preview.structuredAccess &&
+            !preview.structuredAccess.canImportPizzas && (
+              <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5 text-xs text-amber-950 dark:text-amber-100 flex items-start gap-2.5">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                <span>{preview.structuredAccess.reason}</span>
+              </div>
+            )}
+
           {/* Barra de filtros + ajuste de colunas/abas */}
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex flex-wrap gap-2" role="tablist" aria-label="Filtrar produtos da prévia">
@@ -1463,6 +1737,350 @@ export function MenuImportWizard() {
             </div>
           )}
 
+          {/* Pizzas fracionadas detectadas */}
+          {pizzas.length > 0 && (
+            <Card>
+              <CardContent className="space-y-4 pt-5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-semibold text-foreground">
+                      Pizzas com sabores ({pizzas.length})
+                    </h3>
+                    <p className="text-xs text-muted-foreground">
+                      Confira tamanhos, regra de cobrança e preços por sabor. Sabores já cadastrados são reutilizados automaticamente.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="space-y-4">
+                  {pizzas.map((pizza) => (
+                    <div
+                      key={pizza.id}
+                      className={`rounded-xl border p-4 space-y-3 ${
+                        pizza.status === 'error'
+                          ? 'border-destructive/40'
+                          : pizza.status === 'duplicate'
+                            ? 'border-amber-500/40'
+                            : 'border-border'
+                      }`}
+                    >
+                      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                        <div className="grid flex-1 gap-2.5 sm:grid-cols-3">
+                          <div>
+                            <Label htmlFor={`pizza-name-${pizza.id}`}>Nome da pizza</Label>
+                            <Input
+                              id={`pizza-name-${pizza.id}`}
+                              value={pizza.name}
+                              onChange={(e) =>
+                                updatePizzaField(pizza.id, { name: e.target.value })
+                              }
+                            />
+                          </div>
+                          <div>
+                            <Label htmlFor={`pizza-cat-${pizza.id}`}>Categoria</Label>
+                            <Input
+                              id={`pizza-cat-${pizza.id}`}
+                              value={pizza.category}
+                              onChange={(e) =>
+                                updatePizzaField(pizza.id, { category: e.target.value })
+                              }
+                            />
+                          </div>
+                          <div>
+                            <Label htmlFor={`pizza-policy-${pizza.id}`}>Regra de cobrança</Label>
+                            <select
+                              id={`pizza-policy-${pizza.id}`}
+                              value={pizza.pricingPolicy}
+                              onChange={(e) =>
+                                updatePizzaField(pizza.id, {
+                                  pricingPolicy: e.target.value as MenuImportPizzaPricingPolicy,
+                                })
+                              }
+                              className="flex h-10 w-full rounded-lg border border-input bg-background px-3 text-sm text-foreground"
+                            >
+                              <option value="highest">Cobrar o sabor mais caro</option>
+                              <option value="proportional">Cobrar a média dos sabores</option>
+                            </select>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <Badge
+                            variant={
+                              pizza.status === 'ready'
+                                ? 'success'
+                                : pizza.status === 'duplicate'
+                                  ? 'outline'
+                                  : 'destructive'
+                            }
+                          >
+                            {pizza.status === 'ready'
+                              ? 'Pronta'
+                              : pizza.status === 'duplicate'
+                                ? 'Duplicada'
+                                : 'Corrigir'}
+                          </Badge>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => removePizza(pizza.id)}
+                            aria-label={`Remover pizza ${pizza.name}`}
+                            className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </Button>
+                        </div>
+                      </div>
+
+                      {/* Tamanhos */}
+                      <div className="flex flex-wrap gap-2 text-xs">
+                        {pizza.sizes.map((sz) => (
+                          <span
+                            key={sz.name}
+                            className="rounded-lg bg-muted px-2.5 py-1 text-foreground"
+                          >
+                            <strong>{sz.name}</strong>
+                            {sz.slices ? ` · ${sz.slices} fatias` : ''} ·{' '}
+                            {formatPizzaDivisionsLabel(sz.divisions)}
+                          </span>
+                        ))}
+                      </div>
+
+                      {/* Matriz Sabores × Tamanhos editável */}
+                      {pizza.sizes.length > 0 && pizza.flavors.length > 0 && (
+                        <div className="overflow-x-auto rounded-lg border border-border">
+                          <table className="w-full text-left text-xs">
+                            <thead className="bg-muted/50 text-muted-foreground">
+                              <tr>
+                                <th className="px-3 py-2 font-medium">Sabor</th>
+                                {pizza.sizes.map((sz) => (
+                                  <th key={sz.name} className="px-3 py-2 font-medium">
+                                    {sz.name} (R$)
+                                  </th>
+                                ))}
+                                <th className="px-2 py-2 text-right font-medium">Ação</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-border">
+                              {pizza.flavors.map((flv, fIdx) => (
+                                <tr key={`${pizza.id}-flv-${fIdx}`}>
+                                  <td className="px-3 py-2 align-top">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span className="font-medium text-foreground">{flv.name}</span>
+                                      {flv.willReuseFlavor && (
+                                        <Badge variant="outline" className="text-[10px]">
+                                          Reutilizar sabor existente
+                                        </Badge>
+                                      )}
+                                    </div>
+                                    {flv.description && (
+                                      <p className="mt-0.5 text-[11px] text-muted-foreground line-clamp-1">
+                                        {flv.description}
+                                      </p>
+                                    )}
+                                  </td>
+                                  {pizza.sizes.map((sz) => (
+                                    <td key={sz.name} className="px-3 py-2 align-top">
+                                      <Input
+                                        aria-label={`Preço de ${flv.name} tamanho ${sz.name}`}
+                                        defaultValue={centsToInputText(flv.pricesBySize[sz.name] ?? null)}
+                                        placeholder="—"
+                                        onBlur={(e) =>
+                                          updatePizzaFlavorPrice(
+                                            pizza.id,
+                                            fIdx,
+                                            sz.name,
+                                            e.target.value,
+                                          )
+                                        }
+                                        className="h-8 w-24 text-xs"
+                                      />
+                                    </td>
+                                  ))}
+                                  <td className="px-2 py-2 text-right align-top">
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="ghost"
+                                      aria-label={`Remover sabor ${flv.name}`}
+                                      onClick={() => removePizzaFlavor(pizza.id, fIdx)}
+                                      className="h-8 w-8 p-0 text-destructive hover:bg-destructive/10"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                    </Button>
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+
+                      {pizza.errors.length > 0 && (
+                        <ul className="space-y-0.5 text-xs text-destructive">
+                          {pizza.errors.map((err, i) => (
+                            <li key={`${err.field}-${i}`}>• {err.message}</li>
+                          ))}
+                        </ul>
+                      )}
+                      {pizza.duplicate && (
+                        <p className="text-xs text-amber-700 dark:text-amber-300">
+                          {pizza.duplicate.message}
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </CardContent>
+            </Card>
+          )}
+
+          {/* Combos detectados */}
+          {combos.length > 0 && (
+            <Card>
+              <CardContent className="space-y-4 pt-5">
+                <div>
+                  <h3 className="text-sm font-semibold text-foreground">
+                    Combos ({combos.length})
+                  </h3>
+                  <p className="text-xs text-muted-foreground">
+                    Combos vinculam automaticamente produtos desta planilha ou já cadastrados no seu catálogo.
+                  </p>
+                </div>
+
+                <div className="space-y-3">
+                  {combos.map((combo) => (
+                    <div
+                      key={combo.id}
+                      className={`rounded-xl border p-4 space-y-3 ${
+                        combo.status === 'error'
+                          ? 'border-destructive/40'
+                          : combo.status === 'duplicate'
+                            ? 'border-amber-500/40'
+                            : 'border-border'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-sm font-semibold text-foreground">
+                              {combo.name}
+                            </span>
+                            <Badge variant="secondary">{combo.category}</Badge>
+                            <Badge variant="outline">
+                              {comboPricingModeLabel(combo.pricingMode)}
+                            </Badge>
+                            <span className="text-xs font-semibold text-foreground">
+                              {formatCurrencyCentsBRL(combo.basePriceCents)}
+                            </span>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <Badge
+                            variant={
+                              combo.status === 'ready'
+                                ? 'success'
+                                : combo.status === 'duplicate'
+                                  ? 'outline'
+                                  : 'destructive'
+                            }
+                          >
+                            {combo.status === 'ready'
+                              ? 'Pronto'
+                              : combo.status === 'duplicate'
+                                ? 'Duplicado'
+                                : 'Ajuste necessário'}
+                          </Badge>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => removeCombo(combo.id)}
+                            aria-label={`Remover combo ${combo.name}`}
+                            className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </Button>
+                        </div>
+                      </div>
+
+                      <div className="space-y-2">
+                        {combo.groups.map((grp, gIdx) => (
+                          <div
+                            key={`${combo.id}-grp-${gIdx}`}
+                            className="rounded-lg bg-muted/40 p-2.5 text-xs space-y-1.5"
+                          >
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-semibold text-foreground">{grp.name}</span>
+                              <span className="text-muted-foreground">
+                                {grp.kind === 'fixed'
+                                  ? 'Item fixo'
+                                  : `Cliente escolhe (mín. ${grp.minQuantity} / máx. ${grp.maxQuantity})`}
+                              </span>
+                            </div>
+                            <ul className="space-y-1">
+                              {grp.items.map((it, iIdx) => (
+                                <li
+                                  key={`${combo.id}-g${gIdx}-i${iIdx}`}
+                                  className="flex flex-wrap items-center justify-between gap-2"
+                                >
+                                  <span>
+                                    {it.quantity}× {it.productName}
+                                    {it.variantName ? ` (${it.variantName})` : ''}
+                                    {it.surchargeCents > 0
+                                      ? ` · +${formatCurrencyCentsBRL(it.surchargeCents)}`
+                                      : ''}
+                                  </span>
+                                  <Badge
+                                    variant={
+                                      it.resolutionStatus === 'matched_catalog' ||
+                                      it.resolutionStatus === 'matched_import'
+                                        ? 'success'
+                                        : it.resolutionStatus === 'unsupported_pizza'
+                                          ? 'outline'
+                                          : 'destructive'
+                                    }
+                                    className={
+                                      it.resolutionStatus === 'unsupported_pizza'
+                                        ? 'border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-200'
+                                        : ''
+                                    }
+                                  >
+                                    {it.resolutionStatus === 'matched_catalog'
+                                      ? 'No catálogo'
+                                      : it.resolutionStatus === 'matched_import'
+                                        ? 'Nesta planilha'
+                                        : it.resolutionStatus === 'unsupported_pizza'
+                                          ? 'Pizza (ajuste manual depois)'
+                                          : 'Produto não encontrado'}
+                                  </Badge>
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        ))}
+                      </div>
+
+                      {combo.errors.length > 0 && (
+                        <ul className="space-y-0.5 text-xs text-destructive">
+                          {combo.errors.map((err, i) => (
+                            <li key={`${err.field}-${i}`}>• {err.message}</li>
+                          ))}
+                        </ul>
+                      )}
+                      {combo.warnings.length > 0 && (
+                        <p className="text-xs text-amber-700 dark:text-amber-300">
+                          {combo.warnings.join(' ')}
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </CardContent>
+            </Card>
+          )}
+
           {/* Grupos de complementos detectados */}
           {modifierGroups.length > 0 && (
             <Card>
@@ -1680,18 +2298,36 @@ export function MenuImportWizard() {
                   <p className="text-sm text-muted-foreground">
                     {result.idempotentReplay
                       ? 'Esta importação já havia sido processada anteriormente. Exibindo o resultado salvo sem criar duplicados.'
-                      : result.summary.createdProductsCount > 0
-                        ? `Criamos ${result.summary.createdProductsCount} produto(s)${
-                            result.summary.createdVariantsCount &&
-                            result.summary.createdVariantsCount > result.summary.createdProductsCount
-                              ? ` (${result.summary.createdVariantsCount} variações)`
-                              : ''
-                          }${
-                            result.summary.createdModifierGroupsCount
-                              ? ` e ${result.summary.createdModifierGroupsCount} grupo(s) de complementos`
-                              : ''
-                          } no seu catálogo.`
-                        : 'Nenhum novo produto foi criado nesta tentativa.'}
+                      : result.summary.createdProductsCount > 0 ||
+                          (result.summary.createdPizzasCount ?? 0) > 0 ||
+                          (result.summary.createdCombosCount ?? 0) > 0
+                        ? [
+                            result.summary.createdProductsCount > 0
+                              ? `${result.summary.createdProductsCount} produto(s)${
+                                  result.summary.createdVariantsCount &&
+                                  result.summary.createdVariantsCount >
+                                    result.summary.createdProductsCount
+                                    ? ` (${result.summary.createdVariantsCount} variações)`
+                                    : ''
+                                }`
+                              : null,
+                            (result.summary.createdPizzasCount ?? 0) > 0
+                              ? `${result.summary.createdPizzasCount} pizza(s) (${
+                                  result.summary.createdPizzaFlavorsCount ?? 0
+                                } sabor(es) novo(s), ${
+                                  result.summary.reusedPizzaFlavorsCount ?? 0
+                                } reutilizado(s))`
+                              : null,
+                            (result.summary.createdCombosCount ?? 0) > 0
+                              ? `${result.summary.createdCombosCount} combo(s)`
+                              : null,
+                            (result.summary.createdModifierGroupsCount ?? 0) > 0
+                              ? `${result.summary.createdModifierGroupsCount} grupo(s) de complementos`
+                              : null,
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')
+                        : 'Nenhum novo item foi criado nesta tentativa.'}
                   </p>
                 </div>
               </div>
@@ -1743,6 +2379,54 @@ export function MenuImportWizard() {
               </div>
             </CardContent>
           </Card>
+
+          {((result.pizzaResults && result.pizzaResults.length > 0) ||
+            (result.comboResults && result.comboResults.length > 0)) && (
+            <Card>
+              <CardContent className="space-y-3 pt-5">
+                <h3 className="text-sm font-semibold text-foreground">
+                  Pizzas e combos processados
+                </h3>
+                <div className="divide-y divide-border">
+                  {[...(result.pizzaResults ?? []), ...(result.comboResults ?? [])].map((item) => (
+                    <div
+                      key={`${item.kind}-${item.id}`}
+                      className="flex flex-col gap-1 py-2.5 text-sm sm:flex-row sm:items-center sm:justify-between"
+                    >
+                      <div className="min-w-0">
+                        <Badge variant="outline" className="mr-2 text-[10px]">
+                          {item.kind === 'pizza' ? 'Pizza' : 'Combo'}
+                        </Badge>
+                        <span className="font-medium text-foreground">{item.name}</span>
+                        <span className="ml-2 text-xs text-muted-foreground">
+                          ({item.category})
+                        </span>
+                        <p className="text-xs text-muted-foreground">{item.message}</p>
+                      </div>
+                      <Badge
+                        variant={
+                          item.outcome === 'created_published' || item.outcome === 'created_draft'
+                            ? 'success'
+                            : item.outcome === 'skipped_duplicate'
+                              ? 'outline'
+                              : 'destructive'
+                        }
+                        className="w-fit shrink-0"
+                      >
+                        {item.outcome === 'created_published'
+                          ? 'Publicado'
+                          : item.outcome === 'created_draft'
+                            ? 'Rascunho'
+                            : item.outcome === 'skipped_duplicate'
+                              ? 'Ignorado'
+                              : 'Não importado'}
+                      </Badge>
+                    </div>
+                  ))}
+                </div>
+              </CardContent>
+            </Card>
+          )}
 
           {result.rows.length > 0 && (
             <Card>

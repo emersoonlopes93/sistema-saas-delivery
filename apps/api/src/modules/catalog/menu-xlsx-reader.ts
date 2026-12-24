@@ -23,6 +23,8 @@ export interface ParsedXlsxWorkbook {
   selectedSheet: string;
   sheet: ParsedXlsxSheet;
   complementsSheet: ParsedXlsxSheet | null;
+  pizzasSheet: ParsedXlsxSheet | null;
+  combosSheet: ParsedXlsxSheet | null;
 }
 
 function decodeXmlEntities(text: string): string {
@@ -371,13 +373,27 @@ function isAuxiliarySheetName(name: string): boolean {
     norm === 'leia-me' ||
     norm === 'readme' ||
     norm === 'complementos' ||
-    norm === 'adicionais'
+    norm === 'adicionais' ||
+    norm === 'pizzas' ||
+    norm === 'pizza' ||
+    norm === 'combos' ||
+    norm === 'combo'
   );
 }
 
 function isComplementsSheetName(name: string): boolean {
   const norm = normalizeMenuImportText(name);
   return norm === 'complementos' || norm === 'adicionais' || norm === 'opcionais';
+}
+
+function isPizzasSheetName(name: string): boolean {
+  const norm = normalizeMenuImportText(name);
+  return norm === 'pizzas' || norm === 'pizza';
+}
+
+function isCombosSheetName(name: string): boolean {
+  const norm = normalizeMenuImportText(name);
+  return norm === 'combos' || norm === 'combo';
 }
 
 export function parseMenuXlsxWorkbook(
@@ -400,7 +416,7 @@ export function parseMenuXlsxWorkbook(
 
   const sharedStrings = parseSharedStrings(entries.get('xl/sharedStrings.xml'));
 
-  // Seleciona a aba solicitada ou a primeira aba principal não vazia
+  // Seleciona a aba solicitada ou a primeira aba principal não auxiliar
   let selectedSheetName: string | undefined;
   if (requestedSheetName && requestedSheetName.trim()) {
     const trimmed = requestedSheetName.trim();
@@ -420,28 +436,32 @@ export function parseMenuXlsxWorkbook(
   }
 
   const sheet = parseWorksheetRows(selectedSheetName, sheetXml, sharedStrings);
-  if (sheet.headers.length === 0 || sheet.rows.length === 0) {
-    throw new BadRequestException(
-      `A aba "${selectedSheetName}" está vazia ou não possui produtos para importar.`,
-    );
-  }
 
-  // Detecta automaticamente aba opcional "Complementos" quando diferente da aba selecionada
-  let complementsSheet: ParsedXlsxSheet | null = null;
-  const compName = sheetOrder.find(
-    (s) => s !== selectedSheetName && isComplementsSheetName(s),
-  );
-  if (compName) {
-    const compPath = pathBySheetName.get(compName);
-    const compXml = compPath ? entries.get(compPath) : undefined;
-    if (compXml) {
-      const parsedComp = parseWorksheetRows(compName, compXml, sharedStrings, {
-        maxRows: MENU_IMPORT_MAX_ROWS,
-      });
-      if (parsedComp.headers.length > 0 && parsedComp.rows.length > 0) {
-        complementsSheet = parsedComp;
-      }
-    }
+  const parseOptionalSheet = (matcher: (name: string) => boolean): ParsedXlsxSheet | null => {
+    const matchName = sheetOrder.find((s) => s !== selectedSheetName && matcher(s));
+    if (!matchName) return null;
+    const matchPath = pathBySheetName.get(matchName);
+    const matchXml = matchPath ? entries.get(matchPath) : undefined;
+    if (!matchXml) return null;
+    const parsed = parseWorksheetRows(matchName, matchXml, sharedStrings, {
+      maxRows: MENU_IMPORT_MAX_ROWS,
+    });
+    return parsed.headers.length > 0 && parsed.rows.length > 0 ? parsed : null;
+  };
+
+  const complementsSheet = parseOptionalSheet(isComplementsSheetName);
+  const pizzasSheet = parseOptionalSheet(isPizzasSheetName);
+  const combosSheet = parseOptionalSheet(isCombosSheetName);
+
+  const hasAnyMainOrStructured =
+    (sheet.headers.length > 0 && sheet.rows.length > 0) ||
+    Boolean(pizzasSheet) ||
+    Boolean(combosSheet);
+
+  if (!hasAnyMainOrStructured) {
+    throw new BadRequestException(
+      `A aba "${selectedSheetName}" está vazia ou não possui itens para importar.`,
+    );
   }
 
   return {
@@ -449,6 +469,8 @@ export function parseMenuXlsxWorkbook(
     selectedSheet: selectedSheetName,
     sheet,
     complementsSheet,
+    pizzasSheet,
+    combosSheet,
   };
 }
 
@@ -569,9 +591,11 @@ function buildWorksheetXml(rows: string[][]): string {
 }
 
 /**
- * Gera uma planilha modelo .xlsx pronta para Excel e Google Sheets com 3 abas:
+ * Gera uma planilha modelo .xlsx pronta para Excel e Google Sheets com 5 abas:
  * - Cardapio (produtos simples e variações de tamanho/preço)
  * - Complementos (grupos de complementos, regras e opções)
+ * - Pizzas (pizzas fracionadas com tamanhos, divisões, regra de cobrança e sabores)
+ * - Combos (combos estruturados com etapas fixas ou de escolha)
  * - Instrucoes (orientações rápidas para o lojista)
  */
 export function generateMenuImportXlsxTemplate(): Buffer {
@@ -608,13 +632,31 @@ export function generateMenuImportXlsxTemplate(): Buffer {
     ['Coberturas', 'Não', '0', '2', '1', 'Granola crocante', '2,00', 'Açaí no Copo'],
   ];
 
+  const pizzasRows: string[][] = [
+    ['Categoria', 'Pizza', 'Cobranca', 'Tamanho', 'Fatias', 'Divisoes', 'Sabor', 'Descricao do sabor', 'Preco', 'Disponivel'],
+    ['Pizzas Tradicionais', 'Pizza Tradicional', 'Maior preco', 'Media', '6', '1,2', 'Mussarela', 'Molho de tomate artesanal, mussarela e orégano', '44,90', 'Sim'],
+    ['Pizzas Tradicionais', 'Pizza Tradicional', 'Maior preco', 'Grande', '8', '1,2,3', 'Mussarela', 'Molho de tomate artesanal, mussarela e orégano', '56,90', 'Sim'],
+    ['Pizzas Tradicionais', 'Pizza Tradicional', 'Maior preco', 'Media', '6', '1,2', 'Calabresa', 'Calabresa fatiada, cebola roxa e orégano', '46,90', 'Sim'],
+    ['Pizzas Tradicionais', 'Pizza Tradicional', 'Maior preco', 'Grande', '8', '1,2,3', 'Calabresa', 'Calabresa fatiada, cebola roxa e orégano', '59,90', 'Sim'],
+    ['Pizzas Tradicionais', 'Pizza Tradicional', 'Maior preco', 'Media', '6', '1,2', 'Frango com Catupiry', 'Frango desfiado temperado com requeijão cremoso', '49,90', 'Sim'],
+    ['Pizzas Tradicionais', 'Pizza Tradicional', 'Maior preco', 'Grande', '8', '1,2,3', 'Frango com Catupiry', 'Frango desfiado temperado com requeijão cremoso', '62,90', 'Sim'],
+  ];
+
+  const combosRows: string[][] = [
+    ['Categoria', 'Combo', 'Tipo de preco', 'Preco base', 'Desconto', 'Etapa', 'Tipo da etapa', 'Minimo', 'Maximo', 'Produto', 'Tamanho', 'Quantidade', 'Acrescimo', 'Disponivel'],
+    ['Combos', 'Combo Clássico', 'Fixo', '34,90', '0', 'Lanche principal', 'Fixo', '1', '1', 'X-Burger Clássico', '', '1', '0,00', 'Sim'],
+    ['Combos', 'Combo Clássico', 'Fixo', '34,90', '0', 'Escolha a bebida', 'Escolha', '1', '1', 'Refrigerante Lata 350ml', '', '1', '0,00', 'Sim'],
+  ];
+
   const instrucoesRows: string[][] = [
     ['Guia rápido — Planilha de Cardápio PedeHub'],
-    ['1. Preencha seus produtos na aba "Cardapio".'],
-    ['2. Para produtos com vários tamanhos (ex.: 300ml e 500ml), repita Categoria e Produto mudando a coluna "Tamanho" e o "Preco".'],
-    ['3. Se quiser importar grupos de complementos, preencha a aba "Complementos" (opcional).'],
-    ['4. Combos, pizzas fracionadas e fotos podem ser ajustados depois no catálogo.'],
-    ['5. Ao enviar, você poderá conferir e corrigir tudo antes de salvar. Nada é publicado automaticamente.'],
+    ['1. Preencha produtos simples e tamanhos/variações na aba "Cardapio".'],
+    ['2. Para grupos de adicionais/coberturas, preencha a aba "Complementos" (opcional).'],
+    ['3. Para pizzas com sabores (inteira, meio a meio, até 4 sabores), preencha a aba "Pizzas" (opcional).'],
+    ['   - Na coluna "Cobranca", use "Maior preco" ou "Media". Em "Divisoes", informe por exemplo "1,2" ou "1,2,3".'],
+    ['4. Para combos, preencha a aba "Combos" (opcional) referenciando produtos da aba "Cardapio" ou já cadastrados no catálogo.'],
+    ['   - Combos que incluem pizzas ainda exigem ajuste manual depois no catálogo.'],
+    ['5. Ao enviar, tudo entra como rascunho por padrão e você revisa tudo antes de salvar ou publicar.'],
   ];
 
   const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -625,6 +667,8 @@ export function generateMenuImportXlsxTemplate(): Buffer {
   <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
   <Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
   <Override PartName="/xl/worksheets/sheet3.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+  <Override PartName="/xl/worksheets/sheet4.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+  <Override PartName="/xl/worksheets/sheet5.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
 </Types>`;
 
   const rootRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -637,7 +681,9 @@ export function generateMenuImportXlsxTemplate(): Buffer {
   <sheets>
     <sheet name="Cardapio" sheetId="1" r:id="rId1"/>
     <sheet name="Complementos" sheetId="2" r:id="rId2"/>
-    <sheet name="Instrucoes" sheetId="3" r:id="rId3"/>
+    <sheet name="Pizzas" sheetId="3" r:id="rId3"/>
+    <sheet name="Combos" sheetId="4" r:id="rId4"/>
+    <sheet name="Instrucoes" sheetId="5" r:id="rId5"/>
   </sheets>
 </workbook>`;
 
@@ -646,6 +692,8 @@ export function generateMenuImportXlsxTemplate(): Buffer {
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
   <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>
   <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet3.xml"/>
+  <Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet4.xml"/>
+  <Relationship Id="rId5" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet5.xml"/>
 </Relationships>`;
 
   return buildZipBuffer([
@@ -655,6 +703,8 @@ export function generateMenuImportXlsxTemplate(): Buffer {
     { name: 'xl/_rels/workbook.xml.rels', content: workbookRelsXml },
     { name: 'xl/worksheets/sheet1.xml', content: buildWorksheetXml(cardapioRows) },
     { name: 'xl/worksheets/sheet2.xml', content: buildWorksheetXml(complementosRows) },
-    { name: 'xl/worksheets/sheet3.xml', content: buildWorksheetXml(instrucoesRows) },
+    { name: 'xl/worksheets/sheet3.xml', content: buildWorksheetXml(pizzasRows) },
+    { name: 'xl/worksheets/sheet4.xml', content: buildWorksheetXml(combosRows) },
+    { name: 'xl/worksheets/sheet5.xml', content: buildWorksheetXml(instrucoesRows) },
   ]);
 }

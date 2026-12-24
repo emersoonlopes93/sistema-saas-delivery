@@ -285,7 +285,9 @@ test.describe('MVP-16G Importação de cardápio (Desktop e Mobile)', () => {
 
     await expect(page.getByRole('heading', { name: 'Importar cardápio' })).toBeVisible();
     await expect(page.getByRole('button', { name: /Modelo Excel/i })).toBeVisible();
-    await expect(page.getByRole('button', { name: /Modelo CSV/i })).toBeVisible();
+    await expect(page.getByRole('button', { name: /CSV Produtos/i })).toBeVisible();
+    await expect(page.getByRole('button', { name: /CSV Pizzas/i })).toBeVisible();
+    await expect(page.getByRole('button', { name: /CSV Combos/i })).toBeVisible();
 
     // Testa aba Foto ou PDF quando flag está desligada (estado honesto, sem simular)
     await page.getByRole('tab', { name: /Foto ou PDF/i }).click();
@@ -293,8 +295,8 @@ test.describe('MVP-16G Importação de cardápio (Desktop e Mobile)', () => {
     await page.getByRole('tab', { name: /Planilha/i }).click();
 
     // Testa acesso por teclado no botão de baixar modelo CSV
-    await page.getByRole('button', { name: /Modelo CSV/i }).focus();
-    await expect(page.getByRole('button', { name: /Modelo CSV/i })).toBeFocused();
+    await page.getByRole('button', { name: /CSV Produtos/i }).focus();
+    await expect(page.getByRole('button', { name: /CSV Produtos/i })).toBeFocused();
 
     // Envia arquivo CSV de teste
     await page.locator('#menu-import-file-input').setInputFiles({
@@ -340,5 +342,281 @@ test.describe('MVP-16G Importação de cardápio (Desktop e Mobile)', () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto('/catalog/import');
     await expect(page.getByText(/não tem permissão para importar produtos/i)).toBeVisible();
+  });
+
+  test('MVP-16G.3: revisa matriz de pizzas fracionadas, combos (com aviso para pizza no combo) e confirma como rascunho em desktop e mobile', async ({
+    page,
+  }) => {
+    await setupMockMerchantSession(page);
+
+    let commitPayload = null;
+
+    await page.route('**/api/catalog/import/preview', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          sourceType: 'xlsx',
+          fileName: 'pizzaria-completa.xlsx',
+          fileHash: 'f1e2d3c4b5a6f1e2d3c4b5a6f1e2d3c4',
+          delimiter: ';',
+          sheets: ['Cardapio', 'Pizzas', 'Combos'],
+          selectedSheet: 'Cardapio',
+          headers: ['Categoria', 'Produto', 'Preco'],
+          sampleValues: {},
+          mapping: {
+            category: 'Categoria',
+            name: 'Produto',
+            variantName: null,
+            price: 'Preco',
+            description: null,
+            available: null,
+            internalCode: null,
+          },
+          unmappedHeaders: [],
+          unsupportedColumnsNotice: [],
+          limitationsNotice: [],
+          structuredAccess: { canImportPizzas: true, canImportCombos: true },
+          pizzas: [
+            {
+              id: 'pizza-1',
+              category: 'Pizzas Tradicionais',
+              name: 'Pizza Tradicional',
+              description: null,
+              available: true,
+              pricingPolicy: 'highest',
+              sizes: [
+                { name: 'Média', slices: 6, diameterCm: null, divisions: [1, 2] },
+                { name: 'Grande', slices: 8, diameterCm: null, divisions: [1, 2, 3] },
+              ],
+              flavors: [
+                {
+                  name: 'Mussarela',
+                  description: 'Mussarela e orégano',
+                  pricesBySize: { Média: 4490, Grande: 5690 },
+                  willReuseFlavor: true,
+                },
+                {
+                  name: 'Calabresa',
+                  description: 'Calabresa e cebola',
+                  pricesBySize: { Média: 4690, Grande: 5990 },
+                  willReuseFlavor: false,
+                },
+              ],
+              status: 'ready',
+              errors: [],
+              warnings: [],
+              duplicate: null,
+              willCreateCategory: true,
+            },
+          ],
+          combos: [
+            {
+              id: 'combo-1',
+              category: 'Combos',
+              name: 'Combo Lanche + Refri',
+              description: null,
+              available: true,
+              pricingMode: 'fixed',
+              basePriceCents: 3490,
+              discountValue: 0,
+              groups: [
+                {
+                  name: 'Lanche principal',
+                  kind: 'fixed',
+                  minQuantity: 1,
+                  maxQuantity: 1,
+                  items: [
+                    {
+                      productName: 'X-Burger',
+                      componentKind: 'simple',
+                      quantity: 1,
+                      surchargeCents: 0,
+                      isDefault: true,
+                      resolutionStatus: 'matched_import',
+                    },
+                  ],
+                },
+              ],
+              status: 'ready',
+              errors: [],
+              warnings: [],
+              duplicate: null,
+              willCreateCategory: true,
+            },
+            {
+              id: 'combo-pizza-1',
+              category: 'Combos',
+              name: 'Combo Família com Pizza',
+              description: null,
+              available: true,
+              pricingMode: 'fixed',
+              basePriceCents: 6990,
+              discountValue: 0,
+              groups: [
+                {
+                  name: 'Pizza',
+                  kind: 'fixed',
+                  minQuantity: 1,
+                  maxQuantity: 1,
+                  items: [
+                    {
+                      productName: 'Pizza Tradicional',
+                      componentKind: 'pizza',
+                      quantity: 1,
+                      surchargeCents: 0,
+                      isDefault: true,
+                      resolutionStatus: 'unsupported_pizza',
+                    },
+                  ],
+                },
+              ],
+              status: 'error',
+              errors: [
+                {
+                  field: 'item:Pizza Tradicional',
+                  message:
+                    'O item "Pizza Tradicional" é uma pizza. Combos com pizza ainda exigem ajuste manual depois no catálogo.',
+                },
+              ],
+              warnings: [],
+              duplicate: null,
+              willCreateCategory: true,
+              hasUnsupportedPizzaComponent: true,
+            },
+          ],
+          summary: {
+            totalRows: 1,
+            readyRows: 1,
+            duplicateRows: 0,
+            errorRows: 0,
+            newCategoriesCount: 3,
+            newCategories: ['Lanches', 'Pizzas Tradicionais', 'Combos'],
+            pizzasCount: 1,
+            readyPizzasCount: 1,
+            pizzaFlavorsCount: 2,
+            combosCount: 2,
+            readyCombosCount: 1,
+          },
+          rows: [
+            {
+              rowNumber: 2,
+              category: 'Lanches',
+              name: 'X-Burger',
+              priceRaw: '28,90',
+              priceCents: 2890,
+              description: null,
+              availableRaw: 'Sim',
+              available: true,
+              internalCode: null,
+              status: 'ready',
+              errors: [],
+              warnings: [],
+              duplicate: null,
+              willCreateCategory: true,
+            },
+          ],
+        }),
+      });
+    });
+
+    await page.route('**/api/catalog/import/commit', async (route) => {
+      commitPayload = route.request().postDataJSON();
+      await route.fulfill({
+        status: 201,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          importId: '88888888-8888-4888-8888-888888888888',
+          status: 'completed',
+          idempotentReplay: false,
+          duplicatePolicy: commitPayload.duplicatePolicy,
+          publishMode: commitPayload.publishMode,
+          summary: {
+            totalSubmitted: 3,
+            createdCategoriesCount: 3,
+            createdProductsCount: 1,
+            publishedProductsCount: 0,
+            createdPizzasCount: 1,
+            publishedPizzasCount: 0,
+            createdPizzaFlavorsCount: 1,
+            reusedPizzaFlavorsCount: 1,
+            createdCombosCount: 1,
+            publishedCombosCount: 0,
+            skippedRowsCount: 0,
+            failedRowsCount: 0,
+          },
+          rows: [
+            {
+              rowNumber: 2,
+              name: 'X-Burger',
+              category: 'Lanches',
+              outcome: 'created_draft',
+              productId: 'prod-1',
+              message: 'Criado como rascunho.',
+            },
+          ],
+          pizzaResults: [
+            {
+              id: 'pizza-1',
+              kind: 'pizza',
+              name: 'Pizza Tradicional',
+              category: 'Pizzas Tradicionais',
+              outcome: 'created_draft',
+              productId: 'pizza-prod-1',
+              message: 'Pizza criada como rascunho com 2 tamanho(s) e 2 sabor(es).',
+            },
+          ],
+          comboResults: [
+            {
+              id: 'combo-1',
+              kind: 'combo',
+              name: 'Combo Lanche + Refri',
+              category: 'Combos',
+              outcome: 'created_draft',
+              productId: 'combo-prod-1',
+              message: 'Combo criado como rascunho com 1 etapa(s).',
+            },
+          ],
+        }),
+      });
+    });
+
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto('/catalog/import');
+
+    await page.locator('#menu-import-file-input').setInputFiles({
+      name: 'pizzaria-completa.xlsx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      buffer: Buffer.from('PK\x03\x04mock', 'binary'),
+    });
+
+    // Verifica seção de Pizzas com matriz editável e selo de reuso de sabor
+    await expect(page.getByText('Pizzas com sabores (1)')).toBeVisible();
+    await expect(page.getByText('Reutilizar sabor existente')).toBeVisible();
+
+    // Edita preço inline da Calabresa Grande para 61,90
+    const priceInput = page.getByLabel('Preço de Calabresa tamanho Grande');
+    await priceInput.fill('61,90');
+    await priceInput.blur();
+
+    // Verifica seção de Combos com destaque honesto para combo com pizza
+    await expect(page.getByText('Combos (2)')).toBeVisible();
+    await expect(page.getByText('Pizza (ajuste manual depois)')).toBeVisible();
+
+    // Confirma importação (envia 1 produto + 1 pizza + 1 combo pronto; ignora combo com erro)
+    await page.getByRole('button', { name: /Confirmar e importar 3 item/i }).click();
+
+    await expect(page.getByText('Importação concluída com sucesso!')).toBeVisible();
+    await expect(page.getByText('Pizzas e combos processados')).toBeVisible();
+    expect(commitPayload.publishMode).toBe('draft');
+    expect(commitPayload.pizzas).toHaveLength(1);
+    expect(commitPayload.pizzas[0].flavors[1].pricesBySize['Grande']).toBe(6190);
+    expect(commitPayload.combos).toHaveLength(1);
+
+    // Validação responsiva mobile 390px sem overflow horizontal
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
+      .toBe(true);
   });
 });

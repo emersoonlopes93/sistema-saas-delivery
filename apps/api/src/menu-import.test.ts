@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import 'reflect-metadata';
-import { BadRequestException, ConflictException, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, ServiceUnavailableException } from '@nestjs/common';
 import { MENU_IMPORT_MAX_FILE_BYTES } from '@saas/contracts';
 import { Permissions } from '@saas/permissions';
 import { MenuImportService } from './modules/catalog/menu-import.service.js';
@@ -387,11 +387,15 @@ describe('MVP-16G.2 XLSX reader/template, variants, modifier groups & opt-in med
   it('generates and parses the 3-sheet XLSX template with variants and Complementos sheet', async () => {
     const xlsxBuf = generateMenuImportXlsxTemplate();
     const wb = parseMenuXlsxWorkbook(xlsxBuf);
-    assert.deepEqual(wb.sheets, ['Cardapio', 'Complementos', 'Instrucoes']);
+    assert.deepEqual(wb.sheets, ['Cardapio', 'Complementos', 'Pizzas', 'Combos', 'Instrucoes']);
     assert.equal(wb.selectedSheet, 'Cardapio');
     assert.equal(wb.sheet.rows.length, 5);
     assert.ok(wb.complementsSheet);
     assert.equal(wb.complementsSheet!.rows.length, 4);
+    assert.ok(wb.pizzasSheet);
+    assert.equal(wb.pizzasSheet!.rows.length, 6);
+    assert.ok(wb.combosSheet);
+    assert.equal(wb.combosSheet!.rows.length, 2);
 
     // Rejeita XLSX corrompido
     assert.throws(() => parseMenuXlsxWorkbook(Buffer.from('not-a-zip-file-at-all-1234567890')), BadRequestException);
@@ -407,7 +411,9 @@ describe('MVP-16G.2 XLSX reader/template, variants, modifier groups & opt-in med
     });
 
     assert.equal(preview.sourceType, 'xlsx');
-    assert.deepEqual(preview.sheets, ['Cardapio', 'Complementos', 'Instrucoes']);
+    assert.deepEqual(preview.sheets, ['Cardapio', 'Complementos', 'Pizzas', 'Combos', 'Instrucoes']);
+    assert.equal(preview.pizzas?.length, 1);
+    assert.equal(preview.combos?.length, 1);
     assert.equal(preview.summary.totalRows, 5);
     assert.equal(preview.summary.readyRows, 5); // Açaí 300ml e 500ml NÃO são duplicados entre si!
     assert.equal(preview.summary.duplicateRows, 0);
@@ -556,5 +562,325 @@ describe('MVP-16G.2 XLSX reader/template, variants, modifier groups & opt-in med
     assert.equal(mediaPreview.rows[0]!.status, 'error');
     assert.deepEqual(mediaPreview.rows[0]!.uncertainFields, ['price']);
     assert.equal(mediaPreview.modifierGroups?.length, 1);
+  });
+});
+
+function createMockPizzasAndCombosServices(options?: { failComboPublish?: boolean }) {
+  const pizzaCalls = {
+    flavors: [] as any[],
+    drafts: [] as any[],
+    saves: [] as any[],
+    stores: [] as any[],
+  };
+  const comboCalls = {
+    creates: [] as any[],
+    drafts: [] as any[],
+    stores: [] as any[],
+    publishes: [] as any[],
+  };
+
+  let seq = 1;
+  const pizzasService: any = {
+    async saveFlavor(_actor: any, id: string, input: any) {
+      pizzaCalls.flavors.push({ id, ...input });
+      return { id };
+    },
+    async create(_actor: any, input: any) {
+      const productId = `00000000-0000-4000-8000-00000000a00${seq++}`;
+      pizzaCalls.drafts.push({ productId, ...input });
+      return { productId, revision: 0 };
+    },
+    async save(_actor: any, productId: string, input: any, publish: boolean) {
+      pizzaCalls.saves.push({ productId, input, publish });
+      return { revision: 1 };
+    },
+    async store(_actor: any, productId: string, input: any) {
+      pizzaCalls.stores.push({ productId, input });
+      return { ok: true };
+    },
+  };
+
+  const combosService: any = {
+    async create(_actor: any, input: any) {
+      const productId = `00000000-0000-4000-8000-00000000c00${seq++}`;
+      comboCalls.creates.push({ productId, ...input });
+      return { productId, draftRevision: 0 };
+    },
+    async saveDraft(_actor: any, productId: string, input: any) {
+      comboCalls.drafts.push({ productId, input });
+      return { draftRevision: 1 };
+    },
+    async setStoreConfig(_actor: any, productId: string, input: any) {
+      comboCalls.stores.push({ productId, input });
+      return { ok: true };
+    },
+    async publish(_actor: any, productId: string, expectedRevision: number) {
+      comboCalls.publishes.push({ productId, expectedRevision });
+      if (options?.failComboPublish) {
+        throw new BadRequestException('combo_not_publishable:component_not_active');
+      }
+      return { ok: true };
+    },
+  };
+
+  const commercialScope: any = {
+    async hasTenantWideScope(actor: any) {
+      return actor.role === 'owner' || actor.role === 'admin' || actor.role === 'super_admin';
+    },
+  };
+
+  return { pizzasService, combosService, commercialScope, pizzaCalls, comboCalls };
+}
+
+describe('MVP-16G.3 Structured Pizzas & Combos import (XLSX, CSV, Media, RBAC & Idempotency)', () => {
+  it('auto-detects CSV pizzas and CSV combos templates, reuses existing flavors, and commits as draft by default', async () => {
+    const { supabase } = createMockSupabase({
+      categories: [],
+      products: [
+        { id: '11111111-1111-4111-8111-111111111111', tenant_id: 'tenant-a', name: 'X-Burger Clássico', category_id: 'cat-1', status: 'published', product_kind: 'simple' },
+        { id: '22222222-2222-4222-8222-222222222222', tenant_id: 'tenant-a', name: 'Refrigerante Lata 350ml', category_id: 'cat-1', status: 'published', product_kind: 'simple' },
+      ],
+      variants: [
+        { id: '33333333-3333-4333-8333-333333333333', tenant_id: 'tenant-a', product_id: '11111111-1111-4111-8111-111111111111', name: 'Padrão', sku: null, active: true },
+        { id: '44444444-4444-4444-8444-444444444444', tenant_id: 'tenant-a', product_id: '22222222-2222-4222-8222-222222222222', name: 'Padrão', sku: null, active: true },
+      ],
+    });
+    const origFrom = supabase.getAdminClient().from.bind(supabase.getAdminClient());
+    (supabase.getAdminClient() as any).from = (table: string) => {
+      if (table === 'catalog_pizza_flavors') {
+        const chain: any = {
+          select: () => chain,
+          eq: () => chain,
+          limit: async () => ({
+            data: [{ id: '55555555-5555-4555-8555-555555555555', name: 'Mussarela', active: true }],
+            error: null,
+          }),
+        };
+        return chain;
+      }
+      return origFrom(table);
+    };
+
+    const { catalog } = createMockCatalogService();
+    const { pizzasService, combosService, commercialScope, pizzaCalls, comboCalls } =
+      createMockPizzasAndCombosServices();
+    const service = new MenuImportService(
+      supabase,
+      catalog,
+      undefined,
+      pizzasService,
+      combosService,
+      commercialScope,
+    );
+
+    const pizzasTemplate = service.getTemplateCsv('pizzas');
+    const pizzaPreview = await service.previewCsv(
+      'tenant-a',
+      {
+        buffer: Buffer.from(pizzasTemplate.content, 'utf8'),
+        originalname: pizzasTemplate.filename,
+        mimetype: 'text/csv',
+      },
+      undefined,
+      undefined,
+      { tenantId: 'tenant-a', storeId: 'store-1', userId: 'user-1', role: 'owner' },
+    );
+
+    assert.equal(pizzaPreview.rows.length, 0);
+    assert.equal(pizzaPreview.pizzas?.length, 1);
+    assert.equal(pizzaPreview.pizzas![0]!.sizes.length, 2);
+    assert.equal(pizzaPreview.pizzas![0]!.flavors.length, 3);
+    const mussarela = pizzaPreview.pizzas![0]!.flavors.find((f) => f.name === 'Mussarela');
+    assert.equal(mussarela?.willReuseFlavor, true);
+    assert.equal(pizzaPreview.structuredAccess?.canImportPizzas, true);
+
+    const combosTemplate = service.getTemplateCsv('combos');
+    const comboPreview = await service.previewCsv(
+      'tenant-a',
+      {
+        buffer: Buffer.from(combosTemplate.content, 'utf8'),
+        originalname: combosTemplate.filename,
+        mimetype: 'text/csv',
+      },
+      undefined,
+      undefined,
+      { tenantId: 'tenant-a', storeId: 'store-1', userId: 'user-1', role: 'owner' },
+    );
+    assert.equal(comboPreview.combos?.length, 1);
+    assert.equal(comboPreview.combos![0]!.status, 'ready');
+    assert.equal(comboPreview.combos![0]!.groups[0]!.items[0]!.resolutionStatus, 'matched_catalog');
+
+    const commit = await service.commitImport(
+      'tenant-a',
+      'store-1',
+      'user-1',
+      {
+        idempotencyKey: 'imp-16g3-structured-01',
+        sourceType: 'csv',
+        fileName: 'pizzas-e-combos.csv',
+        fileHash: pizzaPreview.fileHash,
+        duplicatePolicy: 'skip',
+        publishMode: 'draft',
+        items: [],
+        pizzas: pizzaPreview.pizzas!.map((p) => ({
+          id: p.id,
+          category: p.category,
+          name: p.name,
+          available: p.available,
+          pricingPolicy: p.pricingPolicy,
+          sizes: p.sizes,
+          flavors: p.flavors,
+        })),
+        combos: comboPreview.combos!.map((c) => ({
+          id: c.id,
+          category: c.category,
+          name: c.name,
+          available: c.available,
+          pricingMode: c.pricingMode,
+          basePriceCents: c.basePriceCents,
+          discountValue: c.discountValue,
+          groups: c.groups,
+        })),
+      },
+      'owner',
+    );
+
+    assert.equal(commit.status, 'completed');
+    assert.equal(commit.summary.createdPizzasCount, 1);
+    assert.equal(commit.summary.publishedPizzasCount, 0);
+    assert.equal(commit.summary.reusedPizzaFlavorsCount, 1);
+    assert.equal(commit.summary.createdPizzaFlavorsCount, 2);
+    assert.equal(commit.summary.createdCombosCount, 1);
+    assert.equal(commit.summary.publishedCombosCount, 0);
+    assert.equal(pizzaCalls.flavors.length, 2);
+    assert.equal(pizzaCalls.saves[0]!.publish, false);
+    assert.equal(comboCalls.publishes.length, 0);
+  });
+
+  it('restricts manager role from importing structured pizzas/combos while still allowing simple products, flags pizza-in-combo, and shows pizzeria banner', async () => {
+    const { supabase } = createMockSupabase();
+    const { catalog } = createMockCatalogService();
+    const { pizzasService, combosService, commercialScope } = createMockPizzasAndCombosServices({
+      failComboPublish: true,
+    });
+    const service = new MenuImportService(
+      supabase,
+      catalog,
+      undefined,
+      pizzasService,
+      combosService,
+      commercialScope,
+    );
+
+    const simplePizzaCsv = 'Categoria;Produto;Preco\nPizzas;Pizza Calabresa G;59,90\n';
+    const simplePreview = await service.previewCsv(
+      'tenant-a',
+      {
+        buffer: Buffer.from(simplePizzaCsv, 'utf8'),
+        originalname: 'pizzaria-simples.csv',
+        mimetype: 'text/csv',
+      },
+      undefined,
+      undefined,
+      { tenantId: 'tenant-a', storeId: 'store-1', userId: 'user-mgr', role: 'manager' },
+    );
+    assert.ok(simplePreview.structuredNotice);
+    assert.match(simplePreview.structuredNotice!, /vários sabores/i);
+    assert.equal(simplePreview.structuredAccess?.canImportPizzas, false);
+
+    await assert.rejects(
+      () =>
+        service.commitImport(
+          'tenant-a',
+          'store-1',
+          'user-mgr',
+          {
+            idempotencyKey: 'imp-mgr-blocked-01',
+            sourceType: 'csv',
+            fileName: 'pizzas.csv',
+            fileHash: 'aaaa1111bbbb2222cccc3333dddd4444',
+            duplicatePolicy: 'skip',
+            publishMode: 'draft',
+            items: [],
+            pizzas: [
+              {
+                id: 'p1',
+                category: 'Pizzas',
+                name: 'Pizza Tradicional',
+                available: true,
+                pricingPolicy: 'highest',
+                sizes: [{ name: 'Grande', divisions: [1, 2] }],
+                flavors: [{ name: 'Calabresa', pricesBySize: { Grande: 5990 } }],
+              },
+            ],
+          },
+          'manager',
+        ),
+      ForbiddenException,
+    );
+
+    const extractor = new MenuMediaExtractorService();
+    extractor.setProviderForTesting({
+      async extract() {
+        return {
+          items: [{ category: 'Bebidas', name: 'Coca-Cola 2L', priceRaw: '14,00', uncertainFields: [] }],
+          modifierGroups: [],
+          pizzas: [
+            {
+              category: 'Pizzas',
+              name: 'Pizza Grande',
+              pricingPolicy: 'highest',
+              sizes: [{ name: 'Grande', slices: 8, divisions: [1, 2] }],
+              flavors: [{ name: 'Calabresa', pricesBySize: { Grande: '59,90' } }],
+            },
+          ],
+          combos: [
+            {
+              category: 'Combos',
+              name: 'Combo Família',
+              pricingMode: 'fixed',
+              basePriceRaw: '69,90',
+              groups: [
+                {
+                  name: 'Pizza',
+                  kind: 'fixed',
+                  items: [{ productName: 'Pizza Grande', quantity: 1 }],
+                },
+                {
+                  name: 'Bebida',
+                  kind: 'fixed',
+                  items: [{ productName: 'Coca-Cola 2L', quantity: 1 }],
+                },
+              ],
+            },
+          ],
+        };
+      },
+    });
+    const mediaService = new MenuImportService(
+      supabase,
+      catalog,
+      extractor,
+      pizzasService,
+      combosService,
+      commercialScope,
+    );
+    const mediaPreview = await mediaService.previewMedia(
+      'tenant-a',
+      {
+        buffer: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0]),
+        originalname: 'cardapio-pizzaria.png',
+        mimetype: 'image/png',
+      },
+      true,
+      { tenantId: 'tenant-a', storeId: 'store-1', userId: 'user-1', role: 'owner' },
+    );
+
+    assert.equal(mediaPreview.pizzas?.length, 1);
+    assert.equal(mediaPreview.combos?.length, 1);
+    assert.equal(mediaPreview.combos![0]!.hasUnsupportedPizzaComponent, true);
+    assert.equal(mediaPreview.combos![0]!.groups[0]!.items[0]!.componentKind, 'pizza');
+    assert.equal(mediaPreview.combos![0]!.groups[0]!.items[0]!.resolutionStatus, 'unsupported_pizza');
+    assert.equal(mediaPreview.combos![0]!.status, 'error');
   });
 });

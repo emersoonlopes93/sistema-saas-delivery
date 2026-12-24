@@ -1,9 +1,11 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   InternalServerErrorException,
   Logger,
+  Optional,
 } from '@nestjs/common';
 import { createHash } from 'node:crypto';
 import {
@@ -29,15 +31,25 @@ import {
   type MenuImportCommitRequest,
   type MenuImportCommitResponse,
   type MenuImportCommitRowResult,
+  type MenuImportCommitStructuredResult,
+  type MenuImportCsvTemplateKind,
   type MenuImportDuplicateInfo,
   type MenuImportHistoryItem,
+  type MenuImportPizzaDivision,
+  type MenuImportPreviewCombo,
   type MenuImportPreviewModifierGroup,
+  type MenuImportPreviewPizza,
   type MenuImportPreviewResponse,
   type MenuImportPreviewRow,
   type MenuImportRowIssue,
+  type MenuImportStructuredAccess,
 } from '@saas/contracts';
+import { hasPermission, Permissions } from '@saas/permissions';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { CatalogService } from './catalog.service.js';
+import { CommercialScopeService, type CommercialActor } from './commercial-scope.js';
+import { PizzasService } from './pizzas.service.js';
+import { CombosService } from './combos.service.js';
 import {
   generateMenuImportXlsxTemplate,
   parseMenuXlsxWorkbook,
@@ -47,6 +59,22 @@ import {
   MenuMediaExtractorService,
   type UploadedMediaFile,
 } from './menu-media-extractor.service.js';
+import {
+  detectPizzeriaStructuredNotice,
+  isComboTableHeaders,
+  isPizzaTableHeaders,
+  parseCombosTable,
+  parsePizzasTable,
+  resolveComboComponent,
+} from './menu-structured-parser.js';
+
+function deterministicUuid(seed: string): string {
+  const bytes = createHash('sha256').update(seed).digest().subarray(0, 16);
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40;
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  const hex = bytes.toString('hex');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
 
 export interface UploadedCsvFile {
   buffer: Buffer;
@@ -73,8 +101,6 @@ const ALLOWED_XLSX_MIME_TYPES = new Set([
 
 const UNSUPPORTED_COLUMN_HINTS: Array<{ keywords: string[]; label: string }> = [
   { keywords: ['imagem', 'foto', 'image', 'photo', 'url'], label: 'imagens/fotos' },
-  { keywords: ['combo', 'kit'], label: 'combos' },
-  { keywords: ['pizza', 'sabor', 'borda', 'massa'], label: 'configurações de pizza' },
 ];
 
 @Injectable()
@@ -84,11 +110,41 @@ export class MenuImportService {
   constructor(
     private readonly supabase: SupabaseService,
     private readonly catalog: CatalogService,
-    private readonly mediaExtractor?: MenuMediaExtractorService,
+    @Optional() private readonly mediaExtractor?: MenuMediaExtractorService,
+    @Optional() private readonly pizzasService?: PizzasService,
+    @Optional() private readonly combosService?: CombosService,
+    @Optional() private readonly commercialScope?: CommercialScopeService,
   ) {}
 
   private get db() {
     return this.supabase.getAdminClient();
+  }
+
+  private async resolveStructuredAccess(actor?: CommercialActor): Promise<MenuImportStructuredAccess> {
+    if (!actor) {
+      return { canImportPizzas: true, canImportCombos: true };
+    }
+    const roleAllowed = hasPermission(actor.role as any, Permissions.CATALOG_COMMERCIAL_MANAGE);
+    if (!roleAllowed) {
+      return {
+        canImportPizzas: false,
+        canImportCombos: false,
+        reason:
+          'Somente administradores com acesso a todas as lojas podem importar pizzas fracionadas e combos. Você pode continuar importando produtos simples normalmente.',
+      };
+    }
+    const tenantWide = this.commercialScope
+      ? await this.commercialScope.hasTenantWideScope(actor)
+      : true;
+    if (!tenantWide) {
+      return {
+        canImportPizzas: false,
+        canImportCombos: false,
+        reason:
+          'Pizzas fracionadas e combos afetam todas as unidades e exigem acesso a todas as lojas da empresa. Você pode continuar importando produtos simples normalmente.',
+      };
+    }
+    return { canImportPizzas: true, canImportCombos: true };
   }
 
   getCapabilities(): MenuImportCapabilitiesResponse {
@@ -113,10 +169,16 @@ export class MenuImportService {
     };
   }
 
-  getTemplateCsv(): { filename: string; content: string } {
+  getTemplateCsv(kind: MenuImportCsvTemplateKind = 'products'): { filename: string; content: string } {
+    const filename =
+      kind === 'pizzas'
+        ? 'modelo-pizzas-pedehub.csv'
+        : kind === 'combos'
+          ? 'modelo-combos-pedehub.csv'
+          : 'modelo-cardapio-pedehub.csv';
     return {
-      filename: 'modelo-cardapio-pedehub.csv',
-      content: generateMenuImportCsvTemplate(),
+      filename,
+      content: generateMenuImportCsvTemplate(kind),
     };
   }
 
@@ -128,7 +190,7 @@ export class MenuImportService {
   }
 
   private async loadTenantCatalogSnapshot(tenantId: string) {
-    const [categoriesRes, productsRes, variantsRes, groupsRes] = await Promise.all([
+    const [categoriesRes, productsRes, variantsRes, groupsRes, flavorsRes] = await Promise.all([
       this.db
         .from('catalog_categories')
         .select('id,name,slug,active,position')
@@ -142,13 +204,17 @@ export class MenuImportService {
         .limit(5000),
       this.db
         .from('catalog_variants')
-        .select('id,product_id,sku')
+        .select('id,product_id,name,sku,active,position')
         .eq('tenant_id', tenantId)
-        .not('sku', 'is', null)
         .limit(5000),
       this.db
         .from('catalog_modifier_groups')
         .select('id,name,active,position')
+        .eq('tenant_id', tenantId)
+        .limit(1000),
+      this.db
+        .from('catalog_pizza_flavors')
+        .select('id,name,active')
         .eq('tenant_id', tenantId)
         .limit(1000),
     ]);
@@ -175,13 +241,21 @@ export class MenuImportService {
     const variants = (variantsRes.data ?? []) as Array<{
       id: string;
       product_id: string;
+      name?: string | null;
       sku: string | null;
+      active?: boolean;
+      position?: number;
     }>;
     const groups = (groupsRes?.data ?? []) as Array<{
       id: string;
       name: string;
       active: boolean;
       position: number;
+    }>;
+    const flavors = (flavorsRes?.error ? [] : (flavorsRes?.data ?? [])) as Array<{
+      id: string;
+      name: string;
+      active?: boolean;
     }>;
 
     const categoryById = new Map<string, (typeof categories)[number]>();
@@ -201,22 +275,23 @@ export class MenuImportService {
       }
     }
 
-    const productByCatAndName = new Map<string, { id: string; name: string }>();
-    const productByNormName = new Map<string, { id: string; name: string }>();
+    const productByCatAndName = new Map<string, { id: string; name: string; kind?: string }>();
+    const productByNormName = new Map<string, { id: string; name: string; kind?: string }>();
     const codeOwnerMap = new Map<string, { id: string; name: string }>();
 
     for (const prod of products) {
       const cat = categoryById.get(prod.category_id);
       const catNorm = cat ? normalizeMenuImportText(cat.name) : '';
       const prodNorm = normalizeMenuImportText(prod.name);
+      const prodEntry = { id: prod.id, name: prod.name, kind: prod.product_kind };
       if (catNorm && prodNorm) {
         const key = `${catNorm}::${prodNorm}`;
         if (!productByCatAndName.has(key)) {
-          productByCatAndName.set(key, { id: prod.id, name: prod.name });
+          productByCatAndName.set(key, prodEntry);
         }
       }
       if (prodNorm && !productByNormName.has(prodNorm)) {
-        productByNormName.set(prodNorm, { id: prod.id, name: prod.name });
+        productByNormName.set(prodNorm, prodEntry);
       }
       if (prod.internal_code && prod.internal_code.trim()) {
         codeOwnerMap.set(prod.internal_code.trim().toLowerCase(), {
@@ -227,6 +302,9 @@ export class MenuImportService {
     }
 
     const productNameById = new Map(products.map((p) => [p.id, p.name]));
+    const defaultVariantByProductId = new Map<string, { id: string; name: string }>();
+    const variantByProductAndName = new Map<string, { id: string; name: string }>();
+
     for (const variant of variants) {
       if (variant.sku && variant.sku.trim()) {
         const key = variant.sku.trim().toLowerCase();
@@ -234,6 +312,19 @@ export class MenuImportService {
           codeOwnerMap.set(key, {
             id: variant.product_id,
             name: productNameById.get(variant.product_id) ?? 'Produto existente',
+          });
+        }
+      }
+      if (variant.active !== false) {
+        const vName = (variant.name || 'Padrão').trim();
+        if (!defaultVariantByProductId.has(variant.product_id)) {
+          defaultVariantByProductId.set(variant.product_id, { id: variant.id, name: vName });
+        }
+        const vNorm = normalizeMenuImportText(vName);
+        if (vNorm) {
+          variantByProductAndName.set(`${variant.product_id}::${vNorm}`, {
+            id: variant.id,
+            name: vName,
           });
         }
       }
@@ -251,6 +342,14 @@ export class MenuImportService {
       }
     }
 
+    const flavorByNormName = new Map<string, { id: string; name: string }>();
+    for (const flv of flavors) {
+      const norm = normalizeMenuImportText(flv.name);
+      if (norm && !flavorByNormName.has(norm)) {
+        flavorByNormName.set(norm, { id: flv.id, name: flv.name });
+      }
+    }
+
     return {
       categoryByNormName,
       existingSlugs,
@@ -258,8 +357,11 @@ export class MenuImportService {
       productByCatAndName,
       productByNormName,
       codeOwnerMap,
+      defaultVariantByProductId,
+      variantByProductAndName,
       groupByNormName,
       maxGroupPos,
+      flavorByNormName,
     };
   }
 
@@ -390,6 +492,7 @@ export class MenuImportService {
     file?: UploadedCsvFile,
     rawMapping?: unknown,
     requestedSheetName?: string,
+    actor?: CommercialActor,
   ): Promise<MenuImportPreviewResponse> {
     if (!file || !file.buffer || file.buffer.length === 0) {
       throw new BadRequestException('Selecione um arquivo CSV ou Excel (.xlsx) válido para continuar.');
@@ -417,6 +520,8 @@ export class MenuImportService {
     let sheets: string[] | undefined;
     let selectedSheet: string | undefined;
     let complementsSheet: ParsedXlsxSheet | null = null;
+    let pizzasSheet: ParsedXlsxSheet | null = null;
+    let combosSheet: ParsedXlsxSheet | null = null;
     let formulaWarning: string | null = null;
 
     if (ext === 'xlsx') {
@@ -437,6 +542,8 @@ export class MenuImportService {
       headers = wb.sheet.headers;
       rows = wb.sheet.rows;
       complementsSheet = wb.complementsSheet;
+      pizzasSheet = wb.pizzasSheet;
+      combosSheet = wb.combosSheet;
       if (wb.sheet.formulaWithoutValueCount > 0) {
         formulaWarning =
           'Algumas células com fórmula não possuem valor salvo no Excel. Confira os preços na prévia antes de confirmar.';
@@ -475,6 +582,27 @@ export class MenuImportService {
           error instanceof Error ? error.message : 'Não foi possível ler o arquivo CSV enviado.',
         );
       }
+    }
+
+    // Detecta CSV ou aba principal que já está no formato estruturado de Pizzas ou Combos
+    const mainIsPizzaTable = headers.length > 0 && isPizzaTableHeaders(headers);
+    const mainIsComboTable = !mainIsPizzaTable && headers.length > 0 && isComboTableHeaders(headers);
+    if (mainIsPizzaTable && !pizzasSheet) {
+      pizzasSheet = {
+        name: selectedSheet ?? 'Pizzas',
+        headers,
+        rows,
+        formulaWithoutValueCount: 0,
+      };
+      rows = [];
+    } else if (mainIsComboTable && !combosSheet) {
+      combosSheet = {
+        name: selectedSheet ?? 'Combos',
+        headers,
+        rows,
+        formulaWithoutValueCount: 0,
+      };
+      rows = [];
     }
 
     let customMapping: MenuImportColumnMapping | null = null;
@@ -703,10 +831,37 @@ export class MenuImportService {
       ? this.parseComplementsSheet(complementsSheet, snapshot.groupByNormName)
       : [];
 
+    const parsedPizzas = pizzasSheet
+      ? parsePizzasTable(pizzasSheet.headers, pizzasSheet.rows, snapshot)
+      : { pizzas: [], newCategories: [] };
+    const parsedCombos = combosSheet
+      ? parseCombosTable(
+          combosSheet.headers,
+          combosSheet.rows,
+          snapshot,
+          previewRows,
+          parsedPizzas.pizzas,
+        )
+      : { combos: [], newCategories: [] };
+
+    for (const extraCat of [...parsedPizzas.newCategories, ...parsedCombos.newCategories]) {
+      const catNorm = normalizeMenuImportText(extraCat);
+      if (catNorm && !newCategoriesMap.has(catNorm)) {
+        newCategoriesMap.set(catNorm, extraCat);
+      }
+    }
+
+    const structuredAccess = await this.resolveStructuredAccess(actor);
+    const structuredNotice = detectPizzeriaStructuredNotice(
+      previewRows,
+      parsedPizzas.pizzas.length,
+    );
+
     const readyRows = previewRows.filter((r) => r.status === 'ready').length;
     const duplicateRows = previewRows.filter((r) => r.status === 'duplicate').length;
     const errorRows = previewRows.filter((r) => r.status === 'error').length;
     const newCategories = [...newCategoriesMap.values()];
+    const pizzaFlavorsCount = parsedPizzas.pizzas.reduce((acc, p) => acc + p.flavors.length, 0);
 
     return {
       sourceType,
@@ -717,10 +872,14 @@ export class MenuImportService {
       headers,
       sampleValues,
       mapping,
-      unmappedHeaders,
-      unsupportedColumnsNotice,
+      unmappedHeaders: mainIsPizzaTable || mainIsComboTable ? [] : unmappedHeaders,
+      unsupportedColumnsNotice: mainIsPizzaTable || mainIsComboTable ? [] : unsupportedColumnsNotice,
       limitationsNotice: [...MENU_IMPORT_LIMITATIONS_NOTICE],
       ...(modifierGroups.length > 0 ? { modifierGroups } : {}),
+      ...(parsedPizzas.pizzas.length > 0 ? { pizzas: parsedPizzas.pizzas } : {}),
+      ...(parsedCombos.combos.length > 0 ? { combos: parsedCombos.combos } : {}),
+      structuredAccess,
+      ...(structuredNotice ? { structuredNotice } : {}),
       summary: {
         totalRows: previewRows.length,
         readyRows,
@@ -730,6 +889,11 @@ export class MenuImportService {
         newCategories,
         uniqueProductsCount: uniqueProductsSet.size,
         modifierGroupsCount: modifierGroups.length,
+        pizzasCount: parsedPizzas.pizzas.length,
+        readyPizzasCount: parsedPizzas.pizzas.filter((p) => p.status === 'ready').length,
+        pizzaFlavorsCount,
+        combosCount: parsedCombos.combos.length,
+        readyCombosCount: parsedCombos.combos.filter((c) => c.status === 'ready').length,
       },
       rows: previewRows,
     };
@@ -739,6 +903,7 @@ export class MenuImportService {
     tenantId: string,
     file: UploadedMediaFile | undefined,
     externalProcessingConsent: boolean,
+    actor?: CommercialActor,
   ): Promise<MenuImportPreviewResponse> {
     if (!this.mediaExtractor) {
       throw new BadRequestException(
@@ -867,10 +1032,207 @@ export class MenuImportService {
       })
       .filter((g) => g.options.length > 0);
 
+    // Converte pizzas extraídas de foto/PDF em MenuImportPreviewPizza[]
+    let mediaPizzaSeq = 1;
+    const mediaPizzas: MenuImportPreviewPizza[] = (extracted.pizzas ?? []).map((p) => {
+      const category = (p.category || 'Pizzas').trim().slice(0, 120);
+      const name = (p.name || 'Pizza').trim().slice(0, 120);
+      const sizes = p.sizes.map((s) => ({
+        name: s.name.trim().slice(0, 80),
+        slices: s.slices ?? null,
+        diameterCm: null,
+        divisions: (s.divisions && s.divisions.length > 0
+          ? s.divisions.filter((d): d is MenuImportPizzaDivision => d === 1 || d === 2 || d === 3 || d === 4)
+          : [1, 2]) as MenuImportPizzaDivision[],
+      }));
+      const flavors = p.flavors.map((f) => {
+        const existing = snapshot.flavorByNormName.get(normalizeMenuImportText(f.name));
+        const pricesBySize: Record<string, number | null> = {};
+        for (const sz of sizes) {
+          const raw = f.pricesBySize[sz.name] ?? '';
+          pricesBySize[sz.name] = raw ? parseMenuImportPriceToCents(raw) : null;
+        }
+        return {
+          name: f.name.trim().slice(0, 120),
+          description: f.description?.trim().slice(0, 400) || null,
+          pricesBySize,
+          existingFlavorId: existing?.id ?? null,
+          willReuseFlavor: Boolean(existing),
+        };
+      });
+
+      const errors: Array<{ field: string; message: string }> = [];
+      const warnings: string[] = [];
+      if (sizes.length === 0) {
+        errors.push({ field: 'sizes', message: 'Nenhum tamanho foi identificado. Informe ao menos um tamanho.' });
+      }
+      if (flavors.length === 0) {
+        errors.push({ field: 'flavors', message: 'Nenhum sabor foi identificado. Informe ao menos um sabor.' });
+      }
+      for (const sz of sizes) {
+        if (!flavors.some((f) => typeof f.pricesBySize[sz.name] === 'number')) {
+          errors.push({
+            field: `size:${sz.name}`,
+            message: `Informe o preço de pelo menos um sabor no tamanho "${sz.name}".`,
+          });
+        }
+      }
+      if (p.uncertainFields && p.uncertainFields.length > 0) {
+        warnings.push('Confira os campos destacados antes de confirmar.');
+      }
+
+      const catNorm = normalizeMenuImportText(category);
+      const willCreateCategory = Boolean(catNorm && !snapshot.categoryByNormName.has(catNorm));
+      if (willCreateCategory && category.length >= 2 && !newCategoriesMap.has(catNorm)) {
+        newCategoriesMap.set(catNorm, category);
+      }
+
+      const catNameKey = `${catNorm}::${normalizeMenuImportText(name)}`;
+      const existingProd = snapshot.productByCatAndName.get(catNameKey);
+      const duplicate: MenuImportDuplicateInfo | null = existingProd
+        ? {
+            reason: 'existing_name_in_category',
+            message: `Já existe um item "${existingProd.name}" nesta categoria.`,
+            existingProductId: existingProd.id,
+            existingProductName: existingProd.name,
+          }
+        : null;
+
+      return {
+        id: `media-pizza-${mediaPizzaSeq++}`,
+        category,
+        name,
+        description: null,
+        available: true,
+        pricingPolicy: p.pricingPolicy === 'proportional' ? 'proportional' : 'highest',
+        sizes,
+        flavors,
+        status: errors.length > 0 ? 'error' : duplicate ? 'duplicate' : 'ready',
+        errors,
+        warnings,
+        uncertainFields: p.uncertainFields ?? [],
+        duplicate,
+        willCreateCategory,
+      };
+    });
+
+    // Converte combos extraídos de foto/PDF em MenuImportPreviewCombo[]
+    const importedSimpleKeys = new Set(
+      previewRows
+        .filter((r) => r.status !== 'error' && r.name.length >= 2)
+        .map((r) => normalizeMenuImportText(r.name)),
+    );
+    const importedPizzaNames = new Set(mediaPizzas.map((p) => normalizeMenuImportText(p.name)));
+
+    let mediaComboSeq = 1;
+    const mediaCombos: MenuImportPreviewCombo[] = (extracted.combos ?? [])
+      .filter((c) => c.name.trim().length >= 2)
+      .map((c) => {
+        const category = (c.category || 'Combos').trim().slice(0, 120);
+        const name = c.name.trim().slice(0, 120);
+        const basePriceCents = c.basePriceRaw ? (parseMenuImportPriceToCents(c.basePriceRaw) ?? 0) : 0;
+        const pricingMode = c.pricingMode ?? 'fixed';
+        let hasUnsupportedPizzaComponent = false;
+        const errors: Array<{ field: string; message: string }> = [];
+        const warnings: string[] = [];
+
+        const groups = c.groups
+          .filter((g) => g.items.length > 0)
+          .map((g) => ({
+            name: (g.name || 'Itens').trim().slice(0, 120),
+            kind: g.kind,
+            minQuantity: g.kind === 'fixed' ? 1 : Math.max(0, Math.min(20, g.minQuantity ?? 1)),
+            maxQuantity: g.kind === 'fixed' ? 1 : Math.max(1, Math.min(20, g.maxQuantity ?? 1)),
+            items: g.items.map((it, iIdx) => {
+              const resolved = resolveComboComponent(
+                it.productName,
+                it.variantName,
+                snapshot,
+                importedSimpleKeys,
+                importedPizzaNames,
+              );
+              if (resolved.resolutionStatus === 'unsupported_pizza') {
+                hasUnsupportedPizzaComponent = true;
+                errors.push({
+                  field: `item:${it.productName}`,
+                  message: `O item "${it.productName}" é uma pizza. Combos com pizza ainda exigem ajuste manual depois no catálogo.`,
+                });
+              } else if (resolved.resolutionStatus === 'not_found') {
+                errors.push({
+                  field: `item:${it.productName}`,
+                  message: `O produto "${it.productName}" não foi encontrado nesta leitura nem no catálogo atual.`,
+                });
+              }
+              return {
+                productName: it.productName.trim().slice(0, 120),
+                variantName: it.variantName?.trim().slice(0, 120) || null,
+                ...resolved,
+                quantity: g.kind === 'choice' ? 1 : Math.max(1, Math.min(20, it.quantity ?? 1)),
+                surchargeCents:
+                  pricingMode === 'fixed'
+                    ? 0
+                    : it.surchargeRaw
+                      ? (parseMenuImportPriceToCents(it.surchargeRaw) ?? 0)
+                      : 0,
+                isDefault: iIdx === 0,
+              };
+            }),
+          }));
+
+        if (groups.length === 0) {
+          errors.push({ field: 'groups', message: 'Adicione pelo menos uma etapa ao combo.' });
+        }
+        if (hasUnsupportedPizzaComponent) {
+          warnings.push(
+            'Combos que incluem pizzas ainda exigem ajuste manual depois no catálogo.',
+          );
+        }
+
+        const catNorm = normalizeMenuImportText(category);
+        const willCreateCategory = Boolean(catNorm && !snapshot.categoryByNormName.has(catNorm));
+        if (willCreateCategory && category.length >= 2 && !newCategoriesMap.has(catNorm)) {
+          newCategoriesMap.set(catNorm, category);
+        }
+
+        const catNameKey = `${catNorm}::${normalizeMenuImportText(name)}`;
+        const existingProd = snapshot.productByCatAndName.get(catNameKey);
+        const duplicate: MenuImportDuplicateInfo | null = existingProd
+          ? {
+              reason: 'existing_name_in_category',
+              message: `Já existe um item "${existingProd.name}" nesta categoria.`,
+              existingProductId: existingProd.id,
+              existingProductName: existingProd.name,
+            }
+          : null;
+
+        return {
+          id: `media-combo-${mediaComboSeq++}`,
+          category,
+          name,
+          description: null,
+          available: true,
+          pricingMode,
+          basePriceCents,
+          discountValue: 0,
+          groups,
+          status: errors.length > 0 ? 'error' : duplicate ? 'duplicate' : 'ready',
+          errors,
+          warnings,
+          uncertainFields: c.uncertainFields ?? [],
+          duplicate,
+          willCreateCategory,
+          hasUnsupportedPizzaComponent,
+        };
+      });
+
+    const structuredAccess = await this.resolveStructuredAccess(actor);
+    const structuredNotice = detectPizzeriaStructuredNotice(previewRows, mediaPizzas.length);
+
     const readyRows = previewRows.filter((r) => r.status === 'ready').length;
     const duplicateRows = previewRows.filter((r) => r.status === 'duplicate').length;
     const errorRows = previewRows.filter((r) => r.status === 'error').length;
     const newCategories = [...newCategoriesMap.values()];
+    const pizzaFlavorsCount = mediaPizzas.reduce((acc, p) => acc + p.flavors.length, 0);
 
     return {
       sourceType: extracted.sourceType,
@@ -892,6 +1254,10 @@ export class MenuImportService {
       unsupportedColumnsNotice: extracted.warnings,
       limitationsNotice: [...MENU_IMPORT_LIMITATIONS_NOTICE],
       ...(modifierGroups.length > 0 ? { modifierGroups } : {}),
+      ...(mediaPizzas.length > 0 ? { pizzas: mediaPizzas } : {}),
+      ...(mediaCombos.length > 0 ? { combos: mediaCombos } : {}),
+      structuredAccess,
+      ...(structuredNotice ? { structuredNotice } : {}),
       summary: {
         totalRows: previewRows.length,
         readyRows,
@@ -901,6 +1267,11 @@ export class MenuImportService {
         newCategories,
         uniqueProductsCount: uniqueProductsSet.size,
         modifierGroupsCount: modifierGroups.length,
+        pizzasCount: mediaPizzas.length,
+        readyPizzasCount: mediaPizzas.filter((p) => p.status === 'ready').length,
+        pizzaFlavorsCount,
+        combosCount: mediaCombos.length,
+        readyCombosCount: mediaCombos.filter((c) => c.status === 'ready').length,
       },
       rows: previewRows,
     };
@@ -927,6 +1298,7 @@ export class MenuImportService {
     storeId: string,
     userId: string,
     rawBody: unknown,
+    actorRole?: string,
   ): Promise<MenuImportCommitResponse> {
     const parsed = menuImportCommitRequestSchema.safeParse(rawBody);
     if (!parsed.success) {
@@ -934,6 +1306,33 @@ export class MenuImportService {
       throw new BadRequestException(issue?.message || 'Os dados da importação são inválidos.');
     }
     const input: MenuImportCommitRequest = parsed.data;
+    const actor: CommercialActor = {
+      tenantId,
+      storeId,
+      userId,
+      role: actorRole ?? 'owner',
+    };
+
+    const hasPizzas = Boolean(input.pizzas && input.pizzas.length > 0);
+    const hasCombos = Boolean(input.combos && input.combos.length > 0);
+    if (hasPizzas || hasCombos) {
+      const access = await this.resolveStructuredAccess(actorRole ? actor : undefined);
+      if (!access.canImportPizzas || !access.canImportCombos) {
+        throw new ForbiddenException(
+          access.reason ||
+            'Somente administradores com acesso a todas as lojas podem importar pizzas fracionadas e combos.',
+        );
+      }
+      if (hasPizzas && !this.pizzasService) {
+        throw new InternalServerErrorException('Serviço de pizzas indisponível no momento.');
+      }
+      if (hasCombos && !this.combosService) {
+        throw new InternalServerErrorException('Serviço de combos indisponível no momento.');
+      }
+    }
+
+    const totalSubmitted =
+      input.items.length + (input.pizzas?.length ?? 0) + (input.combos?.length ?? 0);
 
     // 1. Reserva idempotente na tabela catalog_menu_imports
     const { data: inserted, error: insertError } = await this.db
@@ -949,7 +1348,7 @@ export class MenuImportService {
         status: 'processing',
         duplicate_policy: input.duplicatePolicy,
         publish_mode: input.publishMode,
-        total_rows: input.items.length,
+        total_rows: totalSubmitted,
         result_payload: {},
       })
       .select('id')
@@ -996,6 +1395,12 @@ export class MenuImportService {
             failedRowsCount: Number(existing.failed_rows_count ?? 0),
           },
           rows: Array.isArray(storedPayload.rows) ? storedPayload.rows : [],
+          ...(Array.isArray(storedPayload.pizzaResults)
+            ? { pizzaResults: storedPayload.pizzaResults }
+            : {}),
+          ...(Array.isArray(storedPayload.comboResults)
+            ? { comboResults: storedPayload.comboResults }
+            : {}),
         };
       }
 
@@ -1016,10 +1421,24 @@ export class MenuImportService {
     let createdModifierGroupsCount = 0;
     let createdModifierOptionsCount = 0;
     let linkedModifierGroupsCount = 0;
+    let createdPizzasCount = 0;
+    let publishedPizzasCount = 0;
+    let createdPizzaFlavorsCount = 0;
+    let reusedPizzaFlavorsCount = 0;
+    let createdCombosCount = 0;
+    let publishedCombosCount = 0;
+    let skippedStructuredCount = 0;
+    let failedStructuredCount = 0;
     let skippedRowsCount = 0;
     let failedRowsCount = 0;
     const rowResults: MenuImportCommitRowResult[] = [];
+    const pizzaResults: MenuImportCommitStructuredResult[] = [];
+    const comboResults: MenuImportCommitStructuredResult[] = [];
     const createdProductsByNormName = new Map<string, string[]>();
+    const createdSimpleForCombos = new Map<
+      string,
+      { productId: string; defaultVariantId: string; variantByNormName: Map<string, string> }
+    >();
 
     // Agrupa linhas com mesma Categoria + Produto (quando possuem variantName distintas)
     const productBatches: Array<{
@@ -1117,6 +1536,8 @@ export class MenuImportService {
 
           // 2c. Variações (1 ou múltiplas) + disponibilidade na loja ativa
           let anyAvailable = false;
+          let firstVariantId: string | null = null;
+          const batchVariantsByNorm = new Map<string, string>();
           for (let vIdx = 0; vIdx < batch.items.length; vIdx++) {
             const it = batch.items[vIdx]!;
             const vCodeRaw = it.internalCode?.trim() || null;
@@ -1134,16 +1555,27 @@ export class MenuImportService {
               active: true,
               position: vIdx,
             });
+            const variantId = String(createdVariant.id);
             createdVariantsCount++;
+            if (!firstVariantId) firstVariantId = variantId;
+            batchVariantsByNorm.set(normalizeMenuImportText(variantName), variantId);
 
             if (vSku) {
               snapshot.codeOwnerMap.set(vSku.toLowerCase(), { id: productId, name: primary.name });
             }
 
-            await this.catalog.availability(tenantId, storeId, productId, String(createdVariant.id), {
+            await this.catalog.availability(tenantId, storeId, productId, variantId, {
               available: it.available,
             });
             if (it.available) anyAvailable = true;
+          }
+
+          if (firstVariantId && !createdSimpleForCombos.has(batch.nameNorm)) {
+            createdSimpleForCombos.set(batch.nameNorm, {
+              productId,
+              defaultVariantId: firstVariantId,
+              variantByNormName: batchVariantsByNorm,
+            });
           }
 
           // 2d. Publicação explícita
@@ -1262,10 +1694,392 @@ export class MenuImportService {
         }
       }
 
+      // 4. Pizzas fracionadas (quando enviadas)
+      if (input.pizzas && input.pizzas.length > 0 && this.pizzasService) {
+        for (let pIdx = 0; pIdx < input.pizzas.length; pIdx++) {
+          const pizza = input.pizzas[pIdx]!;
+          const catNorm = normalizeMenuImportText(pizza.category);
+          const nameNorm = normalizeMenuImportText(pizza.name);
+          const catNameKey = `${catNorm}::${nameNorm}`;
+          const effectivePolicy = pizza.duplicateResolution ?? input.duplicatePolicy;
+
+          if (snapshot.productByCatAndName.has(catNameKey) && effectivePolicy === 'skip') {
+            skippedStructuredCount++;
+            pizzaResults.push({
+              id: pizza.id,
+              kind: 'pizza',
+              name: pizza.name,
+              category: pizza.category,
+              outcome: 'skipped_duplicate',
+              message: 'Ignorada porque já existe uma pizza com este nome nesta categoria.',
+            });
+            continue;
+          }
+
+          try {
+            // 4a. Categoria (cria com default_product_kind: 'pizza' se não existir)
+            let categoryRecord = snapshot.categoryByNormName.get(catNorm);
+            if (!categoryRecord) {
+              const slug = this.allocateUniqueCategorySlug(pizza.category, snapshot.existingSlugs);
+              const createdCat = await this.catalog.create('catalog_categories', tenantId, {
+                name: pizza.category,
+                slug,
+                active: true,
+                position: nextCategoryPos++,
+                default_product_kind: 'pizza',
+              });
+              categoryRecord = {
+                id: String(createdCat.id),
+                name: String(createdCat.name),
+                slug: String(createdCat.slug),
+                active: Boolean(createdCat.active),
+                position: Number(createdCat.position ?? 0),
+              };
+              snapshot.categoryByNormName.set(catNorm, categoryRecord);
+              createdCategoriesCount++;
+            }
+
+            // 4b. Sabores (reutiliza existentes por nome normalizado sem sobrescrever)
+            const flavorIdByNorm = new Map<string, string>();
+            for (const flv of pizza.flavors) {
+              const fNorm = normalizeMenuImportText(flv.name);
+              const existing = snapshot.flavorByNormName.get(fNorm);
+              if (existing) {
+                flavorIdByNorm.set(fNorm, existing.id);
+                reusedPizzaFlavorsCount++;
+              } else {
+                const newFlavorId = deterministicUuid(
+                  `${tenantId}:${input.idempotencyKey}:flavor:${fNorm}`,
+                );
+                await this.pizzasService.saveFlavor(actor, newFlavorId, {
+                  name: flv.name,
+                  description: flv.description ?? null,
+                  active: true,
+                });
+                snapshot.flavorByNormName.set(fNorm, { id: newFlavorId, name: flv.name });
+                flavorIdByNorm.set(fNorm, newFlavorId);
+                createdPizzaFlavorsCount++;
+              }
+            }
+
+            // 4c. Cria rascunho de pizza com requestId determinístico (idempotente)
+            const pizzaRequestId = deterministicUuid(
+              `${tenantId}:${input.idempotencyKey}:pizza:${pIdx}:${pizza.id}`,
+            );
+            const createdDraft = await this.pizzasService.create(actor, {
+              name: pizza.name,
+              categoryId: categoryRecord.id,
+              description: pizza.description ?? null,
+              requestId: pizzaRequestId,
+            });
+            const productId = String(createdDraft.productId);
+            const expectedRevision = Number(createdDraft.revision ?? 0);
+
+            // 4d. Monta definição de tamanhos × sabores
+            const sizesPayload = pizza.sizes.map((sz, sIdx) => {
+              const sizeSeed = `${tenantId}:${input.idempotencyKey}:pizza:${pIdx}:size:${sIdx}:${normalizeMenuImportText(sz.name)}`;
+              const sizeId = deterministicUuid(`${sizeSeed}:id`);
+              const variantId = deterministicUuid(`${sizeSeed}:variant`);
+              const flavorsForSize = pizza.flavors
+                .filter((flv) => typeof flv.pricesBySize[sz.name] === 'number')
+                .map((flv) => ({
+                  flavorId: flavorIdByNorm.get(normalizeMenuImportText(flv.name))!,
+                  priceCents: flv.pricesBySize[sz.name] as number,
+                  recipeVariantId: null,
+                }));
+              return {
+                id: sizeId,
+                variantId,
+                name: sz.name,
+                description: null,
+                diameterCm: sz.diameterCm ?? null,
+                slices: sz.slices ?? null,
+                divisions: sz.divisions,
+                modifierProductId: null,
+                modifierGroupIds: [] as string[],
+                flavors: flavorsForSize,
+              };
+            });
+
+            const shouldPublish = input.publishMode === 'publish_available' && pizza.available;
+            await this.pizzasService.save(
+              actor,
+              productId,
+              {
+                expectedRevision,
+                name: pizza.name,
+                categoryId: categoryRecord.id,
+                description: pizza.description ?? null,
+                sizes: sizesPayload,
+              },
+              shouldPublish,
+            );
+
+            // 4e. Configura regra de cobrança e disponibilidade na loja ativa
+            await this.pizzasService.store(actor, productId, {
+              expectedRevision: 0,
+              available: pizza.available,
+              pricingPolicy: pizza.pricingPolicy,
+              unavailableSizeIds: [],
+              unavailableFlavorIds: [],
+              prices: [],
+            });
+
+            createdPizzasCount++;
+            if (shouldPublish) publishedPizzasCount++;
+            if (!snapshot.productByCatAndName.has(catNameKey)) {
+              snapshot.productByCatAndName.set(catNameKey, {
+                id: productId,
+                name: pizza.name,
+                kind: 'pizza',
+              });
+            }
+
+            pizzaResults.push({
+              id: pizza.id,
+              kind: 'pizza',
+              name: pizza.name,
+              category: pizza.category,
+              outcome: shouldPublish ? 'created_published' : 'created_draft',
+              productId,
+              message: shouldPublish
+                ? `Pizza criada com ${pizza.sizes.length} tamanho(s) e ${pizza.flavors.length} sabor(es) e publicada nesta loja.`
+                : `Pizza criada como rascunho com ${pizza.sizes.length} tamanho(s) e ${pizza.flavors.length} sabor(es).`,
+            });
+          } catch (pizzaErr) {
+            failedStructuredCount++;
+            const friendly =
+              pizzaErr instanceof BadRequestException ||
+              pizzaErr instanceof ConflictException ||
+              pizzaErr instanceof ForbiddenException
+                ? pizzaErr.message
+                : 'Não foi possível salvar esta pizza. Revise tamanhos, sabores e preços e tente novamente.';
+            pizzaResults.push({
+              id: pizza.id,
+              kind: 'pizza',
+              name: pizza.name,
+              category: pizza.category,
+              outcome: 'failed',
+              message: friendly,
+            });
+          }
+        }
+      }
+
+      // 5. Combos (quando enviados)
+      if (input.combos && input.combos.length > 0 && this.combosService) {
+        for (let cIdx = 0; cIdx < input.combos.length; cIdx++) {
+          const combo = input.combos[cIdx]!;
+          const catNorm = normalizeMenuImportText(combo.category);
+          const nameNorm = normalizeMenuImportText(combo.name);
+          const catNameKey = `${catNorm}::${nameNorm}`;
+          const effectivePolicy = combo.duplicateResolution ?? input.duplicatePolicy;
+
+          if (snapshot.productByCatAndName.has(catNameKey) && effectivePolicy === 'skip') {
+            skippedStructuredCount++;
+            comboResults.push({
+              id: combo.id,
+              kind: 'combo',
+              name: combo.name,
+              category: combo.category,
+              outcome: 'skipped_duplicate',
+              message: 'Ignorado porque já existe um combo ou produto com este nome nesta categoria.',
+            });
+            continue;
+          }
+
+          try {
+            // 5a. Resolve todos os componentes (lote atual primeiro, depois catálogo existente)
+            const resolvedGroups: Array<{
+              name: string;
+              kind: 'fixed' | 'choice';
+              minQuantity: number;
+              maxQuantity: number;
+              items: Array<{
+                componentProductId: string;
+                componentVariantId: string;
+                quantity: number;
+                surchargeCents: number;
+                maxPicks?: number | null;
+                isDefault: boolean;
+                modifiersIncluded: boolean;
+              }>;
+            }> = [];
+
+            for (const grp of combo.groups) {
+              const resolvedItems = grp.items.map((it) => {
+                if (it.componentKind === 'pizza' || it.resolutionStatus === 'unsupported_pizza') {
+                  throw new BadRequestException(
+                    `O item "${it.productName}" é uma pizza. Combos com pizza ainda exigem ajuste manual depois no catálogo.`,
+                  );
+                }
+
+                const pNorm = normalizeMenuImportText(it.productName);
+                const vNorm = it.variantName ? normalizeMenuImportText(it.variantName) : '';
+                let compProductId = it.resolvedProductId ?? null;
+                let compVariantId = it.resolvedVariantId ?? null;
+
+                const fromBatch = createdSimpleForCombos.get(pNorm);
+                if (fromBatch) {
+                  compProductId = fromBatch.productId;
+                  compVariantId =
+                    (vNorm ? fromBatch.variantByNormName.get(vNorm) : undefined) ??
+                    fromBatch.defaultVariantId;
+                } else if (!compProductId || !compVariantId) {
+                  const existingProd = snapshot.productByNormName.get(pNorm);
+                  if (existingProd && (!existingProd.kind || existingProd.kind === 'simple')) {
+                    compProductId = existingProd.id;
+                    const vRec =
+                      (vNorm
+                        ? snapshot.variantByProductAndName.get(`${existingProd.id}::${vNorm}`)
+                        : undefined) ?? snapshot.defaultVariantByProductId.get(existingProd.id);
+                    compVariantId = vRec?.id ?? null;
+                  }
+                }
+
+                if (!compProductId || !compVariantId) {
+                  throw new BadRequestException(
+                    `O produto "${it.productName}" não foi encontrado no catálogo para montar o combo.`,
+                  );
+                }
+
+                return {
+                  componentProductId: compProductId,
+                  componentVariantId: compVariantId,
+                  quantity: grp.kind === 'choice' ? 1 : it.quantity,
+                  surchargeCents: combo.pricingMode === 'fixed' ? 0 : it.surchargeCents,
+                  maxPicks: grp.kind === 'choice' ? 1 : null,
+                  isDefault: it.isDefault,
+                  modifiersIncluded: true,
+                };
+              });
+
+              resolvedGroups.push({
+                name: grp.name,
+                kind: grp.kind,
+                minQuantity: grp.kind === 'fixed' ? 1 : grp.minQuantity,
+                maxQuantity: grp.kind === 'fixed' ? 1 : grp.maxQuantity,
+                items: resolvedItems,
+              });
+            }
+
+            // 5b. Categoria do combo
+            let categoryRecord = snapshot.categoryByNormName.get(catNorm);
+            if (!categoryRecord) {
+              const slug = this.allocateUniqueCategorySlug(combo.category, snapshot.existingSlugs);
+              const createdCat = await this.catalog.create('catalog_categories', tenantId, {
+                name: combo.category,
+                slug,
+                active: true,
+                position: nextCategoryPos++,
+                default_product_kind: 'combo',
+              });
+              categoryRecord = {
+                id: String(createdCat.id),
+                name: String(createdCat.name),
+                slug: String(createdCat.slug),
+                active: Boolean(createdCat.active),
+                position: Number(createdCat.position ?? 0),
+              };
+              snapshot.categoryByNormName.set(catNorm, categoryRecord);
+              createdCategoriesCount++;
+            }
+
+            // 5c. Cria rascunho de combo com requestId determinístico
+            const comboRequestId = deterministicUuid(
+              `${tenantId}:${input.idempotencyKey}:combo:${cIdx}:${combo.id}`,
+            );
+            const createdCombo = await this.combosService.create(actor, {
+              requestId: comboRequestId,
+              name: combo.name,
+              categoryId: categoryRecord.id,
+              description: combo.description ?? null,
+              basePriceCents: combo.basePriceCents,
+              pricingMode: combo.pricingMode,
+              discountValue: combo.discountValue,
+            });
+            const productId = String(createdCombo.productId);
+            const initialRevision = Number(createdCombo.draftRevision ?? 0);
+
+            // 5d. Salva etapas e componentes do rascunho
+            const savedDraft = await this.combosService.saveDraft(actor, productId, {
+              expectedRevision: initialRevision,
+              pricingMode: combo.pricingMode,
+              discountValue: combo.discountValue,
+              groups: resolvedGroups,
+            });
+            const savedRevision = Number(savedDraft?.draftRevision ?? initialRevision + 1);
+
+            // 5e. Disponibilidade na loja ativa
+            await this.combosService.setStoreConfig(actor, productId, {
+              available: combo.available,
+              priceOverrideCents: null,
+            });
+
+            // 5f. Publicação explícita (somente se escolhido e todos os componentes estiverem ativos)
+            let comboPublished = false;
+            let publishBlockedByDraftComponents = false;
+            if (input.publishMode === 'publish_available' && combo.available) {
+              try {
+                await this.combosService.publish(actor, productId, savedRevision);
+                comboPublished = true;
+                publishedCombosCount++;
+              } catch {
+                publishBlockedByDraftComponents = true;
+              }
+            }
+
+            createdCombosCount++;
+            if (!snapshot.productByCatAndName.has(catNameKey)) {
+              snapshot.productByCatAndName.set(catNameKey, {
+                id: productId,
+                name: combo.name,
+                kind: 'combo',
+              });
+            }
+
+            comboResults.push({
+              id: combo.id,
+              kind: 'combo',
+              name: combo.name,
+              category: combo.category,
+              outcome: comboPublished ? 'created_published' : 'created_draft',
+              productId,
+              message: comboPublished
+                ? `Combo criado com ${resolvedGroups.length} etapa(s) e publicado nesta loja.`
+                : publishBlockedByDraftComponents
+                  ? 'Combo criado como rascunho. Publique primeiro os produtos que fazem parte dele para ativá-lo na loja.'
+                  : `Combo criado como rascunho com ${resolvedGroups.length} etapa(s).`,
+            });
+          } catch (comboErr) {
+            failedStructuredCount++;
+            const friendly =
+              comboErr instanceof BadRequestException ||
+              comboErr instanceof ConflictException ||
+              comboErr instanceof ForbiddenException
+                ? comboErr.message
+                : 'Não foi possível salvar este combo. Confira os produtos vinculados e tente novamente.';
+            comboResults.push({
+              id: combo.id,
+              kind: 'combo',
+              name: combo.name,
+              category: combo.category,
+              outcome: 'failed',
+              message: friendly,
+            });
+          }
+        }
+      }
+
+      const totalCreatedAny =
+        createdProductsCount + createdPizzasCount + createdCombosCount;
+      const totalSkippedAny = skippedRowsCount + skippedStructuredCount;
+      const totalFailedAny = failedRowsCount + failedStructuredCount;
+
       const finalStatus: 'completed' | 'partial' | 'failed' =
-        failedRowsCount === 0
+        totalFailedAny === 0
           ? 'completed'
-          : createdProductsCount > 0 || skippedRowsCount > 0
+          : totalCreatedAny > 0 || totalSkippedAny > 0
             ? 'partial'
             : 'failed';
 
@@ -1276,7 +2090,7 @@ export class MenuImportService {
         duplicatePolicy: input.duplicatePolicy,
         publishMode: input.publishMode,
         summary: {
-          totalSubmitted: input.items.length,
+          totalSubmitted,
           createdCategoriesCount,
           createdProductsCount,
           createdVariantsCount,
@@ -1284,10 +2098,20 @@ export class MenuImportService {
           createdModifierGroupsCount,
           createdModifierOptionsCount,
           linkedModifierGroupsCount,
+          createdPizzasCount,
+          publishedPizzasCount,
+          createdPizzaFlavorsCount,
+          reusedPizzaFlavorsCount,
+          createdCombosCount,
+          publishedCombosCount,
+          skippedStructuredCount,
+          failedStructuredCount,
           skippedRowsCount,
           failedRowsCount,
         },
         rows: rowResults,
+        ...(pizzaResults.length > 0 ? { pizzaResults } : {}),
+        ...(comboResults.length > 0 ? { comboResults } : {}),
       };
 
       await this.db
@@ -1295,10 +2119,11 @@ export class MenuImportService {
         .update({
           status: finalStatus,
           created_categories_count: createdCategoriesCount,
-          created_products_count: createdProductsCount,
-          published_products_count: publishedProductsCount,
-          skipped_rows_count: skippedRowsCount,
-          failed_rows_count: failedRowsCount,
+          created_products_count: totalCreatedAny,
+          published_products_count:
+            publishedProductsCount + publishedPizzasCount + publishedCombosCount,
+          skipped_rows_count: totalSkippedAny,
+          failed_rows_count: totalFailedAny,
           result_payload: response,
           updated_at: new Date().toISOString(),
         })

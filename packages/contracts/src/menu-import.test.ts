@@ -178,4 +178,93 @@ describe('menu-import contracts & CSV utilities', () => {
     assert.equal(parsed.publishMode, 'draft');
     assert.equal(parsed.modifierGroups?.length, 1);
   });
+
+  it('generates valid CSV templates for pizzas and combos with formula-injection protection', () => {
+    const pizzasCsv = generateMenuImportCsvTemplate('pizzas');
+    assert.ok(pizzasCsv.startsWith('\uFEFF'));
+    const parsedPizzas = parseCsvContent(pizzasCsv);
+    assert.equal(parsedPizzas.delimiter, ';');
+    assert.ok(parsedPizzas.headers.includes('Pizza'));
+    assert.ok(parsedPizzas.headers.includes('Sabor'));
+    assert.ok(parsedPizzas.headers.includes('Divisoes'));
+    assert.ok(parsedPizzas.rows.length >= 6);
+
+    const combosCsv = generateMenuImportCsvTemplate('combos');
+    assert.ok(combosCsv.startsWith('\uFEFF'));
+    const parsedCombos = parseCsvContent(combosCsv);
+    assert.equal(parsedCombos.delimiter, ';');
+    assert.ok(parsedCombos.headers.includes('Combo'));
+    assert.ok(parsedCombos.headers.includes('Etapa'));
+    assert.ok(parsedCombos.rows.length >= 2);
+  });
+
+  it('validates pizza-only and combo commit payloads and rejects empty commits', () => {
+    const pizzaOnly = menuImportCommitRequestSchema.parse({
+      idempotencyKey: 'imp-pizza-12345678',
+      sourceType: 'csv',
+      fileName: 'pizzas.csv',
+      fileHash: 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4',
+      items: [],
+      pizzas: [
+        {
+          id: 'pizza-1',
+          category: 'Pizzas Tradicionais',
+          name: 'Pizza Tradicional',
+          available: true,
+          pricingPolicy: 'highest',
+          sizes: [
+            { name: 'Média', slices: 6, divisions: [1, 2] },
+            { name: 'Grande', slices: 8, divisions: [1, 2, 3] },
+          ],
+          flavors: [
+            {
+              name: 'Calabresa',
+              description: 'Calabresa fatiada e cebola',
+              pricesBySize: { Média: 4690, Grande: 5990 },
+            },
+          ],
+        },
+      ],
+      combos: [
+        {
+          id: 'combo-1',
+          category: 'Combos',
+          name: 'Combo Clássico',
+          available: true,
+          pricingMode: 'fixed',
+          basePriceCents: 3490,
+          discountValue: 0,
+          groups: [
+            {
+              name: 'Lanche',
+              kind: 'fixed',
+              minQuantity: 1,
+              maxQuantity: 1,
+              items: [
+                {
+                  productName: 'X-Burger Clássico',
+                  componentKind: 'simple',
+                  quantity: 1,
+                  surchargeCents: 0,
+                  isDefault: true,
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    assert.equal(pizzaOnly.pizzas?.length, 1);
+    assert.equal(pizzaOnly.combos?.length, 1);
+
+    assert.throws(() =>
+      menuImportCommitRequestSchema.parse({
+        idempotencyKey: 'imp-empty-12345678',
+        sourceType: 'csv',
+        fileName: 'vazio.csv',
+        fileHash: 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4',
+        items: [],
+      }),
+    );
+  });
 });
