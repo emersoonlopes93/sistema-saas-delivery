@@ -1,9 +1,10 @@
 'use client';
 
 import * as React from 'react';
-import { ChevronDown, ChevronUp, Layers, MoreHorizontal, Package, Plus, Search, X } from 'lucide-react';
+import { ChevronDown, ChevronUp, Layers, MoreHorizontal, Package, Plus, Search } from 'lucide-react';
 import { Button, Input } from '@saas/ui';
 import { apiClient } from '@/lib/api-client';
+import { GroupProductsModal } from '@/components/catalog/group-products-modal';
 import { PageHeader } from '@/components/page-header';
 import { useMerchantQuery } from '@/components/merchant-query-provider';
 import { RemoteSelector } from './remote-selector';
@@ -71,18 +72,24 @@ export function ProductsList(props: { items: Product[]; total: number; offset: n
 export function CategoriesList(props: { items: Category[]; total: number; offset: number; onOffset: (n: number) => void; search: string; onSearch: (s: string) => void; active: string; onActive: (s: string) => void; actions: (c: Category) => Action[] }) {
   return <section className="rounded-2xl border border-border bg-card shadow-sm"><div className="flex flex-wrap gap-3 border-b border-border p-4"><SearchField id="category-search" value={props.search} onChange={props.onSearch} placeholder="Buscar categoria" /><label className="sr-only" htmlFor="category-active">Situação da categoria</label><select id="category-active" className={selectClass} value={props.active} onChange={e => props.onActive(e.target.value)}><option value="">Todas as situações</option><option value="true">Ativas</option><option value="false">Inativas</option></select></div><div className="hidden grid-cols-[minmax(0,2fr)_100px_120px_40px] gap-4 border-b border-border bg-muted/35 px-5 py-3 text-xs font-medium text-muted-foreground md:grid"><span>Categoria</span><span>Ordem</span><span>Situação</span><span /></div>{props.items.length === 0 ? <Empty message="Nenhuma categoria encontrada" /> : <div className="divide-y divide-border">{props.items.map(category => <div key={category.id} className="grid grid-cols-[minmax(0,1fr)_auto_40px] items-center gap-3 px-5 py-4 md:grid-cols-[minmax(0,2fr)_100px_120px_40px] md:gap-4"><div className="min-w-0"><p className="truncate text-sm font-semibold">{category.name}</p><p className="mt-1 truncate text-xs text-muted-foreground">{category.description || 'Organize os produtos desta categoria'}</p></div><span className="hidden text-sm text-muted-foreground md:block">{category.position}</span><Status active={category.active}>{category.active ? 'Ativa' : 'Inativa'}</Status><Actions label={category.name} actions={props.actions(category)} /></div>)}</div>}<Pagination offset={props.offset} total={props.total} onChange={props.onOffset} /></section>;
 }
-export function GroupsList(props: { items: Group[]; total: number; offset: number; onOffset: (n: number) => void; revision: number; actions: (g: Group) => Action[] }) {
+export function GroupsList(props: {
+  items: Group[];
+  total: number;
+  offset: number;
+  onOffset: (n: number) => void;
+  revision: number;
+  canManage?: boolean;
+  tenantId?: string;
+  storeId?: string;
+  onChanged?: () => void | Promise<void>;
+  actions: (g: Group) => Action[];
+}) {
   const [expandedGroupIds, setExpandedGroupIds] = React.useState<Record<string, boolean>>({});
   const [optionsCache, setOptionsCache] = React.useState<
     Record<string, Array<{ id: string; name: string; price_cents: number; active: boolean }>>
   >({});
   const [loadingOptionsId, setLoadingOptionsId] = React.useState<string | null>(null);
-
-  const [usageModalGroup, setUsageModalGroup] = React.useState<Group | null>(null);
-  const [usageProducts, setUsageProducts] = React.useState<
-    Array<{ id: string; name: string; product_kind: 'simple' | 'pizza' | 'combo'; status: string }>
-  >([]);
-  const [loadingUsage, setLoadingUsage] = React.useState(false);
+  const [productsModalGroup, setProductsModalGroup] = React.useState<Group | null>(null);
 
   React.useEffect(() => {
     setOptionsCache({});
@@ -105,28 +112,6 @@ export function GroupsList(props: { items: Group[]; total: number; offset: numbe
       }
     }
   }
-
-  async function openUsageModal(group: Group) {
-    setUsageModalGroup(group);
-    setUsageProducts([]);
-    setLoadingUsage(true);
-    try {
-      const res = await apiClient<{
-        items: Array<{ id: string; name: string; product_kind: 'simple' | 'pizza' | 'combo'; status: string }>;
-      }>(`/catalog/modifier-groups/${group.id}/products`);
-      setUsageProducts(res.items ?? []);
-    } catch {
-      setUsageProducts([]);
-    } finally {
-      setLoadingUsage(false);
-    }
-  }
-
-  const kindLabel: Record<'simple' | 'pizza' | 'combo', string> = {
-    simple: 'Produto',
-    pizza: 'Pizza',
-    combo: 'Combo',
-  };
 
   return (
     <section className="rounded-2xl border border-border bg-card shadow-sm">
@@ -219,24 +204,42 @@ export function GroupsList(props: { items: Group[]; total: number; offset: numbe
                   </div>
 
                   <div className="hidden min-w-0 text-xs text-muted-foreground md:block">
-                    {linkedCount > 0 ? (
-                      <button
-                        type="button"
-                        onClick={() => void openUsageModal(group)}
-                        className="inline-flex items-center gap-1.5 rounded-full border border-border bg-background px-2.5 py-1 text-xs font-medium text-foreground hover:border-primary hover:text-primary transition"
-                      >
-                        <Layers className="h-3.5 w-3.5 text-primary" />
-                        {linkedCount === 1
-                          ? 'Usado em 1 produto'
-                          : `Usado em ${linkedCount} produtos`}
-                      </button>
-                    ) : (
-                      <span>Ainda não vinculado</span>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => setProductsModalGroup(group)}
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition ${
+                        linkedCount > 0
+                          ? 'border-border bg-background text-foreground hover:border-primary hover:text-primary'
+                          : 'border-dashed border-primary/50 bg-primary/5 text-primary hover:bg-primary/10'
+                      }`}
+                    >
+                      {linkedCount > 0 ? (
+                        <>
+                          <Layers className="h-3.5 w-3.5 text-primary" />
+                          {linkedCount === 1
+                            ? 'Usado em 1 produto'
+                            : `Usado em ${linkedCount} produtos`}
+                        </>
+                      ) : (
+                        <>
+                          <Plus className="h-3.5 w-3.5" />
+                          Vincular produtos
+                        </>
+                      )}
+                    </button>
                   </div>
 
                   <Status active={group.active}>{group.active ? 'Ativo' : 'Inativo'}</Status>
-                  <Actions label={group.name} actions={props.actions(group)} />
+                  <Actions
+                    label={group.name}
+                    actions={[
+                      {
+                        label: linkedCount > 0 ? `Produtos vinculados (${linkedCount})` : 'Vincular produtos',
+                        run: () => setProductsModalGroup(group),
+                      },
+                      ...props.actions(group),
+                    ]}
+                  />
                 </div>
 
                 {/* Atalhos rápidos no celular */}
@@ -249,16 +252,27 @@ export function GroupsList(props: { items: Group[]; total: number; offset: numbe
                     {isExpanded ? 'Ocultar opções' : `Ver opções (${group.options_count ?? 0})`}
                     {isExpanded ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
                   </button>
-                  {linkedCount > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => void openUsageModal(group)}
-                      className="inline-flex items-center gap-1 rounded-full border border-border bg-background px-2.5 py-1 text-[11px] font-medium text-foreground"
-                    >
-                      <Layers className="h-3 w-3 text-primary" />
-                      {linkedCount === 1 ? '1 produto' : `${linkedCount} produtos`}
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => setProductsModalGroup(group)}
+                    className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium ${
+                      linkedCount > 0
+                        ? 'border-border bg-background text-foreground'
+                        : 'border-dashed border-primary/50 bg-primary/5 text-primary'
+                    }`}
+                  >
+                    {linkedCount > 0 ? (
+                      <>
+                        <Layers className="h-3 w-3 text-primary" />
+                        {linkedCount === 1 ? '1 produto' : `${linkedCount} produtos`}
+                      </>
+                    ) : (
+                      <>
+                        <Plus className="h-3 w-3" />
+                        Vincular produtos
+                      </>
+                    )}
+                  </button>
                 </div>
 
                 {/* Prévia expansível de opções */}
@@ -298,74 +312,17 @@ export function GroupsList(props: { items: Group[]; total: number; offset: numbe
       )}
       <Pagination offset={props.offset} total={props.total} onChange={props.onOffset} />
 
-      {/* Modal "Onde este grupo é usado" */}
-      {usageModalGroup && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Produtos que usam ${usageModalGroup.name}`}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-        >
-          <div className="w-full max-w-md rounded-2xl border border-border bg-card p-5 shadow-xl space-y-4">
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <h3 className="text-sm font-semibold text-foreground">
-                  Produtos que usam &ldquo;{usageModalGroup.name}&rdquo;
-                </h3>
-                <p className="mt-0.5 text-xs text-muted-foreground">
-                  Alterar os itens ou preços padrão deste grupo atualiza todos os produtos abaixo. Para mudar limites ou preços só em um item, abra o produto e clique em Personalizar.
-                </p>
-              </div>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="h-7 w-7 p-0"
-                onClick={() => setUsageModalGroup(null)}
-                aria-label="Fechar"
-              >
-                <X className="h-4 w-4" />
-              </Button>
-            </div>
-
-            {loadingUsage ? (
-              <p className="py-4 text-center text-xs text-muted-foreground">Carregando produtos...</p>
-            ) : usageProducts.length === 0 ? (
-              <p className="py-4 text-center text-xs text-muted-foreground">
-                Nenhum produto vinculado no momento.
-              </p>
-            ) : (
-              <div className="max-h-64 overflow-y-auto divide-y divide-border rounded-xl border border-border">
-                {usageProducts.map((p) => (
-                  <div key={p.id} className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
-                    <span className="truncate font-medium text-foreground">{p.name}</span>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-                        {kindLabel[p.product_kind] ?? 'Produto'}
-                      </span>
-                      <span
-                        className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
-                          p.status === 'active'
-                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                            : 'bg-muted text-muted-foreground'
-                        }`}
-                      >
-                        {statuses[p.status as Product['status']] ?? p.status}
-                      </span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            <div className="flex justify-end">
-              <Button type="button" size="sm" variant="outline" onClick={() => setUsageModalGroup(null)}>
-                Fechar
-              </Button>
-            </div>
-          </div>
-        </div>
-      )}
+      <GroupProductsModal
+        open={Boolean(productsModalGroup)}
+        onOpenChange={(open) => {
+          if (!open) setProductsModalGroup(null);
+        }}
+        group={productsModalGroup ? { id: productsModalGroup.id, name: productsModalGroup.name } : null}
+        canManage={Boolean(props.canManage)}
+        tenantId={props.tenantId}
+        storeId={props.storeId}
+        onChanged={props.onChanged}
+      />
     </section>
   );
 }
