@@ -140,6 +140,15 @@ export interface ProductModifierGroupCustomRules {
   max_per_option: number | null;
   active: boolean;
   position: number;
+  display_name?: string | null;
+  display_description?: string | null;
+}
+
+export interface ModifierGroupLinkedProductItem {
+  id: string;
+  name: string;
+  product_kind: 'simple' | 'pizza' | 'combo';
+  status: string;
 }
 
 export interface ModifierGroupOverviewItem {
@@ -167,6 +176,10 @@ export interface ModifierGroupOverviewItem {
   has_custom_rules?: boolean;
   link_active?: boolean;
   link_position?: number;
+  display_name?: string | null;
+  display_description?: string | null;
+  default_name?: string;
+  default_description?: string | null;
   default_rules?: ProductModifierGroupRuleValues;
   custom_rules?: ProductModifierGroupCustomRules;
 }
@@ -207,6 +220,8 @@ export const productModifierGroupRulesInputSchema = z
     max_quantity: z.number().int().min(1).max(100).nullable().optional(),
     free_quantity: z.number().int().min(0).max(100).nullable().optional(),
     max_per_option: z.number().int().min(1).max(100).nullable().optional(),
+    display_name: z.string().trim().min(2).max(120).nullable().optional(),
+    display_description: z.string().trim().max(1000).nullable().optional(),
     active: z.boolean().optional(),
     position: z.number().int().min(0).max(1_000_000).optional(),
     resetToDefault: z.boolean().optional(),
@@ -234,6 +249,19 @@ export const productModifierGroupRulesInputSchema = z
   );
 
 export type ProductModifierGroupRulesInput = z.infer<typeof productModifierGroupRulesInputSchema>;
+
+export const reorderProductModifierGroupsInputSchema = z
+  .object({
+    groupIds: z.array(z.string().uuid()).min(1).max(200),
+  })
+  .strict()
+  .refine((v) => new Set(v.groupIds).size === v.groupIds.length, {
+    message: 'A lista de grupos não pode conter itens duplicados.',
+  });
+
+export type ReorderProductModifierGroupsInput = z.infer<
+  typeof reorderProductModifierGroupsInputSchema
+>;
 
 export const storeVariantInputSchema = z.object({ available: z.boolean(), price_override_cents: cents.nullable().optional() }).strict();
 export const pricingRequestSchema = z.object({ variantId: z.string().uuid(), selections: z.array(z.object({ optionId: z.string().uuid(), quantity: z.number().int().min(1).max(100) }).strict()).max(100) }).strict().refine(v => new Set(v.selections.map(s => s.optionId)).size === v.selections.length, { message: 'Opções duplicadas' });

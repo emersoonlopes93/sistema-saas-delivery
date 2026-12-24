@@ -291,7 +291,7 @@ export class CombosService {
         ? this.db.from('catalog_store_variants').select('variant_id,available,price_override_cents').eq('tenant_id', tenantId).eq('store_id', storeId).in('variant_id', compVariantIds)
         : { data: [], error: null },
       compProductIds.length
-        ? this.db.from('catalog_product_groups').select('product_id,group_id,position,min_quantity,max_quantity,free_quantity,max_per_option,active').eq('tenant_id', tenantId).in('product_id', compProductIds).order('position')
+        ? this.db.from('catalog_product_groups').select('product_id,group_id,position,min_quantity,max_quantity,free_quantity,max_per_option,active,display_name,display_description').eq('tenant_id', tenantId).in('product_id', compProductIds).order('position')
         : { data: [], error: null },
     ]);
     if (compProducts.error || compVariants.error || compStoreVariants.error || compGroupLinks.error) {

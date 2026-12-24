@@ -117,11 +117,22 @@ export function ModifierGroupModal({
     }
   }, [open, group]);
 
-  function handleAddOption() {
+  const optionNameRefs = React.useRef<Array<HTMLInputElement | null>>([]);
+  const [focusNextOption, setFocusNextOption] = React.useState(false);
+
+  React.useEffect(() => {
+    if (!focusNextOption) return;
+    const lastIdx = options.length - 1;
+    optionNameRefs.current[lastIdx]?.focus();
+    setFocusNextOption(false);
+  }, [focusNextOption, options.length]);
+
+  function handleAddOption(focusNew = false) {
     setOptions((prev) => [
       ...prev,
       { name: '', price: '0,00', active: true, position: prev.length },
     ]);
+    if (focusNew) setFocusNextOption(true);
   }
 
   function handleRemoveOption(index: number) {
@@ -370,6 +381,18 @@ export function ModifierGroupModal({
           </div>
         </div>
 
+        <div className="rounded-xl border border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+          <strong className="text-foreground">Resumo padrão desta lista:</strong>{' '}
+          {(parseInt(minQuantity, 10) || 0) > 0
+            ? `Obrigatório (de ${parseInt(minQuantity, 10) || 0} até ${parseInt(maxQuantity, 10) || 1})`
+            : `Opcional (até ${parseInt(maxQuantity, 10) || 1})`}
+          {(parseInt(freeQuantity, 10) || 0) > 0 ? ` · ${parseInt(freeQuantity, 10)} grátis` : ''}
+          {(parseInt(maxPerOption, 10) || 1) > 1
+            ? ` · pode repetir até ${parseInt(maxPerOption, 10)}× o mesmo item`
+            : ' · cada item 1 vez'}
+          . Você pode ajustar essas regras de forma diferente em cada produto depois.
+        </div>
+
         <label className="flex items-center gap-2 text-sm text-foreground cursor-pointer">
           <input
             type="checkbox"
@@ -395,7 +418,7 @@ export function ModifierGroupModal({
               type="button"
               variant="outline"
               size="sm"
-              onClick={handleAddOption}
+              onClick={() => handleAddOption(true)}
               className="gap-1.5 shrink-0"
             >
               <Plus className="h-4 w-4" />
@@ -413,10 +436,19 @@ export function ModifierGroupModal({
                   className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-muted/20 p-2 sm:flex-nowrap"
                 >
                   <Input
+                    ref={(el) => {
+                      optionNameRefs.current[idx] = el;
+                    }}
                     aria-label={`Nome da opção ${idx + 1}`}
                     placeholder="Nome do item (Ex: Leite em pó)"
                     value={opt.name}
                     onChange={(e) => handleOptionChange(idx, 'name', e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        if (opt.name.trim()) handleAddOption(true);
+                      }
+                    }}
                     className="min-w-[140px] flex-1 bg-background"
                   />
                   <div className="w-28 shrink-0">
@@ -425,6 +457,12 @@ export function ModifierGroupModal({
                       placeholder="0,00"
                       value={opt.price}
                       onChange={(e) => handleOptionChange(idx, 'price', e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          if (opt.name.trim()) handleAddOption(true);
+                        }
+                      }}
                       className="bg-background"
                     />
                   </div>

@@ -324,7 +324,7 @@ export class PublicCatalogService {
     if (!available.length) throw new NotFoundException('Produto indisponível');
     const links = await this.db
       .from('catalog_product_groups')
-      .select('product_id,group_id,position,min_quantity,max_quantity,free_quantity,max_per_option,active')
+      .select('product_id,group_id,position,min_quantity,max_quantity,free_quantity,max_per_option,active,display_name,display_description')
       .eq('tenant_id', tenant.id)
       .eq('product_id', productId)
       .order('position')

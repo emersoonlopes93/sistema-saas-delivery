@@ -9,6 +9,8 @@ export interface ProductGroupLinkRow {
   free_quantity?: number | null;
   max_per_option?: number | null;
   active?: boolean | null;
+  display_name?: string | null;
+  display_description?: string | null;
 }
 
 export interface ProductGroupOptionOverrideRow {
@@ -46,6 +48,10 @@ export interface EffectiveModifierGroup {
   id: string;
   name: string;
   description: string | null;
+  default_name: string;
+  default_description: string | null;
+  display_name: string | null;
+  display_description: string | null;
   min_quantity: number;
   max_quantity: number;
   free_quantity: number;
@@ -71,6 +77,8 @@ export interface EffectiveModifierGroup {
     max_per_option: number | null;
     active: boolean;
     position: number;
+    display_name: string | null;
+    display_description: string | null;
   };
   options: EffectiveModifierOption[];
 }
@@ -97,6 +105,17 @@ export function resolveEffectiveGroupForProduct(
   const defaultMaxPerOpt = Number(group.max_per_option ?? 1);
   const defaultActive = group.active !== false;
   const defaultPos = Number(group.position ?? 0);
+
+  const defaultName = String(group.name ?? '');
+  const defaultDescription = group.description ?? null;
+  const customDisplayName =
+    typeof link.display_name === 'string' && link.display_name.trim().length > 0
+      ? link.display_name.trim()
+      : null;
+  const customDisplayDescription =
+    typeof link.display_description === 'string' && link.display_description.trim().length > 0
+      ? link.display_description.trim()
+      : null;
 
   const customMin = typeof link.min_quantity === 'number' ? link.min_quantity : null;
   const customMax = typeof link.max_quantity === 'number' ? link.max_quantity : null;
@@ -158,13 +177,19 @@ export function resolveEffectiveGroupForProduct(
     customMax !== null ||
     customFree !== null ||
     customMaxPerOpt !== null ||
+    customDisplayName !== null ||
+    customDisplayDescription !== null ||
     !linkActive ||
     anyOptionOverride;
 
   return {
     id: String(group.id),
-    name: String(group.name ?? ''),
-    description: group.description ?? null,
+    name: customDisplayName ?? defaultName,
+    description: customDisplayDescription ?? defaultDescription,
+    default_name: defaultName,
+    default_description: defaultDescription,
+    display_name: customDisplayName,
+    display_description: customDisplayDescription,
     min_quantity: effMin,
     max_quantity: effMax,
     free_quantity: effFree,
@@ -190,6 +215,8 @@ export function resolveEffectiveGroupForProduct(
       max_per_option: customMaxPerOpt,
       active: linkActive,
       position: linkPosition,
+      display_name: customDisplayName,
+      display_description: customDisplayDescription,
     },
     options,
   };

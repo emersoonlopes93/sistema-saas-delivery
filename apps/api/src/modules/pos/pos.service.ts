@@ -186,7 +186,7 @@ export class PosService {
         .in('product_id', productIds),
       this.db
         .from('catalog_product_groups')
-        .select('product_id,group_id,position,min_quantity,max_quantity,free_quantity,max_per_option,active')
+        .select('product_id,group_id,position,min_quantity,max_quantity,free_quantity,max_per_option,active,display_name,display_description')
         .eq('tenant_id', tenantId)
         .in('product_id', productIds)
         .order('position'),

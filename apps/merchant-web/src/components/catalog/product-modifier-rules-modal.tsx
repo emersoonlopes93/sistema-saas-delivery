@@ -1,7 +1,7 @@
 'use client';
 
 import * as React from 'react';
-import { RotateCcw, SlidersHorizontal } from 'lucide-react';
+import { Eye, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import type { ModifierGroupOverviewItem } from '@saas/contracts';
 import { Badge, Button, Input, Label, ModalForm } from '@saas/ui';
 import { formatCurrencyCentsBRL, parseBrlReaisToCents } from '@saas/utils';
@@ -19,7 +19,7 @@ interface OptionOverrideDraft {
   defaultActive: boolean;
   defaultPosition: number;
   priceInput: string;
-  activeOverride: boolean | null; // null = herda, false = pausado só neste produto
+  activeOverride: boolean | null;
   positionInput: string;
 }
 
@@ -44,6 +44,8 @@ export function ProductModifierRulesModal({
   storeId,
   onSaved,
 }: ProductModifierRulesModalProps) {
+  const [displayName, setDisplayName] = React.useState('');
+  const [displayDescription, setDisplayDescription] = React.useState('');
   const [minQty, setMinQty] = React.useState('');
   const [maxQty, setMaxQty] = React.useState('');
   const [freeQty, setFreeQty] = React.useState('');
@@ -57,6 +59,10 @@ export function ProductModifierRulesModal({
   React.useEffect(() => {
     if (!open || !group) return;
     setError('');
+    setDisplayName(group.custom_rules?.display_name ?? group.display_name ?? '');
+    setDisplayDescription(
+      group.custom_rules?.display_description ?? group.display_description ?? '',
+    );
     setMinQty(
       group.custom_rules?.min_quantity != null ? String(group.custom_rules.min_quantity) : '',
     );
@@ -80,14 +86,15 @@ export function ProductModifierRulesModal({
         defaultPosition: opt.default_position ?? opt.position,
         priceInput: centsToInput(opt.override_price_cents),
         activeOverride: opt.override_active ?? null,
-        positionInput:
-          opt.override_position != null ? String(opt.override_position) : '',
+        positionInput: opt.override_position != null ? String(opt.override_position) : '',
       })),
     );
   }, [open, group]);
 
   if (!group) return null;
 
+  const baseGroupName = group.default_name ?? group.name;
+  const baseGroupDesc = group.default_description ?? group.description ?? '';
   const defMin = group.default_rules?.min_quantity ?? group.min_quantity;
   const defMax = group.default_rules?.max_quantity ?? group.max_quantity;
   const defFree = group.default_rules?.free_quantity ?? group.free_quantity;
@@ -100,10 +107,34 @@ export function ProductModifierRulesModal({
     return Number.isInteger(n) ? n : NaN;
   };
 
+  const previewMin = (() => {
+    const p = parseOptionalInt(minQty);
+    return p !== null && !Number.isNaN(p) ? p : defMin;
+  })();
+  const previewMax = (() => {
+    const p = parseOptionalInt(maxQty);
+    return p !== null && !Number.isNaN(p) ? p : defMax;
+  })();
+  const previewFree = (() => {
+    const p = parseOptionalInt(freeQty);
+    return p !== null && !Number.isNaN(p) ? p : defFree;
+  })();
+  const previewTitle = displayName.trim() || baseGroupName;
+  const previewRuleText =
+    previewMin > 0
+      ? `Obrigatório (de ${previewMin} até ${previewMax})`
+      : `Opcional (até ${previewMax})`;
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!group || saving) return;
     setError('');
+
+    const trimmedTitle = displayName.trim();
+    if (trimmedTitle.length === 1) {
+      setError('O título personalizado precisa ter pelo menos 2 caracteres (ou fique em branco para usar o padrão).');
+      return;
+    }
 
     const parsedMin = parseOptionalInt(minQty);
     const parsedMax = parseOptionalInt(maxQty);
@@ -129,12 +160,12 @@ export function ProductModifierRulesModal({
     const effMaxPerOpt = parsedMaxPerOpt ?? defMaxPerOpt;
 
     if (effMax < 1 || effMin < 0 || effFree < 0 || effMaxPerOpt < 1) {
-      setError('Os limites devem ser positivos (máximo e repetição por item >= 1).');
+      setError('Os limites devem ser válidos (máximo e repetição por item a partir de 1).');
       return;
     }
     if (effMin > effMax || effFree > effMax || effMaxPerOpt > effMax) {
       setError(
-        'Mínimo, quantidade gratuita e repetição por item não podem ser maiores que o máximo de escolhas.',
+        'Mínimo, quantidade grátis e repetição por item não podem ser maiores que o máximo de escolhas.',
       );
       return;
     }
@@ -176,6 +207,8 @@ export function ProductModifierRulesModal({
         tenantId,
         storeId,
         body: JSON.stringify({
+          display_name: trimmedTitle.length >= 2 ? trimmedTitle : null,
+          display_description: displayDescription.trim() || null,
           min_quantity: parsedMin,
           max_quantity: parsedMax,
           free_quantity: parsedFree,
@@ -222,34 +255,44 @@ export function ProductModifierRulesModal({
     <ModalForm
       open={open}
       onOpenChange={onOpenChange}
-      title={`Regras neste produto — ${group.name}`}
-      description={`Somente para "${productName}". A lista compartilhada "${group.name}" e os demais produtos não serão alterados.`}
+      title={`Personalizar em "${productName}"`}
+      description={`Ajuste como a lista "${baseGroupName}" funciona somente neste produto. Os demais produtos não serão alterados.`}
       maxWidth="lg"
       isLoading={saving}
       submitLabel="Salvar regras deste produto"
       onSubmit={handleSubmit}
     >
       <div className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/25 bg-primary/5 px-3.5 py-2.5 text-xs">
-          <div className="flex items-center gap-2 text-foreground">
-            <SlidersHorizontal className="h-4 w-4 text-primary shrink-0" />
-            <span>
-              Deixe um campo em branco para herdar o padrão da lista compartilhada.
-            </span>
+        {/* Prévia amigável de como o cliente vai ver */}
+        <div className="rounded-xl border border-primary/25 bg-primary/5 p-3.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-start gap-2 text-foreground">
+              <Eye className="mt-0.5 h-4 w-4 text-primary shrink-0" />
+              <div>
+                <p className="font-semibold text-foreground">
+                  Como aparece para o cliente neste produto:
+                </p>
+                <p className="mt-0.5 text-muted-foreground">
+                  <strong className="text-foreground">{previewTitle}</strong> · {previewRuleText}
+                  {previewFree > 0 ? ` · ${previewFree} grátis` : ''}
+                  {!linkActive ? ' · (Oculto neste produto)' : ''}
+                </p>
+              </div>
+            </div>
+            {group.has_custom_rules && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={saving}
+                onClick={handleResetToDefault}
+                className="h-7 gap-1 text-xs"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Voltar ao padrão da lista
+              </Button>
+            )}
           </div>
-          {group.has_custom_rules && (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={saving}
-              onClick={handleResetToDefault}
-              className="h-7 gap-1 text-xs"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              Voltar ao padrão da lista
-            </Button>
-          )}
         </div>
 
         {error && (
@@ -258,55 +301,92 @@ export function ProductModifierRulesModal({
           </p>
         )}
 
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        {/* Título e instrução personalizados */}
+        <div className="grid gap-3 sm:grid-cols-2">
           <div>
-            <Label htmlFor="rule-min">Mínimo de escolhas</Label>
+            <Label htmlFor="rule-display-name">Título exibido neste produto (opcional)</Label>
             <Input
-              id="rule-min"
-              type="number"
-              min={0}
-              max={100}
-              placeholder={`Padrão: ${defMin}`}
-              value={minQty}
-              onChange={(e) => setMinQty(e.target.value)}
+              id="rule-display-name"
+              placeholder={`Padrão: ${baseGroupName}`}
+              value={displayName}
+              onChange={(e) => setDisplayName(e.target.value)}
+              maxLength={120}
             />
+            <p className="mt-1 text-[11px] text-muted-foreground">
+              Ex.: &ldquo;Escolha até 3 grátis&rdquo;. Deixe vazio para usar &ldquo;{baseGroupName}&rdquo;.
+            </p>
           </div>
           <div>
-            <Label htmlFor="rule-max">Máximo de escolhas</Label>
+            <Label htmlFor="rule-display-desc">Orientação para o cliente (opcional)</Label>
             <Input
-              id="rule-max"
-              type="number"
-              min={1}
-              max={100}
-              placeholder={`Padrão: ${defMax}`}
-              value={maxQty}
-              onChange={(e) => setMaxQty(e.target.value)}
+              id="rule-display-desc"
+              placeholder={baseGroupDesc || 'Ex.: Os extras serão cobrados à parte'}
+              value={displayDescription}
+              onChange={(e) => setDisplayDescription(e.target.value)}
+              maxLength={1000}
             />
           </div>
-          <div>
-            <Label htmlFor="rule-free">Quantidade gratuita</Label>
-            <Input
-              id="rule-free"
-              type="number"
-              min={0}
-              max={100}
-              placeholder={`Padrão: ${defFree}`}
-              value={freeQty}
-              onChange={(e) => setFreeQty(e.target.value)}
-            />
+        </div>
+
+        {/* Limites numéricos */}
+        <div className="space-y-2">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+            <SlidersHorizontal className="h-3.5 w-3.5 text-primary" />
+            <span>Regras de escolha somente para &ldquo;{productName}&rdquo;</span>
           </div>
-          <div>
-            <Label htmlFor="rule-max-per-opt">Repetição do mesmo item</Label>
-            <Input
-              id="rule-max-per-opt"
-              type="number"
-              min={1}
-              max={100}
-              placeholder={`Padrão: ${defMaxPerOpt}`}
-              value={maxPerOpt}
-              onChange={(e) => setMaxPerOpt(e.target.value)}
-            />
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div>
+              <Label htmlFor="rule-min">Mínimo de escolhas</Label>
+              <Input
+                id="rule-min"
+                type="number"
+                min={0}
+                max={100}
+                placeholder={`Padrão: ${defMin}`}
+                value={minQty}
+                onChange={(e) => setMinQty(e.target.value)}
+              />
+            </div>
+            <div>
+              <Label htmlFor="rule-max">Máximo de escolhas</Label>
+              <Input
+                id="rule-max"
+                type="number"
+                min={1}
+                max={100}
+                placeholder={`Padrão: ${defMax}`}
+                value={maxQty}
+                onChange={(e) => setMaxQty(e.target.value)}
+              />
+            </div>
+            <div>
+              <Label htmlFor="rule-free">Quantos grátis</Label>
+              <Input
+                id="rule-free"
+                type="number"
+                min={0}
+                max={100}
+                placeholder={`Padrão: ${defFree}`}
+                value={freeQty}
+                onChange={(e) => setFreeQty(e.target.value)}
+              />
+            </div>
+            <div>
+              <Label htmlFor="rule-max-per-opt">Repetição do mesmo item</Label>
+              <Input
+                id="rule-max-per-opt"
+                type="number"
+                min={1}
+                max={100}
+                placeholder={`Padrão: ${defMaxPerOpt}`}
+                value={maxPerOpt}
+                onChange={(e) => setMaxPerOpt(e.target.value)}
+              />
+            </div>
           </div>
+          <p className="text-[11px] text-muted-foreground">
+            Deixe em branco qualquer campo que deva continuar usando o padrão da lista compartilhada.
+          </p>
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border p-3 text-xs">
@@ -341,10 +421,10 @@ export function ProductModifierRulesModal({
                 Ajustes opcionais por item (somente neste produto)
               </h4>
               <p className="text-[11px] text-muted-foreground">
-                Ajuste preço, pausa ou ordem apenas para &ldquo;{productName}&rdquo;. Deixe vazio para usar o padrão da lista.
+                Mude o preço, pause ou altere a ordem de itens específicos só para &ldquo;{productName}&rdquo;. Deixe vazio para usar o padrão.
               </p>
             </div>
-            <div className="max-h-64 overflow-y-auto divide-y divide-border rounded-xl border border-border">
+            <div className="max-h-60 overflow-y-auto divide-y divide-border rounded-xl border border-border">
               {optionDrafts.map((opt, idx) => (
                 <div
                   key={opt.option_id}
@@ -361,7 +441,7 @@ export function ProductModifierRulesModal({
                           variant="outline"
                           className="border-amber-500/40 bg-amber-500/10 text-[10px] text-amber-700 dark:text-amber-300"
                         >
-                          Pausado na lista global
+                          Pausado na lista
                         </Badge>
                       )}
                     </div>

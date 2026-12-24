@@ -201,6 +201,7 @@ export function ProductEditorScreen() {
 
   // MVP-17.4: Regras por produto no grupo de complementos
   const [rulesGroup, setRulesGroup] = useState<import("@saas/contracts").ModifierGroupOverviewItem | null>(null);
+  const [ruleDisplayName, setRuleDisplayName] = useState("");
   const [ruleMin, setRuleMin] = useState("");
   const [ruleMax, setRuleMax] = useState("");
   const [ruleFree, setRuleFree] = useState("");
@@ -209,6 +210,7 @@ export function ProductEditorScreen() {
 
   function openGroupRulesSheet(g: import("@saas/contracts").ModifierGroupOverviewItem) {
     setRulesGroup(g);
+    setRuleDisplayName(g.custom_rules?.display_name ?? g.display_name ?? "");
     setRuleMin(g.custom_rules?.min_quantity != null ? String(g.custom_rules.min_quantity) : "");
     setRuleMax(g.custom_rules?.max_quantity != null ? String(g.custom_rules.max_quantity) : "");
     setRuleFree(g.custom_rules?.free_quantity != null ? String(g.custom_rules.free_quantity) : "");
@@ -220,11 +222,13 @@ export function ProductEditorScreen() {
     if (!rulesGroup) return;
     try {
       const parseOptInt = (v: string) => (v.trim() === "" ? null : Number(v.trim()));
+      const trimmedTitle = ruleDisplayName.trim();
       await saveGroupRules.mutateAsync({
         groupId: rulesGroup.id,
         body: resetToDefault
           ? { resetToDefault: true }
           : {
+              display_name: trimmedTitle.length >= 2 ? trimmedTitle : null,
               min_quantity: parseOptInt(ruleMin),
               max_quantity: parseOptInt(ruleMax),
               free_quantity: parseOptInt(ruleFree),
@@ -1154,6 +1158,15 @@ export function ProductEditorScreen() {
         <Message>
           Estes limites valem somente para este produto. A lista compartilhada e os demais produtos não serão alterados. Deixe em branco para herdar o padrão.
         </Message>
+        <Field label={`Título exibido neste produto (padrão: ${rulesGroup?.default_name ?? rulesGroup?.name ?? ""})`}>
+          <input
+            type="text"
+            maxLength={120}
+            placeholder="Ex.: Escolha até 3 grátis"
+            value={ruleDisplayName}
+            onChange={(e) => setRuleDisplayName(e.target.value)}
+          />
+        </Field>
         <div className="two-col">
           <Field label={`Mínimo (padrão: ${rulesGroup?.default_rules?.min_quantity ?? rulesGroup?.min_quantity ?? 0})`}>
             <input

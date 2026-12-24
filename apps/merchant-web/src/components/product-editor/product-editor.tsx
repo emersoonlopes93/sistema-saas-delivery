@@ -234,27 +234,48 @@ export function ProductEditor({
         }
         setAvailability(availMap);
 
-        // Associated groups
-        const prodGroups = await apiClient<{ items: { group_id: string; name: string }[] }>(
-          `/catalog/products/${targetId}/modifier-groups`
-        );
-        if (stale()) return;
-        const mappedGroups: ModifierGroupSummary[] = (prodGroups.items || []).map(pg => {
-          const full = (groupsRes.items || []).find(g => g.id === pg.group_id);
-          return (
-            full || {
-              id: pg.group_id,
-              name: pg.name,
-              min_quantity: 0,
-              max_quantity: 1,
-              free_quantity: 0,
-              max_per_option: 1,
-              active: true,
-            }
+        // Associated groups (enriched with per-product rules & options)
+        try {
+          const complementsRes = await apiClient<import('@saas/contracts').ProductComplementsResponse>(
+            `/catalog/products/${targetId}/complements`,
+            { tenantId, storeId },
           );
-        });
-        setAssociatedGroups(mappedGroups);
-        persistedGroupsRef.current = new Set(mappedGroups.map(g => g.id));
+          if (stale()) return;
+          const mappedGroups: ModifierGroupSummary[] = (complementsRes.groups || []).map((g) => ({
+            id: g.id,
+            name: g.name,
+            min_quantity: g.min_quantity,
+            max_quantity: g.max_quantity,
+            free_quantity: g.free_quantity,
+            max_per_option: g.max_per_option,
+            active: g.active,
+            optionsCount: g.options_count,
+            overview: g,
+          }));
+          setAssociatedGroups(mappedGroups);
+          persistedGroupsRef.current = new Set(mappedGroups.map((g) => g.id));
+        } catch {
+          const prodGroups = await apiClient<{ items: { group_id: string; name: string }[] }>(
+            `/catalog/products/${targetId}/modifier-groups`
+          );
+          if (stale()) return;
+          const mappedGroups: ModifierGroupSummary[] = (prodGroups.items || []).map(pg => {
+            const full = (groupsRes.items || []).find(g => g.id === pg.group_id);
+            return (
+              full || {
+                id: pg.group_id,
+                name: pg.name,
+                min_quantity: 0,
+                max_quantity: 1,
+                free_quantity: 0,
+                max_per_option: 1,
+                active: true,
+              }
+            );
+          });
+          setAssociatedGroups(mappedGroups);
+          persistedGroupsRef.current = new Set(mappedGroups.map(g => g.id));
+        }
       } else {
         // If new, check for local storage draft restoration (never overwrite user edits)
         const local = getSavedDraftRef.current();
@@ -1001,6 +1022,9 @@ export function ProductEditor({
             {activeStep === 'modifiers' && (
               <SectionModifiers
                 productId={currentProductId}
+                productName={name}
+                tenantId={tenantId}
+                storeId={storeId}
                 associatedGroups={associatedGroups}
                 allTenantGroups={allTenantGroups}
                 onAssociatedChange={newGroups => {
@@ -1008,6 +1032,30 @@ export function ProductEditor({
                 }}
                 onGroupCreated={group => {
                   setAllTenantGroups(prev => [...prev, group]);
+                }}
+                onRefreshAssociated={async () => {
+                  if (!currentProductId) return;
+                  try {
+                    const complementsRes = await apiClient<import('@saas/contracts').ProductComplementsResponse>(
+                      `/catalog/products/${currentProductId}/complements`,
+                      { tenantId, storeId },
+                    );
+                    const mapped: ModifierGroupSummary[] = (complementsRes.groups || []).map((g) => ({
+                      id: g.id,
+                      name: g.name,
+                      min_quantity: g.min_quantity,
+                      max_quantity: g.max_quantity,
+                      free_quantity: g.free_quantity,
+                      max_per_option: g.max_per_option,
+                      active: g.active,
+                      optionsCount: g.options_count,
+                      overview: g,
+                    }));
+                    setAssociatedGroups(mapped);
+                    persistedGroupsRef.current = new Set(mapped.map((g) => g.id));
+                  } catch {
+                    // ignore refresh error
+                  }
                 }}
               />
             )}

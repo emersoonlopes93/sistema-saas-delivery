@@ -364,7 +364,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     if (kind === 'simple') {
       const linksRes = await this.db
         .from('catalog_product_groups')
-        .select('product_id,group_id,position,min_quantity,max_quantity,free_quantity,max_per_option,active')
+        .select('product_id,group_id,position,min_quantity,max_quantity,free_quantity,max_per_option,active,display_name,display_description')
         .eq('tenant_id', tenantId)
         .eq('product_id', productId)
         .order('position');
@@ -393,6 +393,12 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         );
         return {
           ...g,
+          name: eff.name,
+          description: eff.description,
+          default_name: eff.default_name,
+          default_description: eff.default_description,
+          display_name: eff.display_name,
+          display_description: eff.display_description,
           min_quantity: eff.min_quantity,
           max_quantity: eff.max_quantity,
           free_quantity: eff.free_quantity,
@@ -994,7 +1000,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     const [linkRes, groupRes] = await Promise.all([
       this.db
         .from('catalog_product_groups')
-        .select('product_id,group_id,position,min_quantity,max_quantity,free_quantity,max_per_option,active')
+        .select('product_id,group_id,position,min_quantity,max_quantity,free_quantity,max_per_option,active,display_name,display_description')
         .eq('tenant_id', tenantId)
         .eq('product_id', productId)
         .eq('group_id', groupId)
@@ -1023,6 +1029,8 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
           max_quantity: null,
           free_quantity: null,
           max_per_option: null,
+          display_name: null,
+          display_description: null,
           active: true,
           ...(input.position !== undefined ? { position: input.position } : {}),
         })
@@ -1048,6 +1056,14 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     const nextMax = input.max_quantity !== undefined ? input.max_quantity : (currentLink.max_quantity ?? null);
     const nextFree = input.free_quantity !== undefined ? input.free_quantity : (currentLink.free_quantity ?? null);
     const nextMaxPerOpt = input.max_per_option !== undefined ? input.max_per_option : (currentLink.max_per_option ?? null);
+    const nextDisplayName =
+      input.display_name !== undefined
+        ? (input.display_name && input.display_name.trim().length > 0 ? input.display_name.trim() : null)
+        : (currentLink.display_name ?? null);
+    const nextDisplayDescription =
+      input.display_description !== undefined
+        ? (input.display_description && input.display_description.trim().length > 0 ? input.display_description.trim() : null)
+        : (currentLink.display_description ?? null);
     const nextActive = input.active !== undefined ? input.active : (currentLink.active !== false);
     const nextPosition = input.position !== undefined ? input.position : Number(currentLink.position ?? 0);
 
@@ -1069,6 +1085,8 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         max_quantity: nextMax,
         free_quantity: nextFree,
         max_per_option: nextMaxPerOpt,
+        display_name: nextDisplayName,
+        display_description: nextDisplayDescription,
         active: nextActive,
         position: nextPosition,
       })
@@ -1139,6 +1157,84 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
 
     return upd.data;
   }
+  async reorderProductGroups(tenantId: string, productId: string, groupIds: string[]) {
+    await this.assertSimpleProduct(tenantId, productId);
+    const existingRes = await this.db
+      .from('catalog_product_groups')
+      .select('group_id')
+      .eq('tenant_id', tenantId)
+      .eq('product_id', productId);
+    if (existingRes.error) this.fail(existingRes.error);
+    const existingSet = new Set((existingRes.data ?? []).map((r: any) => String(r.group_id)));
+    for (const gid of groupIds) {
+      if (!existingSet.has(gid)) {
+        throw new BadRequestException('Um ou mais grupos informados não estão vinculados a este produto.');
+      }
+    }
+    for (let i = 0; i < groupIds.length; i++) {
+      const upd = await this.db
+        .from('catalog_product_groups')
+        .update({ position: i })
+        .eq('tenant_id', tenantId)
+        .eq('product_id', productId)
+        .eq('group_id', groupIds[i]!);
+      if (upd.error) this.fail(upd.error);
+    }
+    return { reordered: true, count: groupIds.length };
+  }
+
+  async listModifierGroupProducts(
+    tenantId: string,
+    groupId: string,
+  ): Promise<{ items: Array<{ id: string; name: string; product_kind: 'simple' | 'pizza' | 'combo'; status: string }> }> {
+    await this.get('catalog_modifier_groups', tenantId, groupId);
+    const [linksRes, pizzaDefsRes] = await Promise.all([
+      this.db
+        .from('catalog_product_groups')
+        .select('product_id')
+        .eq('tenant_id', tenantId)
+        .eq('group_id', groupId),
+      this.db
+        .from('catalog_pizza_definitions')
+        .select('product_id,draft,published_snapshot,published_version')
+        .eq('tenant_id', tenantId),
+    ]);
+    if (linksRes.error) this.fail(linksRes.error);
+    if (pizzaDefsRes.error) this.fail(pizzaDefsRes.error);
+
+    const productIds = new Set<string>(
+      (linksRes.data ?? []).map((r: any) => String(r.product_id)),
+    );
+
+    for (const def of pizzaDefsRes.data ?? []) {
+      const activeDef =
+        (def.published_version ?? 0) > 0 && def.published_snapshot ? def.published_snapshot : def.draft;
+      const sizes: Array<any> = Array.isArray(activeDef?.sizes) ? activeDef.sizes : [];
+      for (const s of sizes) {
+        if (Array.isArray(s?.modifierGroupIds) && s.modifierGroupIds.includes(groupId)) {
+          productIds.add(String(def.product_id));
+        }
+      }
+    }
+
+    if (productIds.size === 0) return { items: [] };
+    const prodRes = await this.db
+      .from('catalog_products')
+      .select('id,name,product_kind,status')
+      .eq('tenant_id', tenantId)
+      .in('id', [...productIds])
+      .order('name');
+    if (prodRes.error) this.fail(prodRes.error);
+    return {
+      items: (prodRes.data ?? []).map((p: any) => ({
+        id: String(p.id),
+        name: String(p.name),
+        product_kind: (p.product_kind ?? 'simple') as 'simple' | 'pizza' | 'combo',
+        status: String(p.status ?? 'draft'),
+      })),
+    };
+  }
+
   async productGroups(tenantId: string, productId: string) {
     await this.get('catalog_products', tenantId, productId);
     const { data, error } = await this.db.from('catalog_product_groups').select('group_id,position').eq('tenant_id', tenantId).eq('product_id', productId).order('position');
