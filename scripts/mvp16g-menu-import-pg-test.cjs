@@ -14,6 +14,8 @@ const {
 const name = 'pedehub-mvp16g-' + process.pid;
 
 const BOOTSTRAP_SQL = `
+  CREATE SCHEMA IF NOT EXISTS extensions;
+  CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA extensions;
   CREATE TABLE IF NOT EXISTS storage.objects(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), bucket_id text, name text, owner uuid, metadata jsonb);
   CREATE TABLE IF NOT EXISTS auth.sessions(id uuid PRIMARY KEY, user_id uuid NOT NULL REFERENCES auth.users, not_after timestamptz, created_at timestamptz DEFAULT now());
   CREATE OR REPLACE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$
@@ -322,7 +324,7 @@ async function main() {
       SELECT public.save_combo_draft(
         '${tenantA}',
         '${comboProductId}',
-        0,
+        1,
         '${comboDef}'::jsonb
       );
     `);
@@ -331,7 +333,7 @@ async function main() {
     assert.throws(
       () =>
         sql(`
-          SELECT public.publish_combo('${tenantA}', '${comboProductId}', 1, '${userA}');
+          SELECT public.publish_combo('${tenantA}', '${comboProductId}', 2, '${userA}');
         `),
       /combo_not_publishable:component_not_active/,
     );
@@ -339,7 +341,7 @@ async function main() {
     // Ativa o componente e publica o combo com sucesso
     sql(`
       UPDATE public.catalog_products SET status = 'active' WHERE id = '${simpleProdId}';
-      SELECT public.publish_combo('${tenantA}', '${comboProductId}', 1, '${userA}');
+      SELECT public.publish_combo('${tenantA}', '${comboProductId}', 2, '${userA}');
     `);
     assert.equal(
       sql(`SELECT status FROM public.catalog_combo_definitions WHERE tenant_id = '${tenantA}' AND product_id = '${comboProductId}';`),

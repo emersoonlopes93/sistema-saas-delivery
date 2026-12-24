@@ -1999,7 +1999,15 @@ export class MenuImportService {
               discountValue: combo.discountValue,
             });
             const productId = String(createdCombo.productId);
-            const initialRevision = Number(createdCombo.draftRevision ?? 0);
+            let initialRevision =
+              typeof createdCombo.draftRevision === 'number'
+                ? createdCombo.draftRevision
+                : undefined;
+            if (initialRevision === undefined && typeof (this.combosService as any).get === 'function') {
+              const existingCombo = await (this.combosService as any).get(tenantId, storeId, productId);
+              initialRevision = Number(existingCombo?.draftRevision ?? 1);
+            }
+            initialRevision = initialRevision ?? 1;
 
             // 5d. Salva etapas e componentes do rascunho
             const savedDraft = await this.combosService.saveDraft(actor, productId, {
