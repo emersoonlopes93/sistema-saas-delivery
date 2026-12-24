@@ -299,3 +299,11 @@ Configurar o tópico Orders (orders_v2) no painel Mercado Pago para a URL da API
 - Reutiliza `INTEGRATIONS_ENCRYPTION_KEY` e o ring de rotação existente; contexto AES-GCM dedicado ao tenant, loja, instância Evolution e campo de token. Não alterar a chave existente. Nenhum segredo no frontend.
 - `WHATSAPP_SEND_ENABLED` (padrão `false`) — autorização independente para envio transacional; manter desligada até homologação controlada.
 - `WHATSAPP_WORKER_ENABLED` (padrão `false`) — processamento periódico backend; requer também as flags de envio/conexão, DEV, allowlist e `STOREFRONT_URL` como origem HTTPS canônica. Nenhuma flag remota alterada.
+
+### MVP-16G.2 — Importação de cardápio por foto/PDF (opt-in, desligada por padrão)
+- `MENU_IMPORT_AI_EXTRACTION_ENABLED` (padrão `false`) — habilita a leitura assistida de fotos e PDFs de cardápio físico no backend (`POST /api/catalog/import/preview-media`). Enquanto `false`, a importação por CSV e Excel (`.xlsx`) funciona integralmente sem dependências externas.
+- `MENU_IMPORT_AI_API_KEY` (opcional, somente backend) — chave da API Gemini utilizada apenas quando `MENU_IMPORT_AI_EXTRACTION_ENABLED=true` e mediante consentimento explícito do lojista. Nunca expor no frontend nem em logs.
+- `MENU_IMPORT_AI_MODEL` (padrão `gemini-3.5-flash-lite`) — modelo utilizado para extração estruturada de itens, tamanhos, complementos, pizzas fracionadas e combos.
+- `MENU_IMPORT_AI_TIMEOUT_MS` (padrão `30000`) — tempo máximo em milissegundos para resposta da leitura externa.
+- `MENU_IMPORT_AI_MAX_BYTES` (padrão `10485760` = 10 MB) — tamanho máximo de imagem/PDF aceito para leitura.
+- `MENU_IMPORT_AI_MAX_PAGES` (padrão `10`) — limite máximo estimado de páginas em arquivos PDF.

@@ -9,6 +9,7 @@ import {
   Building2,
   CheckCircle2,
   Clock,
+  FileSpreadsheet,
   Info,
   Package,
   PauseCircle,
@@ -83,6 +84,7 @@ export default function DashboardPage() {
   } = useMerchantAdmin();
 
   const [open, setOpen] = React.useState(false);
+  const [showOnboardingBanner, setShowOnboardingBanner] = React.useState(false);
   const [name, setName] = React.useState('');
   const [phone, setPhone] = React.useState('');
   const [saving, setSaving] = React.useState(false);
@@ -148,6 +150,14 @@ export default function DashboardPage() {
     );
   }, [metrics]);
 
+  React.useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('onboarding') === 'done') {
+      setShowOnboardingBanner(true);
+    }
+  }, []);
+
   return (
     <div className="space-y-8">
       <PageHeader
@@ -165,6 +175,45 @@ export default function DashboardPage() {
       />
 
       {loading && <p className="text-sm text-muted-foreground">Carregando seu painel...</p>}
+
+      {showOnboardingBanner && catalogEnabled && !assisted && can(Permissions.CATALOG_CREATE) && can(Permissions.CATALOG_UPDATE) && (
+        <Card data-testid="onboarding-import-shortcut" className="border-primary/30 bg-primary/5">
+          <CardContent className="flex flex-col gap-4 py-5 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-start gap-3">
+              <FileSpreadsheet className="mt-0.5 h-5 w-5 shrink-0 text-primary" aria-hidden="true" />
+              <div className="space-y-1">
+                <p className="text-sm font-semibold text-foreground">
+                  Sua loja está pronta! Cadastre seu cardápio mais rápido
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  Envie uma planilha CSV com suas categorias e produtos, revise tudo antes de confirmar ou cadastre manualmente no catálogo.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Link href="/catalog/import">
+                <Button size="sm" className="gap-1.5">
+                  <FileSpreadsheet className="h-3.5 w-3.5" />
+                  Importar cardápio (CSV)
+                </Button>
+              </Link>
+              <Link href="/catalog/products">
+                <Button size="sm" variant="outline">
+                  Cadastrar manualmente
+                </Button>
+              </Link>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => setShowOnboardingBanner(false)}
+              >
+                Agora não
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      )}
 
       {storeId && can(Permissions.STORE_VIEW) && (() => {
         const described = operatingState ? describeStoreOperatingState(operatingState) : null;
