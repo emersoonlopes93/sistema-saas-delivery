@@ -11,6 +11,7 @@ import { slugify } from '@saas/utils';
 import { CatalogManagement } from './management';
 import { RemoteSelector } from './remote-selector';
 import { CategoriesList, GroupsList, PageHeading, ProductsList, type Category, type Product, type Group } from './catalog-lists';
+import { ModifierGroupModal, type EditableModifierGroupData } from '@/components/product-editor/modifier-group-modal';
 
 const ProductEditorModal = dynamic(() => import('@/components/product-editor/product-editor-modal').then(module => module.ProductEditorModal), { loading: () => <p role="status">Carregando editor...</p> });
 
@@ -38,6 +39,10 @@ export function CatalogView({
   const isAssistedEdit = !!assistedEdit;
   const [managedProduct, setManagedProduct] = React.useState<Product | null>(null);
   const [managedGroup, setManagedGroup] = React.useState<Group | null>(null);
+  const [groupModal, setGroupModal] = React.useState<{
+    open: boolean;
+    group: EditableModifierGroupData | null;
+  }>({ open: false, group: null });
   const [categorySearch, setCategorySearch] = React.useState('');
   const [categoryActive, setCategoryActive] = React.useState('');
   const [categoryOffset, setCategoryOffset] = React.useState(0);
@@ -260,7 +265,7 @@ export function CatalogView({
   const canModifiers = can(Permissions.CATALOG_MANAGE_MODIFIERS);
   const canCommercial = can(Permissions.CATALOG_COMMERCIAL_MANAGE);
   const labels = { products: ['Produtos', 'Gerencie os itens e preços disponíveis para suas lojas.'], categories: ['Categorias', 'Organize os produtos para facilitar a navegação no cardápio.'], modifiers: ['Complementos', 'Configure grupos de escolhas para seus produtos.'] } as const;
-  const primary = !contextLoading && catalogEnabled && can(Permissions.CATALOG_VIEW) && !!storeId ? (section === 'products' ? (canCreate ? () => setProductEditorModal({ open: true }) : undefined) : section === 'categories' ? (canCreate ? () => open('category') : undefined) : (canModifiers ? () => open('group') : undefined)) : undefined;
+  const primary = !contextLoading && catalogEnabled && can(Permissions.CATALOG_VIEW) && !!storeId ? (section === 'products' ? (canCreate ? () => setProductEditorModal({ open: true }) : undefined) : section === 'categories' ? (canCreate ? () => open('category') : undefined) : (canModifiers ? () => setGroupModal({ open: true, group: null }) : undefined)) : undefined;
   return <div className="space-y-6">
     <PageHeading eyebrow="Cardápio" title={labels[section][0]} description={labels[section][1]} action={primary} actionLabel={section === 'products' ? 'Novo produto' : section === 'categories' ? 'Nova categoria' : 'Novo grupo'} />
     {(error || contextError) && !kind && <p role="alert" className="rounded-xl border border-destructive/20 bg-destructive/5 p-4 text-sm text-destructive">{error || contextError}</p>}
@@ -281,9 +286,12 @@ export function CatalogView({
         ...(canCommercial && !isAssistedEdit ? [{ label: 'Etiquetas comerciais', run: () => open('labels', item) }] : []),
         ...(canUpdate ? [{ label: 'Gerenciar imagem', run: () => open('image', item) }, ...(!isAssistedEdit ? [{ label: 'Disponibilidade na loja', run: () => open('availability', item) }, { label: item.status === 'active' ? 'Desativar produto' : 'Ativar produto', run: () => void toggleProduct(item) }] : [])] : []),
       ]} />}
-      {section === 'modifiers' && <GroupsList items={groups} total={groupTotal} offset={groupOffset} onOffset={setGroupOffset} revision={dataRevision} actions={item => [{ label: 'Ver opções', run: () => { setManagedGroup(item); setManagedProduct(null); } }, ...(canModifiers ? [{ label: 'Adicionar complemento', run: () => open('option', item) }] : [])]} />}
+      {section === 'modifiers' && <GroupsList items={groups} total={groupTotal} offset={groupOffset} onOffset={setGroupOffset} revision={dataRevision} actions={item => [
+        ...(canModifiers ? [{ label: 'Editar grupo e opções', run: () => setGroupModal({ open: true, group: item as EditableModifierGroupData }) }] : []),
+        { label: 'Ver opções', run: () => { setManagedGroup(item); setManagedProduct(null); } },
+      ]} />}
       {section === 'products' && managedProduct && <Card id="product-management"><CardContent className="space-y-4 p-5 sm:p-6"><div className="flex flex-wrap items-start justify-between gap-4"><div><p className="text-xs font-semibold uppercase tracking-widest text-primary">Produto</p><h2 className="mt-1 text-xl font-semibold">{managedProduct.name}</h2><p className="mt-1 text-sm text-muted-foreground">Configure opções e grupos para este produto.</p></div><div className="flex flex-wrap gap-2">{canCreate && managedProduct.sales_mode !== 'single' && <Button variant="outline" size="sm" onClick={() => open('variant', managedProduct)}>Adicionar opção</Button>}{canModifiers && <Button variant="outline" size="sm" onClick={() => open('association', managedProduct)}>Associar grupo</Button>}<Button variant="ghost" size="sm" onClick={() => setManagedProduct(null)}>Fechar</Button></div></div><CatalogManagement key={storeId + managedProduct.id} mode="product" productId={managedProduct.id} canEdit={canUpdate} canManageLinks={canModifiers} onChanged={load} revision={dataRevision} /></CardContent></Card>}
-      {section === 'modifiers' && managedGroup && <Card id="group-management"><CardContent className="space-y-4 p-5 sm:p-6"><div className="flex flex-wrap items-start justify-between gap-4"><div><p className="text-xs font-semibold uppercase tracking-widest text-primary">Grupo de complementos</p><h2 className="mt-1 text-xl font-semibold">{managedGroup.name}</h2><p className="mt-1 text-sm text-muted-foreground">Organize as opções disponíveis neste grupo.</p></div><div className="flex gap-2">{canModifiers && <Button variant="outline" size="sm" onClick={() => open('option', managedGroup)}>Adicionar complemento</Button>}<Button variant="ghost" size="sm" onClick={() => setManagedGroup(null)}>Fechar</Button></div></div><CatalogManagement key={storeId + managedGroup.id} mode="group" groupId={managedGroup.id} canEdit={canModifiers} onChanged={load} revision={dataRevision} /></CardContent></Card>}
+      {section === 'modifiers' && managedGroup && <Card id="group-management"><CardContent className="space-y-4 p-5 sm:p-6"><div className="flex flex-wrap items-start justify-between gap-4"><div><p className="text-xs font-semibold uppercase tracking-widest text-primary">Grupo de complementos</p><h2 className="mt-1 text-xl font-semibold">{managedGroup.name}</h2><p className="mt-1 text-sm text-muted-foreground">Organize as opções disponíveis neste grupo.</p></div><div className="flex gap-2">{canModifiers && <Button variant="outline" size="sm" onClick={() => setGroupModal({ open: true, group: managedGroup as EditableModifierGroupData })}>Editar grupo e opções</Button>}<Button variant="ghost" size="sm" onClick={() => setManagedGroup(null)}>Fechar</Button></div></div><CatalogManagement key={storeId + managedGroup.id} mode="group" groupId={managedGroup.id} canEdit={canModifiers} onChanged={load} revision={dataRevision} /></CardContent></Card>}
     </>}
     <ModalForm open={kind !== null} onOpenChange={openState => { if (!openState) close(); }} title={kind ? (kind === 'labels' ? 'Etiquetas comerciais' : `${editId ? 'Editar' : 'Adicionar'} ${titles[kind]}`) : ''} description={kind === 'product' ? 'Preencha as informações básicas. Depois de salvar, configure tamanhos, complementos e imagem nas ações do produto.' : undefined} maxWidth={kind === 'product' ? 'xl' : 'md'} isLoading={saving} onSubmit={save}>
       {error && <p role="alert" className="text-destructive">{error}</p>}
@@ -331,6 +339,19 @@ export function CatalogView({
       {(kind === 'variant' || kind === 'option') && <div><Label htmlFor="price" required>Preço em reais</Label><Input id="price" inputMode="decimal" value={price} onChange={e => setPrice(e.target.value)} placeholder="0,00" required /></div>}
       {kind === 'group' && <div className="grid grid-cols-2 gap-3">{[['Mínimo', min, setMin], ['Máximo', max, setMax], ['Unidades grátis', free, setFree], ['Máximo por opção', perOption, setPerOption]].map(([label, value, setter]) => <div key={label as string}><Label htmlFor={`group-${label}`}>{label as string}</Label><Input id={`group-${label}`} type="number" min="0" max="100" value={value as string} onChange={e => (setter as (value: string) => void)(e.target.value)} required /></div>)}</div>}
     </ModalForm>
+    {section === 'modifiers' && (
+      <ModifierGroupModal
+        open={groupModal.open}
+        onOpenChange={(openState) => {
+          if (!openState) setGroupModal({ open: false, group: null });
+        }}
+        group={groupModal.group}
+        onCreated={() => {
+          setNotice('Grupo de complementos e opções salvos.');
+          void load();
+        }}
+      />
+    )}
     {section === 'products' && storeId && productEditorModal.open && (
       <ProductEditorModal
         open={productEditorModal.open}
