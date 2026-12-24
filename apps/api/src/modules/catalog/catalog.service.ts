@@ -1183,10 +1183,145 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     return { reordered: true, count: groupIds.length };
   }
 
+  async linkGroupToPizza(
+    tenantId: string,
+    actorId: string | null,
+    productId: string,
+    groupId: string,
+    sizeIds?: string[],
+  ) {
+    await this.get('catalog_modifier_groups', tenantId, groupId);
+    const [prodRes, defRes] = await Promise.all([
+      this.db
+        .from('catalog_products')
+        .select('id,name,product_kind,status')
+        .eq('tenant_id', tenantId)
+        .eq('id', productId)
+        .maybeSingle(),
+      this.db
+        .from('catalog_pizza_definitions')
+        .select('product_id,status,revision,draft,published_snapshot,published_version')
+        .eq('tenant_id', tenantId)
+        .eq('product_id', productId)
+        .maybeSingle(),
+    ]);
+    if (prodRes.error) this.fail(prodRes.error);
+    if (defRes.error) this.fail(defRes.error);
+    if (!prodRes.data || prodRes.data.product_kind !== 'pizza' || !defRes.data) {
+      throw new NotFoundException('Pizza não encontrada.');
+    }
+
+    const def = defRes.data as Record<string, any>;
+    const baseDef =
+      def.draft && typeof def.draft === 'object' && Array.isArray(def.draft.sizes)
+        ? def.draft
+        : def.published_snapshot;
+    if (!baseDef || !Array.isArray(baseDef.sizes) || baseDef.sizes.length === 0) {
+      throw new BadRequestException(
+        'Cadastre pelo menos um tamanho nesta pizza antes de vincular complementos.',
+      );
+    }
+
+    const filterSet = sizeIds && sizeIds.length > 0 ? new Set(sizeIds) : null;
+    let updatedSizesCount = 0;
+    const nextSizes = (baseDef.sizes as Array<Record<string, any>>).map((s) => {
+      const matchesTarget = filterSet ? filterSet.has(String(s.id ?? '')) : s.active !== false;
+      if (!matchesTarget) return s;
+      // Preserva tamanhos que usam produto de referência legado sem sobrescrevê-los
+      if (typeof s.modifierProductId === 'string' && s.modifierProductId) return s;
+      const currentIds = Array.isArray(s.modifierGroupIds)
+        ? s.modifierGroupIds.filter((x: unknown): x is string => typeof x === 'string')
+        : [];
+      const nextIds = currentIds.includes(groupId) ? currentIds : [...currentIds, groupId];
+      updatedSizesCount++;
+      return { ...s, modifierGroupIds: nextIds };
+    });
+
+    if (updatedSizesCount === 0) {
+      throw new BadRequestException(
+        'Nenhum tamanho ativo elegível foi encontrado nesta pizza para vincular o complemento.',
+      );
+    }
+
+    const nextDefinition = { ...baseDef, sizes: nextSizes };
+    const shouldPublish = def.status === 'published';
+    const rpcRes = await this.db.rpc('pizza_save_definition', {
+      p_tenant_id: tenantId,
+      p_product_id: productId,
+      p_expected_revision: Number(def.revision ?? 0),
+      p_definition: nextDefinition,
+      p_actor_id: actorId,
+      p_publish: shouldPublish,
+    });
+    if (rpcRes.error) this.fail(rpcRes.error);
+    return {
+      linked: true,
+      productId,
+      groupId,
+      updatedSizesCount,
+      published: shouldPublish,
+    };
+  }
+
+  async unlinkGroupFromPizza(
+    tenantId: string,
+    actorId: string | null,
+    productId: string,
+    groupId: string,
+  ) {
+    await this.get('catalog_modifier_groups', tenantId, groupId);
+    const defRes = await this.db
+      .from('catalog_pizza_definitions')
+      .select('product_id,status,revision,draft,published_snapshot,published_version')
+      .eq('tenant_id', tenantId)
+      .eq('product_id', productId)
+      .maybeSingle();
+    if (defRes.error) this.fail(defRes.error);
+    if (!defRes.data) throw new NotFoundException('Pizza não encontrada.');
+
+    const def = defRes.data as Record<string, any>;
+    const baseDef =
+      def.draft && typeof def.draft === 'object' && Array.isArray(def.draft.sizes)
+        ? def.draft
+        : def.published_snapshot;
+    if (!baseDef || !Array.isArray(baseDef.sizes)) {
+      return { removed: true, productId, groupId };
+    }
+
+    const nextSizes = (baseDef.sizes as Array<Record<string, any>>).map((s) => {
+      if (!Array.isArray(s.modifierGroupIds)) return s;
+      return {
+        ...s,
+        modifierGroupIds: s.modifierGroupIds.filter((gid: unknown) => gid !== groupId),
+      };
+    });
+
+    const nextDefinition = { ...baseDef, sizes: nextSizes };
+    const shouldPublish = def.status === 'published';
+    const rpcRes = await this.db.rpc('pizza_save_definition', {
+      p_tenant_id: tenantId,
+      p_product_id: productId,
+      p_expected_revision: Number(def.revision ?? 0),
+      p_definition: nextDefinition,
+      p_actor_id: actorId,
+      p_publish: shouldPublish,
+    });
+    if (rpcRes.error) this.fail(rpcRes.error);
+    return { removed: true, productId, groupId, published: shouldPublish };
+  }
+
   async listModifierGroupProducts(
     tenantId: string,
     groupId: string,
-  ): Promise<{ items: Array<{ id: string; name: string; product_kind: 'simple' | 'pizza' | 'combo'; status: string }> }> {
+  ): Promise<{
+    items: Array<{
+      id: string;
+      name: string;
+      product_kind: 'simple' | 'pizza' | 'combo';
+      status: string;
+      pizza_sizes?: string[];
+    }>;
+  }> {
     await this.get('catalog_modifier_groups', tenantId, groupId);
     const [linksRes, pizzaDefsRes] = await Promise.all([
       this.db
@@ -1196,7 +1331,7 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
         .eq('group_id', groupId),
       this.db
         .from('catalog_pizza_definitions')
-        .select('product_id,draft,published_snapshot,published_version')
+        .select('product_id,status,draft,published_snapshot,published_version')
         .eq('tenant_id', tenantId),
     ]);
     if (linksRes.error) this.fail(linksRes.error);
@@ -1205,14 +1340,25 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     const productIds = new Set<string>(
       (linksRes.data ?? []).map((r: any) => String(r.product_id)),
     );
+    const pizzaSizesByProductId = new Map<string, string[]>();
 
     for (const def of pizzaDefsRes.data ?? []) {
+      if (def.status === 'archived') continue;
       const activeDef =
         (def.published_version ?? 0) > 0 && def.published_snapshot ? def.published_snapshot : def.draft;
-      const sizes: Array<any> = Array.isArray(activeDef?.sizes) ? activeDef.sizes : [];
-      for (const s of sizes) {
+      const draftDef = def.draft;
+      const sizesToInspect: Array<any> = [
+        ...(Array.isArray(activeDef?.sizes) ? activeDef.sizes : []),
+        ...(Array.isArray(draftDef?.sizes) ? draftDef.sizes : []),
+      ];
+      for (const s of sizesToInspect) {
         if (Array.isArray(s?.modifierGroupIds) && s.modifierGroupIds.includes(groupId)) {
-          productIds.add(String(def.product_id));
+          const pid = String(def.product_id);
+          productIds.add(pid);
+          const list = pizzaSizesByProductId.get(pid) ?? [];
+          const sizeName = String(s?.name || '').trim();
+          if (sizeName && !list.includes(sizeName)) list.push(sizeName);
+          pizzaSizesByProductId.set(pid, list);
         }
       }
     }
@@ -1226,12 +1372,17 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       .order('name');
     if (prodRes.error) this.fail(prodRes.error);
     return {
-      items: (prodRes.data ?? []).map((p: any) => ({
-        id: String(p.id),
-        name: String(p.name),
-        product_kind: (p.product_kind ?? 'simple') as 'simple' | 'pizza' | 'combo',
-        status: String(p.status ?? 'draft'),
-      })),
+      items: (prodRes.data ?? []).map((p: any) => {
+        const pid = String(p.id);
+        const pizzaSizes = pizzaSizesByProductId.get(pid);
+        return {
+          id: pid,
+          name: String(p.name),
+          product_kind: (p.product_kind ?? 'simple') as 'simple' | 'pizza' | 'combo',
+          status: String(p.status ?? 'draft'),
+          ...(pizzaSizes && pizzaSizes.length > 0 ? { pizza_sizes: pizzaSizes } : {}),
+        };
+      }),
     };
   }
 

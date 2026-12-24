@@ -12,13 +12,15 @@ interface LinkedProduct {
   name: string;
   product_kind: 'simple' | 'pizza' | 'combo';
   status: string;
+  pizza_sizes?: string[];
 }
 
 interface CatalogProductItem {
   id: string;
   name: string;
   product_kind?: 'simple' | 'pizza' | 'combo';
-  status: string;
+  status?: string;
+  commercial_status?: string;
   category_name?: string;
 }
 
@@ -82,7 +84,7 @@ export function GroupProductsModal({
         ),
         canManage
           ? apiClient<{ items: CatalogProductItem[] }>(
-              '/catalog/products?limit=100&offset=0',
+              '/catalog/unified?limit=100&offset=0',
               { tenantId, storeId },
             )
           : Promise.resolve({ items: [] }),
@@ -120,8 +122,9 @@ export function GroupProductsModal({
   const availableToLink = allProducts
     .filter((p) => {
       if (linkedIds.has(p.id)) return false;
-      if (p.product_kind && p.product_kind !== 'simple') return false;
-      if (p.status === 'archived') return false;
+      if (p.product_kind === 'combo') return false;
+      const st = p.commercial_status ?? p.status;
+      if (st === 'archived') return false;
       return query ? p.name.toLowerCase().includes(query) : true;
     })
     .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
@@ -132,14 +135,26 @@ export function GroupProductsModal({
     setError('');
     setNotice('');
     try {
-      await apiClient(`/catalog/products/${product.id}/modifier-groups/${group.id}`, {
-        method: 'POST',
-        tenantId,
-        storeId,
-      });
+      if (product.product_kind === 'pizza') {
+        await apiClient(`/catalog/modifier-groups/${group.id}/pizzas/${product.id}`, {
+          method: 'POST',
+          tenantId,
+          storeId,
+        });
+      } else {
+        await apiClient(`/catalog/products/${product.id}/modifier-groups/${group.id}`, {
+          method: 'POST',
+          tenantId,
+          storeId,
+        });
+      }
       await loadData();
       await onChanged?.();
-      setNotice(`"${product.name}" vinculado a "${group.name}".`);
+      setNotice(
+        product.product_kind === 'pizza'
+          ? `Pizza "${product.name}" vinculada a "${group.name}" (nos tamanhos ativos).`
+          : `"${product.name}" vinculado a "${group.name}".`,
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Não foi possível vincular o produto.');
     } finally {
@@ -153,11 +168,19 @@ export function GroupProductsModal({
     setError('');
     setNotice('');
     try {
-      await apiClient(`/catalog/products/${product.id}/modifier-groups/${group.id}`, {
-        method: 'DELETE',
-        tenantId,
-        storeId,
-      });
+      if (product.product_kind === 'pizza') {
+        await apiClient(`/catalog/modifier-groups/${group.id}/pizzas/${product.id}`, {
+          method: 'DELETE',
+          tenantId,
+          storeId,
+        });
+      } else {
+        await apiClient(`/catalog/products/${product.id}/modifier-groups/${group.id}`, {
+          method: 'DELETE',
+          tenantId,
+          storeId,
+        });
+      }
       await loadData();
       await onChanged?.();
       setNotice(`"${product.name}" removido de "${group.name}".`);
@@ -290,26 +313,34 @@ export function GroupProductsModal({
                         >
                           <div className="min-w-0">
                             <p className="truncate font-semibold text-foreground">{p.name}</p>
-                            <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                            <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
                               <span>{kindLabel[p.product_kind] ?? 'Produto'}</span>
                               <span>·</span>
                               <span>{statusLabel[p.status] ?? p.status}</span>
+                              {p.pizza_sizes && p.pizza_sizes.length > 0 && (
+                                <>
+                                  <span>·</span>
+                                  <span>Tamanhos: {p.pizza_sizes.join(', ')}</span>
+                                </>
+                              )}
                             </div>
                           </div>
 
-                          {canManage && p.product_kind === 'simple' ? (
+                          {canManage && (p.product_kind === 'simple' || p.product_kind === 'pizza') && (
                             <div className="flex items-center gap-1.5 shrink-0">
-                              <Button
-                                type="button"
-                                variant="outline"
-                                size="sm"
-                                disabled={busyProductId !== null || loadingRulesFor !== null}
-                                onClick={() => void handleOpenRules(p)}
-                                className="h-7 gap-1 px-2.5 text-xs"
-                              >
-                                <SlidersHorizontal className="h-3 w-3" />
-                                {loadingRulesFor === p.id ? 'Abrindo...' : 'Personalizar'}
-                              </Button>
+                              {p.product_kind === 'simple' && (
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  disabled={busyProductId !== null || loadingRulesFor !== null}
+                                  onClick={() => void handleOpenRules(p)}
+                                  className="h-7 gap-1 px-2.5 text-xs"
+                                >
+                                  <SlidersHorizontal className="h-3 w-3" />
+                                  {loadingRulesFor === p.id ? 'Abrindo...' : 'Personalizar'}
+                                </Button>
+                              )}
                               <Button
                                 type="button"
                                 variant="ghost"
@@ -322,11 +353,7 @@ export function GroupProductsModal({
                                 <Trash2 className="h-3.5 w-3.5" />
                               </Button>
                             </div>
-                          ) : p.product_kind === 'pizza' ? (
-                            <span className="text-[11px] text-muted-foreground">
-                              Configurado na pizza
-                            </span>
-                          ) : null}
+                          )}
                         </div>
                       ))}
                     </div>
@@ -343,8 +370,8 @@ export function GroupProductsModal({
                     {availableToLink.length === 0 ? (
                       <p className="rounded-xl border border-dashed border-border bg-muted/20 p-4 text-center text-xs text-muted-foreground">
                         {query
-                          ? 'Nenhum produto disponível encontrado com esse nome.'
-                          : 'Todos os seus produtos simples já estão vinculados a este grupo.'}
+                          ? 'Nenhum produto ou pizza encontrado com esse nome.'
+                          : 'Todos os seus produtos e pizzas já estão vinculados a este grupo.'}
                       </p>
                     ) : (
                       <div className="divide-y divide-border rounded-xl border border-border">
@@ -354,10 +381,17 @@ export function GroupProductsModal({
                             className="flex items-center justify-between gap-2 px-3.5 py-2.5 text-xs"
                           >
                             <div className="min-w-0">
-                              <p className="truncate font-medium text-foreground">{p.name}</p>
+                              <div className="flex items-center gap-1.5">
+                                <p className="truncate font-medium text-foreground">{p.name}</p>
+                                {p.product_kind === 'pizza' && (
+                                  <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-semibold text-primary shrink-0">
+                                    Pizza
+                                  </span>
+                                )}
+                              </div>
                               <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
                                 {p.category_name ? `${p.category_name} · ` : ''}
-                                {statusLabel[p.status] ?? p.status}
+                                {statusLabel[p.commercial_status ?? p.status ?? 'draft'] ?? (p.commercial_status ?? p.status)}
                               </p>
                             </div>
                             <Button
