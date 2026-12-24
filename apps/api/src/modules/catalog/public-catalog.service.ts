@@ -5,6 +5,11 @@ import { EntitlementsService } from '../entitlements/entitlements.service.js';
 import { BrandingService } from '../stores/branding.service.js';
 import { CatalogService } from './catalog.service.js';
 import { CombosService } from './combos.service.js';
+import {
+  loadProductOptionOverrides,
+  resolveEffectiveGroupForProduct,
+  type ProductGroupLinkRow,
+} from './modifier-rules-resolver.js';
 import { PizzasService } from './pizzas.service.js';
 import { LabelsService } from './labels.service.js';
 import { ShowcasesService } from './showcases.service.js';
@@ -284,7 +289,7 @@ export class PublicCatalogService {
           labels: labelsByCombo.get(p.id) ?? [],
         };
       })
-      .filter(Boolean);
+      .filter((g): g is NonNullable<typeof g> => g !== null);
   }
   async combo(tenantSlug: string, storeSlug: string, productId: string) {
     if (!this.combosService) throw new ServiceUnavailableException('Configurador de combos indisponível.');
@@ -317,12 +322,59 @@ export class PublicCatalogService {
     const variants = await this.catalog.variantsForStore(tenant.id, store.id, productId, 100, 0);
     const available = variants.items.filter(v => v.active && v.availability?.available).map(v => ({ id: v.id, name: v.name, priceCents: v.availability.price_override_cents ?? v.price_cents }));
     if (!available.length) throw new NotFoundException('Produto indisponível');
-    const links = await this.db.from('catalog_product_groups').select('group_id').eq('tenant_id', tenant.id).eq('product_id', productId).order('position').limit(100); this.check(links.error);
-    const ids = (links.data ?? []).map(x => x.group_id);
-    const groups = ids.length ? await this.db.from('catalog_modifier_groups').select('id,name,description,min_quantity,max_quantity,free_quantity,max_per_option').eq('tenant_id', tenant.id).eq('active', true).in('id', ids).order('position').limit(100) : { data: [], error: null }; this.check(groups.error);
-    const options = ids.length ? await this.db.from('catalog_modifier_options').select('id,group_id,name,description,price_cents,max_quantity').eq('tenant_id', tenant.id).eq('active', true).in('group_id', ids).order('position').limit(1000) : { data: [], error: null }; this.check(options.error);
+    const links = await this.db
+      .from('catalog_product_groups')
+      .select('product_id,group_id,position,min_quantity,max_quantity,free_quantity,max_per_option,active')
+      .eq('tenant_id', tenant.id)
+      .eq('product_id', productId)
+      .order('position')
+      .limit(100);
+    this.check(links.error);
+    const linkRows = ((links.data ?? []) as ProductGroupLinkRow[]).filter((l) => l.active !== false);
+    const ids = linkRows.map(x => x.group_id);
+    const [groups, options, overridesMap] = ids.length
+      ? await Promise.all([
+          this.db.from('catalog_modifier_groups').select('id,name,description,min_quantity,max_quantity,free_quantity,max_per_option,active,position').eq('tenant_id', tenant.id).eq('active', true).in('id', ids).order('position').limit(100),
+          this.db.from('catalog_modifier_options').select('id,group_id,name,description,price_cents,max_quantity,active,position').eq('tenant_id', tenant.id).eq('active', true).in('group_id', ids).order('position').limit(1000),
+          loadProductOptionOverrides(this.db, tenant.id, [productId]),
+        ])
+      : [{ data: [], error: null }, { data: [], error: null }, new Map()];
+    this.check(groups.error);
+    this.check(options.error);
+    const groupById = new Map((groups.data ?? []).map((g: any) => [String(g.id), g]));
+    const resolvedGroups = linkRows
+      .map((link) => {
+        const g = groupById.get(String(link.group_id));
+        if (!g) return null;
+        const eff = resolveEffectiveGroupForProduct(
+          g,
+          link,
+          (options.data ?? []).filter((o: any) => o.group_id === g.id),
+          overridesMap.get(`${productId}::${g.id}`) ?? new Map(),
+        );
+        if (!eff.active) return null;
+        return {
+          id: eff.id,
+          name: eff.name,
+          description: eff.description,
+          min: eff.min_quantity,
+          max: eff.max_quantity,
+          free: eff.free_quantity,
+          maxPerOption: eff.max_per_option,
+          options: eff.options
+            .filter((o) => o.active)
+            .map((o) => ({
+              id: o.id,
+              name: o.name,
+              description: o.description,
+              priceCents: o.price_cents,
+              max: o.max_quantity,
+            })),
+        };
+      })
+      .filter((g): g is NonNullable<typeof g> => g !== null);
     let imageUrl: string | null = null; if (product.data.image_path?.startsWith(`${tenant.id}/${product.data.id}/`)) { const image = await this.db.storage.from('catalog-images').createSignedUrl(product.data.image_path, 600); if (!image.error) imageUrl = image.data?.signedUrl ?? null; }
-    return { id: product.data.id, name: product.data.name, description: product.data.description, imageUrl, salesMode: product.data.sales_mode, variants: available.map(v => ({ ...v, name: product.data!.sales_mode === 'single' ? '' : v.name })), groups: (groups.data ?? []).map(g => ({ id: g.id, name: g.name, description: g.description, min: g.min_quantity, max: g.max_quantity, free: g.free_quantity, maxPerOption: g.max_per_option, options: (options.data ?? []).filter(o => o.group_id === g.id).map(o => ({ id: o.id, name: o.name, description: o.description, priceCents: o.price_cents, max: o.max_quantity })) })) };
+    return { id: product.data.id, name: product.data.name, description: product.data.description, imageUrl, salesMode: product.data.sales_mode, variants: available.map(v => ({ ...v, name: product.data!.sales_mode === 'single' ? '' : v.name })), groups: resolvedGroups };
   }
   async price(tenantSlug: string, storeSlug: string, productId: string, variantId: string, selections: { optionId: string; quantity: number }[]) {
     const { tenant, store } = await this.resolve(tenantSlug, storeSlug);

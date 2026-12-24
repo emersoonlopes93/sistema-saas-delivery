@@ -157,6 +157,11 @@ export function ProductEditorScreen() {
     "DELETE",
     { payload: () => undefined },
   );
+  const saveGroupRules = useApiMutation<{ groupId: string; body: unknown }, unknown>(
+    (v) => `/catalog/products/${id}/modifier-groups/${v.groupId}/rules`,
+    "PUT",
+    { payload: (v) => v.body },
+  );
   const setLabels = useApiMutation<{ labelIds: string[] }, unknown>(
     `/catalog/labels/products/${id}`,
     "PUT",
@@ -193,6 +198,53 @@ export function ProductEditorScreen() {
   // Price simulator
   const [simVariantId, setSimVariantId] = useState("");
   const [simResult, setSimResult] = useState<number | null>(null);
+
+  // MVP-17.4: Regras por produto no grupo de complementos
+  const [rulesGroup, setRulesGroup] = useState<import("@saas/contracts").ModifierGroupOverviewItem | null>(null);
+  const [ruleMin, setRuleMin] = useState("");
+  const [ruleMax, setRuleMax] = useState("");
+  const [ruleFree, setRuleFree] = useState("");
+  const [ruleMaxPerOpt, setRuleMaxPerOpt] = useState("");
+  const [ruleActive, setRuleActive] = useState(true);
+
+  function openGroupRulesSheet(g: import("@saas/contracts").ModifierGroupOverviewItem) {
+    setRulesGroup(g);
+    setRuleMin(g.custom_rules?.min_quantity != null ? String(g.custom_rules.min_quantity) : "");
+    setRuleMax(g.custom_rules?.max_quantity != null ? String(g.custom_rules.max_quantity) : "");
+    setRuleFree(g.custom_rules?.free_quantity != null ? String(g.custom_rules.free_quantity) : "");
+    setRuleMaxPerOpt(g.custom_rules?.max_per_option != null ? String(g.custom_rules.max_per_option) : "");
+    setRuleActive(g.link_active !== false);
+  }
+
+  async function submitGroupRules(resetToDefault = false) {
+    if (!rulesGroup) return;
+    try {
+      const parseOptInt = (v: string) => (v.trim() === "" ? null : Number(v.trim()));
+      await saveGroupRules.mutateAsync({
+        groupId: rulesGroup.id,
+        body: resetToDefault
+          ? { resetToDefault: true }
+          : {
+              min_quantity: parseOptInt(ruleMin),
+              max_quantity: parseOptInt(ruleMax),
+              free_quantity: parseOptInt(ruleFree),
+              max_per_option: parseOptInt(ruleMaxPerOpt),
+              active: ruleActive,
+            },
+      });
+      setRulesGroup(null);
+      setFeedback({
+        text: resetToDefault
+          ? "Regras restauradas para o padrão da lista compartilhada."
+          : "Regras salvas somente para este produto.",
+      });
+    } catch (e) {
+      setFeedback({
+        text: e instanceof Error ? e.message : "Erro ao salvar regras deste produto.",
+        error: true,
+      });
+    }
+  }
 
   useEffect(() => {
     if (isNew) {
@@ -753,22 +805,41 @@ export function ProductEditorScreen() {
                         gap: ".4rem",
                       }}
                     >
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                        <strong>{g.name}</strong>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: ".5rem", flexWrap: "wrap" }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: ".4rem", flexWrap: "wrap" }}>
+                          <strong>{g.name}</strong>
+                          <span className={g.has_custom_rules ? "badge ok" : "badge"}>
+                            {g.has_custom_rules ? "Regras deste produto" : "Padrão da lista"}
+                          </span>
+                        </div>
                         {canModifiers && (
-                          <button
-                            type="button"
-                            className="ghost-btn"
-                            style={{ minHeight: "36px" }}
-                            disabled={unlinkGroup.isPending}
-                            onClick={() => void unlinkGroup.mutateAsync({ groupId: g.id })}
-                          >
-                            Desvincular
-                          </button>
+                          <div style={{ display: "flex", gap: ".35rem" }}>
+                            <button
+                              type="button"
+                              className="ghost-btn"
+                              style={{ minHeight: "36px" }}
+                              onClick={() => openGroupRulesSheet(g)}
+                            >
+                              Regras neste produto
+                            </button>
+                            <button
+                              type="button"
+                              className="ghost-btn"
+                              style={{ minHeight: "36px" }}
+                              disabled={unlinkGroup.isPending}
+                              onClick={() => void unlinkGroup.mutateAsync({ groupId: g.id })}
+                            >
+                              Desvincular
+                            </button>
+                          </div>
                         )}
                       </div>
                       <small style={{ color: "var(--muted)" }}>
-                        Mín {g.min_quantity} · Máx {g.max_quantity} · {g.options_count} opção(ões)
+                        Mín {g.min_quantity} · Máx {g.max_quantity}
+                        {g.free_quantity > 0 ? ` · ${g.free_quantity} grátis` : ""}
+                        {g.max_per_option > 1 ? ` · até ${g.max_per_option}×/item` : ""}
+                        {" · "}
+                        {g.options_count} opção(ões)
                       </small>
                       {warn && <Message>{warn}</Message>}
                     </div>
@@ -1050,6 +1121,87 @@ export function ProductEditorScreen() {
             onChange={setAvailOverrideCents}
           />
         )}
+      </Sheet>
+
+      {/* MVP-17.4: Sheet de regras de complementos somente para este produto */}
+      <Sheet
+        open={Boolean(rulesGroup)}
+        title={`Regras neste produto — ${rulesGroup?.name || ""}`}
+        onClose={() => setRulesGroup(null)}
+        footer={
+          <>
+            {rulesGroup?.has_custom_rules && (
+              <button
+                type="button"
+                className="ghost-btn"
+                disabled={saveGroupRules.isPending}
+                onClick={() => void submitGroupRules(true)}
+              >
+                Usar padrão da lista
+              </button>
+            )}
+            <button
+              type="button"
+              className="primary-btn"
+              disabled={saveGroupRules.isPending}
+              onClick={() => void submitGroupRules(false)}
+            >
+              Salvar só neste produto
+            </button>
+          </>
+        }
+      >
+        <Message>
+          Estes limites valem somente para este produto. A lista compartilhada e os demais produtos não serão alterados. Deixe em branco para herdar o padrão.
+        </Message>
+        <div className="two-col">
+          <Field label={`Mínimo (padrão: ${rulesGroup?.default_rules?.min_quantity ?? rulesGroup?.min_quantity ?? 0})`}>
+            <input
+              type="number"
+              min={0}
+              max={100}
+              value={ruleMin}
+              onChange={(e) => setRuleMin(e.target.value)}
+            />
+          </Field>
+          <Field label={`Máximo (padrão: ${rulesGroup?.default_rules?.max_quantity ?? rulesGroup?.max_quantity ?? 1})`}>
+            <input
+              type="number"
+              min={1}
+              max={100}
+              value={ruleMax}
+              onChange={(e) => setRuleMax(e.target.value)}
+            />
+          </Field>
+        </div>
+        <div className="two-col">
+          <Field label={`Grátis (padrão: ${rulesGroup?.default_rules?.free_quantity ?? rulesGroup?.free_quantity ?? 0})`}>
+            <input
+              type="number"
+              min={0}
+              max={100}
+              value={ruleFree}
+              onChange={(e) => setRuleFree(e.target.value)}
+            />
+          </Field>
+          <Field label={`Repetição/item (padrão: ${rulesGroup?.default_rules?.max_per_option ?? rulesGroup?.max_per_option ?? 1})`}>
+            <input
+              type="number"
+              min={1}
+              max={100}
+              value={ruleMaxPerOpt}
+              onChange={(e) => setRuleMaxPerOpt(e.target.value)}
+            />
+          </Field>
+        </div>
+        <label className="toggle-row">
+          <span>Exibir este grupo neste produto</span>
+          <input
+            type="checkbox"
+            checked={ruleActive}
+            onChange={(e) => setRuleActive(e.target.checked)}
+          />
+        </label>
       </Sheet>
     </div>
   );

@@ -1,7 +1,7 @@
 import { BadRequestException, Body, Controller, Delete, Get, Param, ParseUUIDPipe, Post, Put, Query, Req, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { z } from 'zod';
-import { categoryInputSchema, createVariantInputSchema, duplicateProductSchema, groupInputSchema, optionInputSchema, pricingRequestSchema, productInputSchema, productSalesModeSchema, publishProductInputSchema, storeVariantInputSchema, unifiedCatalogQuerySchema, updateProductInputSchema, variantInputSchema } from '@saas/contracts';
+import { categoryInputSchema, createVariantInputSchema, duplicateProductSchema, groupInputSchema, optionInputSchema, pricingRequestSchema, productInputSchema, productModifierGroupRulesInputSchema, productSalesModeSchema, publishProductInputSchema, storeVariantInputSchema, unifiedCatalogQuerySchema, updateProductInputSchema, variantInputSchema } from '@saas/contracts';
 import { Permissions } from '@saas/permissions';
 import { AuthGuard } from '../../core/guards/auth.guard.js';
 import { TenantGuard } from '../../core/guards/tenant.guard.js';
@@ -111,7 +111,16 @@ export class CatalogController {
   @Put('modifier-options/:id') @RequirePermissions(Permissions.CATALOG_MANAGE_MODIFIERS)
   updateOption(@Req() req: any, @Param('id', uuid) id: string, @Body() body: unknown) { return this.catalog.update('catalog_modifier_options', req.tenant.id, id, parse(optionInputSchema, body)); }
   @Post('products/:id/modifier-groups/:groupId') @RequirePermissions(Permissions.CATALOG_MANAGE_MODIFIERS)
-  associate(@Req() req: any, @Param('id', uuid) id: string, @Param('groupId', uuid) groupId: string) { return this.catalog.associate(req.tenant.id, id, groupId); }
+  associate(@Req() req: any, @Param('id', uuid) id: string, @Param('groupId', uuid) groupId: string, @Body() body?: unknown) {
+    const initialRules = body && typeof body === 'object' && Object.keys(body as Record<string, unknown>).length > 0
+      ? parse(productModifierGroupRulesInputSchema, body)
+      : undefined;
+    return this.catalog.associate(req.tenant.id, id, groupId, initialRules);
+  }
+  @Put('products/:id/modifier-groups/:groupId/rules') @RequirePermissions(Permissions.CATALOG_MANAGE_MODIFIERS)
+  updateProductGroupRules(@Req() req: any, @Param('id', uuid) id: string, @Param('groupId', uuid) groupId: string, @Body() body: unknown) {
+    return this.catalog.updateProductGroupRules(req.tenant.id, id, groupId, parse(productModifierGroupRulesInputSchema, body));
+  }
   @Get('products/:id/complements') @RequirePermissions(Permissions.CATALOG_VIEW)
   productComplements(@Req() req: any, @Param('id', uuid) id: string) { return this.catalog.productComplements(req.tenant.id, id); }
   @Get('products/:id/modifier-groups') @RequirePermissions(Permissions.CATALOG_VIEW)

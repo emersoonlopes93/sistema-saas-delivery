@@ -45,6 +45,7 @@ import {
 import { createHash } from 'node:crypto';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { CatalogService } from '../catalog/catalog.service.js';
+import { loadProductOptionOverrides } from '../catalog/modifier-rules-resolver.js';
 import { CombosService } from '../catalog/combos.service.js';
 import { PizzasService } from '../catalog/pizzas.service.js';
 import { PublicCatalogService } from '../catalog/public-catalog.service.js';
@@ -657,10 +658,11 @@ export class OrdersService {
         const groupIds = (links.data ?? []).map(row => row.group_id);
         const groups = groupIds.length ? await this.db.from('catalog_modifier_groups').select('id,name').eq('tenant_id', tenant.id).in('id', groupIds) : { data: [], error: null };
         const options = groupIds.length ? await this.db.from('catalog_modifier_options').select('id,group_id,name,price_cents').eq('tenant_id', tenant.id).in('group_id', groupIds) : { data: [], error: null };
+        const optionOverrides = groupIds.length ? await loadProductOptionOverrides(this.db, tenant.id, [item.productId]) : new Map();
         if (groups.error || options.error) throw new InternalServerErrorException('Não foi possível validar complementos');
         const groupNames = new Map((groups.data ?? []).map(group => [group.id, group.name]));
         const optionRows = new Map((options.data ?? []).map(option => [option.id, option]));
-        snapshots.push({ productId: product.id, productName: product.name, variantId: variant.id, variantName: variant.name, quantity: item.quantity, unitPriceCents: quote.baseCents, extrasCents: quote.extrasCents, totalCents: quote.totalCents * item.quantity, modifiers: item.selections.map(selection => { const option = optionRows.get(selection.optionId); if (!option) throw new BadRequestException('Complemento inválido'); return { groupId: option.group_id, groupName: groupNames.get(option.group_id) ?? '', optionId: option.id, optionName: option.name, quantity: selection.quantity, unitPriceCents: option.price_cents, totalCents: option.price_cents * selection.quantity }; }) });
+        snapshots.push({ productId: product.id, productName: product.name, variantId: variant.id, variantName: variant.name, quantity: item.quantity, unitPriceCents: quote.baseCents, extrasCents: quote.extrasCents, totalCents: quote.totalCents * item.quantity, modifiers: item.selections.map(selection => { const option = optionRows.get(selection.optionId); if (!option) throw new BadRequestException('Complemento inválido'); const ov = optionOverrides.get(`${item.productId}::${option.group_id}`)?.get(option.id); const effPriceCents = typeof ov?.price_cents === 'number' ? ov.price_cents : option.price_cents; return { groupId: option.group_id, groupName: groupNames.get(option.group_id) ?? '', optionId: option.id, optionName: option.name, quantity: selection.quantity, unitPriceCents: effPriceCents, totalCents: effPriceCents * selection.quantity }; }) });
       }
       const calculatedSubtotal = snapshots.reduce((total, item) => total + item.totalCents, 0);
       if (calculatedSubtotal !== input.expectedSubtotalCents) {

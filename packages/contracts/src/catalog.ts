@@ -112,6 +112,34 @@ export interface ModifierOptionSummaryItem {
   position: number;
   active: boolean;
   updated_at?: string;
+  /** MVP-17.4: Campos opcionais de personalização no contexto de um produto específico */
+  default_price_cents?: number;
+  override_price_cents?: number | null;
+  default_max_quantity?: number | null;
+  override_max_quantity?: number | null;
+  default_active?: boolean;
+  override_active?: boolean | null;
+  default_position?: number;
+  override_position?: number | null;
+  has_custom_override?: boolean;
+}
+
+export interface ProductModifierGroupRuleValues {
+  min_quantity: number;
+  max_quantity: number;
+  free_quantity: number;
+  max_per_option: number;
+  active: boolean;
+  position: number;
+}
+
+export interface ProductModifierGroupCustomRules {
+  min_quantity: number | null;
+  max_quantity: number | null;
+  free_quantity: number | null;
+  max_per_option: number | null;
+  active: boolean;
+  position: number;
 }
 
 export interface ModifierGroupOverviewItem {
@@ -135,6 +163,12 @@ export interface ModifierGroupOverviewItem {
   pizza_sizes?: string[];
   inherited_from_product_name?: string | null;
   options?: ModifierOptionSummaryItem[];
+  /** MVP-17.4: Regras efetivas e personalizadas quando carregado no contexto de um produto */
+  has_custom_rules?: boolean;
+  link_active?: boolean;
+  link_position?: number;
+  default_rules?: ProductModifierGroupRuleValues;
+  custom_rules?: ProductModifierGroupCustomRules;
 }
 
 export interface ProductComplementsResponse {
@@ -152,5 +186,54 @@ export const createVariantInputSchema = z.object({ ...variantFields, id: z.strin
 export const variantInputSchema = z.object({ ...variantFields, expectedUpdatedAt }).strict();
 export const groupInputSchema = z.object({ name, description: z.string().max(1000).nullable().optional(), min_quantity: z.number().int().min(0), max_quantity: z.number().int().min(1).max(100), free_quantity: z.number().int().min(0), max_per_option: z.number().int().min(1), active: z.boolean().default(true), position, expectedUpdatedAt }).strict().refine(v => v.min_quantity <= v.max_quantity && v.free_quantity <= v.max_quantity && v.max_per_option <= v.max_quantity, { message: 'Limites do grupo são inconsistentes' });
 export const optionInputSchema = z.object({ name, description: z.string().max(1000).nullable().optional(), price_cents: cents, max_quantity: z.number().int().min(1).max(100).nullable().optional(), active: z.boolean().default(true), position, expectedUpdatedAt }).strict();
+
+export const productModifierOptionOverrideInputSchema = z
+  .object({
+    option_id: z.string().uuid(),
+    price_cents: cents.nullable().optional(),
+    max_quantity: z.number().int().min(1).max(100).nullable().optional(),
+    active: z.boolean().nullable().optional(),
+    position: z.number().int().min(0).max(1_000_000).nullable().optional(),
+  })
+  .strict();
+
+export type ProductModifierOptionOverrideInput = z.infer<
+  typeof productModifierOptionOverrideInputSchema
+>;
+
+export const productModifierGroupRulesInputSchema = z
+  .object({
+    min_quantity: z.number().int().min(0).max(100).nullable().optional(),
+    max_quantity: z.number().int().min(1).max(100).nullable().optional(),
+    free_quantity: z.number().int().min(0).max(100).nullable().optional(),
+    max_per_option: z.number().int().min(1).max(100).nullable().optional(),
+    active: z.boolean().optional(),
+    position: z.number().int().min(0).max(1_000_000).optional(),
+    resetToDefault: z.boolean().optional(),
+    options: z.array(productModifierOptionOverrideInputSchema).max(200).optional(),
+  })
+  .strict()
+  .refine(
+    (v) => {
+      if (v.max_quantity != null && v.min_quantity != null && v.min_quantity > v.max_quantity) {
+        return false;
+      }
+      if (v.max_quantity != null && v.free_quantity != null && v.free_quantity > v.max_quantity) {
+        return false;
+      }
+      if (
+        v.max_quantity != null &&
+        v.max_per_option != null &&
+        v.max_per_option > v.max_quantity
+      ) {
+        return false;
+      }
+      return true;
+    },
+    { message: 'Os limites mínimo, máximo, grátis e por item são inconsistentes.' },
+  );
+
+export type ProductModifierGroupRulesInput = z.infer<typeof productModifierGroupRulesInputSchema>;
+
 export const storeVariantInputSchema = z.object({ available: z.boolean(), price_override_cents: cents.nullable().optional() }).strict();
 export const pricingRequestSchema = z.object({ variantId: z.string().uuid(), selections: z.array(z.object({ optionId: z.string().uuid(), quantity: z.number().int().min(1).max(100) }).strict()).max(100) }).strict().refine(v => new Set(v.selections.map(s => s.optionId)).size === v.selections.length, { message: 'Opções duplicadas' });

@@ -10,13 +10,15 @@ import {
   PlayCircle,
   Plus,
   Share2,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { Badge, Button, Input } from '@saas/ui';
 import { Permissions } from '@saas/permissions';
-import type { ProductComplementsResponse } from '@saas/contracts';
+import type { ModifierGroupOverviewItem, ProductComplementsResponse } from '@saas/contracts';
 import { formatCurrencyCentsBRL, parseBrlReaisToCents } from '@saas/utils';
 import { useMerchantAdmin } from '@/components/merchant-admin-shell';
 import { apiClient } from '@/lib/api-client';
+import { ProductModifierRulesModal } from './product-modifier-rules-modal';
 
 function centsToInput(cents: number): string {
   return (cents / 100).toFixed(2).replace('.', ',');
@@ -49,6 +51,7 @@ export function ProductComplementsInline({
   const [addingToGroupId, setAddingToGroupId] = React.useState<string | null>(null);
   const [newOptionName, setNewOptionName] = React.useState('');
   const [newOptionPrice, setNewOptionPrice] = React.useState('0,00');
+  const [rulesModalGroup, setRulesModalGroup] = React.useState<ModifierGroupOverviewItem | null>(null);
 
   const loadComplements = React.useCallback(async () => {
     setLoading(true);
@@ -318,7 +321,17 @@ export function ProductComplementsInline({
                         <Badge variant="outline" className="text-[10px]">
                           {ruleLabel}
                           {group.free_quantity > 0 ? ` · ${group.free_quantity} grátis` : ''}
+                          {group.max_per_option > 1 ? ` · até ${group.max_per_option}×/item` : ''}
                         </Badge>
+                        {group.has_custom_rules ? (
+                          <Badge variant="default" className="text-[10px]">
+                            Regras deste produto
+                          </Badge>
+                        ) : (
+                          <Badge variant="secondary" className="text-[10px]">
+                            Padrão da lista
+                          </Badge>
+                        )}
                         {!group.active && (
                           <Badge
                             variant="outline"
@@ -361,21 +374,37 @@ export function ProductComplementsInline({
                       )}
                     </div>
 
-                    {canEditModifiers && !isAssistedEdit && addingToGroupId !== group.id && (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        className="h-7 gap-1 px-2 text-xs"
-                        onClick={() => {
-                          setAddingToGroupId(group.id);
-                          setNewOptionName('');
-                          setNewOptionPrice('0,00');
-                        }}
-                      >
-                        <Plus className="h-3.5 w-3.5" />
-                        Nova opção
-                      </Button>
+                    {canEditModifiers && !isAssistedEdit && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {data.productKind === 'simple' && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="h-7 gap-1 px-2 text-xs"
+                            onClick={() => setRulesModalGroup(group)}
+                          >
+                            <SlidersHorizontal className="h-3.5 w-3.5" />
+                            Regras neste produto
+                          </Button>
+                        )}
+                        {addingToGroupId !== group.id && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className="h-7 gap-1 px-2 text-xs"
+                            onClick={() => {
+                              setAddingToGroupId(group.id);
+                              setNewOptionName('');
+                              setNewOptionPrice('0,00');
+                            }}
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                            Nova opção
+                          </Button>
+                        )}
+                      </div>
                     )}
                   </div>
 
@@ -545,6 +574,24 @@ export function ProductComplementsInline({
           </div>
         </div>
       )}
+      <ProductModifierRulesModal
+        open={Boolean(rulesModalGroup)}
+        onOpenChange={(open) => {
+          if (!open) setRulesModalGroup(null);
+        }}
+        productId={productId}
+        productName={productName}
+        group={rulesModalGroup}
+        tenantId={tenantId}
+        storeId={storeId}
+        onSaved={async () => {
+          await loadComplements();
+          await onChanged?.();
+          setNotice(
+            `Regras atualizadas somente para "${productName}". A lista compartilhada e os demais produtos foram preservados.`,
+          );
+        }}
+      />
     </div>
   );
 }
