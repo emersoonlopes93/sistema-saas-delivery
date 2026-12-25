@@ -72,43 +72,48 @@ export function GroupProductsModal({
   } | null>(null);
   const [loadingRulesFor, setLoadingRulesFor] = React.useState<string | null>(null);
 
-  const loadData = React.useCallback(async () => {
-    if (!group) return;
-    setLoading(true);
-    setError('');
-    try {
-      const [linkedRes, productsRes] = await Promise.all([
-        apiClient<{ items: LinkedProduct[] }>(
-          `/catalog/modifier-groups/${group.id}/products`,
-          { tenantId, storeId },
-        ),
-        canManage
-          ? apiClient<{ items: CatalogProductItem[] }>(
-              '/catalog/unified?limit=100&offset=0',
-              { tenantId, storeId },
-            )
-          : Promise.resolve({ items: [] }),
-      ]);
-      setLinked(linkedRes.items ?? []);
-      setAllProducts(productsRes.items ?? []);
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Não foi possível carregar os produtos deste grupo.',
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, [group, canManage, tenantId, storeId]);
+  const groupId = group?.id ?? null;
+
+  const loadData = React.useCallback(
+    async (silent = false) => {
+      if (!groupId) return;
+      if (!silent) setLoading(true);
+      setError('');
+      try {
+        const [linkedRes, productsRes] = await Promise.all([
+          apiClient<{ items: LinkedProduct[] }>(
+            `/catalog/modifier-groups/${groupId}/products`,
+            { tenantId, storeId },
+          ),
+          canManage
+            ? apiClient<{ items: CatalogProductItem[] }>(
+                '/catalog/unified?limit=100&offset=0',
+                { tenantId, storeId },
+              )
+            : Promise.resolve({ items: [] }),
+        ]);
+        setLinked(linkedRes.items ?? []);
+        setAllProducts(productsRes.items ?? []);
+      } catch (err) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'Não foi possível carregar os produtos deste grupo.',
+        );
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [groupId, canManage, tenantId, storeId],
+  );
 
   React.useEffect(() => {
-    if (!open || !group) return;
+    if (!open || !groupId) return;
     setSearch('');
     setNotice('');
     setError('');
-    void loadData();
-  }, [open, group, loadData]);
+    void loadData(false);
+  }, [open, groupId, loadData]);
 
   if (!open || !group) return null;
 
@@ -148,7 +153,7 @@ export function GroupProductsModal({
           storeId,
         });
       }
-      await loadData();
+      await loadData(true);
       await onChanged?.();
       setNotice(
         product.product_kind === 'pizza'
@@ -181,7 +186,7 @@ export function GroupProductsModal({
           storeId,
         });
       }
-      await loadData();
+      await loadData(true);
       await onChanged?.();
       setNotice(`"${product.name}" removido de "${group.name}".`);
     } catch (err) {

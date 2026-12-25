@@ -317,7 +317,7 @@ export function GroupsList(props: {
         onOpenChange={(open) => {
           if (!open) setProductsModalGroup(null);
         }}
-        group={productsModalGroup ? { id: productsModalGroup.id, name: productsModalGroup.name } : null}
+        group={productsModalGroup}
         canManage={Boolean(props.canManage)}
         tenantId={props.tenantId}
         storeId={props.storeId}
