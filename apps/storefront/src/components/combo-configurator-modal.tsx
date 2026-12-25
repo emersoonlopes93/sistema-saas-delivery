@@ -186,6 +186,7 @@ export function ComboConfiguratorModal({
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [slots, setSlots] = useState<PickSlot[]>([]);
+  const [flavorSearchBySlot, setFlavorSearchBySlot] = useState<Record<string, string>>({});
   const [qty, setQty] = useState(1);
 
   const [quote, setQuote] = useState<{
@@ -287,8 +288,22 @@ export function ComboConfiguratorModal({
     [detail, picksPayload],
   );
 
+  const hasIncompletePizza = useMemo(
+    () =>
+      picksPayload.some(
+        (p) => p.pizza && p.pizza.flavorIds.length < p.pizza.parts,
+      ),
+    [picksPayload],
+  );
+
   useEffect(() => {
     if (!open || !detail) return;
+    if (hasIncompletePizza) {
+      setQuote(null);
+      setQuoting(false);
+      setQuoteError('Escolha os sabores da pizza para calcular o preço e adicionar ao carrinho.');
+      return;
+    }
     const seq = ++quoteSeqRef.current;
     const sig = selectionSignature;
     setQuoting(true);
@@ -333,7 +348,7 @@ export function ComboConfiguratorModal({
       }
     }, 120);
     return () => clearTimeout(timer);
-  }, [open, detail, path, picksPayload, selectionSignature]);
+  }, [open, detail, path, picksPayload, selectionSignature, hasIncompletePizza]);
 
   function addChoicePick(group: ComboGroupPublic, item: ComboGroupItemPublic) {
     if (!item.available) return;
@@ -577,7 +592,33 @@ export function ComboConfiguratorModal({
                             <p className="hint">
                               Escolha {pizzaParts === 1 ? '1 sabor' : `${pizzaParts} sabores`} ({pizzaFlavorIds.length}/{pizzaParts})
                             </p>
-                            {item.pizzaDetail.size.flavors.map((fl) => {
+                            {item.pizzaDetail.size.flavors.length > 8 && (
+                              <input
+                                type="search"
+                                placeholder="Buscar sabor..."
+                                value={flavorSearchBySlot[slot.slotKey] ?? ''}
+                                onChange={(e) =>
+                                  setFlavorSearchBySlot((prev) => ({
+                                    ...prev,
+                                    [slot.slotKey]: e.target.value,
+                                  }))
+                                }
+                                style={{
+                                  width: '100%',
+                                  padding: '8px 10px',
+                                  marginBottom: 8,
+                                  borderRadius: 8,
+                                  border: '1px solid var(--border, #d4d4d8)',
+                                  fontSize: 13,
+                                }}
+                              />
+                            )}
+                            {item.pizzaDetail.size.flavors
+                              .filter((fl) => {
+                                const q = (flavorSearchBySlot[slot.slotKey] ?? '').trim().toLowerCase();
+                                return !q || fl.name.toLowerCase().includes(q) || (fl.description ?? '').toLowerCase().includes(q);
+                              })
+                              .map((fl) => {
                               const flCount = pizzaFlavorIds.filter((id) => id === fl.id).length;
                               return (
                                 <div className="choice" key={fl.id}>

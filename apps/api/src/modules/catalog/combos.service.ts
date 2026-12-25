@@ -296,9 +296,15 @@ export class CombosService {
 
     const compProductIds = [...new Set(snap.groups.flatMap((g) => g.items.map((i) => i.componentProductId)))];
     const compVariantIds = [...new Set(snap.groups.flatMap((g) => g.items.map((i) => i.componentVariantId)))];
-    const hasPizzaComponents = snap.groups.some((g) => g.items.some((i) => i.componentKind === 'pizza'));
+    const pizzaCompProductIds = [
+      ...new Set(
+        snap.groups.flatMap((g) =>
+          g.items.filter((i) => i.componentKind === 'pizza').map((i) => i.componentProductId),
+        ),
+      ),
+    ];
 
-    const [compProducts, compVariants, compStoreVariants, compGroupLinks, pizzaPublicRes] = await Promise.all([
+    const [compProducts, compVariants, compStoreVariants, compGroupLinks, pizzaPublicList] = await Promise.all([
       compProductIds.length
         ? this.db.from('catalog_products').select('id,name,category_id,status,product_kind,image_path').eq('tenant_id', tenantId).in('id', compProductIds)
         : { data: [], error: null },
@@ -311,13 +317,20 @@ export class CombosService {
       compProductIds.length
         ? this.db.from('catalog_product_groups').select('product_id,group_id,position,min_quantity,max_quantity,free_quantity,max_per_option,active,display_name,display_description').eq('tenant_id', tenantId).in('product_id', compProductIds).order('position')
         : { data: [], error: null },
-      hasPizzaComponents
-        ? this.db.rpc('pizza_public_menu', { p_tenant_id: tenantId, p_store_id: storeId, p_product_id: null })
-        : Promise.resolve({ data: [], error: null }),
+      pizzaCompProductIds.length
+        ? Promise.all(
+            pizzaCompProductIds.map((pid) =>
+              this.db.rpc('pizza_public_menu', { p_tenant_id: tenantId, p_store_id: storeId, p_product_id: pid }),
+            ),
+          )
+        : Promise.resolve([]),
     ]);
-    const pizzaPublicById = new Map<string, any>(
-      ((pizzaPublicRes.data as any[]) ?? []).map((p: any) => [String(p.id), p]),
-    );
+    const pizzaPublicById = new Map<string, any>();
+    for (const res of pizzaPublicList) {
+      for (const p of ((res?.data as any[]) ?? [])) {
+        if (p?.id) pizzaPublicById.set(String(p.id), p);
+      }
+    }
     if (compProducts.error || compVariants.error || compStoreVariants.error || compGroupLinks.error) {
       throw new InternalServerErrorException('Não foi possível carregar os componentes do combo.');
     }
