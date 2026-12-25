@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { pizzaPartsSchema, pizzaSelectionSchema, type PizzaSnapshot } from './pizzas.js';
 
 // MVP-17 — Combos, vitrines e etiquetas. Valores monetários em centavos inteiros.
 const uuid = z.string().uuid();
@@ -41,6 +42,10 @@ export const comboItemInputSchema = z
   .object({
     componentProductId: uuid,
     componentVariantId: uuid,
+    componentKind: z.enum(['simple', 'pizza']).default('simple'),
+    pizzaSizeId: uuid.nullable().optional(),
+    pizzaMaxParts: pizzaPartsSchema.nullable().optional(),
+    pizzaAllowedFlavorIds: z.array(uuid).max(100).nullable().optional(),
     quantity: z.number().int().min(1).max(30).default(1),
     surchargeCents: cents.default(0),
     maxPicks: z.number().int().min(1).max(30).nullable().optional(),
@@ -48,7 +53,34 @@ export const comboItemInputSchema = z
     // Preços dos complementos do componente cobertos pelo combo (limites min/max continuam valendo).
     modifiersIncluded: z.boolean().default(false),
   })
-  .strict();
+  .strict()
+  .superRefine((item, ctx) => {
+    if (item.componentKind === 'pizza') {
+      if (!item.pizzaSizeId) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['pizzaSizeId'],
+          message: 'Selecione o tamanho da pizza para este item do combo.',
+        });
+      }
+      if (
+        item.pizzaAllowedFlavorIds &&
+        new Set(item.pizzaAllowedFlavorIds).size !== item.pizzaAllowedFlavorIds.length
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['pizzaAllowedFlavorIds'],
+          message: 'Sabores permitidos não podem conter itens duplicados.',
+        });
+      }
+    } else if (item.pizzaSizeId || item.pizzaMaxParts || item.pizzaAllowedFlavorIds?.length) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['componentKind'],
+        message: 'Opções de pizza só são permitidas para componentes do tipo pizza.',
+      });
+    }
+  });
 
 export const comboGroupInputSchema = z
   .object({
@@ -104,6 +136,7 @@ export const comboPickSchema = z
     groupId: uuid,
     itemId: uuid,
     selections: z.array(z.object({ optionId: uuid, quantity: z.number().int().min(1).max(100) }).strict()).max(100).default([]),
+    pizza: pizzaSelectionSchema.optional(),
   })
   .strict();
 export const comboQuoteRequestSchema = z
@@ -147,6 +180,7 @@ export interface ComboOrderComponentView {
   groupId: string;
   groupName: string;
   itemId: string;
+  componentKind?: 'simple' | 'pizza';
   productId: string;
   productName: string;
   variantId: string;
@@ -157,6 +191,7 @@ export interface ComboOrderComponentView {
   modifiers: ComboOrderComponentModifierView[];
   extrasCents: number;
   waivedCents: number;
+  pizza?: PizzaSnapshot | null;
 }
 
 export interface ComboCompositionSnapshotView {
@@ -191,10 +226,14 @@ export function parseComboCompositionSnapshot(raw: unknown): ComboCompositionSna
         chargedCents: Number(mod.chargedCents ?? 0),
       });
     }
+    const rawPizza = comp.pizza && typeof comp.pizza === 'object' && !Array.isArray(comp.pizza)
+      ? (comp.pizza as PizzaSnapshot)
+      : null;
     components.push({
       groupId: String(comp.groupId ?? ''),
       groupName: String(comp.groupName ?? ''),
       itemId: String(comp.itemId ?? ''),
+      ...(comp.componentKind === 'pizza' || rawPizza ? { componentKind: 'pizza' as const } : { componentKind: 'simple' as const }),
       productId: String(comp.productId ?? ''),
       productName: String(comp.productName ?? ''),
       variantId: String(comp.variantId ?? ''),
@@ -205,6 +244,7 @@ export function parseComboCompositionSnapshot(raw: unknown): ComboCompositionSna
       modifiers,
       extrasCents: Number(comp.extrasCents ?? 0),
       waivedCents: Number(comp.waivedCents ?? 0),
+      ...(rawPizza ? { pizza: rawPizza } : {}),
     });
   }
   return {

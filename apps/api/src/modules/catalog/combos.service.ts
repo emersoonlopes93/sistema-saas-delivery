@@ -102,7 +102,7 @@ export class CombosService {
     if (product.error || variant.error || store.error || groups.error) throw new InternalServerErrorException('Não foi possível carregar o combo.');
     const groupIds = (groups.data ?? []).map((g: any) => g.id);
     const items = groupIds.length
-      ? await this.db.from('catalog_combo_group_items').select('id,group_id,component_product_id,component_variant_id,quantity,surcharge_cents,max_picks,is_default,modifiers_included,position').eq('tenant_id', tenantId).in('group_id', groupIds).order('position').order('id')
+      ? await this.db.from('catalog_combo_group_items').select('id,group_id,component_product_id,component_variant_id,component_kind,pizza_size_id,pizza_max_parts,pizza_allowed_flavor_ids,quantity,surcharge_cents,max_picks,is_default,modifiers_included,position').eq('tenant_id', tenantId).in('group_id', groupIds).order('position').order('id')
       : { data: [], error: null };
     if (items.error) throw new InternalServerErrorException('Não foi possível carregar o combo.');
     const productIds = [...new Set((items.data ?? []).map((i: any) => i.component_product_id))];
@@ -133,10 +133,22 @@ export class CombosService {
       groups: (groups.data ?? []).map((g: any) => ({
         id: g.id, name: g.name, kind: g.kind, minQuantity: g.min_quantity, maxQuantity: g.max_quantity,
         items: (items.data ?? []).filter((i: any) => i.group_id === g.id).map((i: any) => ({
-          id: i.id, componentProductId: i.component_product_id, componentVariantId: i.component_variant_id,
-          componentName: (pMap.get(i.component_product_id) as any)?.name ?? '', componentStatus: (pMap.get(i.component_product_id) as any)?.status ?? 'archived',
-          variantName: (vMap.get(i.component_variant_id) as any)?.name ?? '', variantPriceCents: (vMap.get(i.component_variant_id) as any)?.price_cents ?? 0,
-          quantity: i.quantity, surchargeCents: i.surcharge_cents, maxPicks: i.max_picks, isDefault: i.is_default, modifiersIncluded: i.modifiers_included,
+          id: i.id,
+          componentProductId: i.component_product_id,
+          componentVariantId: i.component_variant_id,
+          componentKind: (i.component_kind ?? 'simple') as 'simple' | 'pizza',
+          pizzaSizeId: i.pizza_size_id ?? null,
+          pizzaMaxParts: i.pizza_max_parts ?? null,
+          pizzaAllowedFlavorIds: Array.isArray(i.pizza_allowed_flavor_ids) ? i.pizza_allowed_flavor_ids : null,
+          componentName: (pMap.get(i.component_product_id) as any)?.name ?? '',
+          componentStatus: (pMap.get(i.component_product_id) as any)?.status ?? 'archived',
+          variantName: (vMap.get(i.component_variant_id) as any)?.name ?? '',
+          variantPriceCents: (vMap.get(i.component_variant_id) as any)?.price_cents ?? 0,
+          quantity: i.quantity,
+          surchargeCents: i.surcharge_cents,
+          maxPicks: i.max_picks,
+          isDefault: i.is_default,
+          modifiersIncluded: i.modifiers_included,
         })),
       })),
     };
@@ -271,7 +283,12 @@ export class CombosService {
       groups: Array<{
         id: string; name: string; kind: 'fixed' | 'choice'; minQuantity: number; maxQuantity: number; position: number;
         items: Array<{
-          id: string; componentProductId: string; componentVariantId: string; quantity: number;
+          id: string; componentProductId: string; componentVariantId: string;
+          componentKind?: 'simple' | 'pizza';
+          pizzaSizeId?: string | null;
+          pizzaMaxParts?: number | null;
+          pizzaAllowedFlavorIds?: string[] | null;
+          quantity: number;
           surchargeCents: number; maxPicks: number | null; isDefault: boolean; modifiersIncluded: boolean; position: number;
         }>;
       }>;
@@ -279,8 +296,9 @@ export class CombosService {
 
     const compProductIds = [...new Set(snap.groups.flatMap((g) => g.items.map((i) => i.componentProductId)))];
     const compVariantIds = [...new Set(snap.groups.flatMap((g) => g.items.map((i) => i.componentVariantId)))];
+    const hasPizzaComponents = snap.groups.some((g) => g.items.some((i) => i.componentKind === 'pizza'));
 
-    const [compProducts, compVariants, compStoreVariants, compGroupLinks] = await Promise.all([
+    const [compProducts, compVariants, compStoreVariants, compGroupLinks, pizzaPublicRes] = await Promise.all([
       compProductIds.length
         ? this.db.from('catalog_products').select('id,name,category_id,status,product_kind,image_path').eq('tenant_id', tenantId).in('id', compProductIds)
         : { data: [], error: null },
@@ -293,7 +311,13 @@ export class CombosService {
       compProductIds.length
         ? this.db.from('catalog_product_groups').select('product_id,group_id,position,min_quantity,max_quantity,free_quantity,max_per_option,active,display_name,display_description').eq('tenant_id', tenantId).in('product_id', compProductIds).order('position')
         : { data: [], error: null },
+      hasPizzaComponents
+        ? this.db.rpc('pizza_public_menu', { p_tenant_id: tenantId, p_store_id: storeId, p_product_id: null })
+        : Promise.resolve({ data: [], error: null }),
     ]);
+    const pizzaPublicById = new Map<string, any>(
+      ((pizzaPublicRes.data as any[]) ?? []).map((p: any) => [String(p.id), p]),
+    );
     if (compProducts.error || compVariants.error || compStoreVariants.error || compGroupLinks.error) {
       throw new InternalServerErrorException('Não foi possível carregar os componentes do combo.');
     }
@@ -385,6 +409,59 @@ export class CombosService {
           const cp: any = prodMap.get(item.componentProductId);
           const cv: any = varMap.get(item.componentVariantId);
           const sv: any = svMap.get(item.componentVariantId);
+          const isPizza = item.componentKind === 'pizza' || cp?.product_kind === 'pizza';
+
+          if (isPizza) {
+            const pPub = pizzaPublicById.get(item.componentProductId);
+            const rawSize = Array.isArray(pPub?.sizes)
+              ? pPub.sizes.find((s: any) => s.id === item.pizzaSizeId || s.variantId === item.componentVariantId)
+              : null;
+            const allowedSet =
+              Array.isArray(item.pizzaAllowedFlavorIds) && item.pizzaAllowedFlavorIds.length > 0
+                ? new Set(item.pizzaAllowedFlavorIds.map((id) => id.toLowerCase()))
+                : null;
+            const filteredFlavors = rawSize && Array.isArray(rawSize.flavors)
+              ? rawSize.flavors.filter((f: any) => !allowedSet || allowedSet.has(String(f.id).toLowerCase()))
+              : [];
+            const filteredDivisions = rawSize && Array.isArray(rawSize.divisions)
+              ? rawSize.divisions.filter((d: number) => !item.pizzaMaxParts || d <= item.pizzaMaxParts)
+              : [];
+            const minFlavorPrice = filteredFlavors.length
+              ? Math.min(...filteredFlavors.map((f: any) => Number(f.priceCents ?? 0)))
+              : 0;
+            const available = Boolean(pPub && rawSize && filteredFlavors.length > 0 && filteredDivisions.length > 0);
+            return {
+              id: item.id,
+              componentKind: 'pizza' as const,
+              componentProductId: item.componentProductId,
+              componentVariantId: item.componentVariantId,
+              pizzaSizeId: item.pizzaSizeId ?? rawSize?.id ?? null,
+              pizzaMaxParts: item.pizzaMaxParts ?? null,
+              pizzaAllowedFlavorIds: item.pizzaAllowedFlavorIds ?? null,
+              componentName: pPub?.name ?? cp?.name ?? '',
+              variantName: rawSize?.name ?? cv?.name ?? '',
+              quantity: item.quantity,
+              surchargeCents: snap.pricingMode === 'fixed' ? 0 : item.surchargeCents,
+              maxPicks: item.maxPicks,
+              isDefault: item.isDefault,
+              modifiersIncluded: item.modifiersIncluded,
+              available,
+              unitPriceCents: minFlavorPrice,
+              modifierGroups: rawSize?.modifierGroups ?? [],
+              pizzaDetail: available
+                ? {
+                    pizzaVersion: Number(pPub.version ?? 1),
+                    pricingPolicy: pPub.pricingPolicy,
+                    size: {
+                      ...rawSize,
+                      divisions: filteredDivisions,
+                      flavors: filteredFlavors,
+                    },
+                  }
+                : null,
+            };
+          }
+
           const modGroupsForComp = groupsByProduct.get(item.componentProductId) ?? [];
           const hasSatisfiableModifiers = modGroupsForComp.every((mg: any) => {
             if (mg.min <= 0) return true;
@@ -397,6 +474,7 @@ export class CombosService {
           );
           return {
             id: item.id,
+            componentKind: 'simple' as const,
             componentProductId: item.componentProductId,
             componentVariantId: item.componentVariantId,
             componentName: cp?.name ?? '',

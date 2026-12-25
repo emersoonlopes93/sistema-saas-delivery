@@ -72,7 +72,9 @@ function mapOrderRowToKdsCard(row: any): KdsOrderCard {
               comboComponents: parsedCombo.components.map((c) => ({
                 groupName: c.groupName,
                 productName: c.productName,
-                variantName: c.variantName,
+                variantName: c.pizza?.flavors?.length
+                  ? `${c.variantName} (${c.pizza.flavors.map((f) => `${f.numerator}/${f.denominator} ${f.name}`).join(' + ')})`
+                  : c.variantName,
                 modifiers: c.modifiers.map((m) => ({
                   groupName: m.groupName,
                   optionName: m.optionName,

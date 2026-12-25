@@ -19,10 +19,26 @@ export interface ComboModifierGroup {
   }>;
 }
 
+export interface ComboPizzaDetailPublic {
+  pizzaVersion: number;
+  pricingPolicy: 'highest' | 'proportional';
+  size: {
+    id: string;
+    variantId: string;
+    name: string;
+    divisions: number[];
+    flavors: Array<{ id: string; name: string; description?: string | null; priceCents: number }>;
+    modifierGroups: ComboModifierGroup[];
+  };
+}
+
 export interface ComboGroupItemPublic {
   id: string;
+  componentKind?: 'simple' | 'pizza';
   componentProductId: string;
   componentVariantId: string;
+  pizzaSizeId?: string | null;
+  pizzaMaxParts?: number | null;
   componentName: string;
   variantName: string;
   quantity: number;
@@ -33,6 +49,7 @@ export interface ComboGroupItemPublic {
   available: boolean;
   unitPriceCents: number;
   modifierGroups: ComboModifierGroup[];
+  pizzaDetail?: ComboPizzaDetailPublic | null;
 }
 
 export interface ComboGroupPublic {
@@ -65,6 +82,13 @@ export interface ComboPickPayload {
   groupId: string;
   itemId: string;
   selections: Array<{ optionId: string; quantity: number }>;
+  pizza?: {
+    pizzaVersion: number;
+    sizeId: string;
+    parts: 1 | 2 | 3 | 4;
+    flavorIds: string[];
+    selections: Array<{ optionId: string; quantity: number }>;
+  };
 }
 
 export interface ComboCartLine {
@@ -87,6 +111,14 @@ interface PickSlot {
   groupId: string;
   itemId: string;
   selected: Record<string, number>;
+  pizzaParts?: 1 | 2 | 3 | 4;
+  pizzaFlavorIds?: string[];
+}
+
+function defaultPizzaForItem(item: ComboGroupItemPublic): { pizzaParts?: 1 | 2 | 3 | 4; pizzaFlavorIds?: string[] } {
+  if (item.componentKind !== 'pizza' || !item.pizzaDetail) return {};
+  const firstDiv = (item.pizzaDetail.size.divisions[0] ?? 1) as 1 | 2 | 3 | 4;
+  return { pizzaParts: firstDiv, pizzaFlavorIds: [] };
 }
 
 const money = (c: number) =>
@@ -100,7 +132,7 @@ function buildInitialSlots(detail: ComboPublicDetail): PickSlot[] {
       for (const item of g.items) {
         if (!item.available) continue;
         for (let q = 0; q < item.quantity; q++) {
-          slots.push({ slotKey: `slot-${++seq}`, groupId: g.id, itemId: item.id, selected: {} });
+          slots.push({ slotKey: `slot-${++seq}`, groupId: g.id, itemId: item.id, selected: {}, ...defaultPizzaForItem(item) });
         }
       }
     } else if (g.minQuantity > 0) {
@@ -119,7 +151,7 @@ function buildInitialSlots(detail: ComboPublicDetail): PickSlot[] {
           const cur = perItemCount.get(candidate.id) ?? 0;
           if (cur < cap) {
             perItemCount.set(candidate.id, cur + 1);
-            slots.push({ slotKey: `slot-${++seq}`, groupId: g.id, itemId: candidate.id, selected: {} });
+            slots.push({ slotKey: `slot-${++seq}`, groupId: g.id, itemId: candidate.id, selected: {}, ...defaultPizzaForItem(candidate) });
             added += 1;
           }
         }
@@ -211,16 +243,43 @@ export function ComboConfiguratorModal({
     };
   }, [open, productId, path]);
 
+  const itemLookup = useMemo(() => {
+    const map = new Map<string, ComboGroupItemPublic>();
+    for (const g of detail?.groups ?? []) {
+      for (const it of g.items) map.set(`${g.id}:${it.id}`, it);
+    }
+    return map;
+  }, [detail]);
+
   const picksPayload = useMemo<ComboPickPayload[]>(
     () =>
-      slots.map((s) => ({
-        groupId: s.groupId,
-        itemId: s.itemId,
-        selections: Object.entries(s.selected)
+      slots.map((s) => {
+        const item = itemLookup.get(`${s.groupId}:${s.itemId}`);
+        const sels = Object.entries(s.selected)
           .filter(([, q]) => q > 0)
-          .map(([optionId, quantity]) => ({ optionId, quantity })),
-      })),
-    [slots],
+          .map(([optionId, quantity]) => ({ optionId, quantity }));
+        if (item?.componentKind === 'pizza' && item.pizzaDetail) {
+          const parts = (s.pizzaParts ?? (item.pizzaDetail.size.divisions[0] ?? 1)) as 1 | 2 | 3 | 4;
+          return {
+            groupId: s.groupId,
+            itemId: s.itemId,
+            selections: [],
+            pizza: {
+              pizzaVersion: item.pizzaDetail.pizzaVersion,
+              sizeId: item.pizzaDetail.size.id,
+              parts,
+              flavorIds: s.pizzaFlavorIds ?? [],
+              selections: sels,
+            },
+          };
+        }
+        return {
+          groupId: s.groupId,
+          itemId: s.itemId,
+          selections: sels,
+        };
+      }),
+    [slots, itemLookup],
   );
 
   const selectionSignature = useMemo(
@@ -249,10 +308,13 @@ export function ComboConfiguratorModal({
         if (quoteSeqRef.current !== seq) return;
         const comps: any[] = Array.isArray(body?.components) ? body.components : [];
         const summary = comps.map((c) => {
+          const flText = c.pizza?.flavors?.length
+            ? ` (${c.pizza.flavors.map((f: any) => `${f.numerator}/${f.denominator} ${f.name}`).join(' + ')})`
+            : '';
           const mods = Array.isArray(c.modifiers) && c.modifiers.length
             ? ` (${c.modifiers.map((m: any) => `${m.quantity}× ${m.optionName}`).join(', ')})`
             : '';
-          return `${c.productName}${c.variantName ? ` · ${c.variantName}` : ''}${mods}`;
+          return `${c.productName}${c.variantName ? ` · ${c.variantName}` : ''}${flText}${mods}`;
         });
         setQuote({
           unitTotalCents: Number(body.unitTotalCents),
@@ -281,7 +343,7 @@ export function ComboConfiguratorModal({
     if (itemCount >= (item.maxPicks ?? group.maxQuantity)) return;
     setSlots((prev) => [
       ...prev,
-      { slotKey: `slot-${++slotSeqRef.current}`, groupId: group.id, itemId: item.id, selected: {} },
+      { slotKey: `slot-${++slotSeqRef.current}`, groupId: group.id, itemId: item.id, selected: {}, ...defaultPizzaForItem(item) },
     ]);
   }
 
@@ -305,6 +367,40 @@ export function ComboConfiguratorModal({
           ? { ...s, selected: { ...s.selected, [optionId]: Math.max(0, nextQty) } }
           : s,
       ),
+    );
+  }
+
+  function setSlotPizzaParts(slotKey: string, parts: 1 | 2 | 3 | 4) {
+    setSlots((prev) =>
+      prev.map((s) =>
+        s.slotKey === slotKey
+          ? { ...s, pizzaParts: parts, pizzaFlavorIds: (s.pizzaFlavorIds ?? []).slice(0, parts) }
+          : s,
+      ),
+    );
+  }
+
+  function addSlotPizzaFlavor(slotKey: string, flavorId: string, parts: number) {
+    setSlots((prev) =>
+      prev.map((s) => {
+        if (s.slotKey !== slotKey) return s;
+        const cur = s.pizzaFlavorIds ?? [];
+        if (cur.length >= parts) return s;
+        return { ...s, pizzaFlavorIds: [...cur, flavorId] };
+      }),
+    );
+  }
+
+  function removeSlotPizzaFlavor(slotKey: string, flavorId: string) {
+    setSlots((prev) =>
+      prev.map((s) => {
+        if (s.slotKey !== slotKey) return s;
+        const cur = [...(s.pizzaFlavorIds ?? [])];
+        const idx = cur.lastIndexOf(flavorId);
+        if (idx === -1) return s;
+        cur.splice(idx, 1);
+        return { ...s, pizzaFlavorIds: cur };
+      }),
     );
   }
 
@@ -419,11 +515,12 @@ export function ComboConfiguratorModal({
                     </div>
                   )}
 
-                  {/* Cada unidade escolhida/fixa mantém seus próprios adicionais independentes */}
+                  {/* Cada unidade escolhida/fixa mantém seus próprios sabores de pizza e adicionais independentes */}
                   {groupSlots.map((slot, sIdx) => {
                     const item = itemById.get(slot.itemId);
                     if (!item) return null;
-                    if (!item.modifierGroups.length && group.kind === 'fixed') {
+                    const isPizza = item.componentKind === 'pizza' && Boolean(item.pizzaDetail);
+                    if (!isPizza && !item.modifierGroups.length && group.kind === 'fixed') {
                       return (
                         <div key={slot.slotKey} className="combo-pick-card">
                           <strong>{item.componentName}</strong>
@@ -431,15 +528,23 @@ export function ComboConfiguratorModal({
                         </div>
                       );
                     }
-                    if (!item.modifierGroups.length) return null;
+                    if (!isPizza && !item.modifierGroups.length) return null;
+                    const pizzaParts = (slot.pizzaParts ?? (item.pizzaDetail?.size.divisions[0] ?? 1)) as 1 | 2 | 3 | 4;
+                    const pizzaFlavorIds = slot.pizzaFlavorIds ?? [];
+                    const pizzaIncomplete = isPizza && pizzaFlavorIds.length < pizzaParts;
                     const missing = item.modifierGroups.filter(mg => mg.options.reduce((sum,o) => sum + (slot.selected[o.id] || 0),0) < mg.min);
                     const picked = Object.values(slot.selected).reduce((sum,q) => sum+q,0);
                     return (
-                      <details key={slot.slotKey} className="combo-pick-card" open={sIdx === 0}>
+                      <details key={slot.slotKey} className="combo-pick-card" open={sIdx === 0 || pizzaIncomplete}>
                         <summary className="combo-pick-head">
                           <strong>
-                            Personalize o {sIdx + 1}º item: {item.componentName}{item.variantName && !item.componentName.includes(item.variantName) ? ` · ${item.variantName}` : ''}
-                            <small>{picked} escolha(s){missing.length ? ` · Complete: ${missing.map(g => g.name).join(', ')}` : ' · Escolhas válidas'}</small>
+                            {isPizza ? `Monte a ${sIdx + 1}ª pizza` : `Personalize o ${sIdx + 1}º item`}: {item.componentName}{item.variantName && !item.componentName.includes(item.variantName) ? ` · ${item.variantName}` : ''}
+                            <small>
+                              {isPizza
+                                ? `${pizzaFlavorIds.length}/${pizzaParts} sabor(es)${pizzaIncomplete ? ' · Escolha os sabores' : ' · Sabores completos'}`
+                                : `${picked} escolha(s)`}
+                              {missing.length ? ` · Complete: ${missing.map(g => g.name).join(', ')}` : !pizzaIncomplete ? ' · Pronto' : ''}
+                            </small>
                             {item.modifiersIncluded ? ' (Complementos cobertos pelo combo)' : ''}
                           </strong>
                           {group.kind === 'choice' && groupSlots.length > group.minQuantity && (
@@ -448,6 +553,65 @@ export function ComboConfiguratorModal({
                             </button>
                           )}
                         </summary>
+
+                        {isPizza && item.pizzaDetail && (
+                          <div className="combo-mod-group">
+                            {item.pizzaDetail.size.divisions.length > 1 && (
+                              <div className="choice" style={{ flexWrap: 'wrap', gap: 8 }}>
+                                <span><strong>Quantos sabores?</strong></span>
+                                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                                  {item.pizzaDetail.size.divisions.map((div) => (
+                                    <button
+                                      key={div}
+                                      type="button"
+                                      className={pizzaParts === div ? 'primary' : 'link'}
+                                      style={{ padding: '4px 10px', borderRadius: 999, fontSize: 12 }}
+                                      onClick={() => setSlotPizzaParts(slot.slotKey, div as 1 | 2 | 3 | 4)}
+                                    >
+                                      {div === 1 ? 'Inteira (1)' : `${div} sabores`}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+                            <p className="hint">
+                              Escolha {pizzaParts === 1 ? '1 sabor' : `${pizzaParts} sabores`} ({pizzaFlavorIds.length}/{pizzaParts})
+                            </p>
+                            {item.pizzaDetail.size.flavors.map((fl) => {
+                              const flCount = pizzaFlavorIds.filter((id) => id === fl.id).length;
+                              return (
+                                <div className="choice" key={fl.id}>
+                                  <span>
+                                    <strong>{fl.name}</strong>
+                                    {fl.description ? <small>{fl.description}</small> : null}
+                                    {detail.pricingMode !== 'fixed' && detail.pricingMode !== 'fixed_plus_surcharges' && (
+                                      <small> · {money(fl.priceCents)}</small>
+                                    )}
+                                  </span>
+                                  <div className="step">
+                                    <button
+                                      type="button"
+                                      aria-label={`Remover sabor ${fl.name}`}
+                                      disabled={flCount === 0}
+                                      onClick={() => removeSlotPizzaFlavor(slot.slotKey, fl.id)}
+                                    >
+                                      −
+                                    </button>
+                                    <span>{flCount}</span>
+                                    <button
+                                      type="button"
+                                      aria-label={`Escolher sabor ${fl.name}`}
+                                      disabled={pizzaFlavorIds.length >= pizzaParts}
+                                      onClick={() => addSlotPizzaFlavor(slot.slotKey, fl.id, pizzaParts)}
+                                    >
+                                      +
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
                         {item.modifierGroups.map((mg) => {
                           const totalSelected = mg.options.reduce((sum, o) => sum + (slot.selected[o.id] || 0), 0);
                           return (
