@@ -251,7 +251,7 @@ module.exports = async function mobileRealApi({ browser, root, port, apiPort, pr
     const group = page.getByRole('dialog', {name:'Editar grupo'});
     await group.getByLabel('Nome do grupo').fill('Adicionais Mobile');
     const groupWrite = page.waitForResponse(r => r.url().includes(`/catalog/modifier-groups/${groupId}`) && r.request().method() === 'PUT');
-    await group.getByRole('button', {name:'Salvar',exact:true}).click();
+    await group.getByRole('button', {name:/^Salvar/}).click();
     assert.equal((await groupWrite).status(), 200);
     assert.equal(psql(`SELECT name FROM public.catalog_modifier_groups WHERE tenant_id='${tenantId}' AND id='${groupId}'`), 'Adicionais Mobile');
     psql(`UPDATE public.catalog_modifier_groups SET name='Adicionais' WHERE tenant_id='${tenantId}' AND id='${groupId}'`);

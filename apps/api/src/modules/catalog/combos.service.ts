@@ -4,6 +4,11 @@ import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { CatalogService } from './catalog.service.js';
 import { comboCommercialComparison } from './combo-commercial-comparison.js';
 import { CommercialActor, CommercialScopeService, mapComboError } from './commercial-scope.js';
+import {
+  loadProductOptionOverrides,
+  resolveEffectiveGroupForProduct,
+  type ProductGroupLinkRow,
+} from './modifier-rules-resolver.js';
 
 function scheduleColumns(schedule: CommercialSchedule | undefined) {
   if (!schedule) return {};
@@ -286,7 +291,7 @@ export class CombosService {
         ? this.db.from('catalog_store_variants').select('variant_id,available,price_override_cents').eq('tenant_id', tenantId).eq('store_id', storeId).in('variant_id', compVariantIds)
         : { data: [], error: null },
       compProductIds.length
-        ? this.db.from('catalog_product_groups').select('product_id,group_id,position').eq('tenant_id', tenantId).in('product_id', compProductIds).order('position')
+        ? this.db.from('catalog_product_groups').select('product_id,group_id,position,min_quantity,max_quantity,free_quantity,max_per_option,active,display_name,display_description').eq('tenant_id', tenantId).in('product_id', compProductIds).order('position')
         : { data: [], error: null },
     ]);
     if (compProducts.error || compVariants.error || compStoreVariants.error || compGroupLinks.error) {
@@ -294,11 +299,13 @@ export class CombosService {
     }
 
     const compCategoryIds = [...new Set((compProducts.data ?? []).map((p: any) => p.category_id))];
-    const modGroupIds = [...new Set((compGroupLinks.data ?? []).map((l: any) => l.group_id))];
-    const [compCategories, modGroups, modOptions] = await Promise.all([
+    const activeLinks = ((compGroupLinks.data ?? []) as ProductGroupLinkRow[]).filter((l) => l.active !== false);
+    const modGroupIds = [...new Set(activeLinks.map((l) => l.group_id))];
+    const [compCategories, modGroups, modOptions, compOptionOverrides] = await Promise.all([
       compCategoryIds.length ? this.db.from('catalog_categories').select('id,active').eq('tenant_id', tenantId).in('id', compCategoryIds) : { data: [], error: null },
-      modGroupIds.length ? this.db.from('catalog_modifier_groups').select('id,name,description,min_quantity,max_quantity,free_quantity,max_per_option,active').eq('tenant_id', tenantId).eq('active', true).in('id', modGroupIds).order('position') : { data: [], error: null },
-      modGroupIds.length ? this.db.from('catalog_modifier_options').select('id,group_id,name,description,price_cents,max_quantity,active').eq('tenant_id', tenantId).eq('active', true).in('group_id', modGroupIds).order('position') : { data: [], error: null },
+      modGroupIds.length ? this.db.from('catalog_modifier_groups').select('id,name,description,min_quantity,max_quantity,free_quantity,max_per_option,active,position').eq('tenant_id', tenantId).eq('active', true).in('id', modGroupIds).order('position') : { data: [], error: null },
+      modGroupIds.length ? this.db.from('catalog_modifier_options').select('id,group_id,name,description,price_cents,max_quantity,active,position').eq('tenant_id', tenantId).eq('active', true).in('group_id', modGroupIds).order('position') : { data: [], error: null },
+      loadProductOptionOverrides(this.db, tenantId, compProductIds),
     ]);
     if (compCategories.error || modGroups.error || modOptions.error) {
       throw new InternalServerErrorException('Não foi possível carregar os complementos do combo.');
@@ -309,21 +316,41 @@ export class CombosService {
     const varMap = new Map((compVariants.data ?? []).map((v: any) => [v.id, v]));
     const svMap = new Map((compStoreVariants.data ?? []).map((sv: any) => [sv.variant_id, sv]));
     const modGroupMap = new Map((modGroups.data ?? []).map((g: any) => [g.id, g]));
-    const optionsByGroup = new Map<string, any[]>();
+    const rawOptionsByGroup = new Map<string, any[]>();
     for (const opt of modOptions.data ?? []) {
-      const list = optionsByGroup.get(opt.group_id) ?? [];
-      list.push({ id: opt.id, name: opt.name, description: opt.description, priceCents: opt.price_cents, max: opt.max_quantity });
-      optionsByGroup.set(opt.group_id, list);
+      const list = rawOptionsByGroup.get(opt.group_id) ?? [];
+      list.push(opt);
+      rawOptionsByGroup.set(opt.group_id, list);
     }
     const groupsByProduct = new Map<string, any[]>();
-    for (const link of compGroupLinks.data ?? []) {
+    for (const link of activeLinks) {
       const mg: any = modGroupMap.get(link.group_id);
       if (!mg) continue;
+      const eff = resolveEffectiveGroupForProduct(
+        mg,
+        link,
+        rawOptionsByGroup.get(mg.id) ?? [],
+        compOptionOverrides.get(`${link.product_id}::${mg.id}`) ?? new Map(),
+      );
+      if (!eff.active) continue;
       const list = groupsByProduct.get(link.product_id) ?? [];
       list.push({
-        id: mg.id, name: mg.name, description: mg.description,
-        min: mg.min_quantity, max: mg.max_quantity, free: mg.free_quantity, maxPerOption: mg.max_per_option,
-        options: optionsByGroup.get(mg.id) ?? [],
+        id: eff.id,
+        name: eff.name,
+        description: eff.description,
+        min: eff.min_quantity,
+        max: eff.max_quantity,
+        free: eff.free_quantity,
+        maxPerOption: eff.max_per_option,
+        options: eff.options
+          .filter((o) => o.active)
+          .map((o) => ({
+            id: o.id,
+            name: o.name,
+            description: o.description,
+            priceCents: o.price_cents,
+            max: o.max_quantity,
+          })),
       });
       groupsByProduct.set(link.product_id, list);
     }

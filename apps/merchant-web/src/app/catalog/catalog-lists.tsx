@@ -1,8 +1,10 @@
 'use client';
 
 import * as React from 'react';
-import { MoreHorizontal, Package, Plus, Search } from 'lucide-react';
+import { ChevronDown, ChevronUp, Layers, MoreHorizontal, Package, Plus, Search } from 'lucide-react';
 import { Button, Input } from '@saas/ui';
+import { apiClient } from '@/lib/api-client';
+import { GroupProductsModal } from '@/components/catalog/group-products-modal';
 import { PageHeader } from '@/components/page-header';
 import { useMerchantQuery } from '@/components/merchant-query-provider';
 import { RemoteSelector } from './remote-selector';
@@ -70,13 +72,53 @@ export function ProductsList(props: { items: Product[]; total: number; offset: n
 export function CategoriesList(props: { items: Category[]; total: number; offset: number; onOffset: (n: number) => void; search: string; onSearch: (s: string) => void; active: string; onActive: (s: string) => void; actions: (c: Category) => Action[] }) {
   return <section className="rounded-2xl border border-border bg-card shadow-sm"><div className="flex flex-wrap gap-3 border-b border-border p-4"><SearchField id="category-search" value={props.search} onChange={props.onSearch} placeholder="Buscar categoria" /><label className="sr-only" htmlFor="category-active">Situação da categoria</label><select id="category-active" className={selectClass} value={props.active} onChange={e => props.onActive(e.target.value)}><option value="">Todas as situações</option><option value="true">Ativas</option><option value="false">Inativas</option></select></div><div className="hidden grid-cols-[minmax(0,2fr)_100px_120px_40px] gap-4 border-b border-border bg-muted/35 px-5 py-3 text-xs font-medium text-muted-foreground md:grid"><span>Categoria</span><span>Ordem</span><span>Situação</span><span /></div>{props.items.length === 0 ? <Empty message="Nenhuma categoria encontrada" /> : <div className="divide-y divide-border">{props.items.map(category => <div key={category.id} className="grid grid-cols-[minmax(0,1fr)_auto_40px] items-center gap-3 px-5 py-4 md:grid-cols-[minmax(0,2fr)_100px_120px_40px] md:gap-4"><div className="min-w-0"><p className="truncate text-sm font-semibold">{category.name}</p><p className="mt-1 truncate text-xs text-muted-foreground">{category.description || 'Organize os produtos desta categoria'}</p></div><span className="hidden text-sm text-muted-foreground md:block">{category.position}</span><Status active={category.active}>{category.active ? 'Ativa' : 'Inativa'}</Status><Actions label={category.name} actions={props.actions(category)} /></div>)}</div>}<Pagination offset={props.offset} total={props.total} onChange={props.onOffset} /></section>;
 }
-export function GroupsList(props: { items: Group[]; total: number; offset: number; onOffset: (n: number) => void; revision: number; actions: (g: Group) => Action[] }) {
+export function GroupsList(props: {
+  items: Group[];
+  total: number;
+  offset: number;
+  onOffset: (n: number) => void;
+  revision: number;
+  canManage?: boolean;
+  tenantId?: string;
+  storeId?: string;
+  onChanged?: () => void | Promise<void>;
+  actions: (g: Group) => Action[];
+}) {
+  const [expandedGroupIds, setExpandedGroupIds] = React.useState<Record<string, boolean>>({});
+  const [optionsCache, setOptionsCache] = React.useState<
+    Record<string, Array<{ id: string; name: string; price_cents: number; active: boolean }>>
+  >({});
+  const [loadingOptionsId, setLoadingOptionsId] = React.useState<string | null>(null);
+  const [productsModalGroup, setProductsModalGroup] = React.useState<Group | null>(null);
+
+  React.useEffect(() => {
+    setOptionsCache({});
+  }, [props.revision]);
+
+  async function toggleExpandOptions(group: Group) {
+    const isExpanded = Boolean(expandedGroupIds[group.id]);
+    setExpandedGroupIds((prev) => ({ ...prev, [group.id]: !isExpanded }));
+    if (!isExpanded && !optionsCache[group.id]) {
+      setLoadingOptionsId(group.id);
+      try {
+        const res = await apiClient<{
+          items: Array<{ id: string; name: string; price_cents: number; active: boolean }>;
+        }>(`/catalog/modifier-groups/${group.id}/options?limit=100&offset=0`);
+        setOptionsCache((prev) => ({ ...prev, [group.id]: res.items ?? [] }));
+      } catch {
+        setOptionsCache((prev) => ({ ...prev, [group.id]: [] }));
+      } finally {
+        setLoadingOptionsId(null);
+      }
+    }
+  }
+
   return (
     <section className="rounded-2xl border border-border bg-card shadow-sm">
       <div className="hidden grid-cols-[minmax(0,2fr)_minmax(0,1.2fr)_minmax(0,1.2fr)_110px_40px] gap-4 border-b border-border bg-muted/35 px-5 py-3 text-xs font-medium text-muted-foreground md:grid">
-        <span>Grupo e regras</span>
+        <span>Grupo e regras padrão</span>
         <span>Opções</span>
-        <span>Uso no cardápio</span>
+        <span>Onde é usado</span>
         <span>Situação</span>
         <span />
       </div>
@@ -84,83 +126,203 @@ export function GroupsList(props: { items: Group[]; total: number; offset: numbe
         <Empty message="Nenhum grupo de complementos cadastrado" />
       ) : (
         <div className="divide-y divide-border">
-          {props.items.map((group) => (
-            <div
-              key={group.id}
-              className="grid grid-cols-[minmax(0,1fr)_auto_40px] items-center gap-3 px-5 py-4 md:grid-cols-[minmax(0,2fr)_minmax(0,1.2fr)_minmax(0,1.2fr)_110px_40px] md:gap-4"
-            >
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <p className="truncate text-sm font-semibold">{group.name}</p>
-                  {(group.duplicate_name_count ?? 0) > 1 && (
-                    <span
-                      title="Existem outros grupos com este mesmo nome na biblioteca"
-                      className="rounded border border-border bg-muted px-1.5 py-0.5 text-[10px] font-semibold text-muted-foreground"
-                    >
-                      #{group.id.slice(0, 4)}
-                    </span>
-                  )}
-                </div>
-                <p className="mt-1 text-xs text-muted-foreground">
-                  {group.min_quantity > 0
-                    ? `Obrigatório (${group.min_quantity} até ${group.max_quantity})`
-                    : `Opcional (até ${group.max_quantity})`}{' '}
-                  · {group.free_quantity} grátis
-                </p>
-              </div>
+          {props.items.map((group) => {
+            const isExpanded = Boolean(expandedGroupIds[group.id]);
+            const cachedOpts = optionsCache[group.id];
+            const linkedCount = group.linked_products_count ?? 0;
 
-              <div className="hidden min-w-0 text-xs text-muted-foreground md:block">
-                {typeof group.options_count === 'number' ? (
-                  <>
-                    <p className="font-medium text-foreground">
-                      {group.active_options_count ?? group.options_count}/{group.options_count}{' '}
-                      opção(ões) ativas
-                    </p>
-                    {group.option_preview_names && group.option_preview_names.length > 0 && (
+            return (
+              <div key={group.id} className="transition hover:bg-muted/15">
+                <div className="grid grid-cols-[minmax(0,1fr)_auto_40px] items-center gap-3 px-5 py-4 md:grid-cols-[minmax(0,2fr)_minmax(0,1.2fr)_minmax(0,1.2fr)_110px_40px] md:gap-4">
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <p className="truncate text-sm font-semibold text-foreground">{group.name}</p>
+                      {(group.duplicate_name_count ?? 0) > 1 && (
+                        <span
+                          title="Existem outros grupos com este mesmo nome na biblioteca"
+                          className="rounded border border-border bg-muted px-1.5 py-0.5 text-[10px] font-semibold text-muted-foreground"
+                        >
+                          #{group.id.slice(0, 4)}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <span
+                        className={`rounded-full px-2 py-0.5 font-medium ${
+                          group.min_quantity > 0
+                            ? 'bg-primary/10 text-primary'
+                            : 'bg-muted text-muted-foreground'
+                        }`}
+                      >
+                        {group.min_quantity > 0
+                          ? `Obrigatório (${group.min_quantity} a ${group.max_quantity})`
+                          : `Opcional (até ${group.max_quantity})`}
+                      </span>
+                      {group.free_quantity > 0 && (
+                        <span className="rounded-full bg-emerald-500/10 px-2 py-0.5 font-medium text-emerald-700 dark:text-emerald-300">
+                          {group.free_quantity} grátis
+                        </span>
+                      )}
+                      {group.max_per_option > 1 && (
+                        <span className="rounded-full bg-muted px-2 py-0.5 text-muted-foreground">
+                          até {group.max_per_option}×/item
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="hidden min-w-0 text-xs text-muted-foreground md:block">
+                    <button
+                      type="button"
+                      onClick={() => void toggleExpandOptions(group)}
+                      className="inline-flex items-center gap-1 font-medium text-foreground hover:text-primary transition"
+                    >
+                      {typeof group.options_count === 'number' ? (
+                        <span>
+                          {group.active_options_count ?? group.options_count}/{group.options_count}{' '}
+                          opção(ões)
+                        </span>
+                      ) : (
+                        <Count
+                          endpoint={`/catalog/modifier-groups/${group.id}/options?limit=1`}
+                          suffix="opção(ões)"
+                          revision={props.revision}
+                        />
+                      )}
+                      {isExpanded ? (
+                        <ChevronUp className="h-3.5 w-3.5" />
+                      ) : (
+                        <ChevronDown className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                    {group.option_preview_names && group.option_preview_names.length > 0 && !isExpanded && (
                       <p className="mt-0.5 truncate">
                         {group.option_preview_names.join(', ')}
-                        {group.options_count > group.option_preview_names.length ? '…' : ''}
+                        {(group.options_count ?? 0) > group.option_preview_names.length ? '…' : ''}
                       </p>
                     )}
-                  </>
-                ) : (
-                  <Count
-                    endpoint={`/catalog/modifier-groups/${group.id}/options?limit=1`}
-                    suffix="opção(ões)"
-                    revision={props.revision}
+                  </div>
+
+                  <div className="hidden min-w-0 text-xs text-muted-foreground md:block">
+                    <button
+                      type="button"
+                      onClick={() => setProductsModalGroup(group)}
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition ${
+                        linkedCount > 0
+                          ? 'border-border bg-background text-foreground hover:border-primary hover:text-primary'
+                          : 'border-dashed border-primary/50 bg-primary/5 text-primary hover:bg-primary/10'
+                      }`}
+                    >
+                      {linkedCount > 0 ? (
+                        <>
+                          <Layers className="h-3.5 w-3.5 text-primary" />
+                          {linkedCount === 1
+                            ? 'Usado em 1 produto'
+                            : `Usado em ${linkedCount} produtos`}
+                        </>
+                      ) : (
+                        <>
+                          <Plus className="h-3.5 w-3.5" />
+                          Vincular produtos
+                        </>
+                      )}
+                    </button>
+                  </div>
+
+                  <Status active={group.active}>{group.active ? 'Ativo' : 'Inativo'}</Status>
+                  <Actions
+                    label={group.name}
+                    actions={[
+                      {
+                        label: linkedCount > 0 ? `Produtos vinculados (${linkedCount})` : 'Vincular produtos',
+                        run: () => setProductsModalGroup(group),
+                      },
+                      ...props.actions(group),
+                    ]}
                   />
-                )}
-              </div>
+                </div>
 
-              <div className="hidden min-w-0 text-xs text-muted-foreground md:block">
-                {(group.linked_products_count ?? 0) > 0 ? (
-                  <>
-                    <p className="font-medium text-foreground">
-                      {group.is_shared
-                        ? `Compartilhado (${group.linked_products_count} produtos)`
-                        : '1 produto vinculado'}
-                    </p>
-                    {group.linked_product_names && group.linked_product_names.length > 0 && (
-                      <p className="mt-0.5 truncate">
-                        {group.linked_product_names.join(', ')}
-                        {(group.linked_products_count ?? 0) > group.linked_product_names.length
-                          ? '…'
-                          : ''}
-                      </p>
+                {/* Atalhos rápidos no celular */}
+                <div className="flex flex-wrap items-center gap-2 px-5 pb-3 md:hidden">
+                  <button
+                    type="button"
+                    onClick={() => void toggleExpandOptions(group)}
+                    className="inline-flex items-center gap-1 rounded-full border border-border bg-background px-2.5 py-1 text-[11px] font-medium text-foreground"
+                  >
+                    {isExpanded ? 'Ocultar opções' : `Ver opções (${group.options_count ?? 0})`}
+                    {isExpanded ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setProductsModalGroup(group)}
+                    className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium ${
+                      linkedCount > 0
+                        ? 'border-border bg-background text-foreground'
+                        : 'border-dashed border-primary/50 bg-primary/5 text-primary'
+                    }`}
+                  >
+                    {linkedCount > 0 ? (
+                      <>
+                        <Layers className="h-3 w-3 text-primary" />
+                        {linkedCount === 1 ? '1 produto' : `${linkedCount} produtos`}
+                      </>
+                    ) : (
+                      <>
+                        <Plus className="h-3 w-3" />
+                        Vincular produtos
+                      </>
                     )}
-                  </>
-                ) : (
-                  <span>Sem produtos vinculados</span>
+                  </button>
+                </div>
+
+                {/* Prévia expansível de opções */}
+                {isExpanded && (
+                  <div className="border-t border-border/60 bg-muted/25 px-5 py-3">
+                    {loadingOptionsId === group.id ? (
+                      <p className="text-xs text-muted-foreground">Carregando opções...</p>
+                    ) : !cachedOpts || cachedOpts.length === 0 ? (
+                      <p className="text-xs text-muted-foreground">Nenhuma opção cadastrada neste grupo.</p>
+                    ) : (
+                      <div className="grid gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
+                        {cachedOpts.map((opt) => (
+                          <div
+                            key={opt.id}
+                            className="flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-card px-3 py-1.5 text-xs"
+                          >
+                            <span
+                              className={`truncate font-medium ${
+                                opt.active ? 'text-foreground' : 'text-muted-foreground line-through'
+                              }`}
+                            >
+                              {opt.name}
+                            </span>
+                            <span className="shrink-0 font-semibold text-foreground">
+                              {opt.price_cents > 0 ? `+ ${formatPrice(opt.price_cents)}` : 'Grátis'}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 )}
               </div>
-
-              <Status active={group.active}>{group.active ? 'Ativo' : 'Inativo'}</Status>
-              <Actions label={group.name} actions={props.actions(group)} />
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
       <Pagination offset={props.offset} total={props.total} onChange={props.onOffset} />
+
+      <GroupProductsModal
+        open={Boolean(productsModalGroup)}
+        onOpenChange={(open) => {
+          if (!open) setProductsModalGroup(null);
+        }}
+        group={productsModalGroup}
+        canManage={Boolean(props.canManage)}
+        tenantId={props.tenantId}
+        storeId={props.storeId}
+        onChanged={props.onChanged}
+      />
     </section>
   );
 }

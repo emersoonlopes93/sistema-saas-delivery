@@ -23,6 +23,11 @@ import type {
 } from '@saas/contracts';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { CatalogService } from '../catalog/catalog.service.js';
+import {
+  loadProductOptionOverrides,
+  resolveEffectiveGroupForProduct,
+  type ProductGroupLinkRow,
+} from '../catalog/modifier-rules-resolver.js';
 import { CashService } from '../cash/cash.service.js';
 import { EntitlementsService } from '../entitlements/entitlements.service.js';
 import { MarketingService } from '../marketing/marketing.service.js';
@@ -181,7 +186,7 @@ export class PosService {
         .in('product_id', productIds),
       this.db
         .from('catalog_product_groups')
-        .select('product_id,group_id,position')
+        .select('product_id,group_id,position,min_quantity,max_quantity,free_quantity,max_per_option,active,display_name,display_description')
         .eq('tenant_id', tenantId)
         .in('product_id', productIds)
         .order('position'),
@@ -195,24 +200,25 @@ export class PosService {
       new Set((productGroupsRes.data ?? []).map((pg: any) => String(pg.group_id))),
     );
 
-    const [groupsRes, optionsRes] = groupIds.length
+    const [groupsRes, optionsRes, overridesMap] = groupIds.length
       ? await Promise.all([
           this.db
             .from('catalog_modifier_groups')
-            .select('id,name,description,min_quantity,max_quantity,free_quantity,max_per_option,position')
+            .select('id,name,description,min_quantity,max_quantity,free_quantity,max_per_option,active,position')
             .eq('tenant_id', tenantId)
             .eq('active', true)
             .in('id', groupIds)
             .order('position'),
           this.db
             .from('catalog_modifier_options')
-            .select('id,group_id,name,description,price_cents,max_quantity,position')
+            .select('id,group_id,name,description,price_cents,max_quantity,active,position')
             .eq('tenant_id', tenantId)
             .eq('active', true)
             .in('group_id', groupIds)
             .order('position'),
+          loadProductOptionOverrides(this.db, tenantId, productIds),
         ])
-      : [{ data: [], error: null }, { data: [], error: null }];
+      : [{ data: [], error: null }, { data: [], error: null }, new Map()];
 
     if (groupsRes.error || optionsRes.error) {
       throw new InternalServerErrorException('Não foi possível carregar opções de complementos');
@@ -223,39 +229,49 @@ export class PosService {
       storeVariantMap.set(`${sv.product_id}:${sv.variant_id}`, sv);
     }
 
-    const optionsByGroup = new Map<string, any[]>();
+    const rawOptionsByGroup = new Map<string, any[]>();
     for (const opt of optionsRes.data ?? []) {
-      const list = optionsByGroup.get(opt.group_id) ?? [];
-      list.push({
-        id: String(opt.id),
-        name: String(opt.name),
-        description: opt.description ?? null,
-        priceCents: Number(opt.price_cents ?? 0),
-        maxQuantity: opt.max_quantity != null ? Number(opt.max_quantity) : null,
-      });
-      optionsByGroup.set(opt.group_id, list);
+      const list = rawOptionsByGroup.get(opt.group_id) ?? [];
+      list.push(opt);
+      rawOptionsByGroup.set(opt.group_id, list);
     }
 
-    const groupsMap = new Map<string, PosCatalogModifierGroup>();
+    const rawGroupsMap = new Map<string, any>();
     for (const g of groupsRes.data ?? []) {
-      groupsMap.set(String(g.id), {
-        id: String(g.id),
-        name: String(g.name),
-        description: g.description ?? null,
-        minQuantity: Number(g.min_quantity ?? 0),
-        maxQuantity: Number(g.max_quantity ?? 1),
-        freeQuantity: Number(g.free_quantity ?? 0),
-        maxPerOption: Number(g.max_per_option ?? 1),
-        options: optionsByGroup.get(g.id) ?? [],
-      });
+      rawGroupsMap.set(String(g.id), g);
     }
 
     const groupsByProduct = new Map<string, PosCatalogModifierGroup[]>();
-    for (const pg of productGroupsRes.data ?? []) {
-      const grp = groupsMap.get(String(pg.group_id));
-      if (!grp) continue;
+    for (const pg of (productGroupsRes.data ?? []) as ProductGroupLinkRow[]) {
+      if (pg.active === false) continue;
+      const rawGrp = rawGroupsMap.get(String(pg.group_id));
+      if (!rawGrp) continue;
+      const eff = resolveEffectiveGroupForProduct(
+        rawGrp,
+        pg,
+        rawOptionsByGroup.get(String(pg.group_id)) ?? [],
+        overridesMap.get(`${pg.product_id}::${pg.group_id}`) ?? new Map(),
+      );
+      if (!eff.active) continue;
       const list = groupsByProduct.get(pg.product_id) ?? [];
-      list.push(grp);
+      list.push({
+        id: eff.id,
+        name: eff.name,
+        description: eff.description,
+        minQuantity: eff.min_quantity,
+        maxQuantity: eff.max_quantity,
+        freeQuantity: eff.free_quantity,
+        maxPerOption: eff.max_per_option,
+        options: eff.options
+          .filter((o) => o.active)
+          .map((o) => ({
+            id: o.id,
+            name: o.name,
+            description: o.description,
+            priceCents: o.price_cents,
+            maxQuantity: o.max_quantity,
+          })),
+      });
       groupsByProduct.set(pg.product_id, list);
     }
 
@@ -449,7 +465,7 @@ export class PosService {
       }
 
       const groupIds = (links.data ?? []).map((row: any) => row.group_id);
-      const [groups, options] = groupIds.length
+      const [groups, options, optionOverrides] = groupIds.length
         ? await Promise.all([
             this.db
               .from('catalog_modifier_groups')
@@ -461,8 +477,9 @@ export class PosService {
               .select('id,group_id,name,price_cents')
               .eq('tenant_id', tenantId)
               .in('group_id', groupIds),
+            loadProductOptionOverrides(this.db, tenantId, [item.productId]),
           ])
-        : [{ data: [], error: null }, { data: [], error: null }];
+        : [{ data: [], error: null }, { data: [], error: null }, new Map()];
 
       if (groups.error || options.error) {
         throw new InternalServerErrorException('Não foi possível validar complementos');
@@ -486,14 +503,16 @@ export class PosService {
           if (!option) {
             throw new BadRequestException('Complemento inválido');
           }
+          const ov = optionOverrides.get(`${item.productId}::${option.group_id}`)?.get(option.id);
+          const effPriceCents = typeof ov?.price_cents === 'number' ? ov.price_cents : option.price_cents;
           return {
             groupId: option.group_id,
             groupName: groupNames.get(option.group_id) ?? '',
             optionId: option.id,
             optionName: option.name,
             quantity: selection.quantity,
-            unitPriceCents: option.price_cents,
-            totalCents: option.price_cents * selection.quantity,
+            unitPriceCents: effPriceCents,
+            totalCents: effPriceCents * selection.quantity,
           };
         }),
       });

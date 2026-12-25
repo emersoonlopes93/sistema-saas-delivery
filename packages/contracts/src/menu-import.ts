@@ -70,6 +70,18 @@ export const menuImportModifierOptionDraftSchema = z
 
 export type MenuImportModifierOptionDraft = z.infer<typeof menuImportModifierOptionDraftSchema>;
 
+export const menuImportModifierProductRuleSchema = z
+  .object({
+    productName: z.string().trim().min(1).max(120),
+    minQuantity: z.number().int().min(0).max(100).nullable().optional(),
+    maxQuantity: z.number().int().min(1).max(100).nullable().optional(),
+    freeQuantity: z.number().int().min(0).max(100).nullable().optional(),
+    maxPerOption: z.number().int().min(1).max(100).nullable().optional(),
+  })
+  .strict();
+
+export type MenuImportModifierProductRule = z.infer<typeof menuImportModifierProductRuleSchema>;
+
 export const menuImportModifierGroupDraftSchema = z
   .object({
     name: z
@@ -84,6 +96,7 @@ export const menuImportModifierGroupDraftSchema = z
     freeQuantity: z.number().int().min(0).max(100).default(0),
     maxPerOption: z.number().int().min(1).max(100).default(1),
     linkedProductNames: z.array(z.string().trim().min(1).max(120)).max(200).default([]),
+    productRules: z.array(menuImportModifierProductRuleSchema).max(200).optional(),
     options: z
       .array(menuImportModifierOptionDraftSchema)
       .min(1, 'Cada grupo de complementos precisa ter pelo menos uma opção.')

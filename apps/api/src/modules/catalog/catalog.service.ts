@@ -2,6 +2,11 @@ import { BadRequestException, ConflictException, ForbiddenException, Injectable,
 import type { CatalogCategoriesOverviewResponse, ModifierGroupOverviewItem, ProductComplementsResponse, UnifiedCatalogQuery, UnifiedCatalogResponse } from '@saas/contracts';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { calculateCatalogPrice, InvalidCatalogSelection, PricedGroup, Selection } from './catalog-pricing.js';
+import {
+  loadProductOptionOverrides,
+  resolveEffectiveGroupForProduct,
+  type ProductGroupLinkRow,
+} from './modifier-rules-resolver.js';
 import { randomUUID } from 'node:crypto';
 
 type Table = 'catalog_categories' | 'catalog_products' | 'catalog_variants' | 'catalog_modifier_groups' | 'catalog_modifier_options';
@@ -359,21 +364,57 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     if (kind === 'simple') {
       const linksRes = await this.db
         .from('catalog_product_groups')
-        .select('group_id,position')
+        .select('product_id,group_id,position,min_quantity,max_quantity,free_quantity,max_per_option,active,display_name,display_description')
         .eq('tenant_id', tenantId)
         .eq('product_id', productId)
         .order('position');
       if (linksRes.error) this.fail(linksRes.error);
-      const orderedIds = (linksRes.data ?? []).map((r: any) => String(r.group_id));
+      const linkRows = (linksRes.data ?? []) as ProductGroupLinkRow[];
+      const orderedIds = linkRows.map((r) => String(r.group_id));
       if (!orderedIds.length) {
         return { productId, productKind: 'simple', scope: 'global_tenant', scopeNotice, groups: [] };
       }
-      const groupsRes = await this.db.from('catalog_modifier_groups').select('*').eq('tenant_id', tenantId).in('id', orderedIds);
+      const [groupsRes, overridesMap] = await Promise.all([
+        this.db.from('catalog_modifier_groups').select('*').eq('tenant_id', tenantId).in('id', orderedIds),
+        loadProductOptionOverrides(this.db, tenantId, [productId]),
+      ]);
       if (groupsRes.error) this.fail(groupsRes.error);
       const byId = new Map((groupsRes.data ?? []).map((g: any) => [String(g.id), g]));
+      const linkByGroupId = new Map(linkRows.map((l) => [String(l.group_id), l]));
       const orderedGroups = orderedIds.map((gid) => byId.get(gid)).filter(Boolean) as Array<Record<string, any>>;
       const enriched = await this.buildModifierGroupOverviews(tenantId, orderedGroups, true);
-      return { productId, productKind: 'simple', scope: 'global_tenant', scopeNotice, groups: enriched };
+      const resolvedGroups = enriched.map((g) => {
+        const link = linkByGroupId.get(g.id) ?? { product_id: productId, group_id: g.id, position: g.position, active: true };
+        const eff = resolveEffectiveGroupForProduct(
+          g,
+          link,
+          g.options ?? [],
+          overridesMap.get(`${productId}::${g.id}`) ?? new Map(),
+        );
+        return {
+          ...g,
+          name: eff.name,
+          description: eff.description,
+          default_name: eff.default_name,
+          default_description: eff.default_description,
+          display_name: eff.display_name,
+          display_description: eff.display_description,
+          min_quantity: eff.min_quantity,
+          max_quantity: eff.max_quantity,
+          free_quantity: eff.free_quantity,
+          max_per_option: eff.max_per_option,
+          position: eff.link_position,
+          active: eff.active,
+          link_active: eff.link_active,
+          link_position: eff.link_position,
+          has_custom_rules: eff.has_custom_rules,
+          default_rules: eff.default_rules,
+          custom_rules: eff.custom_rules,
+          options: eff.options,
+          active_options_count: eff.options.filter((o) => o.active).length,
+        };
+      });
+      return { productId, productKind: 'simple', scope: 'global_tenant', scopeNotice, groups: resolvedGroups };
     }
 
     // Pizza: resolve groups per size from current definition (draft or published_snapshot)
@@ -934,12 +975,452 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     const cleanup = await this.cleanupPath(tenantId, product.image_path);
     return { removed: true, cleanupPending: cleanup.state !== 'completed', updated_at: swapped?.updated_at };
   }
-  async associate(tenantId: string, productId: string, groupId: string) {
+  async associate(
+    tenantId: string,
+    productId: string,
+    groupId: string,
+    initialRules?: import('@saas/contracts').ProductModifierGroupRulesInput,
+  ) {
     await this.assertSimpleProduct(tenantId, productId);
     const { data, error } = await this.db.from('catalog_product_groups').insert({ tenant_id: tenantId, product_id: productId, group_id: groupId }).select().single();
     if (error || !data) this.fail(error);
+    if (initialRules) {
+      await this.updateProductGroupRules(tenantId, productId, groupId, initialRules);
+    }
     return data;
   }
+
+  async updateProductGroupRules(
+    tenantId: string,
+    productId: string,
+    groupId: string,
+    input: import('@saas/contracts').ProductModifierGroupRulesInput,
+  ) {
+    await this.assertSimpleProduct(tenantId, productId);
+    const [linkRes, groupRes] = await Promise.all([
+      this.db
+        .from('catalog_product_groups')
+        .select('product_id,group_id,position,min_quantity,max_quantity,free_quantity,max_per_option,active,display_name,display_description')
+        .eq('tenant_id', tenantId)
+        .eq('product_id', productId)
+        .eq('group_id', groupId)
+        .maybeSingle(),
+      this.db
+        .from('catalog_modifier_groups')
+        .select('id,name,min_quantity,max_quantity,free_quantity,max_per_option,active,position')
+        .eq('tenant_id', tenantId)
+        .eq('id', groupId)
+        .maybeSingle(),
+    ]);
+    if (linkRes.error) this.fail(linkRes.error);
+    if (groupRes.error) this.fail(groupRes.error);
+    if (!linkRes.data || !groupRes.data) {
+      throw new NotFoundException('Associação de grupo de complementos não encontrada para este produto.');
+    }
+
+    const group = groupRes.data as Record<string, any>;
+    const currentLink = linkRes.data as ProductGroupLinkRow;
+
+    if (input.resetToDefault) {
+      const upd = await this.db
+        .from('catalog_product_groups')
+        .update({
+          min_quantity: null,
+          max_quantity: null,
+          free_quantity: null,
+          max_per_option: null,
+          display_name: null,
+          display_description: null,
+          active: true,
+          ...(input.position !== undefined ? { position: input.position } : {}),
+        })
+        .eq('tenant_id', tenantId)
+        .eq('product_id', productId)
+        .eq('group_id', groupId)
+        .select()
+        .single();
+      if (upd.error) this.fail(upd.error);
+      const del = await this.db
+        .from('catalog_product_group_options')
+        .delete()
+        .eq('tenant_id', tenantId)
+        .eq('product_id', productId)
+        .eq('group_id', groupId);
+      if (del.error && !['42P01', 'PGRST205'].includes(String(del.error.code ?? ''))) {
+        this.fail(del.error);
+      }
+      return upd.data;
+    }
+
+    const nextMin = input.min_quantity !== undefined ? input.min_quantity : (currentLink.min_quantity ?? null);
+    const nextMax = input.max_quantity !== undefined ? input.max_quantity : (currentLink.max_quantity ?? null);
+    const nextFree = input.free_quantity !== undefined ? input.free_quantity : (currentLink.free_quantity ?? null);
+    const nextMaxPerOpt = input.max_per_option !== undefined ? input.max_per_option : (currentLink.max_per_option ?? null);
+    const nextDisplayName =
+      input.display_name !== undefined
+        ? (input.display_name && input.display_name.trim().length > 0 ? input.display_name.trim() : null)
+        : (currentLink.display_name ?? null);
+    const nextDisplayDescription =
+      input.display_description !== undefined
+        ? (input.display_description && input.display_description.trim().length > 0 ? input.display_description.trim() : null)
+        : (currentLink.display_description ?? null);
+    const nextActive = input.active !== undefined ? input.active : (currentLink.active !== false);
+    const nextPosition = input.position !== undefined ? input.position : Number(currentLink.position ?? 0);
+
+    const effMin = nextMin ?? Number(group.min_quantity ?? 0);
+    const effMax = nextMax ?? Number(group.max_quantity ?? 1);
+    const effFree = nextFree ?? Number(group.free_quantity ?? 0);
+    const effMaxPerOpt = nextMaxPerOpt ?? Number(group.max_per_option ?? 1);
+
+    if (effMin > effMax || effFree > effMax || effMaxPerOpt > effMax) {
+      throw new BadRequestException(
+        'Os limites deste produto ficaram inconsistentes (mínimo, grátis e limite por item não podem ser maiores que o máximo).',
+      );
+    }
+
+    const upd = await this.db
+      .from('catalog_product_groups')
+      .update({
+        min_quantity: nextMin,
+        max_quantity: nextMax,
+        free_quantity: nextFree,
+        max_per_option: nextMaxPerOpt,
+        display_name: nextDisplayName,
+        display_description: nextDisplayDescription,
+        active: nextActive,
+        position: nextPosition,
+      })
+      .eq('tenant_id', tenantId)
+      .eq('product_id', productId)
+      .eq('group_id', groupId)
+      .select()
+      .single();
+    if (upd.error) this.fail(upd.error);
+
+    if (Array.isArray(input.options) && input.options.length > 0) {
+      const optIds = [...new Set(input.options.map((o) => o.option_id))];
+      const validOptsRes = await this.db
+        .from('catalog_modifier_options')
+        .select('id')
+        .eq('tenant_id', tenantId)
+        .eq('group_id', groupId)
+        .in('id', optIds);
+      if (validOptsRes.error) this.fail(validOptsRes.error);
+      const validSet = new Set((validOptsRes.data ?? []).map((r: any) => String(r.id)));
+      if (optIds.some((id) => !validSet.has(id))) {
+        throw new BadRequestException('Uma ou mais opções informadas não pertencem a este grupo.');
+      }
+
+      const toUpsert: Array<Record<string, unknown>> = [];
+      const toDelete: string[] = [];
+      for (const opt of input.options) {
+        const hasAnyOverride =
+          (opt.price_cents !== undefined && opt.price_cents !== null) ||
+          (opt.max_quantity !== undefined && opt.max_quantity !== null) ||
+          (opt.active !== undefined && opt.active !== null) ||
+          (opt.position !== undefined && opt.position !== null);
+        if (hasAnyOverride) {
+          toUpsert.push({
+            tenant_id: tenantId,
+            product_id: productId,
+            group_id: groupId,
+            option_id: opt.option_id,
+            price_cents: opt.price_cents ?? null,
+            max_quantity: opt.max_quantity ?? null,
+            active: opt.active ?? null,
+            position: opt.position ?? null,
+          });
+        } else {
+          toDelete.push(opt.option_id);
+        }
+      }
+
+      if (toUpsert.length > 0) {
+        const upRes = await this.db
+          .from('catalog_product_group_options')
+          .upsert(toUpsert, { onConflict: 'tenant_id,product_id,group_id,option_id' });
+        if (upRes.error) this.fail(upRes.error);
+      }
+      if (toDelete.length > 0) {
+        const delRes = await this.db
+          .from('catalog_product_group_options')
+          .delete()
+          .eq('tenant_id', tenantId)
+          .eq('product_id', productId)
+          .eq('group_id', groupId)
+          .in('option_id', toDelete);
+        if (delRes.error && !['42P01', 'PGRST205'].includes(String(delRes.error.code ?? ''))) {
+          this.fail(delRes.error);
+        }
+      }
+    }
+
+    return upd.data;
+  }
+  async reorderProductGroups(tenantId: string, productId: string, groupIds: string[]) {
+    await this.assertSimpleProduct(tenantId, productId);
+    const existingRes = await this.db
+      .from('catalog_product_groups')
+      .select('group_id')
+      .eq('tenant_id', tenantId)
+      .eq('product_id', productId);
+    if (existingRes.error) this.fail(existingRes.error);
+    const existingSet = new Set((existingRes.data ?? []).map((r: any) => String(r.group_id)));
+    for (const gid of groupIds) {
+      if (!existingSet.has(gid)) {
+        throw new BadRequestException('Um ou mais grupos informados não estão vinculados a este produto.');
+      }
+    }
+    for (let i = 0; i < groupIds.length; i++) {
+      const upd = await this.db
+        .from('catalog_product_groups')
+        .update({ position: i })
+        .eq('tenant_id', tenantId)
+        .eq('product_id', productId)
+        .eq('group_id', groupIds[i]!);
+      if (upd.error) this.fail(upd.error);
+    }
+    return { reordered: true, count: groupIds.length };
+  }
+
+  async linkGroupToPizza(
+    tenantId: string,
+    actorId: string | null,
+    productId: string,
+    groupId: string,
+    sizeIds?: string[],
+  ) {
+    await this.get('catalog_modifier_groups', tenantId, groupId);
+    const [prodRes, defRes] = await Promise.all([
+      this.db
+        .from('catalog_products')
+        .select('id,name,product_kind,status')
+        .eq('tenant_id', tenantId)
+        .eq('id', productId)
+        .maybeSingle(),
+      this.db
+        .from('catalog_pizza_definitions')
+        .select('product_id,status,revision,draft,published_snapshot,published_version')
+        .eq('tenant_id', tenantId)
+        .eq('product_id', productId)
+        .maybeSingle(),
+    ]);
+    if (prodRes.error) this.fail(prodRes.error);
+    if (defRes.error) this.fail(defRes.error);
+    if (!prodRes.data || prodRes.data.product_kind !== 'pizza' || !defRes.data) {
+      throw new NotFoundException('Pizza não encontrada.');
+    }
+
+    const def = defRes.data as Record<string, any>;
+    const baseDef =
+      def.draft && typeof def.draft === 'object' && Array.isArray(def.draft.sizes)
+        ? def.draft
+        : def.published_snapshot;
+    if (!baseDef || !Array.isArray(baseDef.sizes) || baseDef.sizes.length === 0) {
+      throw new BadRequestException(
+        'Cadastre pelo menos um tamanho nesta pizza antes de vincular complementos.',
+      );
+    }
+
+    const filterSet = sizeIds && sizeIds.length > 0 ? new Set(sizeIds) : null;
+    let updatedSizesCount = 0;
+    const nextSizes = (baseDef.sizes as Array<Record<string, any>>).map((s) => {
+      const matchesTarget = filterSet ? filterSet.has(String(s.id ?? '')) : s.active !== false;
+      if (!matchesTarget) return s;
+      // Preserva tamanhos que usam produto de referência legado sem sobrescrevê-los
+      if (typeof s.modifierProductId === 'string' && s.modifierProductId) return s;
+      const currentIds = Array.isArray(s.modifierGroupIds)
+        ? s.modifierGroupIds.filter((x: unknown): x is string => typeof x === 'string')
+        : [];
+      const nextIds = currentIds.includes(groupId) ? currentIds : [...currentIds, groupId];
+      updatedSizesCount++;
+      return { ...s, modifierGroupIds: nextIds };
+    });
+
+    if (updatedSizesCount === 0) {
+      throw new BadRequestException(
+        'Nenhum tamanho ativo elegível foi encontrado nesta pizza para vincular o complemento.',
+      );
+    }
+
+    const nextDefinition = { ...baseDef, sizes: nextSizes };
+    const shouldPublish = def.status === 'published';
+    const rpcRes = await this.db.rpc('pizza_save_definition', {
+      p_tenant_id: tenantId,
+      p_product_id: productId,
+      p_expected_revision: Number(def.revision ?? 0),
+      p_definition: nextDefinition,
+      p_actor_id: actorId,
+      p_publish: shouldPublish,
+    });
+    if (rpcRes.error) this.fail(rpcRes.error);
+    return {
+      linked: true,
+      productId,
+      groupId,
+      updatedSizesCount,
+      published: shouldPublish,
+    };
+  }
+
+  async unlinkGroupFromPizza(
+    tenantId: string,
+    actorId: string | null,
+    productId: string,
+    groupId: string,
+  ) {
+    await this.get('catalog_modifier_groups', tenantId, groupId);
+    const defRes = await this.db
+      .from('catalog_pizza_definitions')
+      .select('product_id,status,revision,draft,published_snapshot,published_version')
+      .eq('tenant_id', tenantId)
+      .eq('product_id', productId)
+      .maybeSingle();
+    if (defRes.error) this.fail(defRes.error);
+    if (!defRes.data) throw new NotFoundException('Pizza não encontrada.');
+
+    const def = defRes.data as Record<string, any>;
+    const baseDef =
+      def.draft && typeof def.draft === 'object' && Array.isArray(def.draft.sizes)
+        ? def.draft
+        : def.published_snapshot;
+    if (!baseDef || !Array.isArray(baseDef.sizes)) {
+      return { removed: true, productId, groupId };
+    }
+
+    const nextSizes = (baseDef.sizes as Array<Record<string, any>>).map((s) => {
+      if (!Array.isArray(s.modifierGroupIds)) return s;
+      return {
+        ...s,
+        modifierGroupIds: s.modifierGroupIds.filter((gid: unknown) => gid !== groupId),
+      };
+    });
+
+    const nextDefinition = { ...baseDef, sizes: nextSizes };
+    const shouldPublish = def.status === 'published';
+    const rpcRes = await this.db.rpc('pizza_save_definition', {
+      p_tenant_id: tenantId,
+      p_product_id: productId,
+      p_expected_revision: Number(def.revision ?? 0),
+      p_definition: nextDefinition,
+      p_actor_id: actorId,
+      p_publish: shouldPublish,
+    });
+    if (rpcRes.error) this.fail(rpcRes.error);
+
+    // Limpa eventual vínculo residual em catalog_product_groups (pizzas usam apenas tamanhos)
+    await this.db
+      .from('catalog_product_groups')
+      .delete()
+      .eq('tenant_id', tenantId)
+      .eq('product_id', productId)
+      .eq('group_id', groupId);
+
+    return { removed: true, productId, groupId, published: shouldPublish };
+  }
+
+  async listModifierGroupProducts(
+    tenantId: string,
+    groupId: string,
+  ): Promise<{
+    items: Array<{
+      id: string;
+      name: string;
+      product_kind: 'simple' | 'pizza' | 'combo';
+      status: string;
+      pizza_sizes?: string[];
+    }>;
+  }> {
+    await this.get('catalog_modifier_groups', tenantId, groupId);
+    const [linksRes, pizzaDefsRes] = await Promise.all([
+      this.db
+        .from('catalog_product_groups')
+        .select('product_id')
+        .eq('tenant_id', tenantId)
+        .eq('group_id', groupId),
+      this.db
+        .from('catalog_pizza_definitions')
+        .select('product_id,status,draft,published_snapshot,published_version')
+        .eq('tenant_id', tenantId),
+    ]);
+    if (linksRes.error) this.fail(linksRes.error);
+    if (pizzaDefsRes.error) this.fail(pizzaDefsRes.error);
+
+    const simpleLinkProductIds = new Set<string>(
+      (linksRes.data ?? []).map((r: any) => String(r.product_id)),
+    );
+    const pizzaSizesByProductId = new Map<string, string[]>();
+
+    for (const def of pizzaDefsRes.data ?? []) {
+      if (def.status === 'archived') continue;
+      // Usa o estado autoritativo atual da pizza (mesma regra de productComplements)
+      const currentDef =
+        def.status === 'published' && def.published_snapshot
+          ? def.published_snapshot
+          : def.draft;
+      const sizes: Array<any> = Array.isArray(currentDef?.sizes) ? currentDef.sizes : [];
+      for (const s of sizes) {
+        if (Array.isArray(s?.modifierGroupIds) && s.modifierGroupIds.includes(groupId)) {
+          const pid = String(def.product_id);
+          const list = pizzaSizesByProductId.get(pid) ?? [];
+          const sizeName = String(s?.name || '').trim();
+          if (sizeName && !list.includes(sizeName)) list.push(sizeName);
+          pizzaSizesByProductId.set(pid, list);
+        }
+      }
+    }
+
+    const candidateIds = new Set<string>([
+      ...simpleLinkProductIds,
+      ...pizzaSizesByProductId.keys(),
+    ]);
+    if (candidateIds.size === 0) return { items: [] };
+
+    const prodRes = await this.db
+      .from('catalog_products')
+      .select('id,name,product_kind,status')
+      .eq('tenant_id', tenantId)
+      .in('id', [...candidateIds])
+      .order('name');
+    if (prodRes.error) this.fail(prodRes.error);
+
+    const items: Array<{
+      id: string;
+      name: string;
+      product_kind: 'simple' | 'pizza' | 'combo';
+      status: string;
+      pizza_sizes?: string[];
+    }> = [];
+
+    for (const p of prodRes.data ?? []) {
+      if (p.status === 'archived') continue;
+      const pid = String(p.id);
+      const kind = (p.product_kind ?? 'simple') as 'simple' | 'pizza' | 'combo';
+      if (kind === 'simple') {
+        if (!simpleLinkProductIds.has(pid)) continue;
+        items.push({
+          id: pid,
+          name: String(p.name),
+          product_kind: kind,
+          status: String(p.status ?? 'draft'),
+        });
+      } else if (kind === 'pizza') {
+        // Pizzas só contam como vinculadas se realmente estiverem em algum tamanho da definição
+        const pizzaSizes = pizzaSizesByProductId.get(pid);
+        if (!pizzaSizes || pizzaSizes.length === 0) continue;
+        items.push({
+          id: pid,
+          name: String(p.name),
+          product_kind: kind,
+          status: String(p.status ?? 'draft'),
+          pizza_sizes: pizzaSizes,
+        });
+      }
+    }
+
+    return { items };
+  }
+
   async productGroups(tenantId: string, productId: string) {
     await this.get('catalog_products', tenantId, productId);
     const { data, error } = await this.db.from('catalog_product_groups').select('group_id,position').eq('tenant_id', tenantId).eq('product_id', productId).order('position');
@@ -986,16 +1467,47 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     const { data: storeVariant, error: availabilityError } = await this.db.from('catalog_store_variants').select('*').eq('tenant_id', tenantId).eq('store_id', storeId).eq('product_id', productId).eq('variant_id', variantId).eq('available', true).maybeSingle();
     if (availabilityError) this.fail(availabilityError);
     if (!storeVariant) throw new BadRequestException('Variação indisponível nesta loja');
-    const { data: links, error: linkError } = await this.db.from('catalog_product_groups').select('group_id').eq('tenant_id', tenantId).eq('product_id', productId);
+    const { data: links, error: linkError } = await this.db
+      .from('catalog_product_groups')
+      .select('product_id,group_id,position,min_quantity,max_quantity,free_quantity,max_per_option,active')
+      .eq('tenant_id', tenantId)
+      .eq('product_id', productId);
     if (linkError) this.fail(linkError);
-    const ids = (links ?? []).map(link => link.group_id);
+    const linkRows = (links ?? []) as ProductGroupLinkRow[];
+    const ids = linkRows.map(link => link.group_id);
     let groups: PricedGroup[] = [];
     if (ids.length) {
-      const { data, error } = await this.db.from('catalog_modifier_groups').select('id,min_quantity,max_quantity,free_quantity,max_per_option,active').eq('tenant_id', tenantId).in('id', ids);
-      if (error) this.fail(error);
-      const { data: options, error: optionError } = await this.db.from('catalog_modifier_options').select('id,group_id,price_cents,max_quantity,active').eq('tenant_id', tenantId).in('group_id', ids);
-      if (optionError) this.fail(optionError);
-      groups = (data ?? []).map(g => ({ ...g, options: (options ?? []).filter(o => o.group_id === g.id) }));
+      const [gRes, oRes, overridesMap] = await Promise.all([
+        this.db.from('catalog_modifier_groups').select('id,min_quantity,max_quantity,free_quantity,max_per_option,active,position').eq('tenant_id', tenantId).in('id', ids),
+        this.db.from('catalog_modifier_options').select('id,group_id,price_cents,max_quantity,active,position').eq('tenant_id', tenantId).in('group_id', ids),
+        loadProductOptionOverrides(this.db, tenantId, [productId]),
+      ]);
+      if (gRes.error) this.fail(gRes.error);
+      if (oRes.error) this.fail(oRes.error);
+      const linkByGroupId = new Map(linkRows.map((l) => [String(l.group_id), l]));
+      groups = (gRes.data ?? []).map((g: any) => {
+        const link = linkByGroupId.get(String(g.id)) ?? { product_id: productId, group_id: String(g.id), active: true };
+        const eff = resolveEffectiveGroupForProduct(
+          g,
+          link,
+          (oRes.data ?? []).filter((o: any) => o.group_id === g.id),
+          overridesMap.get(`${productId}::${g.id}`) ?? new Map(),
+        );
+        return {
+          id: eff.id,
+          min_quantity: eff.min_quantity,
+          max_quantity: eff.max_quantity,
+          free_quantity: eff.free_quantity,
+          max_per_option: eff.max_per_option,
+          active: eff.active,
+          options: eff.options.map((o) => ({
+            id: o.id,
+            price_cents: o.price_cents,
+            max_quantity: o.max_quantity,
+            active: o.active,
+          })),
+        };
+      });
     }
     try { return calculateCatalogPrice(storeVariant.price_override_cents ?? variant.price_cents, groups, selections); }
     catch (error) { if (error instanceof InvalidCatalogSelection) throw new BadRequestException(error.message); throw error; }
@@ -1050,25 +1562,42 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       checks.push({ id: 'variants', label: 'Tamanhos e preços', section: 'variants', status: 'error', message: 'Cadastre ao menos uma variação ou tamanho ativo para venda.' });
     }
 
-    // Modifiers check
-    const { data: links, error: lError } = await this.db.from('catalog_product_groups').select('group_id').eq('tenant_id', tenantId).eq('product_id', productId);
+    // Modifiers check (effective per-product rules)
+    const { data: links, error: lError } = await this.db
+      .from('catalog_product_groups')
+      .select('product_id,group_id,position,min_quantity,max_quantity,free_quantity,max_per_option,active')
+      .eq('tenant_id', tenantId)
+      .eq('product_id', productId);
     if (lError) this.fail(lError);
-    const groupIds = (links ?? []).map(l => l.group_id);
+    const linkRows = (links ?? []) as ProductGroupLinkRow[];
+    const groupIds = linkRows.map(l => l.group_id);
     let modifiersOk = true;
     if (groupIds.length > 0) {
-      const { data: groups, error: gError } = await this.db.from('catalog_modifier_groups').select('id,name,min_quantity,active').eq('tenant_id', tenantId).in('id', groupIds);
-      if (gError) this.fail(gError);
-      const { data: options, error: oError } = await this.db.from('catalog_modifier_options').select('id,group_id,active').eq('tenant_id', tenantId).in('group_id', groupIds);
-      if (oError) this.fail(oError);
+      const [gRes, oRes, overridesMap] = await Promise.all([
+        this.db.from('catalog_modifier_groups').select('id,name,min_quantity,max_quantity,free_quantity,max_per_option,active,position').eq('tenant_id', tenantId).in('id', groupIds),
+        this.db.from('catalog_modifier_options').select('id,group_id,name,price_cents,max_quantity,active,position').eq('tenant_id', tenantId).in('group_id', groupIds),
+        loadProductOptionOverrides(this.db, tenantId, [productId]),
+      ]);
+      if (gRes.error) this.fail(gRes.error);
+      if (oRes.error) this.fail(oRes.error);
+      const linkByGroupId = new Map(linkRows.map((l) => [String(l.group_id), l]));
 
-      for (const group of groups ?? []) {
+      for (const group of gRes.data ?? []) {
+        const link = linkByGroupId.get(String(group.id));
+        if (link && link.active === false) continue;
         if (!group.active) {
           modifiersOk = false;
           checks.push({ id: `group-${group.id}`, label: `Grupo "${group.name}" inativo`, section: 'modifiers', status: 'error', message: `O grupo "${group.name}" associado está inativo.` });
           continue;
         }
-        const activeOptions = (options ?? []).filter(o => o.group_id === group.id && o.active);
-        if (group.min_quantity > 0 && activeOptions.length === 0) {
+        const eff = resolveEffectiveGroupForProduct(
+          group,
+          link ?? { product_id: productId, group_id: String(group.id), active: true },
+          (oRes.data ?? []).filter((o: any) => o.group_id === group.id),
+          overridesMap.get(`${productId}::${group.id}`) ?? new Map(),
+        );
+        const activeOptions = eff.options.filter((o) => o.active);
+        if (eff.min_quantity > 0 && activeOptions.length === 0) {
           modifiersOk = false;
           checks.push({ id: `group-${group.id}`, label: `Grupo "${group.name}" sem opções`, section: 'modifiers', status: 'error', message: `O grupo obrigatório "${group.name}" não possui opções ativas cadastradas.` });
         }

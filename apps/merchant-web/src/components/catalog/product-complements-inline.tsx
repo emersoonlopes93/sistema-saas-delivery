@@ -10,13 +10,15 @@ import {
   PlayCircle,
   Plus,
   Share2,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { Badge, Button, Input } from '@saas/ui';
 import { Permissions } from '@saas/permissions';
-import type { ProductComplementsResponse } from '@saas/contracts';
+import type { ModifierGroupOverviewItem, ProductComplementsResponse } from '@saas/contracts';
 import { formatCurrencyCentsBRL, parseBrlReaisToCents } from '@saas/utils';
 import { useMerchantAdmin } from '@/components/merchant-admin-shell';
 import { apiClient } from '@/lib/api-client';
+import { ProductModifierRulesModal } from './product-modifier-rules-modal';
 
 function centsToInput(cents: number): string {
   return (cents / 100).toFixed(2).replace('.', ',');
@@ -49,6 +51,12 @@ export function ProductComplementsInline({
   const [addingToGroupId, setAddingToGroupId] = React.useState<string | null>(null);
   const [newOptionName, setNewOptionName] = React.useState('');
   const [newOptionPrice, setNewOptionPrice] = React.useState('0,00');
+  // Confirmation modal for global edits on shared groups
+  const [confirmGlobalAction, setConfirmGlobalAction] = React.useState<{
+    group: ProductComplementsResponse['groups'][number];
+    option: NonNullable<ProductComplementsResponse['groups'][number]['options']>[number];
+    action: 'toggle' | 'price';
+  } | null>(null);
 
   const loadComplements = React.useCallback(async () => {
     setLoading(true);
@@ -81,7 +89,9 @@ export function ProductComplementsInline({
     void loadComplements();
   }, [loadComplements]);
 
-  async function handleSaveOptionPrice(
+  const [rulesModalGroup, setRulesModalGroup] = React.useState<ModifierGroupOverviewItem | null>(null);
+
+  async function executeSaveOptionPrice(
     group: ProductComplementsResponse['groups'][number],
     option: NonNullable<ProductComplementsResponse['groups'][number]['options']>[number],
   ) {
@@ -124,7 +134,18 @@ export function ProductComplementsInline({
     }
   }
 
-  async function handleToggleOptionActive(
+  function handleSaveOptionPrice(
+    group: ProductComplementsResponse['groups'][number],
+    option: NonNullable<ProductComplementsResponse['groups'][number]['options']>[number],
+  ) {
+    if (group.is_shared && data?.productKind === 'simple') {
+      setConfirmGlobalAction({ group, option, action: 'price' });
+      return;
+    }
+    void executeSaveOptionPrice(group, option);
+  }
+
+  async function executeToggleOptionActive(
     group: ProductComplementsResponse['groups'][number],
     option: NonNullable<ProductComplementsResponse['groups'][number]['options']>[number],
   ) {
@@ -166,6 +187,17 @@ export function ProductComplementsInline({
     } finally {
       setBusyKey(null);
     }
+  }
+
+  function handleToggleOptionActive(
+    group: ProductComplementsResponse['groups'][number],
+    option: NonNullable<ProductComplementsResponse['groups'][number]['options']>[number],
+  ) {
+    if (group.is_shared && data?.productKind === 'simple') {
+      setConfirmGlobalAction({ group, option, action: 'toggle' });
+      return;
+    }
+    void executeToggleOptionActive(group, option);
   }
 
   async function handleCreateOption(groupId: string) {
@@ -318,7 +350,17 @@ export function ProductComplementsInline({
                         <Badge variant="outline" className="text-[10px]">
                           {ruleLabel}
                           {group.free_quantity > 0 ? ` · ${group.free_quantity} grátis` : ''}
+                          {group.max_per_option > 1 ? ` · até ${group.max_per_option}×/item` : ''}
                         </Badge>
+                        {group.has_custom_rules ? (
+                          <Badge variant="default" className="text-[10px]">
+                            Regras deste produto
+                          </Badge>
+                        ) : (
+                          <Badge variant="secondary" className="text-[10px]">
+                            Padrão da lista
+                          </Badge>
+                        )}
                         {!group.active && (
                           <Badge
                             variant="outline"
@@ -361,21 +403,37 @@ export function ProductComplementsInline({
                       )}
                     </div>
 
-                    {canEditModifiers && !isAssistedEdit && addingToGroupId !== group.id && (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        className="h-7 gap-1 px-2 text-xs"
-                        onClick={() => {
-                          setAddingToGroupId(group.id);
-                          setNewOptionName('');
-                          setNewOptionPrice('0,00');
-                        }}
-                      >
-                        <Plus className="h-3.5 w-3.5" />
-                        Nova opção
-                      </Button>
+                    {canEditModifiers && !isAssistedEdit && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {data.productKind === 'simple' && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="h-7 gap-1 px-2 text-xs"
+                            onClick={() => setRulesModalGroup(group)}
+                          >
+                            <SlidersHorizontal className="h-3.5 w-3.5" />
+                            Regras neste produto
+                          </Button>
+                        )}
+                        {addingToGroupId !== group.id && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className="h-7 gap-1 px-2 text-xs"
+                            onClick={() => {
+                              setAddingToGroupId(group.id);
+                              setNewOptionName('');
+                              setNewOptionPrice('0,00');
+                            }}
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                            Nova opção
+                          </Button>
+                        )}
+                      </div>
                     )}
                   </div>
 
@@ -545,6 +603,89 @@ export function ProductComplementsInline({
           </div>
         </div>
       )}
+      {confirmGlobalAction && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirmar alteração na lista compartilhada"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-border bg-card p-5 shadow-xl space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="rounded-xl bg-amber-500/15 p-2 text-amber-700 dark:text-amber-300 shrink-0">
+                <Share2 className="h-5 w-5" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-sm font-semibold text-foreground">
+                  Esta alteração afeta {confirmGlobalAction.group.linked_products_count} produtos
+                </h3>
+                <p className="text-xs text-muted-foreground">
+                  O grupo <strong>{confirmGlobalAction.group.default_name ?? confirmGlobalAction.group.name}</strong> é compartilhado com outros produtos ({confirmGlobalAction.group.linked_product_names.join(', ')}).
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  Se você quiser {confirmGlobalAction.action === 'toggle' ? (confirmGlobalAction.option.active ? 'pausar' : 'ativar') : 'mudar o preço de'}{' '}
+                  <strong>{confirmGlobalAction.option.name}</strong> somente em <strong>{productName}</strong>, use a opção abaixo.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-col gap-2 sm:flex-row sm:justify-end">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setConfirmGlobalAction(null)}
+              >
+                Cancelar
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  const targetGroup = confirmGlobalAction.group;
+                  setConfirmGlobalAction(null);
+                  setRulesModalGroup(targetGroup);
+                }}
+              >
+                Personalizar só neste produto
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => {
+                  const { group, option, action } = confirmGlobalAction;
+                  setConfirmGlobalAction(null);
+                  if (action === 'toggle') {
+                    void executeToggleOptionActive(group, option);
+                  } else {
+                    void executeSaveOptionPrice(group, option);
+                  }
+                }}
+              >
+                Aplicar nos {confirmGlobalAction.group.linked_products_count} produtos
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+      <ProductModifierRulesModal
+        open={Boolean(rulesModalGroup)}
+        onOpenChange={(open) => {
+          if (!open) setRulesModalGroup(null);
+        }}
+        productId={productId}
+        productName={productName}
+        group={rulesModalGroup}
+        tenantId={tenantId}
+        storeId={storeId}
+        onSaved={async () => {
+          await loadComplements();
+          await onChanged?.();
+          setNotice(
+            `Regras atualizadas somente para "${productName}". A lista compartilhada e os demais produtos foram preservados.`,
+          );
+        }}
+      />
     </div>
   );
 }

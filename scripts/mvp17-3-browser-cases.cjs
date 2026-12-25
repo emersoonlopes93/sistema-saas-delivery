@@ -191,9 +191,12 @@ module.exports = async ({ mwPage, sfPage, mwOrigin, sfOrigin, apiOrigin, psql, e
     await burgerRow.getByText('Azeitona preta', { exact: true }).waitFor({ state: 'visible' });
     await mwPage.screenshot({ path: path.join(evidence, '04-inline-complements-desktop.png') });
 
-    // Quick inline price edit on Azeitona preta
+    // Quick inline price edit on Azeitona preta (shared group asks explicit confirmation)
     await burgerRow.getByLabel('Preço da opção Azeitona preta', { exact: true }).fill('4,50');
     await burgerRow.getByRole('button', { name: 'Salvar preço de Azeitona preta', exact: true }).click();
+    const confirmShared = mwPage.getByRole('dialog', { name: /Confirmar alteração na lista compartilhada/i });
+    await confirmShared.waitFor({ state: 'visible' });
+    await confirmShared.getByRole('button', { name: /Aplicar nos 2 produtos/i }).click();
     await burgerRow.getByText(/atualizado para R\$\s*4,50/i).waitFor({ state: 'visible' });
     assert.equal(
       psql(`SELECT price_cents FROM public.catalog_modifier_options WHERE group_id='${grpCompA}' AND name='Azeitona preta'`).trim(),

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Plus, Search } from "lucide-react";
+import { Plus, Search, Trash2 } from "lucide-react";
 import { Permissions } from "@saas/permissions";
 import {
   CentsInput,
@@ -72,11 +72,22 @@ export function ModifiersScreen() {
     { payload: (v) => v.body },
   );
 
-  // Group sheet
+  // Group sheet (unificado com opções do grupo)
   const [groupSheetOpen, setGroupSheetOpen] = useState(false);
   const [editingGroup, setEditingGroup] = useState<ModifierGroupOverviewItem | null>(null);
   const [groupForm, setGroupForm] = useState<ModifierGroupFormState>(() => emptyGroupForm(0));
+  const [groupOptionsDraft, setGroupOptionsDraft] = useState<
+    Array<{
+      id?: string;
+      name: string;
+      price_cents: number;
+      active: boolean;
+      position: number;
+      expectedUpdatedAt?: string;
+    }>
+  >([]);
   const [groupError, setGroupError] = useState("");
+  const [savingAll, setSavingAll] = useState(false);
   const initGroupKey = useRef<string | null>(null);
 
   // Option sheet
@@ -108,8 +119,22 @@ export function ModifiersScreen() {
         active: editingGroup.active,
         expectedUpdatedAt: editingGroup.updated_at,
       });
+      const existingOpts = (editingGroup.options ?? []).map((o, idx) => ({
+        id: o.id,
+        name: o.name,
+        price_cents: o.price_cents,
+        active: o.active,
+        position: typeof o.position === "number" ? o.position : idx,
+        expectedUpdatedAt: o.updated_at,
+      }));
+      setGroupOptionsDraft(
+        existingOpts.length > 0
+          ? existingOpts
+          : [{ name: "", price_cents: 0, active: true, position: 0 }],
+      );
     } else {
       setGroupForm(emptyGroupForm(groups.data?.items.length ?? 0));
+      setGroupOptionsDraft([{ name: "", price_cents: 0, active: true, position: 0 }]);
     }
   }, [groupSheetOpen, editingGroup, groups.data?.items.length]);
 
@@ -141,15 +166,47 @@ export function ModifiersScreen() {
     setGroupError("");
     const parsed = buildModifierGroupPayload(groupForm);
     if (!parsed.ok) return setGroupError(parsed.error);
+    const validOptions = groupOptionsDraft.filter((o) => o.name.trim().length > 0);
+    if (groupForm.min_quantity > 0 && validOptions.filter((o) => o.active).length === 0) {
+      return setGroupError("Grupos obrigatórios precisam de pelo menos uma opção ativa.");
+    }
+    setSavingAll(true);
     try {
+      let savedGroupId = editingGroup?.id;
       if (editingGroup) {
         await updateGroup.mutateAsync({ id: editingGroup.id, body: parsed.data });
       } else {
-        await createGroup.mutateAsync(parsed.data);
+        const created = (await createGroup.mutateAsync(parsed.data)) as { id: string };
+        savedGroupId = created.id;
+      }
+      if (savedGroupId) {
+        for (let i = 0; i < validOptions.length; i++) {
+          const opt = validOptions[i]!;
+          const optParsed = buildModifierOptionPayload({
+            name: opt.name,
+            description: "",
+            price_cents: opt.price_cents,
+            max_quantity: null,
+            position: i,
+            active: opt.active,
+            ...(opt.expectedUpdatedAt ? { expectedUpdatedAt: opt.expectedUpdatedAt } : {}),
+          });
+          if (!optParsed.ok) {
+            setGroupError(optParsed.error);
+            return;
+          }
+          if (opt.id) {
+            await updateOption.mutateAsync({ optionId: opt.id, body: optParsed.data });
+          } else {
+            await createOption.mutateAsync({ groupId: savedGroupId, body: optParsed.data });
+          }
+        }
       }
       setGroupSheetOpen(false);
     } catch (e) {
       setGroupError(e instanceof Error ? e.message : "Erro ao salvar grupo.");
+    } finally {
+      setSavingAll(false);
     }
   }
 
@@ -341,10 +398,12 @@ export function ModifiersScreen() {
             <button
               type="button"
               className="primary-btn"
-              disabled={createGroup.isPending || updateGroup.isPending}
+              disabled={savingAll || createGroup.isPending || updateGroup.isPending}
               onClick={() => void saveGroup()}
             >
-              Salvar
+              {savingAll
+                ? "Salvando..."
+                : `Salvar grupo (${groupOptionsDraft.filter((o) => o.name.trim()).length} opções)`}
             </button>
           </>
         }
@@ -447,6 +506,85 @@ export function ModifiersScreen() {
             }
           />
         </Field>
+
+        {/* Opções do grupo dentro do mesmo Sheet */}
+        <div style={{ display: "grid", gap: ".55rem", borderTop: "1px solid var(--line)", paddingTop: ".75rem" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: ".5rem" }}>
+            <strong>Opções do grupo ({groupOptionsDraft.filter((o) => o.name.trim()).length})</strong>
+            <button
+              type="button"
+              className="ghost-btn"
+              style={{ minHeight: "36px", padding: "0 .7rem", fontSize: ".85rem" }}
+              onClick={() =>
+                setGroupOptionsDraft((prev) => [
+                  ...prev,
+                  { name: "", price_cents: 0, active: true, position: prev.length },
+                ])
+              }
+            >
+              <Plus size={15} /> Adicionar opção
+            </button>
+          </div>
+          {groupOptionsDraft.map((opt, idx) => (
+            <div
+              key={opt.id ?? `mob-opt-${idx}`}
+              style={{
+                border: "1px solid var(--line)",
+                borderRadius: ".6rem",
+                padding: ".6rem",
+                display: "grid",
+                gap: ".45rem",
+              }}
+            >
+              <Field label={`Opção ${idx + 1}`}>
+                <input
+                  placeholder="Ex: Leite em pó"
+                  value={opt.name}
+                  onChange={(e) =>
+                    setGroupOptionsDraft((prev) =>
+                      prev.map((row, i) => (i === idx ? { ...row, name: e.target.value } : row)),
+                    )
+                  }
+                />
+              </Field>
+              <CentsInput
+                label="Preço (R$)"
+                value={opt.price_cents}
+                onChange={(c) =>
+                  setGroupOptionsDraft((prev) =>
+                    prev.map((row, i) => (i === idx ? { ...row, price_cents: c } : row)),
+                  )
+                }
+              />
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <label className="toggle-row" style={{ margin: 0 }}>
+                  <span>Ativo</span>
+                  <input
+                    type="checkbox"
+                    checked={opt.active}
+                    onChange={(e) =>
+                      setGroupOptionsDraft((prev) =>
+                        prev.map((row, i) => (i === idx ? { ...row, active: e.target.checked } : row)),
+                      )
+                    }
+                  />
+                </label>
+                {!opt.id && groupOptionsDraft.length > 1 && (
+                  <button
+                    type="button"
+                    className="ghost-btn"
+                    style={{ minHeight: "34px", color: "var(--danger-ink)" }}
+                    onClick={() =>
+                      setGroupOptionsDraft((prev) => prev.filter((_, i) => i !== idx))
+                    }
+                  >
+                    <Trash2 size={14} /> Remover
+                  </button>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
         {groupError && <Message error>{groupError}</Message>}
       </Sheet>
 

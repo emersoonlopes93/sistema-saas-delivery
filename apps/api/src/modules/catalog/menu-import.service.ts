@@ -402,6 +402,16 @@ export class MenuImportService {
         freeQuantity: number;
         maxPerOption: number;
         linkedProducts: Set<string>;
+        productRulesByNorm: Map<
+          string,
+          {
+            productName: string;
+            minQuantity: number;
+            maxQuantity: number;
+            freeQuantity: number;
+          }
+        >;
+        optionNorms: Set<string>;
         options: Array<{ name: string; priceCents: number; active: boolean }>;
         warnings: string[];
       }
@@ -412,54 +422,76 @@ export class MenuImportService {
       const optionName = (row.values[colOption] ?? '').trim();
       if (groupName.length < 2 || optionName.length < 2) continue;
 
+      const reqRaw = colRequired !== undefined ? (row.values[colRequired] ?? '') : '';
+      const required = parseMenuImportAvailability(reqRaw).value && Boolean(reqRaw.trim());
+      const minRaw = colMin !== undefined ? Number(row.values[colMin] ?? 0) : required ? 1 : 0;
+      const maxRaw = colMax !== undefined ? Number(row.values[colMax] ?? 1) : 1;
+      const freeRaw = colFree !== undefined ? Number(row.values[colFree] ?? 0) : 0;
+
+      const rowMin = Number.isFinite(minRaw) ? Math.max(0, Math.min(100, Math.trunc(minRaw))) : 0;
+      const rowMax = Number.isFinite(maxRaw)
+        ? Math.max(Math.max(1, rowMin), Math.min(100, Math.trunc(maxRaw)))
+        : Math.max(1, rowMin);
+      const rowFree = Number.isFinite(freeRaw)
+        ? Math.max(0, Math.min(rowMax, Math.trunc(freeRaw)))
+        : 0;
+
       const normGroup = normalizeMenuImportText(groupName);
       let entry = grouped.get(normGroup);
       if (!entry) {
-        const reqRaw = colRequired !== undefined ? (row.values[colRequired] ?? '') : '';
-        const required = parseMenuImportAvailability(reqRaw).value && Boolean(reqRaw.trim());
-        const minRaw = colMin !== undefined ? Number(row.values[colMin] ?? 0) : required ? 1 : 0;
-        const maxRaw = colMax !== undefined ? Number(row.values[colMax] ?? 1) : 1;
-        const freeRaw = colFree !== undefined ? Number(row.values[colFree] ?? 0) : 0;
-
-        const minQuantity = Number.isFinite(minRaw) ? Math.max(0, Math.min(100, Math.trunc(minRaw))) : 0;
-        const maxQuantity = Number.isFinite(maxRaw)
-          ? Math.max(Math.max(1, minQuantity), Math.min(100, Math.trunc(maxRaw)))
-          : Math.max(1, minQuantity);
-        const freeQuantity = Number.isFinite(freeRaw)
-          ? Math.max(0, Math.min(maxQuantity, Math.trunc(freeRaw)))
-          : 0;
-
         entry = {
           name: groupName.slice(0, 120),
-          required: required || minQuantity > 0,
-          minQuantity,
-          maxQuantity,
-          freeQuantity,
+          required: required || rowMin > 0,
+          minQuantity: rowMin,
+          maxQuantity: rowMax,
+          freeQuantity: rowFree,
           maxPerOption: 1,
           linkedProducts: new Set<string>(),
+          productRulesByNorm: new Map(),
+          optionNorms: new Set(),
           options: [],
           warnings: [],
         };
         grouped.set(normGroup, entry);
       }
 
-      const priceRaw = colPrice !== undefined ? (row.values[colPrice] ?? '').trim() : '';
-      const parsedPrice = priceRaw ? parseMenuImportPriceToCents(priceRaw) : 0;
-      if (parsedPrice === null) {
-        entry.warnings.push(`Preço da opção "${optionName}" não reconhecido; ajustado para R$ 0,00 para conferência.`);
+      const normOpt = normalizeMenuImportText(optionName);
+      if (!entry.optionNorms.has(normOpt)) {
+        entry.optionNorms.add(normOpt);
+        const priceRaw = colPrice !== undefined ? (row.values[colPrice] ?? '').trim() : '';
+        const parsedPrice = priceRaw ? parseMenuImportPriceToCents(priceRaw) : 0;
+        if (parsedPrice === null) {
+          entry.warnings.push(`Preço da opção "${optionName}" não reconhecido; ajustado para R$ 0,00 para conferência.`);
+        }
+        entry.options.push({
+          name: optionName.slice(0, 120),
+          priceCents: parsedPrice ?? 0,
+          active: true,
+        });
       }
-      entry.options.push({
-        name: optionName.slice(0, 120),
-        priceCents: parsedPrice ?? 0,
-        active: true,
-      });
 
       if (colProducts !== undefined) {
         const rawProds = (row.values[colProducts] ?? '').trim();
         if (rawProds) {
           for (const part of rawProds.split(/[;,|]/)) {
             const p = part.trim();
-            if (p.length >= 2) entry.linkedProducts.add(p.slice(0, 120));
+            if (p.length >= 2) {
+              const prodLabel = p.slice(0, 120);
+              entry.linkedProducts.add(prodLabel);
+              const differsFromDefault =
+                rowMin !== entry.minQuantity ||
+                rowMax !== entry.maxQuantity ||
+                rowFree !== entry.freeQuantity;
+              const normP = normalizeMenuImportText(prodLabel);
+              if (differsFromDefault && !entry.productRulesByNorm.has(normP)) {
+                entry.productRulesByNorm.set(normP, {
+                  productName: prodLabel,
+                  minQuantity: rowMin,
+                  maxQuantity: rowMax,
+                  freeQuantity: rowFree,
+                });
+              }
+            }
           }
         }
       }
@@ -469,6 +501,7 @@ export class MenuImportService {
     const result: MenuImportPreviewModifierGroup[] = [];
     for (const [normKey, entry] of grouped.entries()) {
       if (entry.options.length === 0) continue;
+      const productRules = [...entry.productRulesByNorm.values()];
       result.push({
         id: `mod-grp-${seq++}`,
         name: entry.name,
@@ -479,6 +512,7 @@ export class MenuImportService {
         freeQuantity: entry.freeQuantity,
         maxPerOption: entry.maxPerOption,
         linkedProductNames: [...entry.linkedProducts],
+        ...(productRules.length > 0 ? { productRules } : {}),
         options: entry.options,
         willCreateGroup: !existingGroups.has(normKey),
         warnings: entry.warnings,
@@ -1668,7 +1702,14 @@ export class MenuImportService {
               }
             }
 
-            // Associa grupo aos produtos vinculados (recém-criados ou já existentes)
+            // Associa grupo aos produtos vinculados (recém-criados ou já existentes),
+            // aplicando regras específicas por produto (MVP-17.4) quando informadas
+            const rulesByNormProd = new Map(
+              (groupDraft.productRules ?? []).map((pr) => [
+                normalizeMenuImportText(pr.productName),
+                pr,
+              ]),
+            );
             const associatedProducts = new Set<string>();
             for (const prodName of groupDraft.linkedProductNames ?? []) {
               const normProd = normalizeMenuImportText(prodName);
@@ -1677,11 +1718,28 @@ export class MenuImportService {
                 const existingProd = snapshot.productByNormName.get(normProd);
                 if (existingProd) targets.push(existingProd.id);
               }
+              const productRule = rulesByNormProd.get(normProd);
+              const initialRules = productRule
+                ? {
+                    ...(productRule.minQuantity !== undefined
+                      ? { min_quantity: productRule.minQuantity }
+                      : {}),
+                    ...(productRule.maxQuantity !== undefined
+                      ? { max_quantity: productRule.maxQuantity }
+                      : {}),
+                    ...(productRule.freeQuantity !== undefined
+                      ? { free_quantity: productRule.freeQuantity }
+                      : {}),
+                    ...(productRule.maxPerOption !== undefined
+                      ? { max_per_option: productRule.maxPerOption }
+                      : {}),
+                  }
+                : undefined;
               for (const pid of targets) {
                 if (associatedProducts.has(pid)) continue;
                 associatedProducts.add(pid);
                 try {
-                  await this.catalog.associate(tenantId, pid, groupRec.id);
+                  await this.catalog.associate(tenantId, pid, groupRec.id, initialRules);
                   linkedModifierGroupsCount++;
                 } catch {
                   // Associação duplicada é ignorada silenciosamente
