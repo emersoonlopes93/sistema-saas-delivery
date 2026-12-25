@@ -1305,6 +1305,114 @@ export function ComboEditorModal({
                       sum_discount_percent:
                         'O sistema soma automaticamente o preço real de cada item escolhido pelo cliente e aplica o percentual de desconto informado acima.',
                     };
+
+                    // Resumo amigável em tempo real baseado nos itens selecionados na aba 2
+                    const summaryLines: Array<{ label: string; minCents: number; varies: boolean; groupKind: 'fixed' | 'choice' }> = [];
+                    let totalItemsMinCents = 0;
+                    let totalItemsVaries = false;
+
+                    for (const g of groups) {
+                      const pricedItems = g.items
+                        .map((it) => {
+                          if (!it.componentProductId) return null;
+                          if (it.componentKind === 'pizza') {
+                            const meta = pizzaCache[it.componentProductId];
+                            const sz = meta?.sizes.find((s) => s.id === it.pizzaSizeId);
+                            const fls = (sz?.flavors ?? []).filter((f) =>
+                              it.pizzaAllowedFlavorIds.length > 0
+                                ? it.pizzaAllowedFlavorIds.includes(f.flavorId)
+                                : true,
+                            );
+                            const prices = fls.map((f) => f.priceCents);
+                            const minCents = prices.length ? Math.min(...prices) : 0;
+                            const maxCents = prices.length ? Math.max(...prices) : 0;
+                            const prodName =
+                              simpleProducts.find((p) => p.id === it.componentProductId)?.name || 'Pizza';
+                            return {
+                              label: `${sz?.name ? `${prodName} · ${sz.name}` : prodName}`,
+                              minCents,
+                              maxCents,
+                              qty: g.kind === 'fixed' ? Math.max(1, Number(it.quantity) || 1) : 1,
+                              maxPicks: it.maxPicks.trim() ? Number(it.maxPicks) : g.maxQuantity,
+                            };
+                          }
+                          const vars = variantsCache[it.componentProductId] ?? [];
+                          const v = vars.find((vr) => vr.id === it.componentVariantId) ?? vars[0];
+                          const prodName =
+                            simpleProducts.find((p) => p.id === it.componentProductId)?.name || 'Produto';
+                          const varSuffix =
+                            v && v.name && v.name !== 'Padrão' && v.name !== 'Padrao' ? ` · ${v.name}` : '';
+                          return {
+                            label: `${prodName}${varSuffix}`,
+                            minCents: v?.price_cents ?? 0,
+                            maxCents: v?.price_cents ?? 0,
+                            qty: g.kind === 'fixed' ? Math.max(1, Number(it.quantity) || 1) : 1,
+                            maxPicks: it.maxPicks.trim() ? Number(it.maxPicks) : g.maxQuantity,
+                          };
+                        })
+                        .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+                      if (g.kind === 'fixed') {
+                        for (const pi of pricedItems) {
+                          const lineMin = pi.minCents * pi.qty;
+                          const varies = pi.maxCents > pi.minCents;
+                          if (varies) totalItemsVaries = true;
+                          totalItemsMinCents += lineMin;
+                          summaryLines.push({
+                            label: `${pi.qty}× ${pi.label}`,
+                            minCents: lineMin,
+                            varies,
+                            groupKind: 'fixed',
+                          });
+                        }
+                      } else if (pricedItems.length > 0) {
+                        const sorted = [...pricedItems].sort((a, b) => a.minCents - b.minCents);
+                        let need = Math.max(0, Number(g.minQuantity) || 0);
+                        let gMin = 0;
+                        const minItemPrice = sorted[0]!.minCents;
+                        const maxItemPrice = Math.max(...sorted.map((x) => x.maxCents));
+                        const gVaries =
+                          maxItemPrice > minItemPrice ||
+                          (Number(g.maxQuantity) || 1) > (Number(g.minQuantity) || 0);
+                        for (const pi of sorted) {
+                          if (need <= 0) break;
+                          const take = Math.min(need, Math.max(1, pi.maxPicks || g.maxQuantity || 1));
+                          gMin += take * pi.minCents;
+                          need -= take;
+                        }
+                        if (gVaries) totalItemsVaries = true;
+                        totalItemsMinCents += gMin;
+                        summaryLines.push({
+                          label: `${g.name || 'Escolha'} (${g.minQuantity === g.maxQuantity ? `${g.minQuantity} item(ns)` : `${g.minQuantity} a ${g.maxQuantity} itens`})`,
+                          minCents: gMin,
+                          varies: gVaries,
+                          groupKind: 'choice',
+                        });
+                      }
+                    }
+
+                    const parsedBase = parseBrlReaisToCents(basePriceReais || '');
+                    const parsedDiscReais = parseBrlReaisToCents(discountInput || '');
+                    const parsedDiscPct = Number(discountInput || '0');
+                    let finalComboCents: number | null = null;
+                    if (pricingMode === 'fixed' || pricingMode === 'fixed_plus_surcharges') {
+                      finalComboCents = parsedBase.ok && parsedBase.cents != null ? parsedBase.cents : null;
+                    } else if (pricingMode === 'sum_discount_fixed') {
+                      const d = parsedDiscReais.ok && parsedDiscReais.cents != null ? parsedDiscReais.cents : 0;
+                      finalComboCents = Math.max(0, totalItemsMinCents - d);
+                    } else if (pricingMode === 'sum_discount_percent') {
+                      const pct = Number.isFinite(parsedDiscPct)
+                        ? Math.max(0, Math.min(100, Math.trunc(parsedDiscPct)))
+                        : 0;
+                      finalComboCents = totalItemsMinCents - Math.floor((totalItemsMinCents * pct) / 100);
+                    }
+                    const savingsCents =
+                      finalComboCents != null ? Math.max(0, totalItemsMinCents - finalComboCents) : 0;
+                    const savingsPct =
+                      totalItemsMinCents > 0 && savingsCents > 0
+                        ? Math.round((savingsCents / totalItemsMinCents) * 100)
+                        : 0;
+
                     return (
                       <div className="space-y-4">
                         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -1359,10 +1467,70 @@ export function ComboEditorModal({
                           )}
                         </div>
 
+                        {/* Resumo amigável dos itens selecionados e valor pós-desconto */}
+                        {summaryLines.length > 0 && (
+                          <div className="rounded-xl border border-primary/25 bg-primary/[0.03] p-4 space-y-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <p className="text-xs font-semibold uppercase tracking-wide text-primary">
+                                Resumo estimado do preço
+                              </p>
+                              {savingsCents > 0 && (
+                                <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+                                  Economia de {formatCurrencyCentsBRL(savingsCents)}
+                                  {savingsPct > 0 ? ` (${savingsPct}%)` : ''}
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="divide-y divide-border/60 rounded-lg border border-border/70 bg-background/80">
+                              {summaryLines.map((line, idx) => (
+                                <div key={idx} className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
+                                  <span className="truncate font-medium text-foreground">{line.label}</span>
+                                  <span className="shrink-0 text-muted-foreground">
+                                    {line.varies ? 'a partir de ' : ''}
+                                    <strong className="text-foreground">
+                                      {formatCurrencyCentsBRL(line.minCents)}
+                                    </strong>
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+
+                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                              <div className="rounded-lg border border-border bg-background px-3 py-2">
+                                <p className="text-[11px] text-muted-foreground">
+                                  Valor dos itens separados
+                                </p>
+                                <p className="text-sm font-semibold text-foreground">
+                                  {totalItemsVaries ? 'a partir de ' : ''}
+                                  {formatCurrencyCentsBRL(totalItemsMinCents)}
+                                </p>
+                              </div>
+                              <div className="rounded-lg border border-primary/30 bg-primary/10 px-3 py-2">
+                                <p className="text-[11px] text-primary">
+                                  {isSumDiscount ? 'Valor do combo com desconto' : 'Valor final do combo'}
+                                </p>
+                                <p className="text-base font-bold text-foreground">
+                                  {finalComboCents != null ? (
+                                    <>
+                                      {isSumDiscount && totalItemsVaries ? 'a partir de ' : ''}
+                                      {formatCurrencyCentsBRL(finalComboCents)}
+                                    </>
+                                  ) : (
+                                    <span className="text-xs font-normal text-muted-foreground">
+                                      Informe o preço acima
+                                    </span>
+                                  )}
+                                </p>
+                              </div>
+                            </div>
+                          </div>
+                        )}
+
                         <div className="rounded-xl border border-border bg-muted/25 p-3.5 text-sm text-muted-foreground space-y-1">
                           <p className="font-medium text-foreground">{modeExplanation[pricingMode]}</p>
                           <p className="text-xs">
-                            Na próxima etapa você verá a prévia do preço mínimo já calculado para esta unidade.
+                            Estimativa baseada nos preços atuais dos itens. Sabores mais caros, bordas ou adicionais pagos podem alterar o total final.
                           </p>
                         </div>
                       </div>
