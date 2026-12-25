@@ -169,8 +169,8 @@ export function ComboEditorModal({
   const [categoryId, setCategoryId] = React.useState('');
   const [description, setDescription] = React.useState('');
   const [pricingMode, setPricingMode] = React.useState<ComboPricingMode>('fixed_plus_surcharges');
-  const [basePriceReais, setBasePriceReais] = React.useState('0,00');
-  const [discountInput, setDiscountInput] = React.useState('0');
+  const [basePriceReais, setBasePriceReais] = React.useState('');
+  const [discountInput, setDiscountInput] = React.useState('');
   const [groups, setGroups] = React.useState<GroupDraft[]>([
     { key: newKey(), name: 'Principais', kind: 'choice', minQuantity: 1, maxQuantity: 1, items: [] },
   ]);
@@ -365,8 +365,8 @@ export function ComboEditorModal({
         setCategoryId(preferredCat);
         setDescription('');
         setPricingMode('fixed_plus_surcharges');
-        setBasePriceReais('0,00');
-        setDiscountInput('0');
+        setBasePriceReais('');
+        setDiscountInput('');
         setGroups([{ key: newKey(), name: 'Principais', kind: 'choice', minQuantity: 1, maxQuantity: 1, items: [] }]);
         setSchedule(fromApiSchedule(null));
         setStoreAvailable(creation.singleStore);
@@ -489,7 +489,10 @@ export function ComboEditorModal({
       if (!validated.success) throw new Error('Adicione um produto em cada conjunto e confira as opções e os limites de escolha.');
       const payload = validated.data;
       const apiSchedule = toApiSchedule(schedule);
-      const basePriceCents = parseCentsField(basePriceReais, 'Preço');
+      const basePriceCents =
+        pricingMode === 'sum_discount_fixed' || pricingMode === 'sum_discount_percent'
+          ? 0
+          : parseCentsField(basePriceReais, 'Preço do combo');
       let id = persistedIdRef.current;
       if (!id) {
         const created = await request<{ productId: string }>('/catalog/combos', 'POST', {
@@ -1289,49 +1292,82 @@ export function ComboEditorModal({
                     </div>
                   )}
 
-                  {tab === 'price' && <div className="space-y-4">                      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                        <div>
-                          <Label htmlFor="combo-pricing-mode" required>Como calcular o preço</Label>
-                          <select
-                            id="combo-pricing-mode"
-                            className={selectClass}
-                            value={pricingMode}
-                            onChange={(e) => { setDirty(true); setPricingMode(e.target.value as ComboPricingMode); }}
-                          >
-                            <option value="fixed">Preço fixo (sem acréscimos)</option>
-                            <option value="fixed_plus_surcharges">Preço base + acréscimos das escolhas</option>
-                            <option value="sum_discount_fixed">Soma dos itens − desconto fixo (R$)</option>
-                            <option value="sum_discount_percent">Soma dos itens − desconto (%)</option>
-                          </select>
-                        </div>
-                        <div>
-                          <Label htmlFor="combo-base-price" required>Preço base (R$)</Label>
-                          <Input
-                            id="combo-base-price"
-                            inputMode="decimal"
-                            value={basePriceReais}
-                            onChange={(e) => { setDirty(true); setBasePriceReais(e.target.value); }}
-                          />
-                        </div>
-                        {(pricingMode === 'sum_discount_fixed' || pricingMode === 'sum_discount_percent') && (
+                  {tab === 'price' && (() => {
+                    const isSumDiscount =
+                      pricingMode === 'sum_discount_fixed' || pricingMode === 'sum_discount_percent';
+                    const modeExplanation: Record<ComboPricingMode, string> = {
+                      fixed:
+                        'O cliente paga sempre o preço fixo informado acima pelo combo, independente dos itens escolhidos (complementos pagos seguem a regra de cada item).',
+                      fixed_plus_surcharges:
+                        'O cliente paga o preço fixo do combo somado aos acréscimos configurados em itens especiais (se houver).',
+                      sum_discount_fixed:
+                        'O sistema soma automaticamente o preço real de cada item escolhido pelo cliente e subtrai o desconto fixo em reais informado acima.',
+                      sum_discount_percent:
+                        'O sistema soma automaticamente o preço real de cada item escolhido pelo cliente e aplica o percentual de desconto informado acima.',
+                    };
+                    return (
+                      <div className="space-y-4">
+                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                           <div>
-                            <Label htmlFor="combo-discount">
-                              {pricingMode === 'sum_discount_percent' ? 'Desconto (%)' : 'Desconto fixo (R$)'}
-                            </Label>
-                            <Input
-                              id="combo-discount"
-                              inputMode="decimal"
-                              value={discountInput}
-                              onChange={(e) => { setDirty(true); setDiscountInput(e.target.value); }}
-                            />
+                            <Label htmlFor="combo-pricing-mode" required>Como calcular o preço</Label>
+                            <select
+                              id="combo-pricing-mode"
+                              className={selectClass}
+                              value={pricingMode}
+                              onChange={(e) => {
+                                setDirty(true);
+                                setPricingMode(e.target.value as ComboPricingMode);
+                              }}
+                            >
+                              <option value="fixed">Preço fixo (sem acréscimos)</option>
+                              <option value="fixed_plus_surcharges">Preço fixo + acréscimos de itens especiais</option>
+                              <option value="sum_discount_fixed">Soma dos itens − desconto fixo (R$)</option>
+                              <option value="sum_discount_percent">Soma dos itens − desconto (%)</option>
+                            </select>
                           </div>
-                        )}
+
+                          {!isSumDiscount ? (
+                            <div>
+                              <Label htmlFor="combo-base-price" required>Preço do combo (R$)</Label>
+                              <Input
+                                id="combo-base-price"
+                                inputMode="decimal"
+                                placeholder="Ex.: 59,90"
+                                value={basePriceReais}
+                                onChange={(e) => {
+                                  setDirty(true);
+                                  setBasePriceReais(e.target.value);
+                                }}
+                              />
+                            </div>
+                          ) : (
+                            <div>
+                              <Label htmlFor="combo-discount" required>
+                                {pricingMode === 'sum_discount_percent' ? 'Desconto (%)' : 'Desconto fixo (R$)'}
+                              </Label>
+                              <Input
+                                id="combo-discount"
+                                inputMode="decimal"
+                                placeholder={pricingMode === 'sum_discount_percent' ? 'Ex.: 10' : 'Ex.: 10,00'}
+                                value={discountInput}
+                                onChange={(e) => {
+                                  setDirty(true);
+                                  setDiscountInput(e.target.value);
+                                }}
+                              />
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="rounded-xl border border-border bg-muted/25 p-3.5 text-sm text-muted-foreground space-y-1">
+                          <p className="font-medium text-foreground">{modeExplanation[pricingMode]}</p>
+                          <p className="text-xs">
+                            Na próxima etapa você verá a prévia do preço mínimo já calculado para esta unidade.
+                          </p>
+                        </div>
                       </div>
-
-
-                    <p className="text-sm text-muted-foreground">Preço fixo: dois açaís por R$ 30. Com acréscimos: escolha premium soma ao valor. Desconto em reais ou percentual: aplicado sobre os produtos escolhidos.</p>
-                    <p className="text-sm text-muted-foreground">Ao continuar, o preço mínimo é validado para esta unidade. Complementos pagos e escolhas podem alterar o total.</p>
-                  </div>}
+                    );
+                  })()}
                   {tab === 'publish' && (
                     <div className="space-y-4">
                       <Button type="button" variant="outline" onClick={() => void saveWizard(false, true)} disabled={saving || storeMismatch}>Atualizar prévia</Button>
