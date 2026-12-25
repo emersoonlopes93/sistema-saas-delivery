@@ -1307,6 +1307,15 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       p_publish: shouldPublish,
     });
     if (rpcRes.error) this.fail(rpcRes.error);
+
+    // Limpa eventual vínculo residual em catalog_product_groups (pizzas usam apenas tamanhos)
+    await this.db
+      .from('catalog_product_groups')
+      .delete()
+      .eq('tenant_id', tenantId)
+      .eq('product_id', productId)
+      .eq('group_id', groupId);
+
     return { removed: true, productId, groupId, published: shouldPublish };
   }
 
@@ -1337,24 +1346,22 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
     if (linksRes.error) this.fail(linksRes.error);
     if (pizzaDefsRes.error) this.fail(pizzaDefsRes.error);
 
-    const productIds = new Set<string>(
+    const simpleLinkProductIds = new Set<string>(
       (linksRes.data ?? []).map((r: any) => String(r.product_id)),
     );
     const pizzaSizesByProductId = new Map<string, string[]>();
 
     for (const def of pizzaDefsRes.data ?? []) {
       if (def.status === 'archived') continue;
-      const activeDef =
-        (def.published_version ?? 0) > 0 && def.published_snapshot ? def.published_snapshot : def.draft;
-      const draftDef = def.draft;
-      const sizesToInspect: Array<any> = [
-        ...(Array.isArray(activeDef?.sizes) ? activeDef.sizes : []),
-        ...(Array.isArray(draftDef?.sizes) ? draftDef.sizes : []),
-      ];
-      for (const s of sizesToInspect) {
+      // Usa o estado autoritativo atual da pizza (mesma regra de productComplements)
+      const currentDef =
+        def.status === 'published' && def.published_snapshot
+          ? def.published_snapshot
+          : def.draft;
+      const sizes: Array<any> = Array.isArray(currentDef?.sizes) ? currentDef.sizes : [];
+      for (const s of sizes) {
         if (Array.isArray(s?.modifierGroupIds) && s.modifierGroupIds.includes(groupId)) {
           const pid = String(def.product_id);
-          productIds.add(pid);
           const list = pizzaSizesByProductId.get(pid) ?? [];
           const sizeName = String(s?.name || '').trim();
           if (sizeName && !list.includes(sizeName)) list.push(sizeName);
@@ -1363,27 +1370,55 @@ export class CatalogService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
-    if (productIds.size === 0) return { items: [] };
+    const candidateIds = new Set<string>([
+      ...simpleLinkProductIds,
+      ...pizzaSizesByProductId.keys(),
+    ]);
+    if (candidateIds.size === 0) return { items: [] };
+
     const prodRes = await this.db
       .from('catalog_products')
       .select('id,name,product_kind,status')
       .eq('tenant_id', tenantId)
-      .in('id', [...productIds])
+      .in('id', [...candidateIds])
       .order('name');
     if (prodRes.error) this.fail(prodRes.error);
-    return {
-      items: (prodRes.data ?? []).map((p: any) => {
-        const pid = String(p.id);
-        const pizzaSizes = pizzaSizesByProductId.get(pid);
-        return {
+
+    const items: Array<{
+      id: string;
+      name: string;
+      product_kind: 'simple' | 'pizza' | 'combo';
+      status: string;
+      pizza_sizes?: string[];
+    }> = [];
+
+    for (const p of prodRes.data ?? []) {
+      if (p.status === 'archived') continue;
+      const pid = String(p.id);
+      const kind = (p.product_kind ?? 'simple') as 'simple' | 'pizza' | 'combo';
+      if (kind === 'simple') {
+        if (!simpleLinkProductIds.has(pid)) continue;
+        items.push({
           id: pid,
           name: String(p.name),
-          product_kind: (p.product_kind ?? 'simple') as 'simple' | 'pizza' | 'combo',
+          product_kind: kind,
           status: String(p.status ?? 'draft'),
-          ...(pizzaSizes && pizzaSizes.length > 0 ? { pizza_sizes: pizzaSizes } : {}),
-        };
-      }),
-    };
+        });
+      } else if (kind === 'pizza') {
+        // Pizzas só contam como vinculadas se realmente estiverem em algum tamanho da definição
+        const pizzaSizes = pizzaSizesByProductId.get(pid);
+        if (!pizzaSizes || pizzaSizes.length === 0) continue;
+        items.push({
+          id: pid,
+          name: String(p.name),
+          product_kind: kind,
+          status: String(p.status ?? 'draft'),
+          pizza_sizes: pizzaSizes,
+        });
+      }
+    }
+
+    return { items };
   }
 
   async productGroups(tenantId: string, productId: string) {
