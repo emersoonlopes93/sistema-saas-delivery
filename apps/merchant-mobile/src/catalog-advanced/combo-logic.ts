@@ -26,6 +26,10 @@ export interface ComboGroupItemDraft {
   key: string;
   componentProductId: string;
   componentVariantId: string;
+  componentKind?: "simple" | "pizza";
+  pizzaSizeId?: string | null;
+  pizzaMaxParts?: 1 | 2 | 3 | 4 | null;
+  pizzaAllowedFlavorIds?: string[] | null;
   quantity: number;
   surchargeCents: number;
   maxPicks: number | null;
@@ -87,6 +91,10 @@ export interface ComboDetailResponse {
       id: string;
       componentProductId: string;
       componentVariantId: string;
+      componentKind?: "simple" | "pizza";
+      pizzaSizeId?: string | null;
+      pizzaMaxParts?: 1 | 2 | 3 | 4 | null;
+      pizzaAllowedFlavorIds?: string[] | null;
       componentName?: string;
       componentStatus?: string;
       variantName?: string;
@@ -318,6 +326,16 @@ export function buildComboDefinitionPayload(input: {
       items: g.items.map((it) => ({
         componentProductId: it.componentProductId,
         componentVariantId: it.componentVariantId,
+        ...(it.componentKind === "pizza"
+          ? {
+              componentKind: "pizza" as const,
+              pizzaSizeId: it.pizzaSizeId ?? null,
+              ...(it.pizzaMaxParts ? { pizzaMaxParts: it.pizzaMaxParts } : {}),
+              ...(it.pizzaAllowedFlavorIds?.length
+                ? { pizzaAllowedFlavorIds: it.pizzaAllowedFlavorIds }
+                : {}),
+            }
+          : {}),
         quantity: g.kind === "choice" ? 1 : Math.max(1, Math.min(30, Number(it.quantity) || 1)),
         surchargeCents: input.pricingMode === "fixed" ? 0 : Math.max(0, Math.round(it.surchargeCents)),
         maxPicks: it.maxPicks != null && it.maxPicks >= 1 ? Math.min(30, Math.round(it.maxPicks)) : null,

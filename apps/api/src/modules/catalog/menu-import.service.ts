@@ -1956,6 +1956,7 @@ export class MenuImportService {
               items: Array<{
                 componentProductId: string;
                 componentVariantId: string;
+                componentKind: 'simple' | 'pizza';
                 quantity: number;
                 surchargeCents: number;
                 maxPicks?: number | null;
@@ -2007,6 +2008,7 @@ export class MenuImportService {
                   quantity: grp.kind === 'choice' ? 1 : it.quantity,
                   surchargeCents: combo.pricingMode === 'fixed' ? 0 : it.surchargeCents,
                   maxPicks: grp.kind === 'choice' ? 1 : null,
+                  componentKind: 'simple' as const,
                   isDefault: it.isDefault,
                   modifiersIncluded: true,
                 };

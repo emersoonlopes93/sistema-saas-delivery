@@ -831,6 +831,13 @@ export class PrintingService {
                   groupName: c.groupName,
                   productName: c.productName,
                   variantName: c.variantName,
+                  ...(c.pizza?.flavors?.length
+                    ? {
+                        pizzaFlavors: c.pizza.flavors.map(
+                          (f) => `${f.numerator}/${f.denominator} ${f.name}`,
+                        ),
+                      }
+                    : {}),
                   modifiers: c.modifiers.map((m) => ({
                     optionName: m.optionName,
                     quantity: m.quantity,

@@ -982,7 +982,9 @@ export class OrdersService {
               combo_components: parsedCombo.components.map((c) => ({
                 group_name: c.groupName,
                 product_name: c.productName,
-                variant_name: c.variantName,
+                variant_name: c.pizza?.flavors?.length
+                  ? `${c.variantName} (${c.pizza.flavors.map((f) => `${f.numerator}/${f.denominator} ${f.name}`).join(' + ')})`
+                  : c.variantName,
                 modifiers: c.modifiers.map((m) => ({
                   option_name: m.optionName,
                   quantity: m.quantity,

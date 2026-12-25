@@ -10,7 +10,9 @@ import { apiClient } from '@/lib/api-client';
 export interface ProductComboboxOption {
   id: string;
   name: string;
+  product_kind?: 'simple' | 'pizza' | 'combo';
   status?: string;
+  commercial_status?: string;
   sales_mode?: 'single' | 'options';
   min_price_cents?: number | null;
   price_from?: boolean | null;
@@ -29,6 +31,7 @@ export interface ProductComboboxProps {
   onChange: (productId: string, option?: ProductComboboxOption) => void;
   disabled?: boolean;
   placeholder?: string;
+  includePizzas?: boolean;
 }
 
 const PAGE_SIZE = 20;
@@ -39,6 +42,7 @@ export function ProductCombobox({
   onChange,
   disabled = false,
   placeholder = 'Selecionar produto...',
+  includePizzas = false,
 }: ProductComboboxProps) {
   const [open, setOpen] = React.useState(false);
   const [search, setSearch] = React.useState('');
@@ -121,12 +125,16 @@ export function ProductCombobox({
         offset: String(offset),
         ...(search.trim() ? { search: search.trim() } : {}),
       });
-      apiClient<ProductPage>(`/catalog/products?${query}`)
+      const url = includePizzas ? `/catalog/unified?${query}` : `/catalog/products?${query}`;
+      apiClient<ProductPage>(url)
         .then((res) => {
           if (!active) return;
-          setPage(res);
+          const items = includePizzas
+            ? (res.items ?? []).filter((it) => it.product_kind !== 'combo')
+            : (res.items ?? []);
+          setPage({ items, total: res.total ?? items.length });
           setActiveIndex(0);
-          for (const item of res.items.slice(0, 12)) {
+          for (const item of items.slice(0, 12)) {
             loadThumb(item.id);
           }
         })
@@ -141,7 +149,7 @@ export function ProductCombobox({
       active = false;
       window.clearTimeout(timer);
     };
-  }, [open, search, offset, retryTick, loadThumb]);
+  }, [open, search, offset, retryTick, loadThumb, includePizzas]);
 
   const updatePosition = React.useCallback(() => {
     const el = triggerRef.current;

@@ -22,10 +22,29 @@ type ProductOption = { id: string; name: string; status: string };
 type VariantOption = { id: string; name: string; price_cents: number; active: boolean };
 type LabelOption = { id: string; name: string; tone: string };
 
+interface PizzaSizeMeta {
+  id: string;
+  variantId: string;
+  name: string;
+  slices?: number | null;
+  divisions: number[];
+  flavors: Array<{ flavorId: string; priceCents: number }>;
+}
+
+interface PizzaDetailCache {
+  productId: string;
+  sizes: PizzaSizeMeta[];
+  flavorNames: Record<string, string>;
+}
+
 interface GroupItemDraft {
   key: string;
   componentProductId: string;
   componentVariantId: string;
+  componentKind: 'simple' | 'pizza';
+  pizzaSizeId: string | null;
+  pizzaMaxParts: string;
+  pizzaAllowedFlavorIds: string[];
   quantity: number;
   surchargeReais: string;
   maxPicks: string;
@@ -73,6 +92,10 @@ interface ComboDetailResponse {
       id: string;
       componentProductId: string;
       componentVariantId: string;
+      componentKind?: 'simple' | 'pizza';
+      pizzaSizeId?: string | null;
+      pizzaMaxParts?: number | null;
+      pizzaAllowedFlavorIds?: string[] | null;
       quantity: number;
       surchargeCents: number;
       maxPicks: number | null;
@@ -132,6 +155,7 @@ export function ComboEditorModal({
   const [categories, setCategories] = React.useState<CategoryOption[]>([]);
   const [simpleProducts, setSimpleProducts] = React.useState<ProductOption[]>([]);
   const [variantsCache, setVariantsCache] = React.useState<Record<string, VariantOption[]>>({});
+  const [pizzaCache, setPizzaCache] = React.useState<Record<string, PizzaDetailCache>>({});
   const [salesModeByProduct, setSalesModeByProduct] = React.useState<Record<string, 'single' | 'options'>>({});
   const [labels, setLabels] = React.useState<LabelOption[]>([]);
   const [selectedLabelIds, setSelectedLabelIds] = React.useState<string[]>([]);
@@ -145,8 +169,8 @@ export function ComboEditorModal({
   const [categoryId, setCategoryId] = React.useState('');
   const [description, setDescription] = React.useState('');
   const [pricingMode, setPricingMode] = React.useState<ComboPricingMode>('fixed_plus_surcharges');
-  const [basePriceReais, setBasePriceReais] = React.useState('0,00');
-  const [discountInput, setDiscountInput] = React.useState('0');
+  const [basePriceReais, setBasePriceReais] = React.useState('');
+  const [discountInput, setDiscountInput] = React.useState('');
   const [groups, setGroups] = React.useState<GroupDraft[]>([
     { key: newKey(), name: 'Principais', kind: 'choice', minQuantity: 1, maxQuantity: 1, items: [] },
   ]);
@@ -161,6 +185,56 @@ export function ComboEditorModal({
     const url = URL.createObjectURL(imageFile); setLocalImageUrl(url);
     return () => URL.revokeObjectURL(url);
   }, [imageFile]);
+
+  const loadPizzaMeta = React.useCallback(async (productIds: string[]) => {
+    const missing = [...new Set(productIds)].filter((pid) => pid && !pizzaCache[pid]);
+    if (!missing.length) return;
+    let flavorNames: Record<string, string> = {};
+    try {
+      const flRes = await apiClient<{ items: Array<{ id: string; name: string }> }>('/catalog/pizzas/flavors?limit=200');
+      flavorNames = Object.fromEntries((flRes.items ?? []).map((f) => [f.id, f.name]));
+    } catch {
+      // ignore
+    }
+    const entries = await Promise.all(
+      missing.map(async (pid) => {
+        try {
+          const res = await apiClient<{
+            draft?: { sizes?: PizzaSizeMeta[] };
+            publishedSnapshot?: { sizes?: PizzaSizeMeta[] };
+          }>(`/catalog/pizzas/${pid}`);
+          const sizes: PizzaSizeMeta[] = res.publishedSnapshot?.sizes ?? res.draft?.sizes ?? [];
+          return [pid, { productId: pid, sizes, flavorNames } as PizzaDetailCache] as const;
+        } catch {
+          return [pid, { productId: pid, sizes: [] as PizzaSizeMeta[], flavorNames } as PizzaDetailCache] as const;
+        }
+      }),
+    );
+    setPizzaCache((prev) => {
+      const next = { ...prev };
+      for (const [pid, meta] of entries) next[pid] = meta;
+      return next;
+    });
+    const firstSizeByProd = new Map(
+      entries
+        .filter(([, meta]) => meta.sizes.length > 0)
+        .map(([pid, meta]) => [pid, meta.sizes[0]!] as const),
+    );
+    if (firstSizeByProd.size > 0) {
+      setGroups((prev) =>
+        prev.map((g) => ({
+          ...g,
+          items: g.items.map((it) => {
+            if (it.componentKind !== 'pizza' || it.pizzaSizeId) return it;
+            const first = firstSizeByProd.get(it.componentProductId);
+            return first
+              ? { ...it, pizzaSizeId: first.id, componentVariantId: first.variantId }
+              : it;
+          }),
+        })),
+      );
+    }
+  }, [pizzaCache]);
 
   const loadVariantsForProducts = React.useCallback(async (productIds: string[]) => {
     const missing = [...new Set(productIds)].filter((pid) => pid && !variantsCache[pid]);
@@ -253,6 +327,10 @@ export function ComboEditorModal({
             key: i.id,
             componentProductId: i.componentProductId,
             componentVariantId: i.componentVariantId,
+            componentKind: i.componentKind ?? 'simple',
+            pizzaSizeId: i.pizzaSizeId ?? null,
+            pizzaMaxParts: i.pizzaMaxParts == null ? '' : String(i.pizzaMaxParts),
+            pizzaAllowedFlavorIds: i.pizzaAllowedFlavorIds ?? [],
             quantity: i.quantity,
             surchargeReais: centsToInput(i.surchargeCents),
             maxPicks: i.maxPicks == null ? '' : String(i.maxPicks),
@@ -265,8 +343,14 @@ export function ComboEditorModal({
             ? mappedGroups
             : [{ key: newKey(), name: 'Principais', kind: 'choice', minQuantity: 1, maxQuantity: 1, items: [] }],
         );
-        const compPids = detail.groups.flatMap((g) => g.items.map((i) => i.componentProductId));
-        void loadVariantsForProducts(compPids);
+        const simpleCompPids = detail.groups.flatMap((g) =>
+          g.items.filter((i) => (i.componentKind ?? 'simple') === 'simple').map((i) => i.componentProductId),
+        );
+        const pizzaCompPids = detail.groups.flatMap((g) =>
+          g.items.filter((i) => i.componentKind === 'pizza').map((i) => i.componentProductId),
+        );
+        if (simpleCompPids.length) void loadVariantsForProducts(simpleCompPids);
+        if (pizzaCompPids.length) void loadPizzaMeta(pizzaCompPids);
       } else {
         setComboId(undefined);
         setStatus('draft');
@@ -281,8 +365,8 @@ export function ComboEditorModal({
         setCategoryId(preferredCat);
         setDescription('');
         setPricingMode('fixed_plus_surcharges');
-        setBasePriceReais('0,00');
-        setDiscountInput('0');
+        setBasePriceReais('');
+        setDiscountInput('');
         setGroups([{ key: newKey(), name: 'Principais', kind: 'choice', minQuantity: 1, maxQuantity: 1, items: [] }]);
         setSchedule(fromApiSchedule(null));
         setStoreAvailable(creation.singleStore);
@@ -369,10 +453,23 @@ export function ComboEditorModal({
       groups: groups.map(g => ({ name: g.name.trim(), kind: g.kind,
         minQuantity: g.kind === 'fixed' ? 0 : Number(g.minQuantity),
         maxQuantity: g.kind === 'fixed' ? 1 : Number(g.maxQuantity),
-        items: g.items.map(it => ({ componentProductId: it.componentProductId, componentVariantId: it.componentVariantId,
+        items: g.items.map(it => ({
+          componentProductId: it.componentProductId,
+          componentVariantId: it.componentVariantId,
+          componentKind: it.componentKind,
+          ...(it.componentKind === 'pizza'
+            ? {
+                pizzaSizeId: it.pizzaSizeId,
+                pizzaMaxParts: it.pizzaMaxParts.trim() ? Number(it.pizzaMaxParts) : null,
+                pizzaAllowedFlavorIds: it.pizzaAllowedFlavorIds.length > 0 ? it.pizzaAllowedFlavorIds : null,
+              }
+            : {}),
           quantity: g.kind === 'choice' ? 1 : Number(it.quantity),
           surchargeCents: pricingMode === 'fixed' ? 0 : parseCentsField(it.surchargeReais || '0,00', 'Acréscimo'),
-          maxPicks: it.maxPicks.trim() ? Number(it.maxPicks) : null, isDefault: it.isDefault, modifiersIncluded: it.modifiersIncluded })) })) };
+          maxPicks: it.maxPicks.trim() ? Number(it.maxPicks) : null,
+          isDefault: it.isDefault,
+          modifiersIncluded: it.modifiersIncluded,
+        })) })) };
   }
   async function saveWizard(publish = false, showReview = false) {
     if (inFlightRef.current || storeMismatch) return;
@@ -392,7 +489,10 @@ export function ComboEditorModal({
       if (!validated.success) throw new Error('Adicione um produto em cada conjunto e confira as opções e os limites de escolha.');
       const payload = validated.data;
       const apiSchedule = toApiSchedule(schedule);
-      const basePriceCents = parseCentsField(basePriceReais, 'Preço');
+      const basePriceCents =
+        pricingMode === 'sum_discount_fixed' || pricingMode === 'sum_discount_percent'
+          ? 0
+          : parseCentsField(basePriceReais, 'Preço do combo');
       let id = persistedIdRef.current;
       if (!id) {
         const created = await request<{ productId: string }>('/catalog/combos', 'POST', {
@@ -505,6 +605,10 @@ export function ComboEditorModal({
                   key: newKey(),
                   componentProductId: firstProd,
                   componentVariantId: variantsCache[firstProd]?.[0]?.id ?? '',
+                  componentKind: 'simple',
+                  pizzaSizeId: null,
+                  pizzaMaxParts: '',
+                  pizzaAllowedFlavorIds: [],
                   quantity: 1,
                   surchargeReais: '0,00',
                   maxPicks: '',
@@ -836,20 +940,35 @@ export function ComboEditorModal({
                                     </Button>
                                   </div>
 
-                                  {/* Linha 1: Seletor pesquisável de produto */}
+                                  {/* Linha 1: Seletor pesquisável de produto (tradicionais e pizzas) */}
                                   <div>
-                                    <Label htmlFor={`combo-product-${item.key}`}>Produto</Label>
+                                    <div className="flex items-center justify-between gap-2">
+                                      <Label htmlFor={`combo-product-${item.key}`}>Produto ou Pizza</Label>
+                                      {item.componentKind === 'pizza' && (
+                                        <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-semibold text-primary">
+                                          Pizza
+                                        </span>
+                                      )}
+                                    </div>
                                     <div className="mt-1">
                                       <ProductCombobox
                                         id={`combo-product-${item.key}`}
                                         value={item.componentProductId}
+                                        includePizzas
                                         disabled={saving}
+                                        placeholder="Selecionar produto ou pizza..."
                                         onChange={(pid, opt) => {
                                           setDirty(true);
+                                          const isPizza = opt?.product_kind === 'pizza';
                                           if (opt?.sales_mode) {
                                             setSalesModeByProduct((prev) => ({ ...prev, [pid]: opt.sales_mode! }));
                                           }
-                                          void loadVariantsForProducts([pid]);
+                                          if (isPizza) {
+                                            void loadPizzaMeta([pid]);
+                                          } else {
+                                            void loadVariantsForProducts([pid]);
+                                          }
+                                          const cachedFirstSize = pizzaCache[pid]?.sizes?.[0];
                                           setGroups((prev) =>
                                             prev.map((g, gi) =>
                                               gi === gIdx
@@ -860,7 +979,13 @@ export function ComboEditorModal({
                                                         ? {
                                                             ...it,
                                                             componentProductId: pid,
-                                                            componentVariantId: variantsCache[pid]?.[0]?.id ?? '',
+                                                            componentKind: isPizza ? 'pizza' : 'simple',
+                                                            componentVariantId: isPizza
+                                                              ? (cachedFirstSize?.variantId ?? '')
+                                                              : (variantsCache[pid]?.[0]?.id ?? ''),
+                                                            pizzaSizeId: isPizza ? (cachedFirstSize?.id ?? null) : null,
+                                                            pizzaMaxParts: '',
+                                                            pizzaAllowedFlavorIds: [],
                                                           }
                                                         : it,
                                                     ),
@@ -876,8 +1001,48 @@ export function ComboEditorModal({
                                   {/* Linha 2: Tamanho/opção + Qtd/Limite + Acréscimo */}
                                   <div className={`grid grid-cols-1 gap-3 ${pricingMode === 'fixed' ? 'sm:grid-cols-2' : 'sm:grid-cols-3'}`}>
                                     <div>
-                                      <Label htmlFor={`combo-variant-${item.key}`}>Tamanho ou opção</Label>
-                                      {isSingleDefaultVariant ? (
+                                      <Label htmlFor={`combo-variant-${item.key}`}>
+                                        {item.componentKind === 'pizza' ? 'Tamanho da pizza' : 'Tamanho ou opção'}
+                                      </Label>
+                                      {item.componentKind === 'pizza' ? (
+                                        <select
+                                          id={`combo-variant-${item.key}`}
+                                          className={`${selectClass} mt-1`}
+                                          value={item.pizzaSizeId ?? ''}
+                                          onChange={(e) => {
+                                            const sid = e.target.value;
+                                            const meta = pizzaCache[item.componentProductId];
+                                            const sz = meta?.sizes.find((s) => s.id === sid);
+                                            setDirty(true);
+                                            setGroups((prev) =>
+                                              prev.map((g, gi) =>
+                                                gi === gIdx
+                                                  ? {
+                                                      ...g,
+                                                      items: g.items.map((it, ii) =>
+                                                        ii === iIdx
+                                                          ? {
+                                                              ...it,
+                                                              pizzaSizeId: sid || null,
+                                                              componentVariantId: sz?.variantId ?? '',
+                                                              pizzaAllowedFlavorIds: [],
+                                                            }
+                                                          : it,
+                                                      ),
+                                                    }
+                                                  : g,
+                                              ),
+                                            );
+                                          }}
+                                        >
+                                          <option value="">Selecione o tamanho</option>
+                                          {(pizzaCache[item.componentProductId]?.sizes ?? []).map((sz) => (
+                                            <option key={sz.id} value={sz.id}>
+                                              {sz.name}{sz.slices ? ` (${sz.slices} fatias)` : ''}
+                                            </option>
+                                          ))}
+                                        </select>
+                                      ) : isSingleDefaultVariant ? (
                                         <div
                                           id={`combo-variant-${item.key}`}
                                           className="mt-1 flex h-10 items-center rounded-lg border border-border bg-muted/40 px-3 text-sm text-foreground"
@@ -1019,11 +1184,107 @@ export function ComboEditorModal({
                                       </span>
                                     </label>
                                   </div>
+                                  {/* Linha 4 (Pizza): Regras opcionais de sabores e divisões no combo */}
+                                  {item.componentKind === 'pizza' && (() => {
+                                    const meta = pizzaCache[item.componentProductId];
+                                    const sz = meta?.sizes.find((s) => s.id === item.pizzaSizeId);
+                                    if (!sz) return null;
+                                    return (
+                                      <details className="rounded-lg border border-primary/25 bg-primary/[0.03] px-3 py-2.5 text-xs">
+                                        <summary className="cursor-pointer font-semibold text-foreground">
+                                          Regras desta pizza no combo (opcional)
+                                          <span className="ml-2 font-normal text-muted-foreground">
+                                            {item.pizzaMaxParts ? `Até ${item.pizzaMaxParts} sabor(es)` : 'Divisões padrão'}
+                                            {' · '}
+                                            {item.pizzaAllowedFlavorIds.length > 0
+                                              ? `${item.pizzaAllowedFlavorIds.length} sabor(es) selecionado(s)`
+                                              : 'Todos os sabores ativos'}
+                                          </span>
+                                        </summary>
+                                        <div className="mt-3 space-y-3">
+                                          <div>
+                                            <Label htmlFor={`combo-pizza-parts-${item.key}`} className="text-xs">
+                                              Máximo de sabores neste combo
+                                            </Label>
+                                            <select
+                                              id={`combo-pizza-parts-${item.key}`}
+                                              className={`${selectClass} mt-1 h-9 text-xs`}
+                                              value={item.pizzaMaxParts}
+                                              onChange={(e) => {
+                                                const v = e.target.value;
+                                                setDirty(true);
+                                                setGroups((prev) =>
+                                                  prev.map((g, gi) =>
+                                                    gi === gIdx
+                                                      ? { ...g, items: g.items.map((it, ii) => (ii === iIdx ? { ...it, pizzaMaxParts: v } : it)) }
+                                                      : g,
+                                                  ),
+                                                );
+                                              }}
+                                            >
+                                              <option value="">Usar limite padrão do tamanho ({Math.max(...(sz.divisions.length ? sz.divisions : [1]))} sabores)</option>
+                                              {sz.divisions.map((d) => (
+                                                <option key={d} value={String(d)}>
+                                                  {d === 1 ? 'Apenas 1 sabor (inteira)' : `Até ${d} sabores`}
+                                                </option>
+                                              ))}
+                                            </select>
+                                          </div>
+
+                                          {sz.flavors.length > 0 && (
+                                            <div className="space-y-1.5">
+                                              <p className="font-medium text-foreground">
+                                                Sabores permitidos neste combo
+                                              </p>
+                                              <p className="text-[11px] text-muted-foreground">
+                                                Deixe todos desmarcados para liberar todos os sabores ativos deste tamanho, ou marque apenas os que entram na promoção.
+                                              </p>
+                                              <div className="grid max-h-40 grid-cols-1 gap-1.5 overflow-y-auto rounded-lg border border-border bg-background p-2 sm:grid-cols-2">
+                                                {sz.flavors.map((fl) => {
+                                                  const checked = item.pizzaAllowedFlavorIds.includes(fl.flavorId);
+                                                  const flName = meta?.flavorNames[fl.flavorId] ?? 'Sabor';
+                                                  return (
+                                                    <label key={fl.flavorId} className="flex items-center gap-2 text-xs cursor-pointer">
+                                                      <input
+                                                        type="checkbox"
+                                                        checked={checked}
+                                                        onChange={(e) => {
+                                                          const on = e.target.checked;
+                                                          setDirty(true);
+                                                          setGroups((prev) =>
+                                                            prev.map((g, gi) =>
+                                                              gi === gIdx
+                                                                ? {
+                                                                    ...g,
+                                                                    items: g.items.map((it, ii) => {
+                                                                      if (ii !== iIdx) return it;
+                                                                      const nextIds = on
+                                                                        ? [...it.pizzaAllowedFlavorIds, fl.flavorId]
+                                                                        : it.pizzaAllowedFlavorIds.filter((id) => id !== fl.flavorId);
+                                                                      return { ...it, pizzaAllowedFlavorIds: nextIds };
+                                                                    }),
+                                                                  }
+                                                                : g,
+                                                            ),
+                                                          );
+                                                        }}
+                                                      />
+                                                      <span className="truncate">{flName}</span>
+                                                    </label>
+                                                  );
+                                                })}
+                                              </div>
+                                            </div>
+                                          )}
+                                        </div>
+                                      </details>
+                                    );
+                                  })()}
                                 </div>
                               );
                             })}
                             <Button type="button" size="sm" variant="outline" onClick={() => addItemToGroup(gIdx)}>
-                              <Plus className="mr-1.5 h-3.5 w-3.5" /> Adicionar produto
+                              <Plus className="mr-1.5 h-3.5 w-3.5" /> Adicionar produto ou pizza
                             </Button>
                           </div>
                         </div>
@@ -1031,49 +1292,250 @@ export function ComboEditorModal({
                     </div>
                   )}
 
-                  {tab === 'price' && <div className="space-y-4">                      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                        <div>
-                          <Label htmlFor="combo-pricing-mode" required>Como calcular o preço</Label>
-                          <select
-                            id="combo-pricing-mode"
-                            className={selectClass}
-                            value={pricingMode}
-                            onChange={(e) => { setDirty(true); setPricingMode(e.target.value as ComboPricingMode); }}
-                          >
-                            <option value="fixed">Preço fixo (sem acréscimos)</option>
-                            <option value="fixed_plus_surcharges">Preço base + acréscimos das escolhas</option>
-                            <option value="sum_discount_fixed">Soma dos itens − desconto fixo (R$)</option>
-                            <option value="sum_discount_percent">Soma dos itens − desconto (%)</option>
-                          </select>
-                        </div>
-                        <div>
-                          <Label htmlFor="combo-base-price" required>Preço base (R$)</Label>
-                          <Input
-                            id="combo-base-price"
-                            inputMode="decimal"
-                            value={basePriceReais}
-                            onChange={(e) => { setDirty(true); setBasePriceReais(e.target.value); }}
-                          />
-                        </div>
-                        {(pricingMode === 'sum_discount_fixed' || pricingMode === 'sum_discount_percent') && (
+                  {tab === 'price' && (() => {
+                    const isSumDiscount =
+                      pricingMode === 'sum_discount_fixed' || pricingMode === 'sum_discount_percent';
+                    const modeExplanation: Record<ComboPricingMode, string> = {
+                      fixed:
+                        'O cliente paga sempre o preço fixo informado acima pelo combo, independente dos itens escolhidos (complementos pagos seguem a regra de cada item).',
+                      fixed_plus_surcharges:
+                        'O cliente paga o preço fixo do combo somado aos acréscimos configurados em itens especiais (se houver).',
+                      sum_discount_fixed:
+                        'O sistema soma automaticamente o preço real de cada item escolhido pelo cliente e subtrai o desconto fixo em reais informado acima.',
+                      sum_discount_percent:
+                        'O sistema soma automaticamente o preço real de cada item escolhido pelo cliente e aplica o percentual de desconto informado acima.',
+                    };
+
+                    // Resumo amigável em tempo real baseado nos itens selecionados na aba 2
+                    const summaryLines: Array<{ label: string; minCents: number; varies: boolean; groupKind: 'fixed' | 'choice' }> = [];
+                    let totalItemsMinCents = 0;
+                    let totalItemsVaries = false;
+
+                    for (const g of groups) {
+                      const pricedItems = g.items
+                        .map((it) => {
+                          if (!it.componentProductId) return null;
+                          if (it.componentKind === 'pizza') {
+                            const meta = pizzaCache[it.componentProductId];
+                            const sz = meta?.sizes.find((s) => s.id === it.pizzaSizeId);
+                            const fls = (sz?.flavors ?? []).filter((f) =>
+                              it.pizzaAllowedFlavorIds.length > 0
+                                ? it.pizzaAllowedFlavorIds.includes(f.flavorId)
+                                : true,
+                            );
+                            const prices = fls.map((f) => f.priceCents);
+                            const minCents = prices.length ? Math.min(...prices) : 0;
+                            const maxCents = prices.length ? Math.max(...prices) : 0;
+                            const prodName =
+                              simpleProducts.find((p) => p.id === it.componentProductId)?.name || 'Pizza';
+                            return {
+                              label: `${sz?.name ? `${prodName} · ${sz.name}` : prodName}`,
+                              minCents,
+                              maxCents,
+                              qty: g.kind === 'fixed' ? Math.max(1, Number(it.quantity) || 1) : 1,
+                              maxPicks: it.maxPicks.trim() ? Number(it.maxPicks) : g.maxQuantity,
+                            };
+                          }
+                          const vars = variantsCache[it.componentProductId] ?? [];
+                          const v = vars.find((vr) => vr.id === it.componentVariantId) ?? vars[0];
+                          const prodName =
+                            simpleProducts.find((p) => p.id === it.componentProductId)?.name || 'Produto';
+                          const varSuffix =
+                            v && v.name && v.name !== 'Padrão' && v.name !== 'Padrao' ? ` · ${v.name}` : '';
+                          return {
+                            label: `${prodName}${varSuffix}`,
+                            minCents: v?.price_cents ?? 0,
+                            maxCents: v?.price_cents ?? 0,
+                            qty: g.kind === 'fixed' ? Math.max(1, Number(it.quantity) || 1) : 1,
+                            maxPicks: it.maxPicks.trim() ? Number(it.maxPicks) : g.maxQuantity,
+                          };
+                        })
+                        .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+                      if (g.kind === 'fixed') {
+                        for (const pi of pricedItems) {
+                          const lineMin = pi.minCents * pi.qty;
+                          const varies = pi.maxCents > pi.minCents;
+                          if (varies) totalItemsVaries = true;
+                          totalItemsMinCents += lineMin;
+                          summaryLines.push({
+                            label: `${pi.qty}× ${pi.label}`,
+                            minCents: lineMin,
+                            varies,
+                            groupKind: 'fixed',
+                          });
+                        }
+                      } else if (pricedItems.length > 0) {
+                        const sorted = [...pricedItems].sort((a, b) => a.minCents - b.minCents);
+                        let need = Math.max(0, Number(g.minQuantity) || 0);
+                        let gMin = 0;
+                        const minItemPrice = sorted[0]!.minCents;
+                        const maxItemPrice = Math.max(...sorted.map((x) => x.maxCents));
+                        const gVaries =
+                          maxItemPrice > minItemPrice ||
+                          (Number(g.maxQuantity) || 1) > (Number(g.minQuantity) || 0);
+                        for (const pi of sorted) {
+                          if (need <= 0) break;
+                          const take = Math.min(need, Math.max(1, pi.maxPicks || g.maxQuantity || 1));
+                          gMin += take * pi.minCents;
+                          need -= take;
+                        }
+                        if (gVaries) totalItemsVaries = true;
+                        totalItemsMinCents += gMin;
+                        summaryLines.push({
+                          label: `${g.name || 'Escolha'} (${g.minQuantity === g.maxQuantity ? `${g.minQuantity} item(ns)` : `${g.minQuantity} a ${g.maxQuantity} itens`})`,
+                          minCents: gMin,
+                          varies: gVaries,
+                          groupKind: 'choice',
+                        });
+                      }
+                    }
+
+                    const parsedBase = parseBrlReaisToCents(basePriceReais || '');
+                    const parsedDiscReais = parseBrlReaisToCents(discountInput || '');
+                    const parsedDiscPct = Number(discountInput || '0');
+                    let finalComboCents: number | null = null;
+                    if (pricingMode === 'fixed' || pricingMode === 'fixed_plus_surcharges') {
+                      finalComboCents = parsedBase.ok && parsedBase.cents != null ? parsedBase.cents : null;
+                    } else if (pricingMode === 'sum_discount_fixed') {
+                      const d = parsedDiscReais.ok && parsedDiscReais.cents != null ? parsedDiscReais.cents : 0;
+                      finalComboCents = Math.max(0, totalItemsMinCents - d);
+                    } else if (pricingMode === 'sum_discount_percent') {
+                      const pct = Number.isFinite(parsedDiscPct)
+                        ? Math.max(0, Math.min(100, Math.trunc(parsedDiscPct)))
+                        : 0;
+                      finalComboCents = totalItemsMinCents - Math.floor((totalItemsMinCents * pct) / 100);
+                    }
+                    const savingsCents =
+                      finalComboCents != null ? Math.max(0, totalItemsMinCents - finalComboCents) : 0;
+                    const savingsPct =
+                      totalItemsMinCents > 0 && savingsCents > 0
+                        ? Math.round((savingsCents / totalItemsMinCents) * 100)
+                        : 0;
+
+                    return (
+                      <div className="space-y-4">
+                        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                           <div>
-                            <Label htmlFor="combo-discount">
-                              {pricingMode === 'sum_discount_percent' ? 'Desconto (%)' : 'Desconto fixo (R$)'}
-                            </Label>
-                            <Input
-                              id="combo-discount"
-                              inputMode="decimal"
-                              value={discountInput}
-                              onChange={(e) => { setDirty(true); setDiscountInput(e.target.value); }}
-                            />
+                            <Label htmlFor="combo-pricing-mode" required>Como calcular o preço</Label>
+                            <select
+                              id="combo-pricing-mode"
+                              className={selectClass}
+                              value={pricingMode}
+                              onChange={(e) => {
+                                setDirty(true);
+                                setPricingMode(e.target.value as ComboPricingMode);
+                              }}
+                            >
+                              <option value="fixed">Preço fixo (sem acréscimos)</option>
+                              <option value="fixed_plus_surcharges">Preço fixo + acréscimos de itens especiais</option>
+                              <option value="sum_discount_fixed">Soma dos itens − desconto fixo (R$)</option>
+                              <option value="sum_discount_percent">Soma dos itens − desconto (%)</option>
+                            </select>
+                          </div>
+
+                          {!isSumDiscount ? (
+                            <div>
+                              <Label htmlFor="combo-base-price" required>Preço do combo (R$)</Label>
+                              <Input
+                                id="combo-base-price"
+                                inputMode="decimal"
+                                placeholder="Ex.: 59,90"
+                                value={basePriceReais}
+                                onChange={(e) => {
+                                  setDirty(true);
+                                  setBasePriceReais(e.target.value);
+                                }}
+                              />
+                            </div>
+                          ) : (
+                            <div>
+                              <Label htmlFor="combo-discount" required>
+                                {pricingMode === 'sum_discount_percent' ? 'Desconto (%)' : 'Desconto fixo (R$)'}
+                              </Label>
+                              <Input
+                                id="combo-discount"
+                                inputMode="decimal"
+                                placeholder={pricingMode === 'sum_discount_percent' ? 'Ex.: 10' : 'Ex.: 10,00'}
+                                value={discountInput}
+                                onChange={(e) => {
+                                  setDirty(true);
+                                  setDiscountInput(e.target.value);
+                                }}
+                              />
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Resumo amigável dos itens selecionados e valor pós-desconto */}
+                        {summaryLines.length > 0 && (
+                          <div className="rounded-xl border border-primary/25 bg-primary/[0.03] p-4 space-y-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <p className="text-xs font-semibold uppercase tracking-wide text-primary">
+                                Resumo estimado do preço
+                              </p>
+                              {savingsCents > 0 && (
+                                <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+                                  Economia de {formatCurrencyCentsBRL(savingsCents)}
+                                  {savingsPct > 0 ? ` (${savingsPct}%)` : ''}
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="divide-y divide-border/60 rounded-lg border border-border/70 bg-background/80">
+                              {summaryLines.map((line, idx) => (
+                                <div key={idx} className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
+                                  <span className="truncate font-medium text-foreground">{line.label}</span>
+                                  <span className="shrink-0 text-muted-foreground">
+                                    {line.varies ? 'a partir de ' : ''}
+                                    <strong className="text-foreground">
+                                      {formatCurrencyCentsBRL(line.minCents)}
+                                    </strong>
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+
+                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                              <div className="rounded-lg border border-border bg-background px-3 py-2">
+                                <p className="text-[11px] text-muted-foreground">
+                                  Valor dos itens separados
+                                </p>
+                                <p className="text-sm font-semibold text-foreground">
+                                  {totalItemsVaries ? 'a partir de ' : ''}
+                                  {formatCurrencyCentsBRL(totalItemsMinCents)}
+                                </p>
+                              </div>
+                              <div className="rounded-lg border border-primary/30 bg-primary/10 px-3 py-2">
+                                <p className="text-[11px] text-primary">
+                                  {isSumDiscount ? 'Valor do combo com desconto' : 'Valor final do combo'}
+                                </p>
+                                <p className="text-base font-bold text-foreground">
+                                  {finalComboCents != null ? (
+                                    <>
+                                      {isSumDiscount && totalItemsVaries ? 'a partir de ' : ''}
+                                      {formatCurrencyCentsBRL(finalComboCents)}
+                                    </>
+                                  ) : (
+                                    <span className="text-xs font-normal text-muted-foreground">
+                                      Informe o preço acima
+                                    </span>
+                                  )}
+                                </p>
+                              </div>
+                            </div>
                           </div>
                         )}
+
+                        <div className="rounded-xl border border-border bg-muted/25 p-3.5 text-sm text-muted-foreground space-y-1">
+                          <p className="font-medium text-foreground">{modeExplanation[pricingMode]}</p>
+                          <p className="text-xs">
+                            Estimativa baseada nos preços atuais dos itens. Sabores mais caros, bordas ou adicionais pagos podem alterar o total final.
+                          </p>
+                        </div>
                       </div>
-
-
-                    <p className="text-sm text-muted-foreground">Preço fixo: dois açaís por R$ 30. Com acréscimos: escolha premium soma ao valor. Desconto em reais ou percentual: aplicado sobre os produtos escolhidos.</p>
-                    <p className="text-sm text-muted-foreground">Ao continuar, o preço mínimo é validado para esta unidade. Complementos pagos e escolhas podem alterar o total.</p>
-                  </div>}
+                    );
+                  })()}
                   {tab === 'publish' && (
                     <div className="space-y-4">
                       <Button type="button" variant="outline" onClick={() => void saveWizard(false, true)} disabled={saving || storeMismatch}>Atualizar prévia</Button>

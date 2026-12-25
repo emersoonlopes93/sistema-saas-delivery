@@ -677,7 +677,7 @@ async function main() {
     await mwPage.getByRole('button', { name: /Adicionar produto/i }).first().click();
     const compCombobox = mwPage.getByRole('dialog').locator('button[id^="combo-product-"]').first();
     let failComboboxOnce = true;
-    await mwPage.route('**/api/catalog/products?*', async (route) => {
+    await mwPage.route('**/api/catalog/{products,unified}?*', async (route) => {
       if (failComboboxOnce && route.request().method() === 'GET') {
         failComboboxOnce = false;
         return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ message: 'Erro simulado no combobox' }) });
@@ -689,7 +689,7 @@ async function main() {
     await comboSearchInput.waitFor({ state: 'visible' });
     await comboSearchInput.fill('Burger Classico');
     await mwPage.getByRole('button', { name: /Tentar novamente/i }).waitFor({ state: 'visible', timeout: 10000 });
-    await mwPage.unroute('**/api/catalog/products?*');
+    await mwPage.unroute('**/api/catalog/{products,unified}?*');
     await mwPage.getByRole('button', { name: /Tentar novamente/i }).click();
     await mwPage.getByRole('option', { name: /Burger Classico/i }).filter({ hasNotText: 'cópia' }).first().click();
     // Quando variante única se chama "Padrão", exibe "Preço único (...)" sem seletor artificial

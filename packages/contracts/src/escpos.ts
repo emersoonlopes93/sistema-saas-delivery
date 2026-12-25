@@ -37,6 +37,7 @@ export type PrintableOrderComboComponent = {
   groupName: string;
   productName: string;
   variantName?: string | null;
+  pizzaFlavors?: string[];
   modifiers?: Array<{ optionName: string; quantity: number }>;
 };
 
@@ -390,6 +391,9 @@ function buildDocumentSegments(options: RenderPrintTemplateOptions): {
         ? `- ${comp.productName} (${comp.variantName})`
         : `- ${comp.productName}`;
       pushLines(wrapLine(compTitle, columns, '  '));
+      for (const fl of comp.pizzaFlavors ?? []) {
+        pushLines(wrapLine(`* ${fl}`, columns, '    '));
+      }
       for (const mod of comp.modifiers ?? []) {
         const modText = `+ ${mod.quantity > 1 ? `${mod.quantity}x ` : ''}${mod.optionName}`;
         pushLines(wrapLine(modText, columns, '    '));
