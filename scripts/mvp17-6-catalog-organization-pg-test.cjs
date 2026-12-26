@@ -40,17 +40,26 @@ async function main(){
     sql(readFileSync(resolve(dir,migration),'utf8'));
     const t='11111111-1111-4111-8111-111111111111',u='22222222-2222-4222-8222-222222222222';
     const a='33333333-3333-4333-8333-333333333331',b='33333333-3333-4333-8333-333333333332',c='33333333-3333-4333-8333-333333333333';
-    const actor='44444444-4444-4444-8444-444444444444',p='55555555-5555-4555-8555-555555555551';
+    const actor='44444444-4444-4444-8444-444444444444',p='55555555-5555-4555-8555-555555555551',p2='55555555-5555-4555-8555-555555555552';
+    const g='66666666-6666-4666-8666-666666666661',o='77777777-7777-4777-8777-777777777771';
     sql(`
       INSERT INTO auth.users(id,email) VALUES('${actor}','organization@test.local');
-      INSERT INTO public.profiles(id,email,full_name) VALUES('${actor}','organization@test.local','Owner');
+      INSERT INTO public.profiles(id,email,full_name) VALUES('${actor}','organization@test.local','Owner') ON CONFLICT (id) DO NOTHING;
       INSERT INTO public.tenants(id,name,slug) VALUES('${t}','Tenant A','org-a'),('${u}','Tenant B','org-b');
       INSERT INTO public.catalog_categories(id,tenant_id,name,slug,position) VALUES
-       ('${a}','${t}','A','a',0),('${b}','${t}','B','b',0),('${c}','${u}','C','c',9);
-      INSERT INTO public.catalog_products(id,tenant_id,category_id,name,status) VALUES('${p}','${t}','${a}','Produto','archived');
+       ('${a}','${t}','Categoria A','a',0),('${b}','${t}','Categoria B','b',0),('${c}','${u}','Categoria C','c',9);
+      INSERT INTO public.catalog_products(id,tenant_id,category_id,name,status) VALUES('${p}','${t}','${a}','Produto A','archived'),('${p2}','${t}','${a}','Produto B','draft');
+      INSERT INTO public.catalog_modifier_groups(id,tenant_id,name,max_quantity) VALUES('${g}','${t}','Grupo teste',3);
+      INSERT INTO public.catalog_modifier_options(id,tenant_id,group_id,name) VALUES('${o}','${t}','${g}','Opção teste');
     `);
     const list=()=>JSON.parse(sql(`SET ROLE service_role; SELECT public.catalog_organization_snapshot('${t}','categories',NULL);`)).items;
     assert.deepEqual(list().map(x=>x.id),[a,b]);
+    const snapshot=(section,parent=null)=>JSON.parse(sql(`SET ROLE service_role; SELECT public.catalog_organization_snapshot('${t}','${section}',${parent?"'"+parent+"'":'NULL'});`)).items;
+    assert.deepEqual(snapshot('products',a).map(x=>[x.id,x.position,x.status]),[[p,0,'archived'],[p2,0,'draft']]);
+    assert.deepEqual(snapshot('groups').map(x=>[x.id,x.position,x.item_count]),[[g,0,1]]);
+    assert.deepEqual(snapshot('options',g).map(x=>[x.id,x.position]),[[o,0]]);
+    sql(`SET ROLE service_role; SELECT public.catalog_organization_reorder('${t}','products','${a}',ARRAY['${p}','${p2}']::uuid[],ARRAY['${p2}','${p}']::uuid[]);`);
+    assert.deepEqual(snapshot('products',a).map(x=>[x.id,x.position]),[[p2,0],[p,1]]);
     const reorder=(expected,next)=>`SET ROLE service_role; SELECT public.catalog_organization_reorder('${t}','categories',NULL,ARRAY[${expected.map(i=>"'"+i+"'").join(',')}]::uuid[],ARRAY[${next.map(i=>"'"+i+"'").join(',')}]::uuid[]);`;
     sql(reorder([a,b],[b,a]));
     assert.deepEqual(list().map(x=>[x.id,x.position]),[[b,0],[a,1]]);

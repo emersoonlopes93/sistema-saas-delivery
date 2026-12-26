@@ -31,3 +31,7 @@ Migration #90: 20261226120000_mvp17_6_catalog_organization.sql. Acrescenta RPCs 
 ## Gates
 
 CI inclui testes offline, ensaio PostgreSQL descartável e Playwright desktop/mobile. A execução local deste candidato usa espelho textual verificado do GitHub; assets binários não espelhados são preservados na árvore original no commit remoto. Ensaio SQL e E2E dependem de Docker e Chromium disponíveis na CI. Não aplicar migration DEV/PROD, integrar a main ou promover frontends sem gates independentes e autorização. Backup lógico e restauração antes de aplicar a migration; pós-check de sincronização, ACL e RLS. Deploy coordenado de API, Gestor Web e Storefront; APK Android após homologação.
+
+## Correção da CI — PR #124
+
+No commit 362543501c6108f6245981ca903027665da987de, os builds Android do Gestor e Entregador passaram, assim como os testes offline da etapa build-and-test. O primeiro ensaio PostgreSQL falhou ao interpretar `position` como palavra-chave em `RETURNS TABLE` da migration #90. A correção delimita o identificador, mantendo a propriedade JSON `position`, e ajusta a fixture de nomes de categorias às constraints reais. O teste de organização também passa a exercitar listagem e ordenação de produtos, leitura de grupos e opções. Testes API direcionados 6/6, sintaxe JavaScript e verificação documental aprovados localmente; o ensaio PostgreSQL depende da CI (Docker indisponível neste executor). Sem aplicação remota.
