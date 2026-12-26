@@ -180,7 +180,7 @@ test('Products: reorder categories and perform selection per row, page and compl
   await setupMockMerchantSession(page);
   const a='44444444-4444-4444-8444-444444444451',b='44444444-4444-4444-8444-444444444452';
   const row=(id,name,position)=>({id,name,position,status:'active',kind:'category',updated_at:'2026-12-26T12:00:00Z',item_count:3,category_name:null});
-  let cats=[row(a,'Bebidas',0),row(b,'Lanches',1)];
+  let cats=[row(a,'Bebidas',0),row(b,'Pizzas Salgadas Especiais da Casa',1)];
   const product=(id,name,status,kind='simple',categoryId=a)=>({id,name,position:0,status,kind,updated_at:'2026-12-26T12:00:00Z',item_count:0,category_name:'Bebidas',categoryId});
   let products=[
     product('55555555-5555-4555-8555-555555555551','Suco', 'active'),
@@ -218,6 +218,32 @@ test('Products: reorder categories and perform selection per row, page and compl
   await page.setViewportSize({width:1280,height:900});
   await page.goto('/catalog/products');
   await expect(page.getByRole('heading',{name:'Produtos',exact:true})).toBeVisible();
+  for (const width of [320,390]) {
+    await page.setViewportSize({width,height:844});
+    const toolbar=page.getByTestId('product-toolbar');
+    const order=toolbar.getByRole('button',{name:'Ordenar categorias',exact:true});
+    const select=toolbar.getByRole('button',{name:'Selecionar produtos',exact:true});
+    await expect(order).toBeVisible();
+    await expect(select).toBeVisible();
+    const orderBox=await order.boundingBox(), selectBox=await select.boundingBox();
+    expect(Math.abs(orderBox.y-selectBox.y)).toBeLessThan(2);
+    expect(orderBox.height).toBeGreaterThanOrEqual(44);
+    const more=toolbar.locator('summary[aria-label="Mais ações do cardápio"]');
+    await more.click();
+    await expect(toolbar.getByRole('link',{name:'Importar cardápio',exact:true})).toBeVisible();
+    await expect(toolbar.getByRole('button',{name:/Sabores de pizza/})).toBeVisible();
+    await more.click();
+    const filters=page.getByRole('button',{name:/^Filtros/});
+    await expect(page.locator('#filter-status')).toBeHidden();
+    await filters.click();
+    await expect(page.locator('#filter-status')).toBeVisible();
+    await filters.click();
+    const category=page.getByRole('heading',{name:'Pizzas Salgadas Especiais da Casa',exact:true});
+    await expect(category).toBeVisible();
+    await expect.poll(()=>category.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
+    await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1)).toBe(true);
+  }
+  await page.setViewportSize({width:1280,height:900});
   await page.getByRole('button',{name:'Ordenar categorias',exact:true}).click();
   const source=page.getByRole('button',{name:'Arrastar Bebidas'}),target=page.locator(`[data-org-item="${b}"]`);
   await expect(source).toBeVisible();

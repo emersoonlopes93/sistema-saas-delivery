@@ -141,14 +141,14 @@ export function ProductBulkToolbar({bulk,visible}:{bulk:Bulk;visible:VisibleItem
   const actions:Action[]=['pause','activate','archive','restore'];
   const icons={pause:Pause,activate:Play,archive:Archive,restore:RotateCcw};
   const confirmation=bulk.confirmation;
-  return <section aria-label="Ações em lote de produtos" className="catalog-org catalog-org-actions space-y-2 rounded-xl border border-border bg-card p-3">
-    <div className="flex flex-wrap items-center gap-2">
-      <label className="flex min-h-11 items-center gap-2 text-sm"><input type="checkbox" aria-label="Selecionar itens desta página" checked={all} disabled={bulk.busy||!candidates.length} onChange={()=>void bulk.selectVisible(candidates)}/> Selecionar página ({candidates.length})</label>
+  return <section aria-label="Ações em lote de produtos" className="catalog-org catalog-org-actions min-w-0 space-y-2 rounded-xl border border-border bg-card p-2 sm:p-3">
+    <div className="flex min-w-0 flex-wrap items-center gap-2">
+      <label className="flex min-h-11 min-w-0 items-center gap-2 text-sm"><input type="checkbox" aria-label="Selecionar itens desta página" checked={all} disabled={bulk.busy||!candidates.length} onChange={()=>void bulk.selectVisible(candidates)}/> Selecionar página ({candidates.length})</label>
       <strong className="text-sm">{bulk.count} selecionados</strong>
       <Button type="button" variant="ghost" size="sm" disabled={bulk.busy} onClick={bulk.clear}><X size={16}/> Limpar</Button>
     </div>
     {bulk.count>0&&<div className="flex flex-wrap gap-2">
-      {actions.map(action=>{const count=bulk.actionCount(action),Icon=icons[action];return count>0&&<Button key={action} type="button" variant="outline" className="min-h-11 gap-1.5" disabled={bulk.busy} onClick={()=>bulk.setConfirmation(action)}><Icon size={16}/> {labels[action]} ({count})</Button>;})}
+      {actions.map(action=>{const count=bulk.actionCount(action),Icon=icons[action];return count>0&&<Button key={action} type="button" variant="outline" className="min-h-11 max-w-full gap-1.5 whitespace-normal px-2.5 sm:px-4" disabled={bulk.busy} onClick={()=>bulk.setConfirmation(action)}><Icon size={16}/> {labels[action]} ({count})</Button>;})}
     </div>}
     <p className="text-xs text-muted-foreground">A seleção permanece ao mudar de página. A seleção de categoria inclui todos os itens elegíveis, mesmo fora da busca atual.</p>
     {bulk.busy&&<p role="status" className="text-sm">Processando…</p>}
@@ -172,8 +172,8 @@ export function ProductBulkCheckbox({bulk,item}:{bulk:Bulk;item:VisibleItem}){
 export function ProductCategorySelection({bulk,id,name,archivedOnly=false,fixedKind}:{bulk:Bulk;id:string;name:string;archivedOnly?:boolean;fixedKind?:Kind}){
   if(!bulk.active)return null;
   const selectedCount=Array.from(bulk.selected.values()).filter(item=>item.categoryId===id).length;
-  return <div className="flex flex-wrap items-center gap-1">
-    <Button variant="outline" size="sm" className="min-h-11 gap-1.5" type="button" disabled={bulk.busy} aria-label={'Selecionar todos os itens de '+name} onClick={()=>void bulk.selectCategory(id,name,archivedOnly,fixedKind)}><CheckSquare size={15}/> Selecionar categoria{selectedCount>0?` (${selectedCount})`:''}</Button>
+  return <div className="flex min-w-0 flex-wrap items-center gap-1">
+    <Button variant="outline" size="sm" className="min-h-11 max-w-full gap-1.5 whitespace-normal" type="button" disabled={bulk.busy} aria-label={'Selecionar todos os itens de '+name} onClick={()=>void bulk.selectCategory(id,name,archivedOnly,fixedKind)}><CheckSquare size={15}/> Selecionar categoria{selectedCount>0?` (${selectedCount})`:''}</Button>
     {selectedCount>0&&<Button variant="ghost" size="sm" type="button" disabled={bulk.busy} aria-label={'Limpar seleção de '+name} onClick={()=>bulk.deselectCategory(id)}><X size={15}/></Button>}
   </div>;
 }

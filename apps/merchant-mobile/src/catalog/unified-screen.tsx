@@ -423,9 +423,9 @@ export function UnifiedCatalogScreen() {
         }
       />
 
-      {(bulk.canOrder||bulk.canManage)&&<div className="flex flex-wrap gap-2">
-        {bulk.canOrder&&<button type="button" className="ds-btn ds-btn-outline" aria-expanded={orderCategories} disabled={bulk.busy||bulk.active} onClick={()=>setOrderCategories(v=>!v)}><GripVertical size={17}/> {orderCategories?"Concluir ordenação":"Ordenar categorias"}</button>}
-        {bulk.canManage&&<button type="button" className={bulk.active?"ds-btn ds-btn-primary":"ds-btn ds-btn-outline"} aria-pressed={bulk.active} disabled={bulk.busy||orderCategories} onClick={bulk.toggleMode}><CheckSquare size={17}/> {bulk.active?"Concluir seleção":"Selecionar produtos"}</button>}
+      {(bulk.canOrder||bulk.canManage)&&<div className={`grid min-w-0 gap-2 ${bulk.canOrder&&bulk.canManage?"grid-cols-2":"grid-cols-1"}`}>
+        {bulk.canOrder&&<button type="button" className="ds-btn ds-btn-outline min-w-0" style={{minHeight:44,padding:"8px 6px",gap:4,fontSize:13}} aria-label={orderCategories?"Concluir ordenação":"Ordenar categorias"} aria-expanded={orderCategories} disabled={bulk.busy||bulk.active} onClick={()=>setOrderCategories(v=>!v)}><GripVertical size={17} className="shrink-0"/> <span className="min-[400px]:hidden">{orderCategories?"Concluir":"Ordenar"}</span><span className="hidden min-[400px]:inline">{orderCategories?"Concluir ordenação":"Ordenar categorias"}</span></button>}
+        {bulk.canManage&&<button type="button" className={(bulk.active?"ds-btn ds-btn-primary":"ds-btn ds-btn-outline")+" min-w-0"} style={{minHeight:44,padding:"8px 6px",gap:4,fontSize:13}} aria-label={bulk.active?"Concluir seleção":"Selecionar produtos"} aria-pressed={bulk.active} disabled={bulk.busy||orderCategories} onClick={bulk.toggleMode}><CheckSquare size={17} className="shrink-0"/> <span className="min-[400px]:hidden">{bulk.active?"Concluir":"Selecionar"}</span><span className="hidden min-[400px]:inline">{bulk.active?"Concluir seleção":"Selecionar produtos"}</span></button>}
       </div>}
       {orderCategories&&bulk.canOrder&&<CatalogOrganizationPanel key={scopeKey+":order"} request={organizationRequest} fixedCategories reorderOnly onChanged={async()=>{await queries.invalidateQueries();}}/>}
 
@@ -445,7 +445,7 @@ export function UnifiedCatalogScreen() {
         items={KIND_TABS}
       />
 
-      <div className="catalog-filter-row">
+      <div className="catalog-filter-row" style={{display:"grid",gridTemplateColumns:"auto minmax(0,1fr)",overflow:"visible"}}>
         <button
           type="button"
           className={`catalog-filter-btn ${activeFilterCount > 0 ? "is-active" : ""}`}
@@ -459,7 +459,7 @@ export function UnifiedCatalogScreen() {
         </button>
         <select
           aria-label="Filtrar por categoria"
-          style={{ minHeight: 36, width: "auto", padding: "0 10px", fontSize: 12.5, borderRadius: 999 }}
+          style={{ minHeight: 44, minWidth:0, width:"100%", padding:"0 10px", fontSize:12.5, borderRadius:999 }}
           value={filters.categoryId}
           onChange={(e) => updateFilter("categoryId", e.target.value)}
         >
@@ -470,24 +470,12 @@ export function UnifiedCatalogScreen() {
             </option>
           ))}
         </select>
-        <select
-          aria-label="Filtrar por status"
-          style={{ minHeight: 36, width: "auto", padding: "0 10px", fontSize: 12.5, borderRadius: 999 }}
-          value={filters.status}
-          onChange={(e) =>
-            updateFilter("status", e.target.value as UnifiedFilterState["status"])
-          }
-        >
-          <option value="">Status</option>
-          <option value="active">Ativos</option>
-          <option value="paused">Pausados</option>
-          <option value="draft">Rascunhos</option>
-          <option value="archived">Arquivados</option>
-        </select>
+
       </div>
 
       {activeFilterCount > 0 && (
         <div className="catalog-active-filters" aria-label="Filtros ativos">
+          {filters.status&&<button type="button" className="active-filter-chip" onClick={()=>updateFilter("status","")}><span>{commercialStatusLabel(filters.status)}</span><X size={13}/></button>}
           {filters.availability && (
             <button
               type="button"
@@ -550,11 +538,12 @@ export function UnifiedCatalogScreen() {
                     <h2 className="text-sm font-semibold">{item.category_name}</h2>
                     <ProductCategorySelection bulk={bulk} id={item.category_id} name={item.category_name} archivedOnly={filters.status==="archived"}/>
                   </div>}
-                <article className="product-card" style={bulk.active?{gap:6}:undefined}>
+                <article className="product-card" style={{flexWrap:"wrap",gap:bulk.active?6:8}}>
                   <ProductBulkCheckbox bulk={bulk} item={item}/>
                   <button
                     type="button"
                     className="product-card-main"
+                    style={{flex:"1 1 176px"}}
                     aria-pressed={bulk.active&&bulk.canSelect(item)?bulk.selected.has(item.id):undefined}
                     disabled={bulk.active&&bulk.busy}
                     onClick={() => bulk.active&&bulk.canSelect(item)?void bulk.selectVisible([item]):openItem(item)}
@@ -588,7 +577,7 @@ export function UnifiedCatalogScreen() {
                       </div>
                     </div>
                   </button>
-                  <div className="product-card-right">
+                  <div className="product-card-right" style={{marginLeft:"auto"}}>
                     <span className="product-card-price tabular">
                       {formatCatalogPriceRange(item, money)}
                     </span>
@@ -885,6 +874,16 @@ export function UnifiedCatalogScreen() {
               </select>
             </Field>
           </div>
+
+          <Field label="Situação">
+            <select aria-label="Filtrar por status" value={filters.status} onChange={(e)=>updateFilter("status",e.target.value as UnifiedFilterState["status"])}>
+              <option value="">Todas as situações</option>
+              <option value="active">Ativos</option>
+              <option value="paused">Pausados</option>
+              <option value="draft">Rascunhos</option>
+              <option value="archived">Arquivados</option>
+            </select>
+          </Field>
 
           <Field label="Ordenar por">
             <select
