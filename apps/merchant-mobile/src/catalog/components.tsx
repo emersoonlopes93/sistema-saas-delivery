@@ -22,6 +22,7 @@ const NAV_ITEMS: Array<{ label: string; path: string; match: string }> = [
   { label: "Categorias", path: "/catalog/categories", match: "/catalog/categories" },
   { label: "Complementos", path: "/catalog/modifiers", match: "/catalog/modifiers" },
   { label: "Combos", path: "/catalog/combos", match: "/catalog/combos" },
+  { label: "Importar", path: "/catalog/import", match: "/catalog/import" },
   { label: "Pizzas", path: "/catalog/pizzas", match: "/catalog/pizzas" },
   { label: "Etiquetas", path: "/catalog/labels", match: "/catalog/labels" },
   { label: "Vitrines", path: "/catalog/showcases", match: "/catalog/showcases" },
@@ -68,6 +69,7 @@ export function CatalogHeader({
   showSectionChips?: boolean;
 }) {
   const { pathname } = useLocation();
+  const can=useCan();
   const navigate = useNavigate();
   const [shareOpen, setShareOpen] = useState(false);
 
@@ -91,7 +93,7 @@ export function CatalogHeader({
 
       {showSectionChips && (
         <nav className="chip-row" aria-label="Seções do catálogo">
-          {NAV_ITEMS.map((item) => {
+          {NAV_ITEMS.filter(item=>item.path!=="/catalog/import"||(can(Permissions.CATALOG_CREATE)&&can(Permissions.CATALOG_UPDATE))).map((item) => {
             const active =
               pathname === item.match ||
               (item.path === "/catalog/unified" && pathname === "/catalog");

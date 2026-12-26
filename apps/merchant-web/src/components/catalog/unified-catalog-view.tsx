@@ -8,6 +8,8 @@ import {
   AlertTriangle,
   CheckCircle2,
   ChevronDown,
+  GripVertical,
+  CheckSquare,
   ChevronRight,
   Edit3,
   FileSpreadsheet,
@@ -24,7 +26,7 @@ import {
   Tag,
   Utensils,
 } from 'lucide-react';
-import { Badge, Button, Input, ModalForm } from '@saas/ui';
+import { Badge, Button, Input, ModalForm, CatalogOrganizationPanel, useCatalogProductBulk, ProductBulkToolbar, ProductBulkCheckbox, ProductCategorySelection } from '@saas/ui';
 import { Permissions } from '@saas/permissions';
 import type {
   CatalogCategoriesOverviewResponse,
@@ -38,6 +40,7 @@ import { useMerchantAdmin } from '@/components/merchant-admin-shell';
 import { useMerchantQuery } from '@/components/merchant-query-provider';
 import { PageHeader } from '@/components/page-header';
 import { apiClient } from '@/lib/api-client';
+import { sessionContextVersion } from '@/lib/session-context';
 import { CategoryEditorModal } from './category-editor-modal';
 import { ProductComplementsInline } from './product-complements-inline';
 import type { PizzaEditorTab } from './pizza-editor-modal';
@@ -70,7 +73,7 @@ type LabelOption = { id: string; name: string; tone: string; active: boolean };
 
 const PAGE_LIMIT = 40;
 const selectClass =
-  'h-9 w-full min-w-0 rounded-lg border border-input bg-background px-2.5 text-xs font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary sm:w-auto sm:text-sm';
+  'h-11 sm:h-9 w-full min-w-0 rounded-lg border border-input bg-background px-2.5 text-xs font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary sm:w-auto sm:text-sm';
 
 const KIND_BADGE_LABELS: Record<CategoryDefaultProductKind, string | null> = {
   simple: null,
@@ -247,9 +250,11 @@ function RowActionsMenu({
 
 export function UnifiedCatalogView({
   initialKind = '',
+  fixedKind,
   initialProductModal,
 }: {
   initialKind?: '' | 'simple' | 'pizza' | 'combo';
+  fixedKind?: 'combo';
   initialProductModal?: { mode: 'new' } | { mode: 'edit'; productId: string };
 }) {
   const {
@@ -259,6 +264,7 @@ export function UnifiedCatalogView({
     userId,
     catalogEnabled,
     assistedEdit,
+    assisted,
     loading: contextLoading,
     error: contextError,
     can,
@@ -288,13 +294,14 @@ export function UnifiedCatalogView({
     '' | 'available' | 'unavailable' | 'unsellable'
   >('');
   const [offset, setOffset] = React.useState(0);
+  const [mobileFiltersOpen, setMobileFiltersOpen] = React.useState(false);
   const [openMenuId, setOpenMenuId] = React.useState<string | null>(null);
 
   // Sync initialKind if URL query changes
   React.useEffect(() => {
-    setKindFilter(initialKind);
+    setKindFilter(fixedKind??initialKind);
     setOffset(0);
-  }, [initialKind]);
+  }, [initialKind,fixedKind]);
 
   // Collapsible categories & inline complements
   const [collapsedCategories, setCollapsedCategories] = React.useState<Set<string>>(new Set());
@@ -387,6 +394,15 @@ export function UnifiedCatalogView({
   const refreshAll = React.useCallback(async () => {
     await Promise.all([categoriesOverview.refetch(), unifiedQuery.refetch()]);
   }, [categoriesOverview, unifiedQuery]);
+  const [orderCategories,setOrderCategories] = React.useState(false);
+  const organizationContext = sessionContextVersion();
+  const organizationRequest = React.useCallback(async <T,>(path:string,body:unknown|undefined,signal:AbortSignal)=>{
+    if(signal.aborted||organizationContext!==sessionContextVersion())throw new DOMException('Contexto alterado','AbortError');
+    return apiClient<T>(path,{tenantId,storeId,signal,...(body===undefined?{}:{method:'POST',body:JSON.stringify(body)})});
+  },[tenantId,storeId,organizationContext]);
+  const bulk = useCatalogProductBulk({request:organizationRequest,enabled:queryEnabled&&canUpdate&&!assisted&&!assistedEdit,scopeKey:tenantId+':'+storeId,onChanged:refreshAll});
+  React.useEffect(()=>setOrderCategories(false),[tenantId,storeId,organizationContext]);
+
 
   React.useEffect(() => {
     if (!labelsModal) return;
@@ -694,6 +710,10 @@ export function UnifiedCatalogView({
         : canCommercial;
 
   const altCreateDetailsRef = React.useRef<HTMLDetailsElement>(null);
+  const moreActionsRef = React.useRef<HTMLDetailsElement>(null);
+  const hasMobileMore = !fixedKind || (canCreate && canUpdate && !isAssistedEdit);
+  const mobileActionsCount = Number(!fixedKind&&bulk.canOrder)+Number(bulk.canManage)+Number(hasMobileMore);
+  const activeMobileFilters = Number(Boolean(!fixedKind&&kindFilter))+Number(Boolean(statusFilter))+Number(Boolean(availabilityFilter));
 
   if (contextLoading) {
     return <p className="text-sm text-muted-foreground">Carregando catálogo...</p>;
@@ -724,19 +744,29 @@ export function UnifiedCatalogView({
   }
 
   return (
-    <div className="min-w-0 space-y-5">
-      <PageHeader
+    <div className="min-w-0 space-y-3 sm:space-y-5">
+      <PageHeader className="gap-2 sm:gap-4"
         eyebrow="Cardápio"
-        title="Produtos"
-        description={`Gerencie categorias, produtos tradicionais, pizzas e combos em um só lugar · Unidade: ${storeName}`}
+        title={fixedKind==='combo'?'Combos':'Produtos'}
+        description={fixedKind==='combo'?'Crie e gerencie suas combinações de produtos e pizzas.':`Gerencie seu cardápio · Unidade: ${storeName}`}
         action={
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
+          <div data-testid="product-toolbar" className={`grid w-full min-w-0 gap-1.5 ${mobileActionsCount>=3?'grid-cols-3':mobileActionsCount===2?'grid-cols-2':'grid-cols-1'} sm:flex sm:w-auto sm:flex-wrap sm:items-center sm:gap-2`}>
+            {!fixedKind&&bulk.canOrder&&<Button type="button" variant="outline" className="order-2 min-h-11 min-w-0 gap-1 px-1.5 text-xs sm:order-none sm:min-h-10 sm:gap-1.5 sm:px-4 sm:text-sm" aria-label={orderCategories?'Concluir ordenação':'Ordenar categorias'} aria-expanded={orderCategories} disabled={bulk.busy||bulk.active} onClick={()=>setOrderCategories(v=>!v)}><GripVertical size={16} className="shrink-0"/><span className="sm:hidden">{orderCategories?'Concluir':'Ordenar'}</span><span className="hidden sm:inline">{orderCategories?'Concluir ordenação':'Ordenar categorias'}</span></Button>}
+            {bulk.canManage&&<Button type="button" variant={bulk.active?'primary':'outline'} className="order-2 min-h-11 min-w-0 gap-1 px-1.5 text-xs sm:order-none sm:min-h-10 sm:gap-1.5 sm:px-4 sm:text-sm" aria-label={bulk.active?'Concluir seleção':'Selecionar produtos'} aria-pressed={bulk.active} disabled={bulk.busy||orderCategories} onClick={bulk.toggleMode}><CheckSquare size={16} className="shrink-0"/><span className="sm:hidden">{bulk.active?'Concluir':'Selecionar'}</span><span className="hidden sm:inline">{bulk.active?'Concluir seleção':'Selecionar produtos'}</span></Button>}
+            {hasMobileMore&&<details ref={moreActionsRef} className="relative order-2 min-w-0 sm:hidden">
+              <summary aria-label="Mais ações do cardápio" className="flex min-h-11 cursor-pointer list-none items-center justify-center gap-1 rounded-md border border-input bg-background px-1.5 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary [&::-webkit-details-marker]:hidden"><MoreHorizontal size={17} className="shrink-0"/> Mais</summary>
+              <div className="absolute right-0 z-40 mt-1 w-56 max-w-[calc(100vw-32px)] rounded-xl border border-border bg-popover p-1.5 shadow-xl">
+                {!fixedKind&&<button type="button" onClick={()=>{if(moreActionsRef.current)moreActionsRef.current.open=false;setFlavorsModalOpen(true);}} className="flex min-h-11 w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-medium hover:bg-muted"><Utensils size={16} className="shrink-0 text-primary"/> Sabores de pizza {typeof totals?.flavors_total==='number'&&<span className="ml-auto rounded bg-muted px-1.5 text-xs">{totals.flavors_total}</span>}</button>}
+                {canCreate&&canUpdate&&!isAssistedEdit&&<Link href="/catalog/import" onClick={()=>{if(moreActionsRef.current)moreActionsRef.current.open=false;}} className="flex min-h-11 items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium hover:bg-muted"><FileSpreadsheet size={16} className="shrink-0 text-primary"/> Importar cardápio</Link>}
+                {!fixedKind&&canCreate&&<button type="button" onClick={()=>{if(moreActionsRef.current)moreActionsRef.current.open=false;setCategoryModal({open:true,category:null});}} className="flex min-h-11 w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-medium hover:bg-muted"><FolderPlus size={16} className="shrink-0 text-primary"/> Nova categoria</button>}
+              </div>
+            </details>}
+            {!fixedKind&&<Button
               type="button"
               variant="outline"
               size="sm"
               onClick={() => setFlavorsModalOpen(true)}
-              className="gap-1.5"
+              className="hidden gap-1.5 sm:inline-flex"
             >
               <Utensils className="h-4 w-4 text-primary" />
               <span>Sabores de pizza</span>
@@ -745,18 +775,19 @@ export function UnifiedCatalogView({
                   {totals.flavors_total}
                 </span>
               )}
-            </Button>
+            </Button>}
 
             {canCreate && canUpdate && !isAssistedEdit && (
-              <Link href="/catalog/import">
-                <Button type="button" variant="outline" size="sm" className="gap-1.5">
-                  <FileSpreadsheet className="h-4 w-4 text-primary" />
-                  <span>Importar cardápio</span>
-                </Button>
+              <Link
+                href="/catalog/import"
+                className="hidden h-8 items-center justify-center gap-1.5 rounded-md border border-input bg-background px-3 text-xs font-medium transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 sm:inline-flex"
+              >
+                <FileSpreadsheet className="h-4 w-4 text-primary" />
+                <span>Importar cardápio</span>
               </Link>
             )}
 
-            {canCreate && (
+            {!fixedKind&&canCreate && (
               <Button
                 type="button"
                 variant="outline"
@@ -770,7 +801,7 @@ export function UnifiedCatalogView({
             )}
 
             {canShowPrimaryCreate && (
-              <div className="inline-flex items-center">
+              <div className="order-1 col-span-full flex w-full min-w-0 items-center sm:order-none sm:w-auto">
                 <Button
                   type="button"
                   onClick={() =>
@@ -780,15 +811,15 @@ export function UnifiedCatalogView({
                       selectedCategory?.name,
                     )
                   }
-                  className="gap-1.5 rounded-r-none"
+                  className={fixedKind?"min-h-11 flex-1 gap-1.5 sm:flex-none":"min-h-11 flex-1 gap-1.5 rounded-r-none sm:flex-none"}
                 >
                   <Plus className="h-4 w-4" />
                   {primaryCreateLabel}
                 </Button>
-                <details ref={altCreateDetailsRef} className="relative">
+                {!fixedKind&&<details ref={altCreateDetailsRef} className="relative">
                   <summary
                     aria-label="Mais opções de criação no cardápio"
-                    className="grid h-10 w-9 cursor-pointer list-none place-items-center rounded-r-lg border border-l-0 border-primary bg-primary text-primary-foreground hover:bg-primary/90 [&::-webkit-details-marker]:hidden"
+                    className="grid h-11 w-10 cursor-pointer list-none place-items-center rounded-r-lg border border-l-0 border-primary bg-primary text-primary-foreground hover:bg-primary/90 [&::-webkit-details-marker]:hidden"
                   >
                     <ChevronDown className="h-4 w-4" />
                   </summary>
@@ -850,7 +881,7 @@ export function UnifiedCatalogView({
                       </button>
                     )}
                   </div>
-                </details>
+                </details>}
               </div>
             )}
           </div>
@@ -874,8 +905,9 @@ export function UnifiedCatalogView({
         </p>
       )}
 
+      {orderCategories&&bulk.canOrder&&<CatalogOrganizationPanel key={tenantId+':'+storeId+':order'} request={organizationRequest} fixedCategories reorderOnly onChanged={refreshAll}/>}
       {/* Navegação horizontal de categorias no Mobile / Tablet (< lg) */}
-      <div className="space-y-2 lg:hidden">
+      <div className="min-w-0 space-y-2 lg:hidden">
         <div
           aria-label="Categorias do cardápio"
           className="flex items-center gap-1.5 overflow-x-auto pb-1 [scrollbar-width:none]"
@@ -1057,7 +1089,7 @@ export function UnifiedCatalogView({
                         aria-label={`Novo item em ${cat.name}`}
                         title={`Adicionar em ${cat.name}`}
                         onClick={() =>
-                          openCreationForKind(cat.default_product_kind, cat.id, cat.name)
+                          openCreationForKind(fixedKind??cat.default_product_kind, cat.id, cat.name)
                         }
                         className="grid h-7 w-7 place-items-center rounded-lg text-primary hover:bg-background"
                       >
@@ -1074,10 +1106,10 @@ export function UnifiedCatalogView({
         {/* Coluna Principal: Filtros + Itens Agrupados por Categoria */}
         <section className="min-w-0 space-y-4">
           {/* Barra de busca e filtros */}
-          <div className="grid gap-2 rounded-2xl border border-border bg-card p-3 shadow-sm sm:grid-cols-2 lg:flex lg:flex-wrap lg:items-center">
+          <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 rounded-xl border border-border bg-card p-2 shadow-sm sm:grid-cols-2 sm:rounded-2xl sm:p-3 lg:flex lg:flex-wrap lg:items-center">
             <label className="relative min-w-0 sm:col-span-2 lg:min-w-[220px] lg:flex-1">
               <span className="sr-only">Buscar produto</span>
-              <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-muted-foreground" />
+              <Search className="pointer-events-none absolute left-3 top-3.5 h-4 w-4 text-muted-foreground sm:top-2.5" />
               <Input
                 id="search"
                 value={search}
@@ -1085,11 +1117,13 @@ export function UnifiedCatalogView({
                   setOffset(0);
                   setSearch(e.target.value);
                 }}
-                placeholder="Buscar produto, pizza ou combo..."
-                className="h-9 pl-9 text-sm"
+                placeholder="Buscar no cardápio"
+                className="h-11 pl-9 text-sm sm:h-9"
               />
             </label>
 
+            <Button type="button" variant="outline" aria-expanded={mobileFiltersOpen} aria-controls="product-filters" className="min-h-11 gap-1 px-2.5 text-xs sm:hidden" onClick={()=>setMobileFiltersOpen(v=>!v)}><SlidersHorizontal size={15}/> Filtros{activeMobileFilters>0&&<span className="rounded-full bg-primary px-1.5 text-primary-foreground">{activeMobileFilters}</span>}</Button>
+            <div id="product-filters" className={`col-span-2 min-w-0 gap-2 ${mobileFiltersOpen?'grid':'hidden'} sm:contents`}>
             <label className="sr-only" htmlFor="filter-kind">
               Tipo de produto
             </label>
@@ -1097,6 +1131,7 @@ export function UnifiedCatalogView({
               id="filter-kind"
               aria-label="Tipo de produto"
               className={selectClass}
+              disabled={Boolean(fixedKind)}
               value={kindFilter}
               onChange={(e) => {
                 setOffset(0);
@@ -1151,9 +1186,13 @@ export function UnifiedCatalogView({
               <option value="unavailable">Indisponível na loja</option>
               <option value="unsellable">Com bloqueio de venda</option>
             </select>
+            {activeMobileFilters>0&&<Button type="button" variant="ghost" size="sm" className="sm:hidden" onClick={()=>{setKindFilter(fixedKind??'');setStatusFilter('');setAvailabilityFilter('');setOffset(0);}}>Limpar filtros</Button>}
+            </div>
           </div>
 
           {/* Lista agrupada */}
+          <ProductBulkToolbar bulk={bulk} visible={items}/>
+          {selectedCategory&&bulk.active&&<ProductCategorySelection bulk={bulk} id={selectedCategory.id} name={selectedCategory.name} archivedOnly={statusFilter==='archived'} fixedKind={fixedKind}/>}
           {unifiedQuery.isLoading ? (
             <div className="rounded-2xl border border-border bg-card p-10 text-center text-sm text-muted-foreground">
               Carregando itens do cardápio...
@@ -1177,7 +1216,7 @@ export function UnifiedCatalogView({
                   className="mt-4"
                   onClick={() => {
                     setSearch('');
-                    setKindFilter('');
+                    setKindFilter(fixedKind??'');
                     setStatusFilter('');
                     setAvailabilityFilter('');
                     setSelectedCategoryId('');
@@ -1200,7 +1239,7 @@ export function UnifiedCatalogView({
                     className="overflow-hidden rounded-2xl border border-border bg-card shadow-sm"
                   >
                     {/* Cabeçalho expansível da categoria */}
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/80 bg-muted/30 px-4 py-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border/80 bg-muted/30 px-2.5 py-2.5 sm:px-4 sm:py-3">
                       <button
                         type="button"
                         aria-expanded={!isCollapsed}
@@ -1212,16 +1251,18 @@ export function UnifiedCatalogView({
                             return next;
                           })
                         }
-                        className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                        className="flex min-h-11 min-w-0 flex-1 items-center gap-1.5 text-left sm:gap-2"
                       >
                         {isCollapsed ? (
                           <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
                         ) : (
                           <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" />
                         )}
-                        <h2 className="truncate text-sm font-bold text-foreground sm:text-base">
+                        <div className="min-w-0 flex-1 sm:flex sm:flex-wrap sm:items-center sm:gap-2">
+                        <h2 className="break-words text-sm font-bold leading-tight text-foreground [overflow-wrap:anywhere] sm:text-base">
                           {group.categoryName}
                         </h2>
+                        <div className="mt-1 flex flex-wrap items-center gap-1 sm:mt-0">
                         {!group.categoryActive && (
                           <Badge
                             variant="outline"
@@ -1238,15 +1279,19 @@ export function UnifiedCatalogView({
                         <span className="text-xs text-muted-foreground">
                           ({group.items.length})
                         </span>
+                        </div>
+                        </div>
                       </button>
 
-                      <div className="flex items-center gap-1.5">
+                      {!bulk.active&&<div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
                         {group.overview && canUpdate && (
                           <Button
                             type="button"
                             variant="ghost"
                             size="sm"
-                            className="h-7 gap-1 px-2 text-xs"
+                            aria-label={`Editar categoria no grupo ${group.categoryName}`}
+                            title="Editar categoria"
+                            className="h-11 w-11 gap-1 px-0 text-xs sm:h-7 sm:w-auto sm:px-2"
                             onClick={() =>
                               setCategoryModal({ open: true, category: group.overview })
                             }
@@ -1260,7 +1305,9 @@ export function UnifiedCatalogView({
                             type="button"
                             variant="outline"
                             size="sm"
-                            className="h-7 gap-1 px-2.5 text-xs"
+                            aria-label={`Adicionar item em ${group.categoryName}`}
+                            title="Adicionar item"
+                            className="h-11 w-11 gap-1 px-0 text-xs sm:h-7 sm:w-auto sm:px-2.5"
                             onClick={() =>
                               openCreationForKind(
                                 group.categoryDefaultKind,
@@ -1270,10 +1317,11 @@ export function UnifiedCatalogView({
                             }
                           >
                             <Plus className="h-3.5 w-3.5" />
-                            Adicionar
+                            <span className="hidden sm:inline">Adicionar</span>
                           </Button>
                         )}
-                      </div>
+                      </div>}
+                      {bulk.active&&!selectedCategory&&<div className="w-full min-w-0 sm:w-auto"><ProductCategorySelection bulk={bulk} id={group.categoryId} name={group.categoryName} archivedOnly={statusFilter==='archived'} fixedKind={fixedKind}/></div>}
                     </div>
 
                     {/* Linhas de produtos da categoria */}
@@ -1467,9 +1515,11 @@ export function UnifiedCatalogView({
 
                           return (
                             <article key={item.id} className="min-w-0">
-                              <div className="flex flex-col gap-3 px-4 py-3.5 md:flex-row md:items-center md:justify-between md:gap-4 md:px-5">
+                              <div className="flex flex-col gap-2 px-3 py-3 sm:gap-3 sm:px-4 sm:py-3.5 md:flex-row md:items-center md:justify-between md:gap-4 md:px-5">
                                 {/* Esquerda: miniatura + nome + resumo técnico/comercial */}
-                                <div className="flex min-w-0 flex-1 items-start gap-3.5">
+                                <div className="flex min-w-0 flex-1 items-start gap-2 sm:gap-3.5">
+                                  <ProductBulkCheckbox bulk={bulk} item={item}/>
+                                  <div className={bulk.active?'hidden shrink-0 sm:block':'shrink-0'}>
                                   {item.image_url ? (
                                     <img
                                       src={item.image_url}
@@ -1490,13 +1540,14 @@ export function UnifiedCatalogView({
                                       )}
                                     </span>
                                   )}
+                                  </div>
 
                                   <div className="min-w-0 flex-1 space-y-1">
                                     <div className="flex flex-wrap items-center gap-1.5">
                                       <button
                                         type="button"
                                         onClick={() => openEditorForItem(item)}
-                                        className="break-words text-left text-sm font-bold leading-snug text-foreground hover:text-primary sm:text-[15px]"
+                                        className="min-w-0 break-words text-left text-sm font-bold leading-snug [overflow-wrap:anywhere] text-foreground hover:text-primary sm:text-[15px]"
                                       >
                                         {item.name}
                                       </button>
@@ -1568,7 +1619,7 @@ export function UnifiedCatalogView({
                                     </strong>
                                   </div>
 
-                                  <div className="flex flex-wrap items-center gap-1.5">
+                                  {!bulk.active&&<div className="flex min-w-0 flex-wrap items-center gap-1.5">
                                     {supportsInlineComplements && (
                                       <Button
                                         type="button"
@@ -1640,12 +1691,12 @@ export function UnifiedCatalogView({
                                         setOpenMenuId(next ? itemMenuKey : null)
                                       }
                                     />
-                                  </div>
+                                  </div>}
                                 </div>
                               </div>
 
                               {/* Painel expansível sob demanda de Complementos */}
-                              {supportsInlineComplements && complementsOpen && (
+                              {!bulk.active && supportsInlineComplements && complementsOpen && (
                                 <ProductComplementsInline
                                   productId={item.id}
                                   productName={item.name}
@@ -1838,7 +1889,7 @@ export function UnifiedCatalogView({
             setCategoryModal((prev) => ({ ...prev, open: nextOpen }))
           }
           category={categoryModal.category}
-          nextPosition={categories.length * 10}
+          nextPosition={Math.max(-1,...categories.map(c=>c.position))+1}
           onSaved={async (msg) => {
             if (msg) setNotice(msg);
             await refreshAll();

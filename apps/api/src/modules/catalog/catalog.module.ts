@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { EntitlementsModule } from '../entitlements/entitlements.module.js';
 import { StoresModule } from '../stores/stores.module.js';
+import { CatalogOrganizationController } from './catalog-organization.controller.js';
 import { CatalogController } from './catalog.controller.js';
 import { CatalogService } from './catalog.service.js';
 import { MenuImportController } from './menu-import.controller.js';
@@ -20,7 +21,7 @@ import { ShowcasesService } from './showcases.service.js';
 
 @Module({
   imports: [EntitlementsModule, StoresModule],
-  controllers: [CatalogController, MenuImportController, CombosController, PizzasController, ShowcasesController, LabelsController, PublicCatalogController],
+  controllers: [CatalogOrganizationController, CatalogController, MenuImportController, CombosController, PizzasController, ShowcasesController, LabelsController, PublicCatalogController],
   providers: [CatalogService, MenuImportService, MenuMediaExtractorService, CommercialScopeService, CombosService, PizzasService, LabelsService, ShowcasesService, PublicCatalogService],
   exports: [CatalogService, MenuImportService, MenuMediaExtractorService, CommercialScopeService, CombosService, PizzasService, LabelsService, ShowcasesService, PublicCatalogService],
 })

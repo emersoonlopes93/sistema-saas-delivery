@@ -652,4 +652,13 @@ test('Direct Super Admin edit-gateway supports Menu Import (MVP-16G) and Modifie
   await assert.rejects(() => consentedCtrl.read({ headers }, '/catalog/image-cleanup'), ForbiddenException);
   await assert.rejects(() => consentedCtrl.importPreview({ headers }, undefined), ForbiddenException);
   await assert.rejects(() => consentedCtrl.mutate({ headers }, { method: 'POST', endpoint: '/catalog/import/commit', payload: {} }), ForbiddenException);
+  // Tenant-wide catalog organization is not part of either assisted allowlist.
+  for (const controller of [directCtrl, consentedCtrl]) {
+    await assert.rejects(() => controller.read({ headers }, '/catalog/organization?section=categories'), ForbiddenException);
+    for (const endpoint of ['/catalog/organization/reorder', '/catalog/organization/action', '/catalog/organization/actions']) {
+      await assert.rejects(() => controller.mutate({ headers }, { method: 'POST', endpoint, payload: {} }), ForbiddenException);
+    }
+  }
+  assert.equal(audits.length, 3);
+
 });

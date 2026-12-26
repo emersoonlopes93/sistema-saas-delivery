@@ -1,5 +1,3 @@
-import { redirect } from 'next/navigation';
-
-export default function CategoriesRedirectPage() {
-  redirect('/catalog/products');
-}
+'use client';
+import { CatalogOrganizationScreen } from '@/components/catalog/catalog-organization-screen';
+export default function CategoriesPage(){return <CatalogOrganizationScreen categoriesOnly/>;}
