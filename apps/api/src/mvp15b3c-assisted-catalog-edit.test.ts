@@ -555,3 +555,110 @@ test('Direct platform-owner catalog edit session: bypasses tenant approval while
   assert.equal(ctx.approvedByTenantUserId, null);
   assert.equal(ctx.tenantId, TENANT_ID);
 });
+
+test('Direct Super Admin edit-gateway supports Menu Import (MVP-16G) and Modifier Rules (MVP-17.4) while blocking consented sessions', async () => {
+  process.env.ASSISTED_CATALOG_EDIT_ENABLED = 'true';
+  process.env.ASSISTANCE_GATEWAY_SECRET = SECRET;
+  const GROUP_ID = 'ffffffff-0000-4000-8000-000000000010';
+  const audits: any[] = [];
+
+  const makeDirectSupabase = (approvedByTenantUserId: string | null): any => ({
+    getAdminClient: () => ({
+      rpc: async (fn: string) => {
+        if (fn === 'authorize_assisted_catalog_edit_atomic') {
+          return {
+            data: [{
+              session_id: '11111111-1111-4111-8111-111111111111',
+              request_id: '22222222-2222-4222-8222-222222222222',
+              tenant_id: TENANT_ID,
+              tenant_name: 'Tenant Teste',
+              tenant_slug: 'tenant-teste',
+              store_id: STORE_ID,
+              actor_platform_user_id: '33333333-3333-4333-8333-333333333333',
+              approved_by_tenant_user_id: approvedByTenantUserId,
+              granted_actions: ['catalog.product.update', 'catalog.modifier_group.update'],
+              expires_at: new Date(Date.now() + 600_000).toISOString(),
+            }],
+            error: null,
+          };
+        }
+        return { data: null, error: null };
+      },
+      from: (table: string) => ({
+        select() { return this; },
+        eq() { return this; },
+        maybeSingle: async () => (table === 'platform_users' ? { data: { user_id: 'u-owner' }, error: null } : { data: null, error: null }),
+        insert: async (row: unknown) => { audits.push({ table, row }); return { data: null, error: null }; },
+      }),
+    }),
+  });
+
+  const catalogStub: any = {
+    listModifierGroupProducts: async (_t: string, id: string) => ({ groupId: id, items: [] }),
+    reorderProductGroups: async (_t: string, id: string, groupIds: string[]) => ({ productId: id, groupIds }),
+    linkGroupToPizza: async (_t: string, _u: string, pid: string, gid: string) => ({ productId: pid, groupId: gid }),
+    cleanupStatus: async () => ({ pending: 0 }),
+  };
+  const menuImportStub: any = {
+    getCapabilities: () => ({ xlsx: true, mediaAi: true }),
+    listHistory: async () => ({ items: [] }),
+    previewCsv: async () => ({ rows: [], mapping: {} }),
+    previewMedia: async () => ({ rows: [], pizzas: [] }),
+    commitImport: async () => ({ imported: 3 }),
+  };
+  const entitlements: any = { getEntitlements: async () => ({ accessLevel: 'full', activeModules: ['catalog'] }) };
+  const operating: any = { getStatus: async () => ({ status: 'open' }) };
+  const headers = {
+    'x-assistance-gateway-secret': SECRET,
+    authorization: `Bearer ${TOKEN}`,
+    'x-idempotency-key': IDEM_KEY,
+  };
+
+  // Direct session: allowed + audited
+  const directSb = makeDirectSupabase(null);
+  const directCtrl = new PlatformAssistedCatalogEditController(
+    new PlatformAssistanceService(directSb),
+    new PlatformAssistedCatalogConsentService(directSb),
+    catalogStub,
+    entitlements,
+    operating,
+    directSb,
+    undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+    menuImportStub,
+  );
+
+  assert.deepEqual(await directCtrl.read({ headers }, '/catalog/import/capabilities'), { xlsx: true, mediaAi: true });
+  assert.deepEqual(await directCtrl.read({ headers }, `/catalog/modifier-groups/${GROUP_ID}/products`), { groupId: GROUP_ID, items: [] });
+  assert.deepEqual(await directCtrl.read({ headers }, '/catalog/image-cleanup'), { pending: 0 });
+  assert.deepEqual(await directCtrl.importPreview({ headers }, undefined), { rows: [], mapping: {} });
+  assert.deepEqual(await directCtrl.importPreviewMedia({ headers }, undefined, 'true'), { rows: [], pizzas: [] });
+  assert.deepEqual(await directCtrl.mutate({ headers }, { method: 'POST', endpoint: '/catalog/import/commit', payload: {} }), { imported: 3 });
+  assert.deepEqual(await directCtrl.mutate({ headers }, { method: 'PUT', endpoint: `/catalog/products/${PROD_ID}/modifier-groups/reorder`, payload: { groupIds: [GROUP_ID] } }), { productId: PROD_ID, groupIds: [GROUP_ID] });
+  assert.deepEqual(await directCtrl.mutate({ headers }, { method: 'POST', endpoint: `/catalog/modifier-groups/${GROUP_ID}/pizzas/${PROD_ID}`, payload: {} }), { productId: PROD_ID, groupId: GROUP_ID });
+  assert.equal(audits.length, 3);
+
+  // Consented session: blocked on menu import and image-cleanup
+  const consentedSb = makeDirectSupabase('44444444-4444-4444-8444-444444444444');
+  const consentedCtrl = new PlatformAssistedCatalogEditController(
+    new PlatformAssistanceService(consentedSb),
+    new PlatformAssistedCatalogConsentService(consentedSb),
+    catalogStub,
+    entitlements,
+    operating,
+    consentedSb,
+    undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+    menuImportStub,
+  );
+  await assert.rejects(() => consentedCtrl.read({ headers }, '/catalog/image-cleanup'), ForbiddenException);
+  await assert.rejects(() => consentedCtrl.importPreview({ headers }, undefined), ForbiddenException);
+  await assert.rejects(() => consentedCtrl.mutate({ headers }, { method: 'POST', endpoint: '/catalog/import/commit', payload: {} }), ForbiddenException);
+  // Tenant-wide catalog organization is not part of either assisted allowlist.
+  for (const controller of [directCtrl, consentedCtrl]) {
+    await assert.rejects(() => controller.read({ headers }, '/catalog/organization?section=categories'), ForbiddenException);
+    for (const endpoint of ['/catalog/organization/reorder', '/catalog/organization/action', '/catalog/organization/actions']) {
+      await assert.rejects(() => controller.mutate({ headers }, { method: 'POST', endpoint, payload: {} }), ForbiddenException);
+    }
+  }
+  assert.equal(audits.length, 3);
+
+});

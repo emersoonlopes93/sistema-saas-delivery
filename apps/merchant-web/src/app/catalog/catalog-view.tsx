@@ -37,7 +37,7 @@ export function CatalogView({
   );
   const [availableLabels, setAvailableLabels] = React.useState<LabelOption[]>([]);
   const [selectedLabelIds, setSelectedLabelIds] = React.useState<string[]>([]);
-  const isAssistedEdit = !!assistedEdit;
+  const isAssistedEdit = Boolean(assistedEdit && assistedEdit.approvedByTenantUserId != null);
   const [managedProduct, setManagedProduct] = React.useState<Product | null>(null);
   const [managedGroup, setManagedGroup] = React.useState<Group | null>(null);
   const [groupModal, setGroupModal] = React.useState<{
@@ -269,7 +269,7 @@ export function CatalogView({
   const primary = !contextLoading && catalogEnabled && can(Permissions.CATALOG_VIEW) && !!storeId ? (section === 'products' ? (canCreate ? () => setProductEditorModal({ open: true }) : undefined) : section === 'categories' ? (canCreate ? () => open('category') : undefined) : (canModifiers ? () => setGroupModal({ open: true, group: null }) : undefined)) : undefined;
   return <div className="space-y-6">
     <PageHeading eyebrow="Cardápio" title={labels[section][0]} description={labels[section][1]} action={primary} actionLabel={section === 'products' ? 'Novo produto' : section === 'categories' ? 'Nova categoria' : 'Novo grupo'} />
-    {section==='modifiers'&&canModifiers&&!isAssistedEdit&&<Link className="inline-flex min-h-10 items-center rounded-lg border border-border px-3 text-sm font-medium" href="/catalog/organize?section=groups">Organizar complementos</Link>}
+    {section==='modifiers'&&canModifiers&&!assistedEdit&&<Link className="inline-flex min-h-10 items-center rounded-lg border border-border px-3 text-sm font-medium" href="/catalog/organize?section=groups">Organizar complementos</Link>}
     {(error || contextError) && !kind && <p role="alert" className="rounded-xl border border-destructive/20 bg-destructive/5 p-4 text-sm text-destructive">{error || contextError}</p>}
     {notice && <p role="status" className="text-sm text-primary">{notice}</p>}
     {contextLoading && <p className="text-sm text-muted-foreground">Carregando catálogo...</p>}

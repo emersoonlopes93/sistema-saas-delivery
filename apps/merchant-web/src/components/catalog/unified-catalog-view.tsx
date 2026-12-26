@@ -269,7 +269,7 @@ export function UnifiedCatalogView({
 
   const activeStore = stores.find((s) => s.id === storeId);
   const storeName = activeStore?.name || 'Loja selecionada';
-  const isAssistedEdit = Boolean(assistedEdit);
+  const isAssistedEdit = Boolean(assistedEdit && assistedEdit.approvedByTenantUserId != null);
 
   const canView = can(Permissions.CATALOG_VIEW);
   const canCreate = can(Permissions.CATALOG_CREATE);
@@ -734,7 +734,7 @@ export function UnifiedCatalogView({
         description={fixedKind==='combo'?'Crie e gerencie suas combinações de produtos e pizzas.':`Gerencie seu cardápio · Unidade: ${storeName}`}
         action={
           <div className="flex flex-wrap items-center gap-2">
-            {canUpdate && !assisted && !isAssistedEdit && <Link href={'/catalog/organize?section=products'+(fixedKind?'&kind=combo':'')} className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-border px-3 text-sm font-medium"><SlidersHorizontal className="h-4 w-4"/> Organizar e selecionar</Link>}
+            {canUpdate && !assisted && !assistedEdit && <Link href={'/catalog/organize?section=products'+(fixedKind?'&kind=combo':'')} className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-border px-3 text-sm font-medium"><SlidersHorizontal className="h-4 w-4"/> Organizar e selecionar</Link>}
             {!fixedKind&&<Button
               type="button"
               variant="outline"

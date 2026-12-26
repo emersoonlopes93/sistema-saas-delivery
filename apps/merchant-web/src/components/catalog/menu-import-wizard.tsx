@@ -196,7 +196,7 @@ function revalidateEditableRow(row: EditableRow): EditableRow {
 }
 
 export function MenuImportWizard() {
-  const { assisted, tenantId, storeId, stores, catalogEnabled, loading, can } = useMerchantAdmin();
+  const { assisted, assistedEdit, tenantId, storeId, stores, catalogEnabled, loading, can } = useMerchantAdmin();
 
   const canImport =
     catalogEnabled &&
@@ -329,15 +329,23 @@ export function MenuImportWizard() {
     setErrorMessage(null);
     setStatusMessage('Preparando planilha modelo em Excel (.xlsx)...');
     try {
-      const token = await getAccessToken();
-      const res = await fetch(`${API_URL}/catalog/import/template?format=xlsx`, {
-        method: 'GET',
-        headers: {
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          ...(tenantId ? { 'x-tenant-id': tenantId } : {}),
-          ...(storeId ? { 'x-store-id': storeId } : {}),
-        },
-      });
+      const res = assistedEdit
+        ? await fetch('/api/assistance/edit-import?action=template&format=xlsx', {
+            method: 'GET',
+            credentials: 'same-origin',
+            cache: 'no-store',
+          })
+        : await (async () => {
+            const token = await getAccessToken();
+            return fetch(`${API_URL}/catalog/import/template?format=xlsx`, {
+              method: 'GET',
+              headers: {
+                ...(token ? { Authorization: `Bearer ${token}` } : {}),
+                ...(tenantId ? { 'x-tenant-id': tenantId } : {}),
+                ...(storeId ? { 'x-store-id': storeId } : {}),
+              },
+            });
+          })();
       if (!res.ok) {
         throw new Error('Não foi possível baixar o modelo Excel agora. Tente o modelo CSV.');
       }
@@ -2366,12 +2374,12 @@ export function MenuImportWizard() {
               </div>
 
               <div className="flex flex-wrap gap-2 pt-2">
-                <Link href="/catalog/categories">
+                {!assistedEdit&&<Link href="/catalog/categories">
                   <Button className="gap-2">
                     Organizar cardápio
                     <ArrowRight className="h-4 w-4" />
                   </Button>
-                </Link>
+                </Link>}
                 <Link href="/catalog/products"><Button type="button" variant="outline">Revisar produtos</Button></Link>
                 {(result.summary.createdCombosCount??0)>0&&<Link href="/catalog/combos"><Button type="button" variant="outline">Gerenciar combos</Button></Link>}
                 <Button type="button" variant="outline" onClick={resetWizard} className="gap-2">

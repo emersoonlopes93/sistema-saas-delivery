@@ -54,7 +54,7 @@ export function CategoryEditorModal({
   onSaved: (message?: string, savedId?: string) => void | Promise<void>;
 }) {
   const { tenantId, storeId, assistedEdit } = useMerchantAdmin();
-  const isAssistedEdit = Boolean(assistedEdit);
+  const isAssistedEdit = Boolean(assistedEdit && assistedEdit.approvedByTenantUserId != null);
 
   const [name, setName] = React.useState('');
   const [description, setDescription] = React.useState('');
