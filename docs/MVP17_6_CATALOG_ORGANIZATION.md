@@ -58,3 +58,7 @@ Em telas estreitas, o Gestor Web prioriza Novo produto, Ordenar, Selecionar e Ma
 ## Correção do erro de renderização em Produtos e Combos
 
 Após o ajuste responsivo, a CI #51973956837 falhou no ensaio de navegação com `Slot failed to slot onto its children`, o mesmo problema reportado no Preview pelo usuário. O Button compartilhado com `asChild` encaminhava dois filhos (condicional do indicador de carregamento e Link) ao Slot. A falha foi reproduzida localmente com renderização React. O link desktop de importação passa a usar Link diretamente, com o mesmo estilo, sem alterar o componente compartilhado nem as permissões. O link mobile e as ações de organização permanecem intactos. Novo E2E verifica a abertura de Produtos e Combos, link de importação e ausência de exceções em 1280, 390 e 320 px. O navegador local está indisponível, portanto a execução E2E depende da CI. Sem alterações de API, banco ou PROD.
+
+## Refinamento do cabeçalho mobile do Gestor Web
+
+Seletores de contexto ficam ao lado da navegação, com respiro antes do status operacional, notificações, tema e conta. Em múltiplas empresas os dois seletores são empilhados apenas em telas estreitas, preservando as ações e os IDs de controle. Desktop mantém disposição original. O E2E das rotas Produtos e Combos verifica proximidade ao menu, distância do status e visibilidade da conta em 320/390 px. Sem alteração de API, banco ou permissões.

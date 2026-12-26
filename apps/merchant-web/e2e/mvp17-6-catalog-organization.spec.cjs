@@ -300,6 +300,17 @@ test('Products and Combos open without client exceptions and offer a semantic im
     for(const width of [320,390]){
       await page.setViewportSize({width,height:844});
       await expect(page.getByRole('heading',{name:title,exact:true})).toBeVisible();
+      const menu=page.getByRole('button',{name:'Abrir navegação',exact:true});
+      const store=page.locator('#shell-store');
+      const status=page.getByTestId('shell-operating-status');
+      await expect(menu).toBeVisible();
+      await expect(store).toBeVisible();
+      await expect(status).toBeVisible();
+      await expect.poll(async()=>{
+        const [m,s,t]=await Promise.all([menu.boundingBox(),store.boundingBox(),status.boundingBox()]);
+        return !!(m&&s&&t&&s.x>=m.x+m.width-1&&s.x-(m.x+m.width)<=16&&t.x-(s.x+s.width)>=8);
+      }).toBe(true);
+      await expect(page.getByRole('button',{name:'Menu do usuário',exact:true})).toBeInViewport();
       const more=toolbar.locator('summary[aria-label="Mais ações do cardápio"]');
       await more.click();
       await expect(importLink).toBeVisible();
