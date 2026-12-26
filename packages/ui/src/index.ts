@@ -12,3 +12,7 @@ export * from './theme-provider.js';
 export * from './pizza-configurator.js';
 export * from './pizza-configurator-dialog.js';
 export * from './dispatch-dialog.js';
+
+export * from './catalog-organization.js';
+
+export * from './catalog-product-bulk.js';

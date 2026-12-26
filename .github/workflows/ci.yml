@@ -175,6 +175,10 @@ jobs:
         if: needs.classify.outputs.run_pg == 'true' || needs.classify.outputs.full_ci == 'true'
         run: node scripts/mvp17-catalog-pg-test.cjs
 
+      - name: Validate MVP-17.6 catalog organization, isolation and restoration on PostgreSQL 17.11
+        if: needs.classify.outputs.run_pg == 'true' || needs.classify.outputs.full_ci == 'true'
+        run: node scripts/mvp17-6-catalog-organization-pg-test.cjs
+
       - name: Validate MVP-17 Phase 3 Inventory, Phantom Locks & Checkout on PostgreSQL 17.11
         if: needs.classify.outputs.run_pg == 'true' || needs.classify.outputs.full_ci == 'true'
         run: node scripts/mvp17-phase3-pg-test.cjs
@@ -397,6 +401,10 @@ jobs:
           name: mvp18a-inventory-screenshots
           path: /tmp/mvp18a-inventory-screenshots
           if-no-files-found: ignore
+
+      - name: Verify catalog reordering and bulk archive on desktop and mobile
+        if: needs.classify.outputs.run_merchant_web == 'true' || needs.classify.outputs.full_ci == 'true'
+        run: pnpm exec playwright test --config=playwright.mvp17-6-catalog-organization.config.cjs
 
   print-agent-windows:
     needs: classify

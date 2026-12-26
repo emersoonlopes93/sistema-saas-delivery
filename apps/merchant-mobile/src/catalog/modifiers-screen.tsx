@@ -1,3 +1,4 @@
+import { useNavigate } from "react-router-dom";
 import { useEffect, useRef, useState } from "react";
 import { Plus, Search, Trash2 } from "lucide-react";
 import { Permissions } from "@saas/permissions";
@@ -47,6 +48,7 @@ function emptyOptionForm(pos: number): ModifierOptionFormState {
 }
 
 export function ModifiersScreen() {
+  const navigate=useNavigate();
   const canManage = useCan()(Permissions.CATALOG_MANAGE_MODIFIERS);
   const [search, setSearch] = useState("");
   const queryPath = `/catalog/modifier-groups/overview?limit=100&offset=0&includeOptions=true&search=${encodeURIComponent(search.trim())}`;
@@ -238,6 +240,7 @@ export function ModifiersScreen() {
   return (
     <div style={{ display: "grid", gap: ".8rem", paddingBottom: "5.5rem" }}>
       <CatalogHeader title="Complementos" />
+      <button type="button" className="ghost-btn" onClick={()=>navigate("/catalog/organize?section=groups")}>Organizar complementos</button>
 
       <div style={{ position: "relative" }}>
         <Search

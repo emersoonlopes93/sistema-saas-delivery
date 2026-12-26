@@ -94,8 +94,22 @@ module.exports = async function mobileRealApi({ browser, root, port, apiPort, pr
       await page.locator('.unit-pill').getByText('Loja Centro', {exact:true}).waitFor();
     } catch (error) { console.error('Mobile fixture context:', (await page.locator('body').innerText()).slice(0, 1000)); throw error; }
     await page.locator('.bottom-nav a[href="#/catalog"]').click();
+    const organizationRead = page.waitForResponse(r => {
+      const url = new URL(r.url());
+      return url.hostname === apiHost && r.request().method() === 'GET' &&
+        url.pathname === '/api/catalog/organization' && url.searchParams.get('section') === 'categories';
+    });
     await page.getByRole('button', {name:'Categorias',exact:true}).click();
-    await page.locator('.section-card', {hasText:'Burgers'}).getByRole('button', {name:'Editar',exact:true}).click();
+    const organizationResponse = await organizationRead;
+    assert.equal(organizationResponse.status(), 200, 'real API category organization read');
+    assert.equal(organizationResponse.request().headers()['x-tenant-id'], tenantId);
+    assert.equal(organizationResponse.request().headers()['x-store-id'], storeId);
+    const organization = await organizationResponse.json();
+    assert.equal(organization.canManage, true, 'owner can edit categories');
+    assert.ok(organization.items.some(item => item.id === categoryId && item.name === 'Burgers'), 'organization contains the real fixture category');
+    const categoryRow = page.locator(`[data-org-item="${categoryId}"]`);
+    await categoryRow.getByText('Burgers', {exact:true}).waitFor();
+    await categoryRow.getByRole('button', {name:'Editar',exact:true}).click();
     await page.getByRole('dialog').getByLabel('Nome', {exact:true}).fill('Burgers Mobile');
     const write = page.waitForResponse(r => r.url().includes(`/catalog/categories/${categoryId}`) && r.request().method() === 'PUT');
     await page.getByRole('dialog').getByRole('button', {name:'Salvar',exact:true}).click();

@@ -254,21 +254,7 @@ export function CategoryEditorModal({
             />
           </div>
 
-          <div className="space-y-1.5">
-            <Label htmlFor="cat-modal-position">Ordem</Label>
-            <Input
-              id="cat-modal-position"
-              type="number"
-              min={0}
-              max={1000000}
-              value={position}
-              disabled={saving}
-              onChange={(e) => {
-                setPosition(Number(e.target.value));
-                setDirty(true);
-              }}
-            />
-          </div>
+
         </div>
 
         <label className="flex items-center gap-2.5 rounded-xl border border-border bg-muted/20 px-3 py-2.5 text-sm">

@@ -155,7 +155,7 @@ export class PublicCatalogService {
         nextOffset: null,
       };
     }
-    const products = await this.db.from('catalog_products').select('id,name,description,category_id,image_path,sales_mode').eq('tenant_id', tenant.id).eq('status', 'active').in('category_id', ids).order('position').order('id').range(offset, offset + 49); this.check(products.error);
+    const products = await this.db.from('catalog_products').select('id,name,description,category_id,image_path,sales_mode,position').eq('tenant_id', tenant.id).eq('status', 'active').in('category_id', ids).order('position').order('id').range(offset, offset + 49); this.check(products.error);
     const rows = products.data ?? []; const productIds = rows.map(p => p.id);
     const availability = productIds.length ? await this.db.from('catalog_store_variants').select('product_id,variant_id,price_override_cents').eq('tenant_id', tenant.id).eq('store_id', store.id).eq('available', true).in('product_id', productIds) : { data: [], error: null }; this.check(availability.error);
     const variants = (availability.data ?? []).length ? await this.db.from('catalog_variants').select('id,product_id,price_cents').eq('tenant_id', tenant.id).eq('active', true).in('id', (availability.data ?? []).map(v => v.variant_id)) : { data: [], error: null }; this.check(variants.error);
@@ -193,7 +193,7 @@ export class PublicCatalogService {
     const result = rows.map(p => {
       const prices = pricesByProduct.get(p.id) ?? [];
       const imageUrl = p.image_path ? signed.get(p.image_path) ?? null : null;
-      const base = { id: p.id, name: p.name, description: p.description, categoryId: p.category_id, available: Boolean(commercialById.get(p.id)), minPriceCents: commercialById.get(p.id)?.minPriceCents ?? null, priceFrom: commercialById.get(p.id)?.priceFrom ?? false, imageUrl };
+      const base = { id: p.id, name: p.name, description: p.description, categoryId: p.category_id, position: p.position, available: Boolean(commercialById.get(p.id)), minPriceCents: commercialById.get(p.id)?.minPriceCents ?? null, priceFrom: commercialById.get(p.id)?.priceFrom ?? false, imageUrl };
       return labelsByProduct ? { ...base, labels: labelsByProduct.get(p.id) ?? [] } : base;
     });
     let combos: any[] | undefined;
@@ -259,7 +259,7 @@ export class PublicCatalogService {
     const summaries = (summaryRes.data as any[]) ?? [];
     if (!summaries.length) return [];
     const comboIds = summaries.map((s) => s.productId);
-    const prodsRes = await this.db.from('catalog_products').select('id,name,description,category_id,image_path,sales_mode').eq('tenant_id', tenantId).in('id', comboIds);
+    const prodsRes = await this.db.from('catalog_products').select('id,name,description,category_id,image_path,sales_mode,position').eq('tenant_id', tenantId).in('id', comboIds);
     this.check(prodsRes.error);
     const pMap = new Map((prodsRes.data ?? []).map((p: any) => [p.id, p]));
     const imagePaths = (prodsRes.data ?? []).filter((p: any) => p.image_path?.startsWith(`${tenantId}/${p.id}/`)).map((p: any) => p.image_path as string);
@@ -279,6 +279,7 @@ export class PublicCatalogService {
           name: p.name,
           description: p.description ?? null,
           categoryId: p.category_id,
+          position: p.position,
           comboVariantId: s.variantId,
           version: s.version,
           minPriceCents: s.minPriceCents,
