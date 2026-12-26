@@ -2194,3 +2194,22 @@ html.keyboard-open .auth-hero-photo-wrap {
     animation: none !important;
   }
 }
+
+/* Shared catalog organizer, aligned with the Gestor's native design tokens. */
+.catalog-org, .catalog-org-dialog {
+  background: var(--surface);
+  color: var(--ink);
+  border-color: var(--border);
+}
+.catalog-org-row, .catalog-org-input, .catalog-org-actions {
+  background: var(--surface-subtle);
+  border-color: var(--border);
+}
+.catalog-org-input { color: var(--ink); }
+.catalog-org .text-muted-foreground, .catalog-org-dialog .text-muted-foreground { color: var(--muted); }
+.catalog-org .text-destructive, .catalog-org-dialog .text-destructive { color: var(--danger, #b91c1c); }
+.catalog-org .catalog-org-handle { padding: 0; min-height: 44px; min-width: 34px; }
+.catalog-org [aria-pressed="true"], .catalog-org-dialog button[type="submit"] {
+  background: var(--brand, #16815e); color: white;
+}
+.catalog-org input[type="checkbox"] { width: 20px; height: 20px; flex-shrink: 0; accent-color: #16815e; }

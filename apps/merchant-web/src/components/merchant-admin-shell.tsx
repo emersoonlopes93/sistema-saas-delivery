@@ -3,7 +3,7 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { AlertCircle, ArrowDownCircle, ArrowUpCircle, Award, BarChart3, Boxes, Building2, Calculator, CheckCircle2, ChefHat, ChevronDown, ChevronLeft, ChevronRight, CreditCard, FileSpreadsheet, Layers, LayoutDashboard, LifeBuoy, LogOut, Megaphone, Menu, Package, PauseCircle, Plug, Printer, Scale, Settings2, ShoppingBag, Sparkles, TicketPercent, TrendingUp, Truck, Users, UtensilsCrossed, Wallet, X, XCircle } from 'lucide-react';
+import { AlertCircle, ArrowDownCircle, ArrowUpCircle, Award, BarChart3, Boxes, Building2, Calculator, CheckCircle2, ChefHat, ChevronDown, ChevronLeft, ChevronRight, CreditCard, FileSpreadsheet, FolderOpen, Layers, LayoutDashboard, LifeBuoy, LogOut, Megaphone, Menu, Package, PauseCircle, Plug, Printer, Scale, Settings2, ShoppingBag, Sparkles, TicketPercent, TrendingUp, Truck, Users, UtensilsCrossed, Wallet, X, XCircle } from 'lucide-react';
 import { hasPermission, Permissions, type PermissionCode } from '@saas/permissions';
 import { describeStoreOperatingState, type RoleCode, type StoreOperatingState } from '@saas/contracts';
 import { apiClient } from '@/lib/api-client';
@@ -527,6 +527,8 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
       title: 'Cardápio',
       items: [
         { href: '/catalog/products', label: 'Produtos', icon: Package, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },
+        { href: '/catalog/categories', label: 'Categorias', icon: FolderOpen, show: catalogEnabled && !assisted && !assistedEdit && can(Permissions.CATALOG_VIEW) },
+        { href: '/catalog/combos', label: 'Combos', icon: Layers, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },
         { href: '/catalog/import', label: 'Importar cardápio', icon: FileSpreadsheet, show: catalogEnabled && !assisted && !assistedEdit && can(Permissions.CATALOG_CREATE) && can(Permissions.CATALOG_UPDATE) },
         { href: '/catalog/modifiers', label: 'Complementos', icon: ShoppingBag, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },
         { href: '/catalog/showcases', label: 'Vitrines e destaques', icon: Sparkles, show: catalogEnabled && !assistedEdit && can(Permissions.CATALOG_VIEW) },

@@ -413,6 +413,8 @@ export function UnifiedCatalogScreen() {
         }
       />
 
+      {canUpdate&&<button type="button" className="ghost-btn" onClick={()=>navigate("/catalog/organize?section=products")}>Organizar e selecionar</button>}
+
       <SearchInput
         ariaLabel="Buscar no catálogo"
         placeholder="Buscar no cardápio"

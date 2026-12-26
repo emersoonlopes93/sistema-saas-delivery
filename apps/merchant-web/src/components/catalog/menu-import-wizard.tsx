@@ -2366,12 +2366,14 @@ export function MenuImportWizard() {
               </div>
 
               <div className="flex flex-wrap gap-2 pt-2">
-                <Link href="/catalog/products">
+                <Link href="/catalog/categories">
                   <Button className="gap-2">
-                    Ver meu cardápio
+                    Organizar cardápio
                     <ArrowRight className="h-4 w-4" />
                   </Button>
                 </Link>
+                <Link href="/catalog/products"><Button type="button" variant="outline">Revisar produtos</Button></Link>
+                {(result.summary.createdCombosCount??0)>0&&<Link href="/catalog/combos"><Button type="button" variant="outline">Gerenciar combos</Button></Link>}
                 <Button type="button" variant="outline" onClick={resetWizard} className="gap-2">
                   <RefreshCw className="h-4 w-4" />
                   Importar outro arquivo

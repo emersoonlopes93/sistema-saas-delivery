@@ -247,9 +247,11 @@ function RowActionsMenu({
 
 export function UnifiedCatalogView({
   initialKind = '',
+  fixedKind,
   initialProductModal,
 }: {
   initialKind?: '' | 'simple' | 'pizza' | 'combo';
+  fixedKind?: 'combo';
   initialProductModal?: { mode: 'new' } | { mode: 'edit'; productId: string };
 }) {
   const {
@@ -259,6 +261,7 @@ export function UnifiedCatalogView({
     userId,
     catalogEnabled,
     assistedEdit,
+    assisted,
     loading: contextLoading,
     error: contextError,
     can,
@@ -292,9 +295,9 @@ export function UnifiedCatalogView({
 
   // Sync initialKind if URL query changes
   React.useEffect(() => {
-    setKindFilter(initialKind);
+    setKindFilter(fixedKind??initialKind);
     setOffset(0);
-  }, [initialKind]);
+  }, [initialKind,fixedKind]);
 
   // Collapsible categories & inline complements
   const [collapsedCategories, setCollapsedCategories] = React.useState<Set<string>>(new Set());
@@ -727,11 +730,12 @@ export function UnifiedCatalogView({
     <div className="min-w-0 space-y-5">
       <PageHeader
         eyebrow="Cardápio"
-        title="Produtos"
-        description={`Gerencie categorias, produtos tradicionais, pizzas e combos em um só lugar · Unidade: ${storeName}`}
+        title={fixedKind==='combo'?'Combos':'Produtos'}
+        description={fixedKind==='combo'?'Crie e gerencie suas combinações de produtos e pizzas.':`Gerencie seu cardápio · Unidade: ${storeName}`}
         action={
           <div className="flex flex-wrap items-center gap-2">
-            <Button
+            {canUpdate && !assisted && !isAssistedEdit && <Link href={'/catalog/organize?section=products'+(fixedKind?'&kind=combo':'')} className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-border px-3 text-sm font-medium"><SlidersHorizontal className="h-4 w-4"/> Organizar e selecionar</Link>}
+            {!fixedKind&&<Button
               type="button"
               variant="outline"
               size="sm"
@@ -745,7 +749,7 @@ export function UnifiedCatalogView({
                   {totals.flavors_total}
                 </span>
               )}
-            </Button>
+            </Button>}
 
             {canCreate && canUpdate && !isAssistedEdit && (
               <Link href="/catalog/import">
@@ -756,7 +760,7 @@ export function UnifiedCatalogView({
               </Link>
             )}
 
-            {canCreate && (
+            {!fixedKind&&canCreate && (
               <Button
                 type="button"
                 variant="outline"
@@ -780,12 +784,12 @@ export function UnifiedCatalogView({
                       selectedCategory?.name,
                     )
                   }
-                  className="gap-1.5 rounded-r-none"
+                  className={fixedKind?"gap-1.5":"gap-1.5 rounded-r-none"}
                 >
                   <Plus className="h-4 w-4" />
                   {primaryCreateLabel}
                 </Button>
-                <details ref={altCreateDetailsRef} className="relative">
+                {!fixedKind&&<details ref={altCreateDetailsRef} className="relative">
                   <summary
                     aria-label="Mais opções de criação no cardápio"
                     className="grid h-10 w-9 cursor-pointer list-none place-items-center rounded-r-lg border border-l-0 border-primary bg-primary text-primary-foreground hover:bg-primary/90 [&::-webkit-details-marker]:hidden"
@@ -850,7 +854,7 @@ export function UnifiedCatalogView({
                       </button>
                     )}
                   </div>
-                </details>
+                </details>}
               </div>
             )}
           </div>
@@ -1057,7 +1061,7 @@ export function UnifiedCatalogView({
                         aria-label={`Novo item em ${cat.name}`}
                         title={`Adicionar em ${cat.name}`}
                         onClick={() =>
-                          openCreationForKind(cat.default_product_kind, cat.id, cat.name)
+                          openCreationForKind(fixedKind??cat.default_product_kind, cat.id, cat.name)
                         }
                         className="grid h-7 w-7 place-items-center rounded-lg text-primary hover:bg-background"
                       >
@@ -1097,6 +1101,7 @@ export function UnifiedCatalogView({
               id="filter-kind"
               aria-label="Tipo de produto"
               className={selectClass}
+              disabled={Boolean(fixedKind)}
               value={kindFilter}
               onChange={(e) => {
                 setOffset(0);
@@ -1177,7 +1182,7 @@ export function UnifiedCatalogView({
                   className="mt-4"
                   onClick={() => {
                     setSearch('');
-                    setKindFilter('');
+                    setKindFilter(fixedKind??'');
                     setStatusFilter('');
                     setAvailabilityFilter('');
                     setSelectedCategoryId('');
@@ -1838,7 +1843,7 @@ export function UnifiedCatalogView({
             setCategoryModal((prev) => ({ ...prev, open: nextOpen }))
           }
           category={categoryModal.category}
-          nextPosition={categories.length * 10}
+          nextPosition={Math.max(-1,...categories.map(c=>c.position))+1}
           onSaved={async (msg) => {
             if (msg) setNotice(msg);
             await refreshAll();

@@ -23,6 +23,7 @@ export interface ModalFormProps {
   footer?: React.ReactNode;
   onBeforeClose?: () => boolean;
   disableDirtyGuard?: boolean;
+  contentClassName?: string;
 }
 
 export function ModalForm({
@@ -42,6 +43,7 @@ export function ModalForm({
   footer,
   onBeforeClose,
   disableDirtyGuard = false,
+  contentClassName,
 }: ModalFormProps) {
   const dirty = React.useRef(false);
   React.useEffect(() => { if (!open) dirty.current = false; }, [open]);
@@ -85,7 +87,7 @@ export function ModalForm({
           <DialogPrimitive.Content
             className={cn(
               'relative flex max-h-[94dvh] w-full flex-col overflow-hidden rounded-t-2xl border border-border bg-card shadow-2xl transition-all duration-200 animate-in fade-in zoom-in-95 sm:max-h-[90vh] sm:rounded-2xl',
-              maxWidthClasses[maxWidth]
+              maxWidthClasses[maxWidth], contentClassName
             )}
           >
             {/* Header */}

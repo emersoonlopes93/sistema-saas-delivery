@@ -44,6 +44,7 @@ type Item = {
   name: string;
   description: string | null;
   categoryId: string;
+  position?: number;
   available: boolean;
   minPriceCents: number | null;
   priceFrom?: boolean | null;
@@ -56,6 +57,7 @@ type ComboCardItem = {
   name: string;
   description: string | null;
   categoryId: string;
+  position?: number;
   comboVariantId: string;
   version: number;
   minPriceCents: number;
@@ -1403,16 +1405,16 @@ export default function Menu({
                     {c.description && <p className="hint">{c.description}</p>}
                   </div>
                   <div className="grid">
-                    {catPizzas.map((pizza)=><article key={pizza.id} className="product-wrap pizza-card">
+                    {[...catPizzas.map((pizza)=>({position:pizza.position, node:<article key={pizza.id} className="product-wrap pizza-card">
                       <button className="product" type="button" disabled={!pizzaReady} onClick={()=>void openPizza(pizza.id)}>
                         <span className="product-copy"><strong>{pizza.name}</strong><span className="product-desc">{pizza.description}</span><b>{catalogPriceLabel(pizza.minPriceCents,pizza.priceFrom??true)}</b></span>
                         {pizza.imageUrl?<img src={pizza.imageUrl} alt={pizza.name}/>:<span className="product-placeholder" aria-hidden="true">P</span>}
                       </button>
                       <button type="button" className="fav-btn" disabled={!pizzaReady} aria-label={`${favoriteIds.has(pizza.id)?'Remover favorito':'Favoritar'} ${pizza.name}`} onClick={()=>void toggleFavorite(pizza.id)}>{favoriteIds.has(pizza.id)?'♥':'♡'}</button>
-                    </article>)}
-                    {catCombos.map((cb) => {
+                    </article>})),
+                    ...catCombos.map((cb) => {
                       const isFav = favoriteIds.has(cb.id);
-                      return (
+                      return {position:cb.position,node:(
                         <div key={cb.id} className="product-wrap">
                           <button
                             type="button"
@@ -1458,11 +1460,11 @@ export default function Menu({
                             {isFav ? "♥" : "♡"}
                           </button>
                         </div>
-                      );
-                    })}
-                    {catProducts.map((p) => {
+                      )};
+                    }),
+                    ...catProducts.map((p) => {
                       const isFav = favoriteIds.has(p.id);
-                      return (
+                      return {position:p.position,node:(
                         <div key={p.id} className={p.available ? "product-wrap" : "product-wrap unavailable"}>
                           <button
                             type="button"
@@ -1506,8 +1508,8 @@ export default function Menu({
                             {isFav ? "♥" : "♡"}
                           </button>
                         </div>
-                      );
-                    })}
+                      )};
+                    })].sort((a,b)=>(a.position??Number.MAX_SAFE_INTEGER)-(b.position??Number.MAX_SAFE_INTEGER)).map(entry=>entry.node)}
                   </div>
                   {!data.products.some((p) => p.categoryId === c.id) &&
                     !(data.pizzas??[]).some((p)=>p.categoryId===c.id) &&

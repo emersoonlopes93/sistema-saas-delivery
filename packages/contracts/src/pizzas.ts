@@ -147,6 +147,7 @@ export interface PizzaPublicSize {
 export interface PizzaPublicDetail {
   id: string; name: string; description: string | null; categoryId: string;
   variantId?: string;
+  position?: number;
   imageUrl?: string | null;
   version: number; pricingPolicy: PizzaPricingPolicy; minPriceCents: number;
   priceFrom?: boolean;

@@ -293,7 +293,7 @@ export class PizzasService {
     this.check(res.error);
     const rows: PizzaPublicDetail[] = res.data ?? [];
     if (!rows.length) return rows;
-    const images = await this.db.from('catalog_products').select('id,image_path').eq('tenant_id', tenantId).in('id', rows.map((p) => p.id));
+    const images = await this.db.from('catalog_products').select('id,image_path,position').eq('tenant_id', tenantId).in('id', rows.map((p) => p.id));
     this.check(images.error);
     const paths = (images.data ?? []).filter((p: any) => p.image_path?.startsWith(`${tenantId}/${p.id}/`)).map((p: any) => p.image_path as string);
     const urls = new Map<string, string>();
@@ -301,8 +301,8 @@ export class PizzasService {
       const signed = await this.db.storage.from('catalog-images').createSignedUrls(paths, 600);
       if (!signed.error) for (const image of signed.data ?? []) if (image.path && image.signedUrl && !image.error) urls.set(image.path, image.signedUrl);
     }
-    const byId = new Map((images.data ?? []).map((p: any) => [p.id, urls.get(p.image_path) ?? null]));
-    return rows.map((p) => ({ ...p, imageUrl: byId.get(p.id) ?? null }));
+    const byId = new Map<string, { imageUrl: string | null; position?: number }>((images.data ?? []).map((p: any) => [p.id, {imageUrl: urls.get(p.image_path) ?? null, position:p.position}]));
+    return rows.map((p) => ({ ...p, imageUrl: byId.get(p.id)?.imageUrl ?? null, position: byId.get(p.id)?.position }));
   }
 
   async uploadImage(actor: CommercialActor, id: string, file?: { buffer: Buffer; originalname: string; mimetype: string }) {

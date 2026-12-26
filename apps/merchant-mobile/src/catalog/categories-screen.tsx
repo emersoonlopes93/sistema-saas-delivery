@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, Plus } from "lucide-react";
+import { CatalogOrganizationPanel } from "@saas/ui";
+import { useOrganizationRequest } from "./organization-screen";
+import { useSession } from "../session";
+import { queries } from "../client";
 import { Permissions } from "@saas/permissions";
 import {
-  DataState,
   Field,
   Message,
   Sheet,
@@ -35,6 +37,9 @@ function emptyCategoryForm(nextPos: number): CategoryFormState {
 
 export function CategoriesScreen() {
   const can = useCan();
+  const {scope}=useSession();
+  const request=useOrganizationRequest();
+  const [revision,setRevision]=useState(0);
   const canCreate = can(Permissions.CATALOG_CREATE);
   const canUpdate = can(Permissions.CATALOG_UPDATE);
 
@@ -53,7 +58,6 @@ export function CategoriesScreen() {
   const [sheetOpen, setSheetOpen] = useState(false);
   const [editing, setEditing] = useState<CatalogCategoryOverviewItem | null>(null);
   const [form, setForm] = useState<CategoryFormState>(() => emptyCategoryForm(0));
-  const [slugTouched, setSlugTouched] = useState(false);
   const [formError, setFormError] = useState("");
   const initializedKey = useRef<string | null>(null);
 
@@ -67,7 +71,6 @@ export function CategoriesScreen() {
     initializedKey.current = key;
     setFormError("");
     if (editing) {
-      setSlugTouched(true);
       setForm({
         name: editing.name,
         slug: editing.slug,
@@ -78,9 +81,8 @@ export function CategoriesScreen() {
         expectedUpdatedAt: editing.updated_at,
       });
     } else {
-      setSlugTouched(false);
-      const count = overview.data?.items.length ?? 0;
-      setForm(emptyCategoryForm(count));
+      const next = Math.max(-1,...(overview.data?.items??[]).map(x=>x.position))+1;
+      setForm(emptyCategoryForm(next));
     }
   }, [sheetOpen, editing, overview.data?.items.length]);
 
@@ -98,140 +100,21 @@ export function CategoriesScreen() {
         await createCat.mutateAsync(parsed.data);
       }
       setSheetOpen(false);
+      setRevision(v=>v+1);
     } catch (e) {
       setFormError(e instanceof Error ? e.message : "Erro ao salvar categoria.");
     }
   }
 
-  async function toggleActive(cat: CatalogCategoryOverviewItem) {
-    if (!canUpdate) return;
-    await updateCat.mutateAsync({
-      id: cat.id,
-      body: {
-        name: cat.name,
-        slug: cat.slug,
-        description: cat.description,
-        position: cat.position,
-        active: !cat.active,
-        default_product_kind: cat.default_product_kind,
-        ...(cat.updated_at ? { expectedUpdatedAt: cat.updated_at } : {}),
-      },
-    });
-  }
-
-  async function movePosition(cat: CatalogCategoryOverviewItem, delta: number) {
-    if (!canUpdate) return;
-    const nextPos = Math.max(0, cat.position + delta);
-    await updateCat.mutateAsync({
-      id: cat.id,
-      body: {
-        name: cat.name,
-        slug: cat.slug,
-        description: cat.description,
-        position: nextPos,
-        active: cat.active,
-        default_product_kind: cat.default_product_kind,
-        ...(cat.updated_at ? { expectedUpdatedAt: cat.updated_at } : {}),
-      },
-    });
-  }
-
-  const items = overview.data?.items ?? [];
-
+  const items=overview.data?.items??[];
   return (
-    <div style={{ display: "grid", gap: ".8rem", paddingBottom: "5.5rem" }}>
-      <CatalogHeader title="Categorias" />
-
-      {updateCat.isError && (
-        <Message error>{updateCat.error.message}</Message>
-      )}
-
-      <DataState
-        query={overview}
-        empty={items.length === 0}
-        emptyText="Nenhuma categoria cadastrada."
-      >
-        <div style={{ display: "grid", gap: ".6rem" }}>
-          {items.map((cat) => (
-            <div key={cat.id} className="section-card">
-              <div
-                style={{
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "flex-start",
-                  gap: ".6rem",
-                }}
-              >
-                <div style={{ minWidth: 0 }}>
-                  <strong>{cat.name}</strong>
-                  <p style={{ margin: ".2rem 0 0", fontSize: ".85rem", color: "var(--muted)" }}>
-                    {cat.product_count} item(ns) · {cat.active_product_count} ativo(s) · Ordem{" "}
-                    {cat.position}
-                  </p>
-                </div>
-                <span className={cat.active ? "badge ok" : "badge off"}>
-                  {cat.active ? "Ativa" : "Arquivada"}
-                </span>
-              </div>
-
-              {canUpdate && (
-                <div className="btn-row">
-                  <button
-                    type="button"
-                    className="ghost-btn"
-                    onClick={() => {
-                      setEditing(cat);
-                      setSheetOpen(true);
-                    }}
-                  >
-                    Editar
-                  </button>
-                  <button
-                    type="button"
-                    className="ghost-btn"
-                    disabled={updateCat.isPending || cat.position === 0}
-                    aria-label="Mover para cima"
-                    onClick={() => void movePosition(cat, -1)}
-                  >
-                    <ArrowUp size={16} />
-                  </button>
-                  <button
-                    type="button"
-                    className="ghost-btn"
-                    disabled={updateCat.isPending}
-                    aria-label="Mover para baixo"
-                    onClick={() => void movePosition(cat, 1)}
-                  >
-                    <ArrowDown size={16} />
-                  </button>
-                  <button
-                    type="button"
-                    className="ghost-btn"
-                    disabled={updateCat.isPending}
-                    onClick={() => void toggleActive(cat)}
-                  >
-                    {cat.active ? "Arquivar" : "Ativar"}
-                  </button>
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
-      </DataState>
-
-      {canCreate && (
-        <button
-          type="button"
-          className="fab"
-          onClick={() => {
-            setEditing(null);
-            setSheetOpen(true);
-          }}
-        >
-          <Plus size={18} /> Nova categoria
-        </button>
-      )}
-
+    <div style={{display:"grid",gap:".8rem",paddingBottom:"5.5rem"}}>
+      <CatalogHeader title="Categorias"/>
+      <CatalogOrganizationPanel key={`${scope?.tenantId}:${scope?.storeId}`} request={request} fixedCategories revision={revision}
+        onCreateCategory={canCreate?()=>{setEditing(null);setSheetOpen(true);}:undefined}
+        onEditCategory={canUpdate?id=>{const item=items.find(x=>x.id===id);if(item){setEditing(item);setSheetOpen(true);}else setFormError("A categoria foi alterada. Tente novamente.");}:undefined}
+        onChanged={async()=>{await queries.invalidateQueries();await overview.refetch();}}/>
+      {formError&&!sheetOpen&&<Message error>{formError}</Message>}
       <Sheet
         open={sheetOpen}
         title={editing ? "Editar categoria" : "Nova categoria"}
@@ -264,18 +147,8 @@ export function CategoriesScreen() {
               setForm((prev) => ({
                 ...prev,
                 name: nextName,
-                slug: slugTouched ? prev.slug : slugifyCategoryName(nextName),
+                slug: editing ? prev.slug : slugifyCategoryName(nextName),
               }));
-            }}
-          />
-        </Field>
-
-        <Field label="Slug" hint="Identificador na URL (letras minúsculas e hífen)">
-          <input
-            value={form.slug}
-            onChange={(e) => {
-              setSlugTouched(true);
-              setForm((prev) => ({ ...prev, slug: e.target.value }));
             }}
           />
         </Field>
@@ -298,19 +171,7 @@ export function CategoriesScreen() {
         </Field>
 
         <div className="two-col">
-          <Field label="Posição">
-            <input
-              type="number"
-              min={0}
-              value={form.position}
-              onChange={(e) =>
-                setForm((prev) => ({
-                  ...prev,
-                  position: Number(e.target.value || 0),
-                }))
-              }
-            />
-          </Field>
+
 
           <label className="toggle-row" style={{ alignSelf: "end" }}>
             <span>Categoria ativa</span>

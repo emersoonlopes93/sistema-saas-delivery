@@ -1,0 +1,33 @@
+# MVP-17.6 — Organização do cardápio
+
+Candidato baseado na main 4a7176ba6902b72a560b95072b024a69ba295a04 (MVP-17.5 integrado). Sem mudança remota de banco, configuração ou deploy manual.
+
+## Experiência
+
+- Cardápio → Categorias: lista em ordem pública, edição, arraste pelo puxador no computador e no celular, botões de subir/descer e seleção múltipla.
+- Cardápio → Organizar: categorias, produtos (tradicionais, pizzas e combos) e biblioteca de complementos; filtros, ações em lote e arquivo com restauração. Reordenar exige lista completa e sem filtro de busca, para evitar alterar itens invisíveis.
+- Cardápio → Combos: acesso direto ao editor de combos existente, sem recriar os dados ou esconder o recurso por categoria. Atalhos no Gestor Android e após importação.
+- A movimentação entre categorias é oferecida para produtos tradicionais e combos. Pizzas mantêm o editor especializado. Reordenação de grupos e opções da biblioteca não sobrescreve ajustes individuais de produtos.
+- Arquivar categoria oculta seus itens sem arquivá-los em cascata; restaurar categoria mantém os estados existentes. Produtos restaurados ficam em rascunho/pausados conforme tipo, sem publicar automaticamente. As ações em lote têm resultado individual; falha parcial não é anunciada como sucesso total.
+- A vitrine pública usa a posição compartilhada de produtos, pizzas e combos dentro da categoria, sem alterar a precificação e as regras de venda.
+
+## Dados e segurança
+
+Migration #90: 20261226120000_mvp17_6_catalog_organization.sql. Acrescenta RPCs de leitura, restauração e reordenação com isolamento por tenant, permissões restritas a service_role e validações de escopo. Reordenação usa a permutação completa com bloqueio e verificação da versão implícita da lista, rejeitando operação concorrente obsoleta. As operações normais de publicação, pausa e arquivamento reutilizam os serviços de catálogo. O controlador aplica guards e permissões específicas. Não altera históricos de pedidos e versões comerciais.
+
+## Homologação
+
+1. Criar três categorias e reordená-las no computador e no navegador do celular; verificar persistência após recarregar e no cardápio público.
+2. Reordenar produtos tradicionais, pizza e combo na mesma categoria; verificar disposição real da vitrine.
+3. Usar setas por teclado e testar largura de 320–390 px sem overflow horizontal.
+4. Selecionar múltiplos itens, arquivar e restaurar; confirmar resultados individuais, ausência de publicação inesperada e preservação dos itens da categoria arquivada.
+5. Mover produtos/combos entre categorias; validar restrições de pizzas e permissões de funcionário.
+6. Abrir Combos diretamente e editar um combo existente; testar importação e atalhos pós-importação.
+7. Validar biblioteca de complementos e preservação de regras individuais do MVP-17.4.
+8. Testar alteração simultânea e troca de loja/tenant; nenhuma alteração cruzada.
+9. Verificar operação no app Android físico após gerar APK, com suporte a toque e rolagem.
+10. Validar checkout, cálculo, PDV e pedidos preexistentes.
+
+## Gates
+
+CI inclui testes offline, ensaio PostgreSQL descartável e Playwright desktop/mobile. A execução local deste candidato usa espelho textual verificado do GitHub; assets binários não espelhados são preservados na árvore original no commit remoto. Ensaio SQL e E2E dependem de Docker e Chromium disponíveis na CI. Não aplicar migration DEV/PROD, integrar a main ou promover frontends sem gates independentes e autorização. Backup lógico e restauração antes de aplicar a migration; pós-check de sincronização, ACL e RLS. Deploy coordenado de API, Gestor Web e Storefront; APK Android após homologação.
