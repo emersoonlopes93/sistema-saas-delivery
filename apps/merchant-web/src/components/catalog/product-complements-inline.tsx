@@ -37,7 +37,7 @@ export function ProductComplementsInline({
 }) {
   const { tenantId, storeId, can, assistedEdit } = useMerchantAdmin();
   const canEditModifiers = can(Permissions.CATALOG_MANAGE_MODIFIERS);
-  const isAssistedEdit = Boolean(assistedEdit);
+  const isAssistedEdit = Boolean(assistedEdit && assistedEdit.approvedByTenantUserId != null);
 
   const [data, setData] = React.useState<ProductComplementsResponse | null>(null);
   const [loading, setLoading] = React.useState(true);

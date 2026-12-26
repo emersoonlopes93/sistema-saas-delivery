@@ -16,7 +16,7 @@ const money = (value: number) => (value / 100).toFixed(2).replace('.', ',');
 
 export function CatalogManagement({ onChanged, revision, mode, productId: initialProductId = '', groupId: initialGroupId = '', canEdit = true, canManageLinks = canEdit }: { onChanged: () => Promise<void>; revision: number; mode: 'product' | 'group' | 'maintenance'; productId?: string; groupId?: string; canEdit?: boolean; canManageLinks?: boolean }) {
   const { assistedEdit } = useMerchantAdmin();
-  const isAssistedEdit = !!assistedEdit;
+  const isAssistedEdit = Boolean(assistedEdit && assistedEdit.approvedByTenantUserId != null);
   const submitKeyRef = React.useRef('');
   const [productId, setProductId] = React.useState(initialProductId);
   const [groupId, setGroupId] = React.useState(initialGroupId);

@@ -36,7 +36,7 @@ export function CatalogView({
   );
   const [availableLabels, setAvailableLabels] = React.useState<LabelOption[]>([]);
   const [selectedLabelIds, setSelectedLabelIds] = React.useState<string[]>([]);
-  const isAssistedEdit = !!assistedEdit;
+  const isAssistedEdit = Boolean(assistedEdit && assistedEdit.approvedByTenantUserId != null);
   const [managedProduct, setManagedProduct] = React.useState<Product | null>(null);
   const [managedGroup, setManagedGroup] = React.useState<Group | null>(null);
   const [groupModal, setGroupModal] = React.useState<{

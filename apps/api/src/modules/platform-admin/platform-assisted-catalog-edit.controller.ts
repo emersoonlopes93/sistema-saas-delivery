@@ -1,6 +1,6 @@
 import {
   BadRequestException, Body, ConflictException, Controller, Delete, ForbiddenException, Get, Header,
-  NotFoundException, Optional, Param, ParseUUIDPipe, Post, Query, Req, UnauthorizedException, UploadedFile, UseInterceptors,
+  NotFoundException, Optional, Param, ParseUUIDPipe, Post, Query, Req, Res, StreamableFile, UnauthorizedException, UploadedFile, UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { createHash } from 'node:crypto';
@@ -29,16 +29,21 @@ import {
   groupInputSchema,
   labelInputSchema,
   loyaltyPointsSettingsInputSchema,
+  MENU_IMPORT_MAX_MEDIA_BYTES,
+  MENU_IMPORT_MAX_XLSX_BYTES,
   optionInputSchema,
   pizzaCreateSchema,
   pizzaDefinitionSchema,
   pizzaFlavorInputSchema,
   pizzaSelectionSchema,
   pizzaStoreSchema,
+  pricingRequestSchema,
   productInputSchema,
   productLabelsInputSchema,
+  productModifierGroupRulesInputSchema,
   productSalesModeSchema,
   publishProductInputSchema,
+  reorderProductModifierGroupsInputSchema,
   setConversionRuleStatusInputSchema,
   setConversionRuleStoresInputSchema,
   setStoreRuleApplicabilityInputSchema,
@@ -64,6 +69,8 @@ import { CatalogService } from '../catalog/catalog.service.js';
 import { CombosService } from '../catalog/combos.service.js';
 import type { CommercialActor } from '../catalog/commercial-scope.js';
 import { LabelsService } from '../catalog/labels.service.js';
+import { MenuImportService, type UploadedCsvFile } from '../catalog/menu-import.service.js';
+import type { UploadedMediaFile } from '../catalog/menu-media-extractor.service.js';
 import { PizzasService } from '../catalog/pizzas.service.js';
 import { ShowcasesService } from '../catalog/showcases.service.js';
 import { ConversionService } from '../conversion/conversion.service.js';
@@ -150,6 +157,7 @@ export class PlatformAssistedCatalogEditController {
     @Optional() private readonly conversion?: ConversionService,
     @Optional() private readonly deliveryAreas?: DeliveryAreasService,
     @Optional() private readonly marketing?: MarketingService,
+    @Optional() private readonly menuImport?: MenuImportService,
   ) {}
 
   private extractBearer(req: any): string {
@@ -424,6 +432,20 @@ export class PlatformAssistedCatalogEditController {
     const offset = Math.max(0, Number(url.searchParams.get('offset') || 0));
     const search = (url.searchParams.get('search') || '').slice(0, 100);
 
+    // Menu Import (MVP-16G.2 / 16G.3) & Image Maintenance
+    if (p === '/catalog/import/capabilities' && this.menuImport) {
+      return this.menuImport.getCapabilities();
+    }
+    if (p === '/catalog/import/history' && this.menuImport) {
+      return this.menuImport.listHistory(t, s);
+    }
+    if (p === '/catalog/image-cleanup' && !url.search) {
+      if (ctx.approvedByTenantUserId !== null) {
+        throw new ForbiddenException('Manutenção de imagens restrita à sessão direta do Super Admin.');
+      }
+      return this.catalog.cleanupStatus(t);
+    }
+
     // Pizzas, Combos, Showcases, Labels, Creation Context
     if (p === '/catalog/creation-context' && !url.search) {
       return this.catalog.creationContext(t, s);
@@ -500,7 +522,104 @@ export class PlatformAssistedCatalogEditController {
     if (m) return this.catalog.get('catalog_modifier_groups', t, m[1]);
     m = groupOptionsRe.exec(p);
     if (m) return this.catalog.list('catalog_modifier_options', t, { group_id: m[1] }, limit, offset);
+    m = new RegExp(`^/catalog/modifier-groups/(${uuidRe})/products$`).exec(p);
+    if (m) return this.catalog.listModifierGroupProducts(t, m[1]);
     throw new ForbiddenException('Leitura fora do escopo assistido.');
+  }
+
+  @Get('import-template')
+  @Header('Cache-Control', 'private, no-store')
+  @Header('Referrer-Policy', 'no-referrer')
+  async downloadImportTemplate(
+    @Req() req: any,
+    @Query('format') format: string | undefined,
+    @Query('kind') kind: string | undefined,
+    @Res({ passthrough: true }) res: any,
+  ) {
+    this.assistance.verifyGatewaySecret(req.headers?.['x-assistance-gateway-secret']);
+    const ctx = await this.consent.authorizeEditSession(this.extractBearer(req), null, req.correlationId);
+    if (ctx.approvedByTenantUserId !== null) {
+      throw new ForbiddenException('Importação de cardápio restrita à sessão direta do Super Admin.');
+    }
+    await this.assertCatalogEntitlement(ctx.tenantId);
+    if (!this.menuImport) {
+      throw new ForbiddenException('Serviço de importação de cardápio indisponível.');
+    }
+    if (format === 'xlsx') {
+      const template = this.menuImport.getTemplateXlsx();
+      res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      res.setHeader('Content-Disposition', `attachment; filename="${template.filename}"`);
+      return new StreamableFile(template.buffer);
+    }
+    const csvKind = kind === 'pizzas' || kind === 'combos' ? kind : 'products';
+    const template = this.menuImport.getTemplateCsv(csvKind);
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${template.filename}"`);
+    return template.content;
+  }
+
+  @Post('import-preview')
+  @Header('Cache-Control', 'private, no-store')
+  @Header('Referrer-Policy', 'no-referrer')
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: { fileSize: MENU_IMPORT_MAX_XLSX_BYTES, files: 1 },
+    }),
+  )
+  async importPreview(
+    @Req() req: any,
+    @UploadedFile() file: UploadedCsvFile | undefined,
+    @Body('columnMapping') columnMapping?: string,
+    @Body('sheetName') sheetName?: string,
+  ) {
+    this.assistance.verifyGatewaySecret(req.headers?.['x-assistance-gateway-secret']);
+    const ctx = await this.consent.authorizeEditSession(this.extractBearer(req), null, req.correlationId);
+    if (ctx.approvedByTenantUserId !== null) {
+      throw new ForbiddenException('Importação de cardápio restrita à sessão direta do Super Admin.');
+    }
+    await this.assertCatalogEntitlement(ctx.tenantId);
+    if (!this.menuImport) {
+      throw new ForbiddenException('Serviço de importação de cardápio indisponível.');
+    }
+    const actorUserId = await this.resolvePlatformActorUserId(ctx.actorPlatformUserId);
+    return this.menuImport.previewCsv(ctx.tenantId, file, columnMapping, sheetName, {
+      tenantId: ctx.tenantId,
+      storeId: ctx.storeId,
+      userId: actorUserId,
+      role: 'super_admin',
+    });
+  }
+
+  @Post('import-preview-media')
+  @Header('Cache-Control', 'private, no-store')
+  @Header('Referrer-Policy', 'no-referrer')
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: { fileSize: MENU_IMPORT_MAX_MEDIA_BYTES, files: 1 },
+    }),
+  )
+  async importPreviewMedia(
+    @Req() req: any,
+    @UploadedFile() file: UploadedMediaFile | undefined,
+    @Body('externalProcessingConsent') externalProcessingConsent?: string | boolean,
+  ) {
+    this.assistance.verifyGatewaySecret(req.headers?.['x-assistance-gateway-secret']);
+    const ctx = await this.consent.authorizeEditSession(this.extractBearer(req), null, req.correlationId);
+    if (ctx.approvedByTenantUserId !== null) {
+      throw new ForbiddenException('Importação de cardápio restrita à sessão direta do Super Admin.');
+    }
+    await this.assertCatalogEntitlement(ctx.tenantId);
+    if (!this.menuImport) {
+      throw new ForbiddenException('Serviço de importação de cardápio indisponível.');
+    }
+    const actorUserId = await this.resolvePlatformActorUserId(ctx.actorPlatformUserId);
+    const consented = externalProcessingConsent === true || externalProcessingConsent === 'true';
+    return this.menuImport.previewMedia(ctx.tenantId, file, consented, {
+      tenantId: ctx.tenantId,
+      storeId: ctx.storeId,
+      userId: actorUserId,
+      role: 'super_admin',
+    });
   }
 
   @Post('mutate')
@@ -513,6 +632,8 @@ export class PlatformAssistedCatalogEditController {
     const body = parseSchema(mutateBodySchema, rawBody);
 
     // 1. Core 10 catalog mutations continue using the single ACID PostgreSQL RPC.
+    //    In direct platform-owner sessions (approvedByTenantUserId === null), status/active
+    //    toggles rejected by the legacy consented-edit RPC fall through to CatalogService + audit.
     const coreTarget = this.resolveCoreAction(body.method, body.endpoint);
     if (coreTarget) {
       const parsedPayload = this.parseMutationPayload(coreTarget.action, coreTarget.isUpdate, body.payload);
@@ -523,16 +644,58 @@ export class PlatformAssistedCatalogEditController {
         targetId: coreTarget.id,
         payload: parsedPayload,
       }));
-      const executed = await this.consent.executeAtomicEdit({
-        sessionToken: token,
-        idempotencyKey,
-        requestHash,
-        actionCode: coreTarget.action,
-        targetId: coreTarget.id,
-        payload: parsedPayload,
-        correlationId: req.correlationId,
-      });
-      return executed.responseBody;
+      try {
+        const executed = await this.consent.executeAtomicEdit({
+          sessionToken: token,
+          idempotencyKey,
+          requestHash,
+          actionCode: coreTarget.action,
+          targetId: coreTarget.id,
+          payload: parsedPayload,
+          correlationId: req.correlationId,
+        });
+        return executed.responseBody;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        const isProtectedFieldRejection =
+          (err instanceof ForbiddenException &&
+            (msg.includes('status/publicação') || msg.includes('campo protegido'))) ||
+          (err instanceof BadRequestException && coreTarget.action === 'catalog.product.create');
+        if (!isProtectedFieldRejection) throw err;
+        const ctx = await this.consent.authorizeEditSession(token, null, req.correlationId);
+        if (ctx.approvedByTenantUserId !== null) throw err;
+        await this.assertCatalogEntitlement(ctx.tenantId);
+        const actorUserId = await this.resolvePlatformActorUserId(ctx.actorPlatformUserId);
+        let res: unknown;
+        if (coreTarget.action === 'catalog.category.update' && coreTarget.id) {
+          res = await this.catalog.update('catalog_categories', ctx.tenantId, coreTarget.id, parsedPayload);
+        } else if (coreTarget.action === 'catalog.product.create') {
+          res = await this.catalog.createProduct(ctx.tenantId, parsedPayload as any);
+        } else if (coreTarget.action === 'catalog.product.update' && coreTarget.id) {
+          res = await this.catalog.updateProduct(ctx.tenantId, ctx.storeId, coreTarget.id, parsedPayload as any);
+        } else if (coreTarget.action === 'catalog.variant.update' && coreTarget.id) {
+          res = await this.catalog.updateVariant(ctx.tenantId, coreTarget.id, parsedPayload as any);
+        } else if (coreTarget.action === 'catalog.modifier_group.update' && coreTarget.id) {
+          res = await this.catalog.update('catalog_modifier_groups', ctx.tenantId, coreTarget.id, parsedPayload);
+        } else if (coreTarget.action === 'catalog.modifier_option.update' && coreTarget.id) {
+          res = await this.catalog.update('catalog_modifier_options', ctx.tenantId, coreTarget.id, parsedPayload);
+        } else {
+          throw err;
+        }
+        await this.recordExtendedAudit({
+          actorPlatformUserId: ctx.actorPlatformUserId,
+          actorUserId,
+          sessionId: ctx.sessionId,
+          requestId: ctx.requestId,
+          tenantId: ctx.tenantId,
+          storeId: ctx.storeId,
+          method: body.method,
+          endpoint: body.endpoint,
+          idempotencyKey,
+          correlationId: req.correlationId,
+        });
+        return res;
+      }
     }
 
     // 2. Extended panel mutations (full catalog, pizzas, combos, showcases, labels,
@@ -605,9 +768,85 @@ export class PlatformAssistedCatalogEditController {
     m = new RegExp(`^/catalog/products/(${uuidRe})/modifier-groups/(${uuidRe})$`).exec(ep);
     if (m && (method === 'POST' || method === 'DELETE')) {
       await this.assertCatalogEntitlement(t);
-      const res = method === 'POST'
-        ? await this.catalog.associate(t, m[1], m[2])
-        : await this.catalog.disassociate(t, m[1], m[2]);
+      let res: unknown;
+      if (method === 'POST') {
+        const initialRules =
+          payload && typeof payload === 'object' && Object.keys(payload as Record<string, unknown>).length > 0
+            ? parseSchema(productModifierGroupRulesInputSchema, payload)
+            : undefined;
+        res = await this.catalog.associate(t, m[1], m[2], initialRules);
+      } else {
+        res = await this.catalog.disassociate(t, m[1], m[2]);
+      }
+      await audit();
+      return res;
+    }
+    m = new RegExp(`^/catalog/products/(${uuidRe})/modifier-groups/reorder$`).exec(ep);
+    if (method === 'PUT' && m) {
+      await this.assertCatalogEntitlement(t);
+      const input = parseSchema(reorderProductModifierGroupsInputSchema, payload);
+      const res = await this.catalog.reorderProductGroups(t, m[1], input.groupIds);
+      await audit();
+      return res;
+    }
+    m = new RegExp(`^/catalog/products/(${uuidRe})/modifier-groups/(${uuidRe})/rules$`).exec(ep);
+    if (method === 'PUT' && m) {
+      await this.assertCatalogEntitlement(t);
+      const res = await this.catalog.updateProductGroupRules(t, m[1], m[2], parseSchema(productModifierGroupRulesInputSchema, payload));
+      await audit();
+      return res;
+    }
+    m = new RegExp(`^/catalog/modifier-groups/(${uuidRe})/pizzas/(${uuidRe})$`).exec(ep);
+    if (m && (method === 'POST' || method === 'DELETE')) {
+      await this.assertCatalogEntitlement(t);
+      let res: unknown;
+      if (method === 'POST') {
+        const parsed =
+          payload && typeof payload === 'object' && Object.keys(payload as Record<string, unknown>).length > 0
+            ? parseSchema(z.object({ sizeIds: z.array(z.string().min(1).max(80)).min(1).max(50).optional() }).strict(), payload)
+            : undefined;
+        res = await this.catalog.linkGroupToPizza(t, actorUserId, m[2], m[1], parsed?.sizeIds);
+      } else {
+        res = await this.catalog.unlinkGroupFromPizza(t, actorUserId, m[2], m[1]);
+      }
+      await audit();
+      return res;
+    }
+    m = new RegExp(`^/catalog/products/(${uuidRe})/price$`).exec(ep);
+    if (method === 'POST' && m) {
+      await this.assertCatalogEntitlement(t);
+      const input = parseSchema(pricingRequestSchema, payload);
+      return this.catalog.price(t, s, m[1], input.variantId, input.selections);
+    }
+
+    // Menu Import commit (MVP-16G.2 / 16G.3)
+    if (method === 'POST' && ep === '/catalog/import/commit' && this.menuImport) {
+      await this.assertCatalogEntitlement(t);
+      const res = await this.menuImport.commitImport(t, s, actorUserId, payload, 'super_admin');
+      await audit();
+      return res;
+    }
+
+    // Catalog Image Maintenance
+    if (method === 'POST' && ep === '/catalog/image-cleanup/discover') {
+      await this.assertCatalogEntitlement(t);
+      const input = parseSchema(
+        z.object({
+          cursor: z.object({
+            folderOffset: z.number().int().min(0).max(1000000),
+            fileOffset: z.number().int().min(0).max(1000000),
+          }).optional(),
+        }).default({}),
+        payload ?? {},
+      );
+      const res = await this.catalog.discoverOrphanImages(t, input.cursor);
+      await audit();
+      return res;
+    }
+    m = new RegExp(`^/catalog/image-cleanup/(${uuidRe})/retry$`).exec(ep);
+    if (method === 'POST' && m) {
+      await this.assertCatalogEntitlement(t);
+      const res = await this.catalog.cleanupImage(t, m[1]);
       await audit();
       return res;
     }

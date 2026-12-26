@@ -27,6 +27,7 @@ type AssistedContext = {
 type AssistedEditContext = {
   identity: 'assisted_catalog_editor'; sessionId: string; requestId: string; tenantId: string;
   tenantName: string; tenantSlug: string; storeId: string; actorPlatformUserId: string;
+  approvedByTenantUserId?: string | null;
   grantedActions: string[]; expiresAt: string;
 };
 type AdminContext = { assisted: AssistedContext | null; assistedEdit: AssistedEditContext | null; tenantName: string; tenantSlug: string; tenantId: string; storeId: string; userId: string; stores: Store[]; role: RoleCode | null; catalogEnabled: boolean; posEnabled: boolean; kdsEnabled: boolean; inventoryEnabled: boolean; financeEnabled: boolean; crmLoyaltyEnabled: boolean; integrationsEnabled: boolean; loading: boolean; error: string; operatingState: StoreOperatingState | null; operatingStatusState: OperatingStatusLoadState; refreshOperatingStatus: () => Promise<void>; can: (permission: PermissionCode) => boolean; changeStore: (id: string) => void; reload: () => Promise<void> };
@@ -389,7 +390,8 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
         permission === Permissions.LOYALTY_VIEW ||
         permission === Permissions.LOYALTY_MANAGE ||
         permission === Permissions.CATALOG_COMMERCIAL_MANAGE ||
-        permission === Permissions.CATALOG_STORE_COMMERCIAL_MANAGE
+        permission === Permissions.CATALOG_STORE_COMMERCIAL_MANAGE ||
+        (permission === Permissions.CATALOG_STORAGE_MAINTAIN && assistedEdit.approvedByTenantUserId == null)
       ) return true;
       if (permission === Permissions.CATALOG_CREATE) return actions.some(a => a.endsWith('.create'));
       if (permission === Permissions.CATALOG_UPDATE) return actions.some(a => a.endsWith('.update') || a.startsWith('catalog.image.'));
@@ -520,16 +522,16 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
     {
       id: 'overview',
       title: 'Visão geral',
-      items: [{ href: '/dashboard', label: 'Visão geral', icon: LayoutDashboard, show: role !== 'driver' && !assistedEdit }],
+      items: [{ href: '/dashboard', label: 'Visão geral', icon: LayoutDashboard, show: role !== 'driver' }],
     },
     {
       id: 'catalog',
       title: 'Cardápio',
       items: [
         { href: '/catalog/products', label: 'Produtos', icon: Package, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },
-        { href: '/catalog/import', label: 'Importar cardápio', icon: FileSpreadsheet, show: catalogEnabled && !assisted && !assistedEdit && can(Permissions.CATALOG_CREATE) && can(Permissions.CATALOG_UPDATE) },
+        { href: '/catalog/import', label: 'Importar cardápio', icon: FileSpreadsheet, show: catalogEnabled && !assisted && can(Permissions.CATALOG_CREATE) && can(Permissions.CATALOG_UPDATE) },
         { href: '/catalog/modifiers', label: 'Complementos', icon: ShoppingBag, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },
-        { href: '/catalog/showcases', label: 'Vitrines e destaques', icon: Sparkles, show: catalogEnabled && !assistedEdit && can(Permissions.CATALOG_VIEW) },
+        { href: '/catalog/showcases', label: 'Vitrines e destaques', icon: Sparkles, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },
       ],
     },
     {
@@ -572,7 +574,7 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
       id: 'marketing',
       title: 'Marketing & Fidelidade',
       items: [
-        { href: '/marketing/conversion', label: 'Conversão', icon: TrendingUp, show: catalogEnabled && !assistedEdit && can(Permissions.CATALOG_VIEW) },
+        { href: '/marketing/conversion', label: 'Conversão', icon: TrendingUp, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },
         { href: '/marketing', label: 'Visão geral', icon: Sparkles, show: crmLoyaltyEnabled && can(Permissions.CRM_VIEW) },
         { href: '/marketing/coupons', label: 'Cupons', icon: TicketPercent, show: crmLoyaltyEnabled && can(Permissions.CRM_VIEW) },
         { href: '/marketing/loyalty', label: 'Cashback e pontos', icon: Award, show: crmLoyaltyEnabled && can(Permissions.LOYALTY_VIEW) },

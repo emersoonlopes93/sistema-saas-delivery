@@ -196,7 +196,7 @@ function revalidateEditableRow(row: EditableRow): EditableRow {
 }
 
 export function MenuImportWizard() {
-  const { assisted, tenantId, storeId, stores, catalogEnabled, loading, can } = useMerchantAdmin();
+  const { assisted, assistedEdit, tenantId, storeId, stores, catalogEnabled, loading, can } = useMerchantAdmin();
 
   const canImport =
     catalogEnabled &&
@@ -329,15 +329,23 @@ export function MenuImportWizard() {
     setErrorMessage(null);
     setStatusMessage('Preparando planilha modelo em Excel (.xlsx)...');
     try {
-      const token = await getAccessToken();
-      const res = await fetch(`${API_URL}/catalog/import/template?format=xlsx`, {
-        method: 'GET',
-        headers: {
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          ...(tenantId ? { 'x-tenant-id': tenantId } : {}),
-          ...(storeId ? { 'x-store-id': storeId } : {}),
-        },
-      });
+      const res = assistedEdit
+        ? await fetch('/api/assistance/edit-import?action=template&format=xlsx', {
+            method: 'GET',
+            credentials: 'same-origin',
+            cache: 'no-store',
+          })
+        : await (async () => {
+            const token = await getAccessToken();
+            return fetch(`${API_URL}/catalog/import/template?format=xlsx`, {
+              method: 'GET',
+              headers: {
+                ...(token ? { Authorization: `Bearer ${token}` } : {}),
+                ...(tenantId ? { 'x-tenant-id': tenantId } : {}),
+                ...(storeId ? { 'x-store-id': storeId } : {}),
+              },
+            });
+          })();
       if (!res.ok) {
         throw new Error('Não foi possível baixar o modelo Excel agora. Tente o modelo CSV.');
       }

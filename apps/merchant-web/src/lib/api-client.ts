@@ -138,6 +138,30 @@ async function request<T>(
         }
         return data as T;
       }
+      if (
+        method === 'POST' &&
+        (cleanEndpoint === '/catalog/import/preview' || cleanEndpoint === '/catalog/import/preview-media') &&
+        typeof FormData !== 'undefined' &&
+        rest.body instanceof FormData
+      ) {
+        const action = cleanEndpoint === '/catalog/import/preview-media' ? 'preview-media' : 'preview';
+        const response = await fetch(`/api/assistance/edit-import?action=${action}`, {
+          method: 'POST',
+          credentials: 'same-origin',
+          cache: 'no-store',
+          body: rest.body,
+          signal: rest.signal,
+        });
+        const data = await response.json().catch(() => null);
+        if (!response.ok) {
+          const message = data?.message || 'Falha ao processar importação assistida.';
+          const error = new Error(Array.isArray(message) ? message.join(', ') : message) as Error & { status?: number; data?: unknown };
+          error.status = response.status;
+          error.data = data;
+          throw error;
+        }
+        return data as T;
+      }
       if (method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE') {
         let payload: unknown = undefined;
         if (typeof rest.body === 'string' && rest.body.length > 0) {

@@ -266,7 +266,7 @@ export function UnifiedCatalogView({
 
   const activeStore = stores.find((s) => s.id === storeId);
   const storeName = activeStore?.name || 'Loja selecionada';
-  const isAssistedEdit = Boolean(assistedEdit);
+  const isAssistedEdit = Boolean(assistedEdit && assistedEdit.approvedByTenantUserId != null);
 
   const canView = can(Permissions.CATALOG_VIEW);
   const canCreate = can(Permissions.CATALOG_CREATE);
