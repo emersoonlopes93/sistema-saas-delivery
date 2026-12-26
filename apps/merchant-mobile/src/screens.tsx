@@ -35,6 +35,7 @@ import {
   UtensilsCrossed,
 } from "lucide-react";
 import { CatalogRoutes } from "./catalog";
+import { EmployeesRoutes } from "./employees";
 import { SettingsRoutes } from "./settings";
 import { DeliveriesScreen } from "./deliveries/DeliveriesScreen";
 import { FleetRadarMap } from "./deliveries/FleetRadarMap";
@@ -364,6 +365,7 @@ export function MobileApp() {
           <Route path="/orders/:id" element={<OrderDetail />} />
           <Route path="/deliveries" element={<DeliveriesScreen />} />
           <Route path="/catalog/*" element={<CatalogRoutes />} />
+          <Route path="/employees/*" element={<EmployeesRoutes />} />
           <Route path="/sales" element={<Sales />} />
           <Route path="/more" element={<More />} />
           <Route path="/settings/*" element={<SettingsRoutes />} />

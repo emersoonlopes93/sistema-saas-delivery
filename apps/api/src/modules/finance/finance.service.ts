@@ -1739,6 +1739,53 @@ export class FinanceService {
       }
     }
 
+    // MVP-27A: reconhecer no DRE (competência) os vales abatidos nos acertos e os acertos quitados 100% por vale
+    // (evitando dupla contagem: o finance_payable do acerto já contém apenas o saldo líquido a pagar).
+    const { data: empSettlements } = await this.db
+      .from('employee_settlements')
+      .select('gross_earnings_cents, deductions_cents, applied_advances_cents, net_payable_cents, payable_id, status')
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .neq('status', 'canceled')
+      .gte('competence_date', range.startDateStr)
+      .lte('competence_date', range.endDateStr);
+
+    let employeeOffsetExpenseCents = 0;
+    for (const s of empSettlements ?? []) {
+      const appliedAdvances = Number((s as any).applied_advances_cents ?? 0);
+      const netPayable = Number((s as any).net_payable_cents ?? 0);
+      const hasPayable = Boolean((s as any).payable_id);
+      if (hasPayable) {
+        employeeOffsetExpenseCents += appliedAdvances;
+      } else {
+        // Sem payable (ex.: vale cobriu 100% do líquido) -> reconhece custo líquido + vale abatido
+        employeeOffsetExpenseCents += netPayable + appliedAdvances;
+      }
+    }
+
+    if (employeeOffsetExpenseCents > 0) {
+      operatingExpensesCents += employeeOffsetExpenseCents;
+      const { data: salaryCat } = await this.db
+        .from('finance_categories')
+        .select('id, name, dre_group')
+        .eq('tenant_id', tenantId)
+        .eq('code', 'salaries')
+        .maybeSingle();
+
+      const salCatId = salaryCat?.id ?? 'salaries';
+      const existingSalaryLine = categoryTotals.get(salCatId);
+      if (existingSalaryLine) {
+        existingSalaryLine.amountCents += employeeOffsetExpenseCents;
+      } else {
+        categoryTotals.set(salCatId, {
+          categoryId: salCatId,
+          categoryName: salaryCat?.name ?? 'Salários',
+          dreGroup: (salaryCat?.dre_group ?? 'operating_expense') as FinanceDreGroup,
+          amountCents: employeeOffsetExpenseCents,
+        });
+      }
+    }
+
     const grossProfitCents = netRevenueCents - cmvCents;
     const contributionMarginCents =
       grossProfitCents +

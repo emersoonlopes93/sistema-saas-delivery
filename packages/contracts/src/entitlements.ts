@@ -15,6 +15,7 @@ export const moduleKeyEnum = z.enum([
   'crm_loyalty',
   'integrations',
   'ai_agents',
+  'employees',
 ]);
 
 export type ModuleKey = z.infer<typeof moduleKeyEnum>;

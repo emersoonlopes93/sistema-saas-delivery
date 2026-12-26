@@ -17,6 +17,7 @@ import { PosModule } from './modules/pos/pos.module.js';
 import { KdsModule } from './modules/kds/kds.module.js';
 import { InventoryModule } from './modules/inventory/inventory.module.js';
 import { FinanceModule } from './modules/finance/finance.module.js';
+import { EmployeesModule } from './modules/employees/employees.module.js';
 import { MarketingModule } from './modules/marketing/marketing.module.js';
 import { IntegrationsModule } from './modules/integrations/integrations.module.js';
 import { OperatingHoursModule } from './modules/operating-hours/operating-hours.module.js';
@@ -56,6 +57,7 @@ import { CommercialModule } from './modules/commercial/commercial.module.js';
     KdsModule,
     InventoryModule,
     FinanceModule,
+    EmployeesModule,
     MarketingModule,
     IntegrationsModule,
     OperatingHoursModule,
