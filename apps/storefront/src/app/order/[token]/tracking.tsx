@@ -1,5 +1,5 @@
 'use client';
-import { orderWhatsappUrl } from '@/lib/order-whatsapp';
+import { orderWhatsappUrl, getWhatsappComboComponents } from '@/lib/order-whatsapp';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { PublicDeliveryMap } from './public-delivery-map';
@@ -413,7 +413,7 @@ export default function Tracking({ token }: { token: string }) {
                 <p data-testid="tracking-description">{presentation.description}</p>
               </div>
 
-              {orderWhatsappUrl(data.storePhone,data.orderNumber,data.totalCents)&&<a className="secondary full" target="_blank" rel="noopener noreferrer" href={orderWhatsappUrl(data.storePhone,data.orderNumber,data.totalCents)!}>Enviar pedido pelo WhatsApp</a>}
+              {orderWhatsappUrl(data.storePhone,data)&&<a className="secondary full" target="_blank" rel="noopener noreferrer" href={orderWhatsappUrl(data.storePhone,data)!}>Enviar pedido pelo WhatsApp</a>}
 
               {presentation.deliveryNote && data.fulfillmentType === 'delivery' ? (
                 <div
@@ -622,14 +622,14 @@ export default function Tracking({ token }: { token: string }) {
                           {item.quantity}× {item.product_name} · {item.variant_name} —{' '}
                           {money(item.total_cents)}
                         </p>
-                        {Array.isArray(item.comboComponents) && item.comboComponents.length > 0 ? (
+                        {getWhatsappComboComponents(item).length > 0 ? (
                           <div className="tracking-item-modifiers">
-                            {item.comboComponents.map((comp, cIdx) => (
+                            {getWhatsappComboComponents(item).map((comp, cIdx) => (
                               <div key={cIdx}>
-                                • {comp.productName}
-                                {comp.variantName ? ` (${comp.variantName})` : ''}
+                                • {comp.product_name}
+                                {comp.variant_name ? ` (${comp.variant_name})` : ''}
                                 {Array.isArray(comp.modifiers) && comp.modifiers.length > 0
-                                  ? ` — ${comp.modifiers.map((m) => `${m.quantity}× ${m.optionName}`).join(', ')}`
+                                  ? ` — ${comp.modifiers.map((m) => `${m.quantity}× ${m.option_name}`).join(', ')}`
                                   : ''}
                               </div>
                             ))}

@@ -92,6 +92,7 @@ import {
 import { OperationalAlerts, testAlertSound, testAlertVoice } from "./alerts";
 import { applyTheme } from "./theme";
 import type { Order } from "./order-types";
+import { formatOrderDeliveryAddress } from "./order-address";
 import { App } from "@capacitor/app";
 import { PrintingScreen } from "./printing-screen";
 import loginHeroImg from "./assets/login-hero.jpg";
@@ -1500,17 +1501,9 @@ function OrderDetail() {
                           ? "Entrega"
                           : "Retirada na loja"}
                       </strong>
-                      {o.delivery_address && (
+                      {o.fulfillment_type === "delivery" && (
                         <p className="muted" style={{ fontSize: 13 }}>
-                          {Object.entries(o.delivery_address)
-                            .filter(
-                              ([k, v]) =>
-                                typeof v === "string" &&
-                                v.trim() !== "" &&
-                                !["source", "latitude", "longitude", "lat", "lng", "lon"].includes(k),
-                            )
-                            .map(([, v]) => v)
-                            .join(" · ")}
+                          {formatOrderDeliveryAddress(o.delivery_address)}
                         </p>
                       )}
                     </div>

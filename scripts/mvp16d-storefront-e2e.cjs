@@ -504,6 +504,7 @@ async function main() {
             createdAt: '2026-12-01T12:00:00.000Z',
             updatedAt: '2026-12-01T12:00:00.000Z',
             storeName: 'Kigula Burger',
+            storePhone: '11999990001',
             items: [{ product_name: 'X-Bacon Duplo', variant_name: 'Individual', quantity: 1, total_cents: 3490 }],
             delivery: null,
             statusHistory: [{ status: 'pending', previousStatus: null, timestamp: '2026-12-01T12:00:00.000Z', reason: null }],
@@ -649,6 +650,23 @@ async function main() {
     await page.locator('input[name="phone"]').fill('11999990001');
     await page.getByRole('button', { name: 'Confirmar pedido' }).click();
     await page.getByText('Seu pedido foi enviado para a loja.').waitFor();
+    const whatsappLink = page.getByRole('link', { name: 'Enviar pedido pelo WhatsApp' });
+    await whatsappLink.waitFor({state:'visible'});
+    const whatsappUrl = new URL(await whatsappLink.getAttribute('href'));
+    const whatsappMessage = whatsappUrl.searchParams.get('text');
+    assert.equal(whatsappUrl.origin,'https://wa.me');
+    assert.equal(whatsappUrl.pathname,'/5511999990001');
+    assert.match(whatsappMessage,/#201/);
+    assert.match(whatsappMessage,/X-Bacon Duplo/);
+    assert.match(whatsappMessage,/34,90/);
+    assert.ok(!whatsappMessage.includes(ORDER_TOKEN));
+    assert.ok(!whatsappMessage.includes('Visitante E2E'));
+    const orderPage = await context390.newPage();
+    await orderPage.goto(`${storefrontSrv.baseUrl}/order/${ORDER_TOKEN}`);
+    const trackingWhatsapp = orderPage.getByRole('link',{name:'Enviar pedido pelo WhatsApp'});
+    await trackingWhatsapp.waitFor({state:'visible'});
+    assert.equal(new URL(await trackingWhatsapp.getAttribute('href')).searchParams.get('text'),whatsappMessage);
+    await orderPage.close();
     await page.getByRole('button', { name: 'Voltar ao cardápio' }).click();
 
     // Share / QR modal: the compact header keeps a single accessible trigger.

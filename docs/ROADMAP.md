@@ -326,3 +326,11 @@ Remediação cliente ACL, inventário classificado e compatibilidade HTTP conclu
 **P0 checkout — CEP e confirmação de localização:** preservar dados postais atuais, busca livre independente, recuperar imóveis sem coordenadas exatas mediante confirmação validada pelo servidor, mantendo cobertura/tarifas e isolamento existentes. Migration candidata #77; publicação e homologação externa pendentes.
 
 > **MVP-16F / MVP-16F.1 (mergeados em `main@a3221c96`, PRs #117 e #118 — migrations #81 e #82 aplicadas 82/82 em Self-Hosted DEV e PROD) + Fix Migration #83 (candidata):** cadastro profissional, assistente em três etapas com CEP no topo, autocomplete de endereço, mapa com pino arrastável, múltiplos turnos e entrega por bairro ou faixa de distância (`distance_band`), rascunho com revisão/conflito e visão de cadastros pendentes no SaaS Admin (AAL2). Migration candidata #83 (`20261223013000_onboarding_resolve_active_plan.sql`) corrige a resolução do plano inicial no onboarding quando o plano legado `starter` foi aposentado (cenário de PROD com `plano_faturamento` ativo); ainda não aplicada em DEV/PROD. [Escopo e limites](MVP16F_EM_ANDAMENTO.md).
+
+## 26/12/2026 — Ajustes operacionais: resumo WhatsApp e endereço 99Food
+
+Cardápio digital: o botão de contato iniciado pelo consumidor passa a usar o resumo persistido da consulta pública do pedido, tanto após o checkout quanto no acompanhamento. Inclui quantidade, preço total por item, variações, adicionais, composição de combos/pizzas, subtotal, frete, benefícios/descontos quando aplicáveis, total confirmado, modalidade de recebimento e pagamento. Sem envio automático adicional, token privado de acompanhamento, endereço ou dados pessoais na mensagem. Se a consulta falhar, o checkout oferece nova tentativa sem recriar o pedido.
+
+Gestor Mobile: apresentação do endereço por campos conhecidos e deduplicação de endereço formatado/estruturado da 99Food; preserva o tratamento de dados protegidos pela plataforma, sem expor metadados de integração.
+
+Alterações exclusivamente frontend, sem migration ou alterações de API. Builds locais do Storefront e Gestor Mobile aprovados; 81/81 testes Mobile e 3/3 testes de resumo aprovados, testes de navegador ampliados (execução na CI). Publicação condicionada a CI e homologação, com DEV e PROD independentes.
