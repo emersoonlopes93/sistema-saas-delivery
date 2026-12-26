@@ -8,6 +8,8 @@ import {
   AlertTriangle,
   CheckCircle2,
   ChevronDown,
+  GripVertical,
+  CheckSquare,
   ChevronRight,
   Edit3,
   FileSpreadsheet,
@@ -24,7 +26,7 @@ import {
   Tag,
   Utensils,
 } from 'lucide-react';
-import { Badge, Button, Input, ModalForm } from '@saas/ui';
+import { Badge, Button, Input, ModalForm, CatalogOrganizationPanel, useCatalogProductBulk, ProductBulkToolbar, ProductBulkCheckbox, ProductCategorySelection } from '@saas/ui';
 import { Permissions } from '@saas/permissions';
 import type {
   CatalogCategoriesOverviewResponse,
@@ -38,6 +40,7 @@ import { useMerchantAdmin } from '@/components/merchant-admin-shell';
 import { useMerchantQuery } from '@/components/merchant-query-provider';
 import { PageHeader } from '@/components/page-header';
 import { apiClient } from '@/lib/api-client';
+import { sessionContextVersion } from '@/lib/session-context';
 import { CategoryEditorModal } from './category-editor-modal';
 import { ProductComplementsInline } from './product-complements-inline';
 import type { PizzaEditorTab } from './pizza-editor-modal';
@@ -390,6 +393,15 @@ export function UnifiedCatalogView({
   const refreshAll = React.useCallback(async () => {
     await Promise.all([categoriesOverview.refetch(), unifiedQuery.refetch()]);
   }, [categoriesOverview, unifiedQuery]);
+  const [orderCategories,setOrderCategories] = React.useState(false);
+  const organizationContext = sessionContextVersion();
+  const organizationRequest = React.useCallback(async <T,>(path:string,body:unknown|undefined,signal:AbortSignal)=>{
+    if(signal.aborted||organizationContext!==sessionContextVersion())throw new DOMException('Contexto alterado','AbortError');
+    return apiClient<T>(path,{tenantId,storeId,signal,...(body===undefined?{}:{method:'POST',body:JSON.stringify(body)})});
+  },[tenantId,storeId,organizationContext]);
+  const bulk = useCatalogProductBulk({request:organizationRequest,enabled:queryEnabled&&canUpdate&&!assisted&&!assistedEdit,scopeKey:tenantId+':'+storeId,onChanged:refreshAll});
+  React.useEffect(()=>setOrderCategories(false),[tenantId,storeId,organizationContext]);
+
 
   React.useEffect(() => {
     if (!labelsModal) return;
@@ -734,7 +746,8 @@ export function UnifiedCatalogView({
         description={fixedKind==='combo'?'Crie e gerencie suas combinações de produtos e pizzas.':`Gerencie seu cardápio · Unidade: ${storeName}`}
         action={
           <div className="flex flex-wrap items-center gap-2">
-            {canUpdate && !assisted && !assistedEdit && <Link href={'/catalog/organize?section=products'+(fixedKind?'&kind=combo':'')} className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-border px-3 text-sm font-medium"><SlidersHorizontal className="h-4 w-4"/> Organizar e selecionar</Link>}
+            {!fixedKind&&bulk.canOrder&&<Button type="button" variant="outline" aria-expanded={orderCategories} disabled={bulk.busy||bulk.active} onClick={()=>setOrderCategories(v=>!v)}><GripVertical size={17}/> {orderCategories?'Concluir ordenação':'Ordenar categorias'}</Button>}
+            {bulk.canManage&&<Button type="button" variant={bulk.active?'primary':'outline'} aria-pressed={bulk.active} disabled={bulk.busy||orderCategories} onClick={bulk.toggleMode}><CheckSquare size={17}/> {bulk.active?'Concluir seleção':'Selecionar produtos'}</Button>}
             {!fixedKind&&<Button
               type="button"
               variant="outline"
@@ -878,6 +891,7 @@ export function UnifiedCatalogView({
         </p>
       )}
 
+      {orderCategories&&bulk.canOrder&&<CatalogOrganizationPanel key={tenantId+':'+storeId+':order'} request={organizationRequest} fixedCategories reorderOnly onChanged={refreshAll}/>}
       {/* Navegação horizontal de categorias no Mobile / Tablet (< lg) */}
       <div className="space-y-2 lg:hidden">
         <div
@@ -1159,6 +1173,8 @@ export function UnifiedCatalogView({
           </div>
 
           {/* Lista agrupada */}
+          <ProductBulkToolbar bulk={bulk} visible={items}/>
+          {selectedCategory&&bulk.active&&<ProductCategorySelection bulk={bulk} id={selectedCategory.id} name={selectedCategory.name} archivedOnly={statusFilter==='archived'} fixedKind={fixedKind}/>}
           {unifiedQuery.isLoading ? (
             <div className="rounded-2xl border border-border bg-card p-10 text-center text-sm text-muted-foreground">
               Carregando itens do cardápio...
@@ -1245,7 +1261,8 @@ export function UnifiedCatalogView({
                         </span>
                       </button>
 
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {!selectedCategory&&<ProductCategorySelection bulk={bulk} id={group.categoryId} name={group.categoryName} archivedOnly={statusFilter==='archived'} fixedKind={fixedKind}/>}
                         {group.overview && canUpdate && (
                           <Button
                             type="button"
@@ -1475,6 +1492,7 @@ export function UnifiedCatalogView({
                               <div className="flex flex-col gap-3 px-4 py-3.5 md:flex-row md:items-center md:justify-between md:gap-4 md:px-5">
                                 {/* Esquerda: miniatura + nome + resumo técnico/comercial */}
                                 <div className="flex min-w-0 flex-1 items-start gap-3.5">
+                                  <ProductBulkCheckbox bulk={bulk} item={item}/>
                                   {item.image_url ? (
                                     <img
                                       src={item.image_url}

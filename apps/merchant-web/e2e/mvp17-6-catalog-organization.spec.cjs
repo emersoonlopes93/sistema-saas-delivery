@@ -175,3 +175,82 @@ test('organize categories with pointer, keyboard alternative and bulk archive on
   await expect(page.getByText('2 de 2 itens alterados.')).toBeVisible();
   await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1)).toBe(true);
 });
+
+test('Products: reorder categories and perform selection per row, page and complete category without leaving Products', async ({page})=>{
+  await setupMockMerchantSession(page);
+  const a='44444444-4444-4444-8444-444444444451',b='44444444-4444-4444-8444-444444444452';
+  const row=(id,name,position)=>({id,name,position,status:'active',kind:'category',updated_at:'2026-12-26T12:00:00Z',item_count:3,category_name:null});
+  let cats=[row(a,'Bebidas',0),row(b,'Lanches',1)];
+  const product=(id,name,status,kind='simple',categoryId=a)=>({id,name,position:0,status,kind,updated_at:'2026-12-26T12:00:00Z',item_count:0,category_name:'Bebidas',categoryId});
+  let products=[
+    product('55555555-5555-4555-8555-555555555551','Suco', 'active'),
+    product('55555555-5555-4555-8555-555555555552','Refrigerante','paused'),
+    product('55555555-5555-4555-8555-555555555553','Combo bebida','active','combo'),
+    product('55555555-5555-4555-8555-555555555554','Pizza especial','draft','pizza',b),
+  ];
+  const changes=[],actions=[];
+  await page.route('**/api/catalog/categories/overview',r=>r.fulfill({json:{items:cats.map(x=>({...x,active:true,slug:x.name.toLowerCase(),description:null,default_product_kind:'simple',product_count:products.filter(p=>p.categoryId===x.id).length})),counts:{total:products.length,simple:2,combo:1,pizza:1}}}));
+  await page.route('**/api/catalog/unified?**',r=>{
+    const params=new URL(r.request().url()).searchParams;
+    const values=products.filter(p=>!params.get('categoryId')||p.categoryId===params.get('categoryId')).filter(p=>!params.get('status')||p.status===params.get('status'));
+    return r.fulfill({json:{items:values.filter(p=>p.name!=='Combo bebida').map(p=>({id:p.id,name:p.name,updated_at:p.updated_at,product_kind:p.kind,category_id:p.categoryId,category_name:cats.find(c=>c.id===p.categoryId).name,category_active:true,category_position:cats.find(c=>c.id===p.categoryId).position,category_default_kind:'simple',position:p.position,commercial_status:p.status,raw_status:p.status,available_in_store:true,sellable_now:p.status==='active',min_price_cents:1000,max_price_cents:1000,variants_count:1,modifier_groups_count:0,combo_groups_count:1,sizes_count:1,flavors_count:1,active_flavors_count:1})),total:values.length,limit:40,offset:0}});
+  });
+  await page.route('**/api/catalog/organization?**',r=>{
+    const params=new URL(r.request().url()).searchParams;
+    return r.fulfill({json:{items:params.get('section')==='categories'?cats:products.filter(p=>p.categoryId===params.get('parentId')),complete:true,canManage:true,canCommercial:true,canReorder:true}});
+  });
+  await page.route('**/api/catalog/organization/reorder',async r=>{
+    const data=r.request().postDataJSON();changes.push(data);
+    expect(data.section).toBe('categories');expect(data.expected).toEqual(cats.map(x=>x.id));
+    cats=data.order.map((id,position)=>({...cats.find(x=>x.id===id),position}));
+    await r.fulfill({json:{changed:2}});
+  });
+  await page.route('**/api/catalog/organization/actions',async r=>{
+    const data=r.request().postDataJSON();
+    for(const item of data.items){
+      const p=products.find(p=>p.id===item.id);
+      expect(item.section).toBe('products');expect(item.expectedUpdatedAt).toBe(p.updated_at);expect(item.expectedStatus).toBe(p.status);
+      actions.push({id:item.id,action:item.action});
+      p.status=item.action==='pause'?'paused':item.action==='archive'?'archived':item.action==='restore'?'paused':'active';
+    }
+    await r.fulfill({json:{results:data.items.map(item=>({id:item.id,ok:true}))}});
+  });
+  await page.setViewportSize({width:1280,height:900});
+  await page.goto('/catalog/products');
+  await expect(page.getByRole('heading',{name:'Produtos',exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Ordenar categorias',exact:true}).click();
+  const source=page.getByRole('button',{name:'Arrastar Bebidas'}),target=page.locator(`[data-org-item="${b}"]`);
+  await expect(source).toBeVisible();
+  const s=await source.boundingBox(),t=await target.boundingBox();
+  await page.mouse.move(s.x+s.width/2,s.y+s.height/2);await page.mouse.down();await page.mouse.move(t.x+t.width/2,t.y+t.height/2,{steps:8});await page.mouse.up();
+  await expect.poll(()=>changes.length).toBe(1);
+  await page.getByRole('button',{name:'Concluir ordenação'}).click();
+  await page.getByRole('button',{name:'Selecionar produtos',exact:true}).click();
+  await page.getByRole('checkbox',{name:'Selecionar Suco',exact:true}).check();
+  await page.getByRole('checkbox',{name:'Selecionar Refrigerante',exact:true}).check();
+  await expect(page.getByText('2 selecionados',{exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Pausar (1)',exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Ativar / publicar (1)',exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Selecionar todos os itens de Bebidas',exact:true}).click();
+  await expect(page.getByText('3 selecionados',{exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Pausar (2)',exact:true}).click();
+  await expect(page.getByRole('dialog')).toContainText('1 item não elegível');
+  await page.getByRole('button',{name:'Confirmar',exact:true}).click();
+  await expect.poll(()=>actions.length).toBe(2);
+  expect(actions.map(x=>x.id)).toEqual([products[0].id,products[2].id]);
+  await expect(page.getByText('2 de 2 itens alterados.')).toBeVisible();
+  await page.setViewportSize({width:390,height:844});
+  await page.getByRole('button',{name:'Selecionar todos os itens de Bebidas',exact:true}).click();
+  await page.getByRole('button',{name:'Ativar / publicar (3)',exact:true}).click();
+  await page.getByRole('button',{name:'Confirmar',exact:true}).click();
+  await expect.poll(()=>actions.length).toBe(5);
+  await expect(page.getByText('3 de 3 itens alterados.')).toBeVisible();
+  await page.getByRole('checkbox',{name:'Selecionar itens desta página',exact:true}).check();
+  await expect(page.getByText('3 selecionados',{exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Arquivar (3)',exact:true}).click();
+  await page.getByRole('button',{name:'Confirmar',exact:true}).click();
+  await expect.poll(()=>actions.length).toBe(8);
+  await expect(page.getByText('3 de 3 itens alterados.')).toBeVisible();
+  await expect(page).toHaveURL(/\/catalog\/products$/);
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1)).toBe(true);
+});

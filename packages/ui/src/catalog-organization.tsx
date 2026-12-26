@@ -23,8 +23,8 @@ export function moveOrganizationItem(order:string[],source:string,target:string)
   const changed=order.slice();changed.splice(from,1);changed.splice(to,0,source);return changed;
 }
 
-export function CatalogOrganizationPanel({request,initialSection='categories',initialKind='',fixedCategories=false,onEditCategory,onCreateCategory,onChanged,revision=0,readOnly=false}:{
-  request:Request;initialSection?:OrganizationSection;initialKind?:string;fixedCategories?:boolean;
+export function CatalogOrganizationPanel({request,initialSection='categories',initialKind='',fixedCategories=false,reorderOnly=false,onEditCategory,onCreateCategory,onChanged,revision=0,readOnly=false}:{
+  request:Request;initialSection?:OrganizationSection;initialKind?:string;fixedCategories?:boolean;reorderOnly?:boolean;
   onEditCategory?:(id:string)=>void;onCreateCategory?:()=>void;onChanged?:()=>void|Promise<void>;revision?:number;readOnly?:boolean;
 }) {
   const [section,setSection]=React.useState<OrganizationSection>(initialSection);
@@ -71,7 +71,7 @@ export function CatalogOrganizationPanel({request,initialSection='categories',in
   const isProducts=section==='products',isCategories=section==='categories';
   const visible=items.filter(x=>(!kind||!isProducts||kind===x.kind)&&(!search.trim()||x.name.toLocaleLowerCase('pt-BR').includes(search.trim().toLocaleLowerCase('pt-BR')))&&(status==='all'||(status==='current'?x.status!=='archived':x.status===status)));
   const reorderAllowed=Boolean(snapshot?.canReorder&&snapshot.complete&&!readOnly&&visible.length===items.length&&!search.trim()&&status==='all'&&(!isProducts||!kind));
-  const canManage=(x:OrganizationItem)=>!readOnly&&Boolean(snapshot?.canManage)&&(isCategories||isProducts&&(x.kind==='simple'||Boolean(snapshot?.canCommercial)));
+  const canManage=(x:OrganizationItem)=>!reorderOnly&&!readOnly&&Boolean(snapshot?.canManage)&&(isCategories||isProducts&&(x.kind==='simple'||Boolean(snapshot?.canCommercial)));
   const selectedItems=visible.filter(x=>selected.has(x.id)&&canManage(x));
   const selectable=visible.filter(canManage);
   const allSelected=selectable.length>0&&selectable.every(x=>selected.has(x.id));
@@ -145,10 +145,10 @@ export function CatalogOrganizationPanel({request,initialSection='categories',in
     {isProducts&&<div className="grid gap-2 sm:grid-cols-2"><label className="text-sm">Categoria<select className={selectClass} disabled={busy} value={parent} onChange={e=>{setParent(e.target.value);setNotice('');setFailures([]);}}><option value="">Todas as categorias</option>{categories.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>
       <label className="text-sm">Tipo<select className={selectClass} disabled={busy} value={kind} onChange={e=>setKind(e.target.value)}><option value="">Todos os tipos</option><option value="simple">Produtos</option><option value="combo">Combos</option><option value="pizza">Pizzas</option></select></label></div>}
     {section==='options'&&<label className="block text-sm">Grupo de complementos<select className={selectClass} disabled={busy} value={parent} onChange={e=>setParent(e.target.value)}><option value="">Selecione um grupo</option>{groups.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label>}
-    <div className="grid gap-2 sm:grid-cols-2">
+    {!reorderOnly&&<div className="grid gap-2 sm:grid-cols-2">
       <label className="relative block"><span className="sr-only">Buscar itens</span><Search className="pointer-events-none absolute left-3 top-3 h-4 w-4"/><input className={selectClass+' pl-9'} placeholder="Buscar pelo nome" value={search} disabled={busy} onChange={e=>setSearch(e.target.value)}/></label>
       {(isCategories||isProducts)&&<label><span className="sr-only">Situação</span><select className={selectClass} value={status} disabled={busy} onChange={e=>setStatus(e.target.value as typeof status)}><option value="all">Todas as situações</option><option value="current">Não arquivados</option><option value="archived">Arquivados</option>{isProducts&&<><option value="active">Disponíveis</option><option value="draft">Rascunhos</option><option value="paused">Pausados</option></>}</select></label>}
-    </div>
+    </div>}
     {snapshot&&!snapshot.complete&&<p role="alert" className="text-sm">Há mais de 1.000 itens. Escolha uma categoria para trabalhar com uma lista menor. A reorganização da lista parcial está bloqueada.</p>}
     {reorderAllowed&&items.length>1&&<p className="flex items-center gap-2 text-sm text-muted-foreground"><GripVertical size={18}/> Arraste pela alça ou use as setas. A ordem é salva automaticamente.</p>}
     {!reorderAllowed&&snapshot?.canReorder&&items.length>1&&<p className="text-xs text-muted-foreground">Limpe os filtros para reorganizar a lista completa.</p>}
