@@ -54,3 +54,7 @@ Validação: builds do pacote UI, Gestor Web e Gestor Mobile locais. O E2E da PR
 ## Ajuste responsivo de Produtos
 
 Em telas estreitas, o Gestor Web prioriza Novo produto, Ordenar, Selecionar e Mais (sabores, importação e nova categoria), com busca e filtros recolhíveis, títulos de categoria completos e controles de toque de 44 px. O aplicativo compacta as ações e filtros, permite quebra do conteúdo dos cartões e mantém a seleção e ações em lote. Sem alterações na tela Categorias, nas permissões, na API ou no banco. Build UI e Gestor Mobile e 78 testes mobile aprovados localmente; E2E Web ampliado para 320 e 390 px e sujeito à CI com Chromium.
+
+## Correção do erro de renderização em Produtos e Combos
+
+Após o ajuste responsivo, a CI #51973956837 falhou no ensaio de navegação com `Slot failed to slot onto its children`, o mesmo problema reportado no Preview pelo usuário. O Button compartilhado com `asChild` encaminhava dois filhos (condicional do indicador de carregamento e Link) ao Slot. A falha foi reproduzida localmente com renderização React. O link desktop de importação passa a usar Link diretamente, com o mesmo estilo, sem alterar o componente compartilhado nem as permissões. O link mobile e as ações de organização permanecem intactos. Novo E2E verifica a abertura de Produtos e Combos, link de importação e ausência de exceções em 1280, 390 e 320 px. O navegador local está indisponível, portanto a execução E2E depende da CI. Sem alterações de API, banco ou PROD.

@@ -778,9 +778,13 @@ export function UnifiedCatalogView({
             </Button>}
 
             {canCreate && canUpdate && !isAssistedEdit && (
-              <Button asChild variant="outline" size="sm" className="hidden gap-1.5 sm:inline-flex">
-                <Link href="/catalog/import"><FileSpreadsheet className="h-4 w-4 text-primary" /><span>Importar cardápio</span></Link>
-              </Button>
+              <Link
+                href="/catalog/import"
+                className="hidden h-8 items-center justify-center gap-1.5 rounded-md border border-input bg-background px-3 text-xs font-medium transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 sm:inline-flex"
+              >
+                <FileSpreadsheet className="h-4 w-4 text-primary" />
+                <span>Importar cardápio</span>
+              </Link>
             )}
 
             {!fixedKind&&canCreate && (

@@ -280,3 +280,33 @@ test('Products: reorder categories and perform selection per row, page and compl
   await expect(page).toHaveURL(/\/catalog\/products$/);
   await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1)).toBe(true);
 });
+
+
+test('Products and Combos open without client exceptions and offer a semantic import link at desktop and mobile widths', async ({page})=>{
+  const errors=[];
+  page.on('pageerror',error=>errors.push(error.message));
+  await setupMockMerchantSession(page);
+  await page.route('**/api/catalog/categories/overview',r=>r.fulfill({json:{items:[],counts:{total:0,simple:0,combo:0,pizza:0}}}));
+  await page.route('**/api/catalog/unified?**',r=>r.fulfill({json:{items:[],total:0,limit:40,offset:0}}));
+  await page.route('**/api/catalog/organization?**',r=>r.fulfill({json:{items:[],complete:true,canManage:true,canCommercial:true,canReorder:true}}));
+  for(const [route,title] of [['products','Produtos'],['combos','Combos']]){
+    await page.setViewportSize({width:1280,height:900});
+    await page.goto('/catalog/'+route);
+    await expect(page.getByRole('heading',{name:title,exact:true})).toBeVisible();
+    const toolbar=page.getByTestId('product-toolbar');
+    const importLink=toolbar.getByRole('link',{name:'Importar cardápio',exact:true});
+    await expect(importLink).toBeVisible();
+    await expect(importLink).toHaveAttribute('href','/catalog/import');
+    for(const width of [320,390]){
+      await page.setViewportSize({width,height:844});
+      await expect(page.getByRole('heading',{name:title,exact:true})).toBeVisible();
+      const more=toolbar.locator('summary[aria-label="Mais ações do cardápio"]');
+      await more.click();
+      await expect(importLink).toBeVisible();
+      await expect(importLink).toHaveAttribute('href','/catalog/import');
+      await more.click();
+      await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1)).toBe(true);
+    }
+    expect(errors).toEqual([]);
+  }
+});
