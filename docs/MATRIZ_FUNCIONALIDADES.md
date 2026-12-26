@@ -230,3 +230,5 @@ Cardápio digital: o botão de contato iniciado pelo consumidor passa a usar o r
 Gestor Mobile: apresentação do endereço por campos conhecidos e deduplicação de endereço formatado/estruturado da 99Food; preserva o tratamento de dados protegidos pela plataforma, sem expor metadados de integração.
 
 Alterações exclusivamente frontend, sem migration ou alterações de API. Builds locais do Storefront e Gestor Mobile aprovados; 81/81 testes Mobile e 3/3 testes de resumo aprovados, testes de navegador ampliados (execução na CI). Publicação condicionada a CI e homologação, com DEV e PROD independentes.
+
+Ajuste de confirmação do pedido (mobile e desktop): ações de acompanhamento, WhatsApp e retorno ao cardápio empilhadas, com largura integral, mínimo de 44–48 px, painel de número/total e proteção contra sobreposição. WhatsApp no acompanhamento recebe o mesmo comportamento de botão. E2E ampliado para 320/358/390/1280 px; corrigida a falsa detecção de rota privada na CI #51980348996 (chunk estático Next.js), mantendo a verificação de cache por origem e caminho permitido. Nenhuma alteração de backend, banco ou política de cache.

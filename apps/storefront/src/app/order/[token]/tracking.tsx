@@ -413,7 +413,7 @@ export default function Tracking({ token }: { token: string }) {
                 <p data-testid="tracking-description">{presentation.description}</p>
               </div>
 
-              {orderWhatsappUrl(data.storePhone,data)&&<a className="secondary full" target="_blank" rel="noopener noreferrer" href={orderWhatsappUrl(data.storePhone,data)!}>Enviar pedido pelo WhatsApp</a>}
+              {orderWhatsappUrl(data.storePhone,data)&&<a className="secondary tracking-whatsapp-link" target="_blank" rel="noopener noreferrer" href={orderWhatsappUrl(data.storePhone,data)!}>Enviar pedido pelo WhatsApp</a>}
 
               {presentation.deliveryNote && data.fulfillmentType === 'delivery' ? (
                 <div
