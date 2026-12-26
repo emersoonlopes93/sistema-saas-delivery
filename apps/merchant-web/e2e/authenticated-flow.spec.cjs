@@ -123,14 +123,14 @@ test('login, onboarding, navegação administrativa e catálogo real', async ({ 
   await page.getByRole('button', { name: 'Alternar tema claro/escuro' }).click();
   await expect.poll(() => page.locator('html').getAttribute('class')).not.toBe(themeBefore);
   await page.setViewportSize({ width: 390, height: 844 });
-  await expect(page.getByRole('heading', { name: 'Categorias' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Categorias', exact: true }).first()).toBeVisible();
   await page.getByRole('button', { name: 'Nova categoria' }).click();
-  await page.locator('#catalog-name').fill('Bebidas Teste');
+  await page.locator('#cat-modal-name').fill('Bebidas Teste');
   page.once('dialog', dialog => dialog.dismiss()); await page.getByRole('button', { name: 'Cancelar' }).click();
-  await expect(page.locator('#catalog-name')).toHaveValue('Bebidas Teste'); await page.getByRole('button', { name: 'Salvar' }).dblclick();
+  await expect(page.locator('#cat-modal-name')).toHaveValue('Bebidas Teste'); await page.getByRole('button', { name: 'Salvar' }).dblclick();
   await expect(page.getByText('Bebidas Teste', { exact: true })).toBeVisible();
-  await actions('Bebidas Teste', 'Editar categoria');
-  await page.locator('#catalog-description').fill('Categoria atualizada'); await page.locator('#catalog-position').fill('2');
+  await page.locator('[data-org-item]').filter({ hasText: 'Bebidas Teste' }).getByRole('button', { name: 'Editar', exact: true }).click();
+  await page.locator('#cat-modal-desc').fill('Categoria atualizada');
   await page.getByRole('button', { name: 'Salvar' }).click(); await expect(page.getByRole('dialog')).toHaveCount(0);
   await page.setViewportSize({ width: 1280, height: 900 });
   await navigate('Produtos'); await expect(page).toHaveURL(/\/catalog\/products/);
@@ -193,8 +193,10 @@ test('login, onboarding, navegação administrativa e catálogo real', async ({ 
   const created = await Promise.all(Array.from({ length: 21 }, (_, i) => fetch('http://localhost:3001/api/catalog/categories', { method: 'POST', headers, body: JSON.stringify({ name: `Categoria Paginação ${i}`, slug: `paginacao-${unique}-${i}` }) })));
   expect(created.every(response => response.status === 201)).toBe(true);
   await navigate('Categorias'); await page.reload();
-  await expect(page.getByText('1–20 de 22')).toBeVisible(); await page.getByRole('button', { name: 'Próxima', exact: true }).click();
-  await expect(page.getByText('21–22 de 22')).toBeVisible(); await page.locator('#category-search').fill('Bebidas Teste');
+  await expect(page.locator('[data-org-item]')).toHaveCount(22);
+  await expect(page.getByRole('checkbox', { name: 'Selecionar 22 exibidos' })).toBeVisible();
+  await page.getByPlaceholder('Buscar pelo nome').fill('Bebidas Teste');
+  await expect(page.locator('[data-org-item]')).toHaveCount(1);
   await expect(page.getByText('Bebidas Teste', { exact: true })).toBeVisible();
   await navigate('Produtos'); await page.getByRole('button', { name: 'Novo produto' }).click();
   await expect(page).toHaveURL(/\/catalog\/products\/new/);
@@ -247,7 +249,7 @@ test('login, onboarding, navegação administrativa e catálogo real', async ({ 
   const screensToCapture = [
     { name: '01-dashboard', path: '/dashboard', label: 'Visão geral', ready: () => expect(page.getByText('Unidades', { exact: true })).toBeVisible() },
     { name: '02-products', path: '/catalog/products', label: 'Produtos', ready: () => expect(page.getByText('Suco Editado', { exact: true })).toBeVisible() },
-    { name: '03-categories', path: '/catalog/categories', label: 'Categorias', ready: () => expect(page.getByText('1–20 de 22', { exact: true })).toBeVisible() },
+    { name: '03-categories', path: '/catalog/categories', label: 'Categorias', ready: () => expect(page.locator('[data-org-item]')).toHaveCount(22) },
     { name: '04-modifiers', path: '/catalog/modifiers', label: 'Complementos', ready: () => expect(page.getByText('Extras Teste', { exact: true })).toBeVisible() },
     { name: '05-orders', path: '/orders', label: 'Central de pedidos', ready: () => expect(page.locator('p:visible').filter({ hasText: /^Cliente\s*·\s*Retirada$/ })).toHaveCount(1) },
     { name: '06-settings', path: '/settings', label: 'Configurações', ready: () => expect(page.getByRole('link', { name: 'Atendimento e entrega' })).toBeVisible() },

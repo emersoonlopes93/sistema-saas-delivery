@@ -26,6 +26,9 @@ function fixture(url) {
   if (p.endsWith('/operating-hours/status')) return {};
   if (p.endsWith('/catalog/categories/overview')) return { items: [{ ...category, product_count: products.length, active_product_count: products.length, simple_count: products.length, pizza_count: 0, combo_count: 0 }], counts: { total: products.length, active: products.length, paused: 0, draft: 0, archived: 0, unavailable_in_store: 0, simple: products.length, pizza: 0, combo: 0, flavors_total: 4, flavors_active: 4 } };
   if (p.endsWith('/catalog/categories')) return { items: [category], total: 1 };
+  if (p.endsWith('/catalog/organization') && new URL(url).searchParams.get('section') === 'categories') {
+    return { items: [{ id: category.id, name: category.name, position: category.position, status: 'active', kind: 'category', updated_at: '2026-12-26T00:00:00Z', item_count: products.length, category_name: null }], complete: true, canReorder: true, canManage: true, canCommercial: true };
+  }
   if (p.endsWith('/catalog/unified')) return { items: products, total: products.length };
   if (p.endsWith('/catalog/products')) return { items: products, total: products.length };
   if (p.endsWith('/catalog/modifier-groups/overview')) return { items: [modifierGroup] };

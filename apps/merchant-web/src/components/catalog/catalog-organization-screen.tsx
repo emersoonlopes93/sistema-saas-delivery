@@ -34,8 +34,8 @@ export function CatalogOrganizationScreen({categoriesOnly=false,initialSection='
     <PageHeader eyebrow="Cardápio" title={categoriesOnly?'Categorias':'Organizar cardápio'} description={categoriesOnly?'Ordene, edite e arquive suas categorias.':'Organize a ordem e altere vários itens de uma vez.'}/>
     {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
     <CatalogOrganizationPanel key={tenantId+':'+storeId} request={request} fixedCategories={categoriesOnly} initialSection={initialSection} initialKind={initialKind} revision={revision}
-      onCreateCategory={can(Permissions.CATALOG_CREATE)?()=>setModal({category:null}):undefined}
-      onEditCategory={can(Permissions.CATALOG_UPDATE)?id=>{const category=all.find(x=>x.id===id);if(category)setModal({category});else setError('A categoria foi alterada. Volte à lista e tente novamente.');}:undefined}
+      onCreateCategory={can(Permissions.CATALOG_CREATE)&&categories.data?()=>setModal({category:null}):undefined}
+      onEditCategory={can(Permissions.CATALOG_UPDATE)&&categories.data?id=>{const category=all.find(x=>x.id===id);if(category)setModal({category});else setError('A categoria foi alterada. Volte à lista e tente novamente.');}:undefined}
       onChanged={async()=>{await categories.refetch();}}/>
     <CategoryEditorModal open={Boolean(modal)} category={modal?.category??null} nextPosition={Math.max(-1,...all.map(x=>x.position))+1}
       onOpenChange={open=>{if(!open)setModal(null);}} onSaved={async()=>{setModal(null);await categories.refetch();setRevision(v=>v+1);}}/>

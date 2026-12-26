@@ -111,8 +111,8 @@ export function CategoriesScreen() {
     <div style={{display:"grid",gap:".8rem",paddingBottom:"5.5rem"}}>
       <CatalogHeader title="Categorias"/>
       <CatalogOrganizationPanel key={`${scope?.tenantId}:${scope?.storeId}`} request={request} fixedCategories revision={revision}
-        onCreateCategory={canCreate?()=>{setEditing(null);setSheetOpen(true);}:undefined}
-        onEditCategory={canUpdate?id=>{const item=items.find(x=>x.id===id);if(item){setEditing(item);setSheetOpen(true);}else setFormError("A categoria foi alterada. Tente novamente.");}:undefined}
+        onCreateCategory={canCreate&&overview.data?()=>{setEditing(null);setSheetOpen(true);}:undefined}
+        onEditCategory={canUpdate&&overview.data?id=>{const item=items.find(x=>x.id===id);if(item){setEditing(item);setSheetOpen(true);}else setFormError("A categoria foi alterada. Tente novamente.");}:undefined}
         onChanged={async()=>{await queries.invalidateQueries();await overview.refetch();}}/>
       {formError&&!sheetOpen&&<Message error>{formError}</Message>}
       <Sheet
