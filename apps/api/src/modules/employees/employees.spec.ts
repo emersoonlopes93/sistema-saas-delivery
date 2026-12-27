@@ -150,3 +150,65 @@ test('FinanceService.settlePayable and cancelPayable fail closed on lookup error
   );
   assert.equal(rpcCalled, false, 'RPC must never be called when payable lookup fails');
 });
+
+test('FinanceService.listPayables keeps aggregate totals while hiding nominal employee rows', async () => {
+  const db = createMockDb({
+    stores: () => ({ data: { settings: { timezone: 'America/Sao_Paulo' } }, error: null }),
+    finance_payables: () => ({
+      data: [
+        {
+          id: 'p-sup',
+          store_id: 's1',
+          category_id: 'c1',
+          supplier_name: 'Fornecedor X',
+          description: 'Energia',
+          amount_cents: 10000,
+          paid_amount_cents: 0,
+          competence_date: '2026-12-01',
+          due_date: '2099-01-01',
+          status: 'open',
+          employee_settlement_id: null,
+          employee_advance_id: null,
+          finance_categories: { name: 'Energia', dre_group: 'operating_expense' },
+        },
+        {
+          id: 'p-emp',
+          store_id: 's1',
+          category_id: 'c2',
+          supplier_name: 'Maria Silva',
+          description: 'Acerto semanal',
+          amount_cents: 40000,
+          paid_amount_cents: 15000,
+          competence_date: '2026-12-05',
+          due_date: '2099-01-01',
+          status: 'partially_paid',
+          employee_settlement_id: 'set-1',
+          employee_advance_id: null,
+          finance_categories: { name: 'Salários', dre_group: 'operating_expense' },
+        },
+      ],
+      error: null,
+    }),
+  });
+  const service = new FinanceService({ getAdminClient: () => db } as any);
+
+  const restricted = await service.listPayables(
+    't1',
+    's1',
+    { status: 'all', limit: 50, offset: 0 },
+    { canViewEmployeeComp: false },
+  );
+  assert.equal(restricted.items.length, 1);
+  assert.equal(restricted.items[0].supplierName, 'Fornecedor X');
+  assert.equal(restricted.overview.openTotalCents, 35000);
+  assert.equal(restricted.overview.paidTotalCents, 15000);
+
+  const owner = await service.listPayables(
+    't1',
+    's1',
+    { status: 'all', limit: 50, offset: 0 },
+    { canViewEmployeeComp: true },
+  );
+  assert.equal(owner.items.length, 2);
+  assert.equal(owner.overview.openTotalCents, 35000);
+});

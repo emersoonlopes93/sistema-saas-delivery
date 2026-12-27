@@ -92,3 +92,37 @@ export const PAYMENT_METHOD_LABELS: Record<string, string> = {
 export function todayISO(): string {
   return new Date().toISOString().slice(0, 10);
 }
+
+/**
+ * Gera e mantém uma chave de idempotência estável por intenção/payload
+ * (preservada mesmo se o modal for fechado/reaberto após falha de rede).
+ */
+export function getIntentIdempotencyKey(scope: string, payload: unknown): string {
+  const sig = `${scope}:${JSON.stringify(payload)}`;
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      const storageKey = `pedehub_idemp_${scope}`;
+      const raw = window.sessionStorage.getItem(storageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { sig: string; key: string };
+        if (parsed.sig === sig && parsed.key) return parsed.key;
+      }
+      const key = crypto.randomUUID();
+      window.sessionStorage.setItem(storageKey, JSON.stringify({ sig, key }));
+      return key;
+    }
+  } catch {
+    // fallback em memória caso sessionStorage esteja indisponível
+  }
+  return crypto.randomUUID();
+}
+
+export function clearIntentIdempotencyKey(scope: string): void {
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      window.sessionStorage.removeItem(`pedehub_idemp_${scope}`);
+    }
+  } catch {
+    // ignore
+  }
+}

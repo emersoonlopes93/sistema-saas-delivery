@@ -90,11 +90,62 @@ async function main() {
         ('${tenantA}', '${actorId}', (SELECT id FROM public.roles WHERE code = 'owner' LIMIT 1), 'active'),
         ('${tenantB}', '${outsiderId}', (SELECT id FROM public.roles WHERE code = 'owner' LIMIT 1), 'active');
     `);
-    console.log('[ok] Phase 1: 90/90 prior migrations applied with legacy seed data');
+    // Seed CMV cost_coverage scenarios at 90/90 BEFORE migration #91 to verify zero regression
+    const ordComplete = randomUUID();
+    const ordPartial = randomUUID();
+    const ordUncosted = randomUUID();
+    const ordCancPartial = randomUUID();
+    const ordCancUnknown = randomUUID();
+    sql(`
+      INSERT INTO public.orders (id, tenant_id, store_id, idempotency_key, request_hash, source, fulfillment_type, customer_name, customer_phone, order_number, subtotal_cents, delivery_fee_cents, discount_cents, total_cents, operational_status, payment_status, payment_method, created_at) VALUES
+        ('${ordComplete}',   '${tenantA}', '${storeA1}', '${randomUUID()}', '${hash({ o: 1 })}', 'pos', 'pickup', 'Cliente 1', '11900000001', 1001, 5000, 0, 0, 5000, 'delivered', 'paid', 'pix', '2026-10-10T15:00:00Z'),
+        ('${ordPartial}',    '${tenantA}', '${storeA1}', '${randomUUID()}', '${hash({ o: 2 })}', 'pos', 'pickup', 'Cliente 2', '11900000002', 1002, 4000, 0, 0, 4000, 'delivered', 'paid', 'pix', '2026-10-11T15:00:00Z'),
+        ('${ordUncosted}',   '${tenantA}', '${storeA1}', '${randomUUID()}', '${hash({ o: 3 })}', 'pos', 'pickup', 'Cliente 3', '11900000003', 1003, 3000, 0, 0, 3000, 'delivered', 'paid', 'pix', '2026-10-12T15:00:00Z'),
+        ('${ordCancPartial}','${tenantA}', '${storeA1}', '${randomUUID()}', '${hash({ o: 4 })}', 'pos', 'pickup', 'Cliente 4', '11900000004', 1004, 2500, 0, 0, 2500, 'canceled', 'pending', 'pix', '2026-10-13T15:00:00Z'),
+        ('${ordCancUnknown}','${tenantA}', '${storeA1}', '${randomUUID()}', '${hash({ o: 5 })}', 'pos', 'pickup', 'Cliente 5', '11900000005', 1005, 2000, 0, 0, 2000, 'canceled', 'pending', 'pix', '2026-10-14T15:00:00Z');
+      INSERT INTO public.order_inventory_consumptions (tenant_id, store_id, order_id, status, total_cost_cents, cost_coverage) VALUES
+        ('${tenantA}', '${storeA1}', '${ordComplete}',    'consumed', 1500, 'complete'),
+        ('${tenantA}', '${storeA1}', '${ordPartial}',     'consumed',  900, 'partial'),
+        ('${tenantA}', '${storeA1}', '${ordCancPartial}', 'consumed',  600, 'partial'),
+        ('${tenantA}', '${storeA1}', '${ordCancUnknown}', 'consumed',  400, 'unavailable');
+    `);
+    const baselineOctDre = JSON.parse(sql(`
+      SET ROLE service_role;
+      SELECT public.get_dre_analytics(
+        '${tenantA}', '${storeA1}', '2026-10-01T00:00:00Z'::timestamptz, '2026-11-01T00:00:00Z'::timestamptz,
+        '2026-10-01'::date, '2026-10-31'::date
+      )::text;
+    `));
+    assert.equal(Number(baselineOctDre.cmvCents), 1500);
+    assert.equal(Number(baselineOctDre.cmvCostedOrdersCount), 1);
+    assert.equal(Number(baselineOctDre.cmvPartialOrdersCount), 1);
+    assert.equal(Number(baselineOctDre.cmvUncostedRevenueCents), 7000);
+    assert.equal(Number(baselineOctDre.unrecoverableCancelledCmvCents), 600);
+    assert.equal(Number(baselineOctDre.unrecoverableCancelledCmvPartialCount), 1);
+    assert.equal(Number(baselineOctDre.unrecoverableCancelledCmvUnknownCount), 1);
+    console.log('[ok] Phase 1: 90/90 prior migrations applied with legacy seed data + CMV baseline captured');
 
     // Phase 2: Upgrade 90 -> 91
     sql(readFileSync(resolve(MIGRATIONS_DIR, migration91), 'utf8'));
-    console.log('[ok] Phase 2: migration #91 applied cleanly (upgrade 90 -> 91)');
+    const afterOctDre = JSON.parse(sql(`
+      SET ROLE service_role;
+      SELECT public.get_dre_analytics(
+        '${tenantA}', '${storeA1}', '2026-10-01T00:00:00Z'::timestamptz, '2026-11-01T00:00:00Z'::timestamptz,
+        '2026-10-01'::date, '2026-10-31'::date
+      )::text;
+    `));
+    for (const k of [
+      'cmvCents',
+      'cmvCostedOrdersCount',
+      'cmvPartialOrdersCount',
+      'cmvUncostedRevenueCents',
+      'unrecoverableCancelledCmvCents',
+      'unrecoverableCancelledCmvPartialCount',
+      'unrecoverableCancelledCmvUnknownCount',
+    ]) {
+      assert.equal(Number(afterOctDre[k]), Number(baselineOctDre[k]), `CMV regression detected on ${k}!`);
+    }
+    console.log('[ok] Phase 2: migration #91 applied cleanly (upgrade 90 -> 91) + ALL 7 MVP-18A CMV fields preserved verbatim!');
 
     // Verify default categories (13 including employee_advances)
     sql(`SELECT public.ensure_default_finance_categories('${tenantA}');`);
@@ -379,7 +430,133 @@ async function main() {
     assert.equal(raceWins.length, 1, `Expected exactly 1 winner between cancel and pay, got ${raceWins.length}`);
     console.log('[ok] Real concurrency cancel vs pay passed: zero deadlock, exactly 1 winner!');
 
-    console.log('[PASS] MVP-27A FULL 90->91 upgrade, canonical DRE, RLS/ACL, atomicity, concurrency and accounting passed!');
+    // Evidence: non-deductible advance ACTUALLY PAID enters BOTH Cash Flow AND DRE (Sep 2026)
+    const sepAdv = JSON.parse(sql(`
+      SET ROLE service_role;
+      SELECT public.create_employee_advance_payable(
+        '${tenantA}', '${storeA1}', '${emp2}', 'reimbursement_advance', 4500,
+        '2026-09-10', '2026-09-10', 'pix', 'Reembolso transporte pago', NULL,
+        '${actorId}', '${randomUUID()}', '${hash({ sepAdv: 1 })}', false
+      )::text;
+    `));
+    sql(`
+      SET ROLE service_role;
+      SELECT public.settle_finance_payable(
+        '${tenantA}', '${storeA1}', '${sepAdv.payable_id}', 4500, 'pix',
+        '2026-09-10T14:00:00Z'::timestamptz, 'PIX-SEP', 'Pgto reembolso',
+        '${actorId}', '${randomUUID()}', '${hash({ paySepAdv: 1 })}'
+      );
+    `);
+    const sepDre = JSON.parse(sql(`
+      SET ROLE service_role;
+      SELECT public.get_dre_analytics(
+        '${tenantA}', '${storeA1}', '2026-09-01T00:00:00Z'::timestamptz, '2026-10-01T00:00:00Z'::timestamptz,
+        '2026-09-01'::date, '2026-09-30'::date
+      )::text;
+    `));
+    assert.equal(Number(sepDre.expenses.operatingExpensesCents), 4500, 'Paid non-deductible advance must appear in DRE');
+    console.log('[ok] Non-deductible advance actually paid verified in Cash Flow and DRE (R$45)');
+
+    // Evidence: 100% advance coverage (gross=R$300, advance=R$300, net=R$0, no payable) in Aug 2026
+    const augAdv = JSON.parse(sql(`
+      SET ROLE service_role;
+      SELECT public.create_employee_advance_payable(
+        '${tenantA}', '${storeA1}', '${emp2}', 'advance', 30000,
+        '2026-08-05', '2026-08-05', 'pix', 'Vale 100%', NULL,
+        '${actorId}', '${randomUUID()}', '${hash({ augAdv: 1 })}', true
+      )::text;
+    `));
+    sql(`
+      SET ROLE service_role;
+      SELECT public.settle_finance_payable(
+        '${tenantA}', '${storeA1}', '${augAdv.payable_id}', 30000, 'pix',
+        '2026-08-05T14:00:00Z'::timestamptz, 'PIX-AUG', 'Pgto vale 100%',
+        '${actorId}', '${randomUUID()}', '${hash({ payAugAdv: 1 })}'
+      );
+    `);
+    const augEntry = randomUUID();
+    sql(`
+      INSERT INTO public.employee_entries (
+        id, tenant_id, store_id, employee_id, entry_type, direction, competence_date,
+        quantity, unit_amount_cents, total_amount_cents, status, description, idempotency_key, request_hash
+      ) VALUES (
+        '${augEntry}', '${tenantA}', '${storeA1}', '${emp2}', 'bonus', 'credit', '2026-08-20',
+        1, 30000, 30000, 'approved', 'Bônus Ago', '${randomUUID()}', '${hash({ augEntry })}'
+      );
+    `);
+    const augSet = JSON.parse(sql(`
+      SET ROLE service_role;
+      SELECT public.approve_employee_settlement(
+        '${tenantA}', '${storeA1}', '${emp2}', 'monthly',
+        '2026-08-01', '2026-08-31', '2026-08-20', '2026-08-25',
+        ARRAY['${augEntry}'::uuid],
+        '${JSON.stringify([{ advanceId: augAdv.advance_id, amountCents: 30000 }])}'::jsonb,
+        'Acerto 100% abatido', '${actorId}', '${randomUUID()}', '${hash({ augSet: 1 })}'
+      )::text;
+    `));
+    assert.equal(augSet.net_payable_cents, 0);
+    assert.equal(augSet.payable_id, null);
+    assert.equal(augSet.status, 'paid');
+    const augDre = JSON.parse(sql(`
+      SET ROLE service_role;
+      SELECT public.get_dre_analytics(
+        '${tenantA}', '${storeA1}', '2026-08-01T00:00:00Z'::timestamptz, '2026-09-01T00:00:00Z'::timestamptz,
+        '2026-08-01'::date, '2026-08-31'::date
+      )::text;
+    `));
+    assert.equal(Number(augDre.expenses.operatingExpensesCents), 30000, '100% advance-covered settlement must recognize R$300 in DRE');
+    console.log('[ok] 100% advance-covered settlement verified (no payable, status=paid, DRE=R$300)');
+
+    // Evidence: unpaid settlement cancellation restores entries and advance balance (Jul 2026)
+    const julAdv = JSON.parse(sql(`
+      SET ROLE service_role;
+      SELECT public.create_employee_advance_payable(
+        '${tenantA}', '${storeA1}', '${emp2}', 'advance', 5000,
+        '2026-07-05', '2026-07-05', 'pix', 'Vale Jul', NULL,
+        '${actorId}', '${randomUUID()}', '${hash({ julAdv: 1 })}', true
+      )::text;
+    `));
+    sql(`
+      SET ROLE service_role;
+      SELECT public.settle_finance_payable(
+        '${tenantA}', '${storeA1}', '${julAdv.payable_id}', 5000, 'pix',
+        '2026-07-05T14:00:00Z'::timestamptz, 'PIX-JUL', 'Pgto vale Jul',
+        '${actorId}', '${randomUUID()}', '${hash({ payJulAdv: 1 })}'
+      );
+    `);
+    const julEntry = randomUUID();
+    sql(`
+      INSERT INTO public.employee_entries (
+        id, tenant_id, store_id, employee_id, entry_type, direction, competence_date,
+        quantity, unit_amount_cents, total_amount_cents, status, description, idempotency_key, request_hash
+      ) VALUES (
+        '${julEntry}', '${tenantA}', '${storeA1}', '${emp2}', 'daily_work', 'credit', '2026-07-10',
+        1, 15000, 15000, 'approved', 'Diária Jul', '${randomUUID()}', '${hash({ julEntry })}'
+      );
+    `);
+    const julSet = JSON.parse(sql(`
+      SET ROLE service_role;
+      SELECT public.approve_employee_settlement(
+        '${tenantA}', '${storeA1}', '${emp2}', 'daily',
+        '2026-07-10', '2026-07-10', '2026-07-10', '2026-07-12',
+        ARRAY['${julEntry}'::uuid],
+        '${JSON.stringify([{ advanceId: julAdv.advance_id, amountCents: 5000 }])}'::jsonb,
+        'Acerto Jul', '${actorId}', '${randomUUID()}', '${hash({ julSet: 1 })}'
+      )::text;
+    `));
+    sql(`SET ROLE service_role; SELECT public.cancel_employee_settlement('${tenantA}', '${storeA1}', '${julSet.settlement_id}', 'Reabrir período', '${actorId}');`);
+    assert.equal(sql(`SELECT status FROM public.employee_entries WHERE id = '${julEntry}';`), 'approved');
+    assert.equal(sql(`SELECT applied_amount_cents FROM public.employee_advances WHERE id = '${julAdv.advance_id}';`), '0');
+    assert.equal(sql(`SELECT status FROM public.employee_advances WHERE id = '${julAdv.advance_id}';`), 'paid');
+    console.log('[ok] Unpaid settlement cancellation restores entry=approved and advance=paid/0 applied');
+
+    // Exact cash outflow check across all settled payables
+    const cashOut = Number(sql(`SELECT COALESCE(SUM(amount_cents), 0) FROM public.finance_payable_settlements WHERE tenant_id = '${tenantA}' AND store_id = '${storeA1}';`));
+    const expectedMinCash = 20000 + 10000 + 4500 + 30000 + 5000; // partial winner + novAdv + sepAdv + augAdv + julAdv (+40000 if pay won race)
+    assert.ok(cashOut === expectedMinCash || cashOut === expectedMinCash + 40000, `Unexpected cash outflow total: ${cashOut}`);
+    console.log(`[ok] Exact Cash Flow verified: ${cashOut} cents`);
+
+    console.log('[PASS] MVP-27A FULL 90->91 upgrade, MVP-18A CMV preservation, canonical DRE, Cash Flow, RLS/ACL, atomicity and concurrency passed!');
   } finally {
     stopDisposable(CONTAINER);
   }

@@ -47,6 +47,31 @@ function todayISO(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
+function getIntentKey(scope: string, payload: unknown): string {
+  const sig = `${scope}:${JSON.stringify(payload)}`;
+  try {
+    const storageKey = `pedehub_mob_idemp_${scope}`;
+    const raw = window.sessionStorage.getItem(storageKey);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { sig: string; key: string };
+      if (parsed.sig === sig && parsed.key) return parsed.key;
+    }
+    const key = crypto.randomUUID();
+    window.sessionStorage.setItem(storageKey, JSON.stringify({ sig, key }));
+    return key;
+  } catch {
+    return crypto.randomUUID();
+  }
+}
+
+function clearIntentKey(scope: string): void {
+  try {
+    window.sessionStorage.removeItem(`pedehub_mob_idemp_${scope}`);
+  } catch {
+    // ignore
+  }
+}
+
 function EmployeesHome() {
   const { scope } = useSession();
   const navigate = useNavigate();
@@ -291,8 +316,6 @@ function EmployeeDetailMobile() {
   const [editStatus, setEditStatus] = useState("active");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
-  const [approveKey, setApproveKey] = useState(() => crypto.randomUUID());
-  const [payKey, setPayKey] = useState(() => crypto.randomUUID());
 
   const openEdit = () => {
     if (!detail.data?.employee) return;
@@ -441,8 +464,6 @@ function QuickEntryMobile() {
   const [description, setDescription] = useState("Diária trabalhada");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
-  const [approveKey, setApproveKey] = useState(() => crypto.randomUUID());
-  const [payKey, setPayKey] = useState(() => crypto.randomUUID());
 
   const selectedId = employeeId || list.data?.items?.[0]?.id || "";
 
@@ -453,33 +474,41 @@ function QuickEntryMobile() {
     setMsg("");
     try {
       if (kind === "entry") {
+        const entryPayload = {
+          employeeId: selectedId,
+          entryType,
+          competenceDate: todayISO(),
+          quantity: 1,
+          unitAmountCents: cents,
+          description: description.trim() || "Lançamento",
+        };
         await api("/employees/entries", {
           method: "POST",
           body: JSON.stringify({
-            employeeId: selectedId,
-            entryType,
-            competenceDate: todayISO(),
-            quantity: 1,
-            unitAmountCents: cents,
-            description: description.trim() || "Lançamento",
-            idempotencyKey: crypto.randomUUID(),
+            ...entryPayload,
+            idempotencyKey: getIntentKey("mob_entry", entryPayload),
           }),
         });
+        clearIntentKey("mob_entry");
         setMsg("Lançamento registrado!");
       } else {
+        const advPayload = {
+          employeeId: selectedId,
+          advanceType: deductible ? "advance" : "reimbursement_advance",
+          deductible,
+          amountCents: cents,
+          competenceDate: todayISO(),
+          dueDate: todayISO(),
+          description: description.trim() || "Vale",
+        };
         await api("/employees/advances", {
           method: "POST",
           body: JSON.stringify({
-            employeeId: selectedId,
-            advanceType: deductible ? "advance" : "reimbursement_advance",
-            deductible,
-            amountCents: cents,
-            competenceDate: todayISO(),
-            dueDate: todayISO(),
-            description: description.trim() || "Vale",
-            idempotencyKey: crypto.randomUUID(),
+            ...advPayload,
+            idempotencyKey: getIntentKey("mob_advance", advPayload),
           }),
         });
+        clearIntentKey("mob_advance");
         setMsg("Vale registrado em Contas a pagar!");
       }
     } catch (err: any) {
@@ -593,8 +622,6 @@ function SettlementsMobile() {
   const [payMethod, setPayMethod] = useState("pix");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
-  const [approveKey, setApproveKey] = useState(() => crypto.randomUUID());
-  const [payKey, setPayKey] = useState(() => crypto.randomUUID());
 
   const activeEmpId = empId || employees.data?.items?.[0]?.id || "";
 
@@ -620,6 +647,18 @@ function SettlementsMobile() {
     setBusy(true);
     setMsg("");
     try {
+      const approvePayload = {
+        employeeId: activeEmpId,
+        periodType,
+        periodStart,
+        periodEnd,
+        competenceDate: periodEnd,
+        dueDate: periodEnd,
+        entryIds: preview.entries.map((e) => e.id).sort(),
+        advanceOffsets: preview.eligibleAdvances
+          .map((a) => ({ advanceId: a.id, amountCents: a.availableAmountCents }))
+          .sort((a, b) => a.advanceId.localeCompare(b.advanceId)),
+      };
       await api("/employees/settlements", {
         method: "POST",
         body: JSON.stringify({
@@ -634,10 +673,10 @@ function SettlementsMobile() {
             advanceId: a.id,
             amountCents: a.availableAmountCents,
           })),
-          idempotencyKey: approveKey,
+          idempotencyKey: getIntentKey("mob_approve_settlement", approvePayload),
         }),
       });
-      setApproveKey(crypto.randomUUID());
+      clearIntentKey("mob_approve_settlement");
       setPreview(null);
       setNewOpen(false);
       setMsg("Acerto aprovado!");
@@ -659,15 +698,20 @@ function SettlementsMobile() {
     setBusy(true);
     setMsg("");
     try {
+      const payPayload = {
+        settlementId: payTarget.id,
+        amountCents: cents,
+        paymentMethod: payMethod,
+      };
       await api(`/employees/settlements/${payTarget.id}/pay`, {
         method: "POST",
         body: JSON.stringify({
           amountCents: cents,
           paymentMethod: payMethod,
-          idempotencyKey: payKey,
+          idempotencyKey: getIntentKey("mob_pay_settlement", payPayload),
         }),
       });
-      setPayKey(crypto.randomUUID());
+      clearIntentKey("mob_pay_settlement");
       setPayTarget(null);
       setMsg("Pagamento registrado!");
       await res.refetch();

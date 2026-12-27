@@ -15,9 +15,11 @@ import { apiClient } from '@/lib/api-client';
 import { useMerchantAdmin } from '@/components/merchant-admin-shell';
 import { PageHeader } from '@/components/page-header';
 import {
+  clearIntentIdempotencyKey,
   ENTRY_TYPE_LABELS,
   formatBRL,
   formatDateBR,
+  getIntentIdempotencyKey,
   parseMoneyToCents,
   SETTLEMENT_PERIOD_LABELS,
   SETTLEMENT_STATUS_LABELS,
@@ -60,7 +62,6 @@ export default function EmployeeSettlementsPage() {
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState('');
   const [notice, setNotice] = React.useState('');
-  const approveKeyRef = React.useRef<string>(typeof crypto !== 'undefined' ? crypto.randomUUID() : '');
 
   const loadList = React.useCallback(async () => {
     if (!storeId || !employeesEnabled || !canViewComp) return;
@@ -133,6 +134,16 @@ export default function EmployeeSettlementsPage() {
         }))
         .filter((o) => o.amountCents > 0);
 
+      const approvePayload = {
+        employeeId: preview.employee.id,
+        periodType,
+        periodStart,
+        periodEnd,
+        competenceDate: periodEnd,
+        dueDate,
+        entryIds: [...selectedEntries].sort(),
+        advanceOffsets: [...advanceOffsets].sort((a, b) => a.advanceId.localeCompare(b.advanceId)),
+      };
       await apiClient('/employees/settlements', {
         method: 'POST',
         body: JSON.stringify({
@@ -144,10 +155,10 @@ export default function EmployeeSettlementsPage() {
           dueDate,
           entryIds: selectedEntries,
           advanceOffsets,
-          idempotencyKey: approveKeyRef.current || crypto.randomUUID(),
+          idempotencyKey: getIntentIdempotencyKey('emp_approve_settlement', approvePayload),
         }),
       });
-      approveKeyRef.current = crypto.randomUUID();
+      clearIntentIdempotencyKey('emp_approve_settlement');
       setPreview(null);
       setNotice('Acerto aprovado! O saldo restante foi enviado para Contas a pagar sem duplicar vales.');
       await loadList();
@@ -428,7 +439,6 @@ function PaySettlementModal({
   const [proofRef, setProofRef] = React.useState('');
   const [busy, setBusy] = React.useState(false);
   const [err, setErr] = React.useState('');
-  const payKeyRef = React.useRef<string>(typeof crypto !== 'undefined' ? crypto.randomUUID() : '');
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -440,16 +450,22 @@ function PaySettlementModal({
     }
     setBusy(true);
     try {
+      const payPayload = {
+        settlementId: settlement.id,
+        amountCents,
+        paymentMethod,
+        proofReference: proofRef || null,
+      };
       await apiClient(`/employees/settlements/${settlement.id}/pay`, {
         method: 'POST',
         body: JSON.stringify({
           amountCents,
           paymentMethod,
           proofReference: proofRef || undefined,
-          idempotencyKey: payKeyRef.current || crypto.randomUUID(),
+          idempotencyKey: getIntentIdempotencyKey('emp_pay_settlement', payPayload),
         }),
       });
-      payKeyRef.current = crypto.randomUUID();
+      clearIntentIdempotencyKey('emp_pay_settlement');
       onSaved();
     } catch (error: any) {
       setErr(error?.message ?? 'Erro ao registrar pagamento.');

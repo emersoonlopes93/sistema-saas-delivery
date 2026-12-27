@@ -267,7 +267,7 @@ export class FinanceService {
     const timezone = await this.getStoreTimezone(tenantId, storeId);
     const todayStr = formatDateInTimezone(new Date(), timezone);
 
-    let req = this.db
+    const { data: allRows, error } = await this.db
       .from('finance_payables')
       .select(`
         id, store_id, category_id, supplier_name, description,
@@ -277,13 +277,7 @@ export class FinanceService {
         finance_categories!inner(name, dre_group)
       `)
       .eq('tenant_id', tenantId)
-      .eq('store_id', storeId);
-
-    if (!canViewEmployeeComp) {
-      req = req.is('employee_settlement_id', null).is('employee_advance_id', null);
-    }
-
-    const { data: allRows, error } = await req
+      .eq('store_id', storeId)
       .order('due_date', { ascending: true })
       .order('created_at', { ascending: false });
 
@@ -291,7 +285,7 @@ export class FinanceService {
       throw new InternalServerErrorException('Não foi possível consultar contas a pagar');
     }
 
-    const mapped: PayableSummary[] = (allRows ?? []).map((row: any) => {
+    const mappedAll: Array<PayableSummary & { isEmployeeLinked: boolean }> = (allRows ?? []).map((row: any) => {
       const remainingCents = Math.max(0, row.amount_cents - row.paid_amount_cents);
       const isOverdue =
         (row.status === 'open' || row.status === 'partially_paid') &&
@@ -316,10 +310,12 @@ export class FinanceService {
         documentRef: row.document_ref ?? null,
         notes: row.notes ?? null,
         createdAt: row.created_at,
+        isEmployeeLinked: Boolean(row.employee_settlement_id || row.employee_advance_id),
       };
     });
 
-    const overview = mapped.reduce(
+    // Totais agregados preservam todas as obrigações da loja sem expor nomes/IDs de funcionários.
+    const overview = mappedAll.reduce(
       (acc, item) => {
         if (item.status === 'open' || item.status === 'partially_paid') {
           acc.openTotalCents += item.remainingCents;
@@ -335,6 +331,11 @@ export class FinanceService {
       },
       { openTotalCents: 0, overdueTotalCents: 0, overdueCount: 0, paidTotalCents: 0 },
     );
+
+    // Linhas nominais de funcionários só são retornadas para quem possui EMPLOYEES_COMPENSATION_VIEW.
+    const mapped: PayableSummary[] = mappedAll
+      .filter((item) => canViewEmployeeComp || !item.isEmployeeLinked)
+      .map(({ isEmployeeLinked: _ignore, ...rest }) => rest);
 
     const supplierSearch = query.supplier?.trim().toLowerCase();
     const filtered = mapped.filter((item) => {

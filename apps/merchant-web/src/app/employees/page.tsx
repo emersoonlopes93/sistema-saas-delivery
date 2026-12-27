@@ -28,11 +28,13 @@ import { PageHeader } from '@/components/page-header';
 import {
   ADVANCE_STATUS_LABELS,
   ADVANCE_TYPE_LABELS,
+  clearIntentIdempotencyKey,
   EMPLOYEE_STATUS_LABELS,
   EMPLOYMENT_TYPE_LABELS,
   ENTRY_TYPE_LABELS,
   formatBRL,
   formatDateBR,
+  getIntentIdempotencyKey,
   parseMoneyToCents,
   RULE_TYPE_LABELS,
   todayISO,
@@ -774,18 +776,22 @@ function CreateEntryModal({
     }
     setBusy(true);
     try {
+      const entryPayload = {
+        employeeId,
+        entryType,
+        competenceDate,
+        quantity: 1,
+        unitAmountCents,
+        description,
+      };
       await apiClient('/employees/entries', {
         method: 'POST',
         body: JSON.stringify({
-          employeeId,
-          entryType,
-          competenceDate,
-          quantity: 1,
-          unitAmountCents,
-          description,
-          idempotencyKey: crypto.randomUUID(),
+          ...entryPayload,
+          idempotencyKey: getIntentIdempotencyKey('emp_entry', entryPayload),
         }),
       });
+      clearIntentIdempotencyKey('emp_entry');
       onSaved();
     } catch (error: any) {
       setErr(error?.message ?? 'Erro ao salvar lançamento.');
@@ -899,19 +905,23 @@ function CreateAdvanceModal({
     }
     setBusy(true);
     try {
+      const advPayload = {
+        employeeId,
+        advanceType,
+        deductible,
+        amountCents,
+        competenceDate: date,
+        dueDate: date,
+        description,
+      };
       await apiClient('/employees/advances', {
         method: 'POST',
         body: JSON.stringify({
-          employeeId,
-          advanceType,
-          deductible,
-          amountCents,
-          competenceDate: date,
-          dueDate: date,
-          description,
-          idempotencyKey: crypto.randomUUID(),
+          ...advPayload,
+          idempotencyKey: getIntentIdempotencyKey('emp_advance', advPayload),
         }),
       });
+      clearIntentIdempotencyKey('emp_advance');
       onSaved();
     } catch (error: any) {
       setErr(error?.message ?? 'Erro ao registrar vale.');
@@ -1001,15 +1011,22 @@ function PayAdvanceModal({
     setBusy(true);
     setErr('');
     try {
+      const payAdvPayload = {
+        advanceId: advance.id,
+        amountCents: advance.amountCents,
+        paymentMethod,
+        proofReference: proofRef || null,
+      };
       await apiClient(`/employees/advances/${advance.id}/pay`, {
         method: 'POST',
         body: JSON.stringify({
           amountCents: advance.amountCents,
           paymentMethod,
           proofReference: proofRef || undefined,
-          idempotencyKey: crypto.randomUUID(),
+          idempotencyKey: getIntentIdempotencyKey('emp_pay_advance', payAdvPayload),
         }),
       });
+      clearIntentIdempotencyKey('emp_pay_advance');
       onSaved();
     } catch (error: any) {
       setErr(error?.message ?? 'Erro ao registrar pagamento do vale.');
