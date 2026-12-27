@@ -217,10 +217,149 @@ async function main() {
     );
     assert.ok(directHijack && typeof directHijack === 'object' && /public_slug_reserved_by_other_store/.test(directHijack.error));
 
-    console.log('[short-links-pg] ALL CHECKS PASSED (clean, idempotent, RLS/ACL, multi-unit, reserved, history, anti-hijack, reclaim, status, tenant isolation, concurrency, trigger guard).');
+    console.log('[short-links-pg] Suite A PASSED (isolated schema: idempotent, RLS/ACL, multi-unit, reserved, history, anti-hijack, reclaim, status, tenant isolation, concurrency, trigger guard).');
   } finally {
     try {
       docker(['rm', '-f', CONTAINER]);
+    } catch {
+      // ignore cleanup error
+    }
+  }
+
+  // Suite B: Full 92-migration clean install + upgrade 90 -> 91 -> 92 on supabase/postgres:17.11.0.011
+  // Normalizes CRLF -> LF in memory so migration #91 (versioned LF) is verified unchanged on Windows & Linux.
+  await runFullMigrationCoexistenceSuite();
+}
+
+async function runFullMigrationCoexistenceSuite() {
+  const { randomUUID, createHash } = require('node:crypto');
+  const { startDisposable, psql: dPsql } = require('./lib/disposable-db.cjs');
+  const FULL_CONTAINER = `pedehub-short-links-full-${Date.now()}`;
+  const files = fs.readdirSync(MIGRATIONS_DIR).filter((f) => f.endsWith('.sql')).sort();
+  const m91Name = '20261227120000_mvp27a_employee_management.sql';
+  const m92Name = '20261228120000_short_menu_links.sql';
+  const idx91 = files.indexOf(m91Name);
+  const idx92 = files.indexOf(m92Name);
+  assert.ok(idx91 >= 90, `Expected #91 at >=90, got ${idx91}`);
+  assert.ok(idx92 > idx91, `Expected #92 after #91, got ${idx92}`);
+
+  const readLf = (name) => fs.readFileSync(path.join(MIGRATIONS_DIR, name), 'utf8').replace(/\r\n/g, '\n');
+  const bootstrap = `
+    CREATE SCHEMA IF NOT EXISTS extensions;
+    CREATE SCHEMA IF NOT EXISTS storage;
+    CREATE TABLE IF NOT EXISTS storage.buckets (
+      id text PRIMARY KEY, name text, public boolean, file_size_limit bigint, allowed_mime_types text[]
+    );
+    CREATE TABLE IF NOT EXISTS storage.objects (
+      id uuid PRIMARY KEY DEFAULT gen_random_uuid(), bucket_id text, name text
+    );
+    ALTER DEFAULT PRIVILEGES FOR ROLE supabase_admin IN SCHEMA public GRANT ALL ON TABLES TO service_role;
+  `;
+
+  try {
+    console.log(`[short-links-pg] Starting Suite B (${FULL_CONTAINER}, ${files.length} migrations)...`);
+    await startDisposable(FULL_CONTAINER);
+
+    // 1. Upgrade path 90 -> 91 -> 92
+    const upgradeDb = 'short_links_upgrade';
+    dPsql(FULL_CONTAINER, 'postgres', `CREATE DATABASE ${upgradeDb} TEMPLATE template0;`);
+    const authSchema = execFileSync(
+      'docker',
+      ['exec', FULL_CONTAINER, 'pg_dump', '-s', '-U', 'supabase_admin', '-n', 'auth', 'postgres'],
+      { encoding: 'utf8' },
+    );
+    dPsql(FULL_CONTAINER, upgradeDb, authSchema);
+    dPsql(FULL_CONTAINER, upgradeDb, bootstrap);
+    for (const f of files.slice(0, idx91)) {
+      dPsql(FULL_CONTAINER, upgradeDb, readLf(f));
+    }
+    const uSql = (q) => dPsql(FULL_CONTAINER, upgradeDb, q).trim();
+
+    const ownerId = randomUUID();
+    const tenantId = randomUUID();
+    const tenant2Id = randomUUID();
+    const store1Id = randomUUID();
+    const store2Id = randomUUID();
+    const ordComplete = randomUUID();
+    const hash = (v) => createHash('sha256').update(JSON.stringify(v)).digest('hex');
+
+    uSql(`
+      INSERT INTO auth.users (id, email) VALUES ('${ownerId}', 'owner@shortlinks.local');
+      INSERT INTO public.profiles (id, email, full_name) VALUES ('${ownerId}', 'owner@shortlinks.local', 'Owner SL') ON CONFLICT (id) DO NOTHING;
+      INSERT INTO public.tenants (id, name, slug, status) VALUES
+        ('${tenantId}', 'Pizzaria Coexistencia', 'pizzaria-coexistencia', 'active'),
+        ('${tenant2Id}', 'Outra Empresa', 'outra-empresa-sl', 'active');
+      INSERT INTO public.stores (id, tenant_id, name, slug, status) VALUES
+        ('${store1Id}', '${tenantId}', 'Matriz', 'matriz-sl', 'active'),
+        ('${store2Id}', '${tenant2Id}', 'Filial', 'filial-sl', 'active');
+      INSERT INTO public.tenant_memberships (tenant_id, user_id, role_id, status) VALUES
+        ('${tenantId}', '${ownerId}', (SELECT id FROM public.roles WHERE code = 'owner' LIMIT 1), 'active');
+      INSERT INTO public.orders (id, tenant_id, store_id, idempotency_key, request_hash, source, fulfillment_type, customer_name, customer_phone, order_number, subtotal_cents, delivery_fee_cents, discount_cents, total_cents, operational_status, payment_status, payment_method, created_at)
+      VALUES ('${ordComplete}', '${tenantId}', '${store1Id}', '${randomUUID()}', '${hash({ k: 1 })}', 'pos', 'pickup', 'Cliente', '11900000001', 2001, 5000, 0, 0, 5000, 'delivered', 'paid', 'pix', '2026-10-10T15:00:00Z');
+      INSERT INTO public.order_inventory_consumptions (tenant_id, store_id, order_id, status, total_cost_cents, cost_coverage)
+      VALUES ('${tenantId}', '${store1Id}', '${ordComplete}', 'consumed', 1500, 'complete');
+    `);
+
+    const dre90 = JSON.parse(uSql(`
+      SET ROLE service_role;
+      SELECT public.get_dre_analytics('${tenantId}', '${store1Id}', '2026-10-01T00:00:00Z'::timestamptz, '2026-11-01T00:00:00Z'::timestamptz, '2026-10-01'::date, '2026-10-31'::date)::text;
+    `));
+
+    // Apply #91 (MVP-27A)
+    dPsql(FULL_CONTAINER, upgradeDb, readLf(m91Name));
+    const dre91 = JSON.parse(uSql(`
+      SET ROLE service_role;
+      SELECT public.get_dre_analytics('${tenantId}', '${store1Id}', '2026-10-01T00:00:00Z'::timestamptz, '2026-11-01T00:00:00Z'::timestamptz, '2026-10-01'::date, '2026-10-31'::date)::text;
+    `));
+    assert.equal(Number(dre91.cmvCents), Number(dre90.cmvCents), 'CMV regression after #91');
+
+    // Apply #92 (Short Links)
+    dPsql(FULL_CONTAINER, upgradeDb, readLf(m92Name));
+    const dre92 = JSON.parse(uSql(`
+      SET ROLE service_role;
+      SELECT public.get_dre_analytics('${tenantId}', '${store1Id}', '2026-10-01T00:00:00Z'::timestamptz, '2026-11-01T00:00:00Z'::timestamptz, '2026-10-01'::date, '2026-10-31'::date)::text;
+    `));
+    assert.equal(Number(dre92.cmvCents), Number(dre90.cmvCents), 'CMV regression after #92');
+
+    // Confirm both MVP-27A tables and Short Links tables coexist and enforce RLS/ACL + isolation
+    const empExists = uSql("SELECT to_regclass('public.employees') IS NOT NULL AND to_regclass('public.store_public_slug_history') IS NOT NULL;");
+    assert.equal(empExists, 't', 'Both MVP-27A and Short Links tables must coexist');
+
+    uSql(`SET ROLE service_role; SELECT * FROM public.claim_store_public_slug('${tenantId}', '${store1Id}', 'coexistencia', NULL);`);
+    const resolved = uSql("SET ROLE service_role; SELECT tenant_slug || '|' || store_slug || '|' || canonical_public_slug FROM public.resolve_store_public_slug('coexistencia');");
+    assert.equal(resolved, 'pizzaria-coexistencia|matriz-sl|coexistencia');
+
+    let blockedCross = false;
+    try {
+      dPsql(FULL_CONTAINER, upgradeDb, `SET ROLE service_role; SELECT * FROM public.claim_store_public_slug('${tenant2Id}', '${store2Id}', 'coexistencia', NULL);`);
+    } catch {
+      blockedCross = true;
+    }
+    assert.equal(blockedCross, true, 'Cross-tenant claim must be rejected on full 92-migration schema');
+
+    // Legacy store row preserved untouched
+    const legacySlug = uSql(`SELECT slug FROM public.stores WHERE id = '${store1Id}';`);
+    assert.equal(legacySlug, 'matriz-sl');
+    console.log('[short-links-pg] Upgrade 90 -> 91 -> 92 PASSED (legacy data, CMV/DRE parity, MVP-27A coexistence, isolation).');
+
+    // 2. Clean install of all 92 migrations
+    const cleanDb = 'short_links_clean';
+    dPsql(FULL_CONTAINER, 'postgres', `CREATE DATABASE ${cleanDb} TEMPLATE template0;`);
+    dPsql(FULL_CONTAINER, cleanDb, authSchema);
+    dPsql(FULL_CONTAINER, cleanDb, bootstrap);
+    for (const f of files) {
+      dPsql(FULL_CONTAINER, cleanDb, readLf(f));
+    }
+    const cleanChecks = dPsql(
+      FULL_CONTAINER,
+      cleanDb,
+      "SELECT to_regclass('public.employees') IS NOT NULL AND to_regclass('public.store_public_slug_history') IS NOT NULL AND to_regprocedure('public.claim_store_public_slug(uuid,uuid,text,uuid)') IS NOT NULL;",
+    ).trim();
+    assert.equal(cleanChecks, 't');
+    console.log(`[short-links-pg] Clean install 1 -> ${files.length} PASSED.`);
+  } finally {
+    try {
+      docker(['rm', '-f', FULL_CONTAINER]);
     } catch {
       // ignore cleanup error
     }
