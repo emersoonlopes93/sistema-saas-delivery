@@ -20,6 +20,7 @@ function makeQueryBuilder(result: { data: any; error: any }) {
     eq: () => builder,
     neq: () => builder,
     in: () => builder,
+    is: () => builder,
     gte: () => builder,
     lte: () => builder,
     lt: () => builder,
@@ -41,6 +42,9 @@ test('FinanceService.createPayable enforces idempotency key mismatch', async () 
             data: { id: 'pay-1', request_hash: 'different-hash-value' },
             error: null,
           });
+        }
+        if (table === 'employee_settlements') {
+          return makeQueryBuilder({ data: [], error: null });
         }
         throw new Error(`Unexpected table ${table}`);
       },
@@ -87,6 +91,11 @@ test('FinanceService.updatePayable blocks silent edits on settled or partially p
 test('FinanceService.settlePayable maps overpayment and canceled errors safely', async () => {
   const supabaseOverpay = {
     getAdminClient: () => ({
+      from: () =>
+        makeQueryBuilder({
+          data: { id: 'pay-1', employee_settlement_id: null, employee_advance_id: null },
+          error: null,
+        }),
       rpc: async () => ({
         data: null,
         error: { message: 'settlement_exceeds_remaining_balance' },
@@ -107,6 +116,11 @@ test('FinanceService.settlePayable maps overpayment and canceled errors safely',
 
   const supabaseCanceled = {
     getAdminClient: () => ({
+      from: () =>
+        makeQueryBuilder({
+          data: { id: 'pay-1', employee_settlement_id: null, employee_advance_id: null },
+          error: null,
+        }),
       rpc: async () => ({
         data: null,
         error: { message: 'payable_canceled' },
@@ -178,6 +192,9 @@ test('FinanceService.listPayables flags overdue obligations and computes overvie
             ],
             error: null,
           });
+        }
+        if (table === 'employee_settlements') {
+          return makeQueryBuilder({ data: [], error: null });
         }
         throw new Error(`Unexpected table ${table}`);
       },
@@ -298,6 +315,9 @@ test('FinanceService.getDre calculates revenue without double deductions, preser
             ],
             error: null,
           });
+        }
+        if (table === 'employee_settlements') {
+          return makeQueryBuilder({ data: [], error: null });
         }
         throw new Error(`Unexpected table ${table}`);
       },
@@ -429,6 +449,9 @@ test('FinanceService.getCashFlow separates realized/expected flows and excludes 
             ],
             error: null,
           });
+        }
+        if (table === 'employee_settlements') {
+          return makeQueryBuilder({ data: [], error: null });
         }
         throw new Error(`Unexpected table ${table}`);
       },
@@ -611,6 +634,9 @@ test('FinanceService separates 99Food unknown payments, marketplace online payou
           table === 'payment_charges' ||
           table === 'order_financial_projections'
         ) {
+          return makeQueryBuilder({ data: [], error: null });
+        }
+        if (table === 'employee_settlements') {
           return makeQueryBuilder({ data: [], error: null });
         }
         throw new Error(`Unexpected table ${table}`);
@@ -844,6 +870,9 @@ test('FinanceService: keeps DRE, CashFlow and Receivables coherent across all 5 
           table === 'order_inventory_consumptions' ||
           table === 'order_financial_projections'
         ) {
+          return makeQueryBuilder({ data: [], error: null });
+        }
+        if (table === 'employee_settlements') {
           return makeQueryBuilder({ data: [], error: null });
         }
         throw new Error(`Unexpected table ${table}`);
@@ -1086,6 +1115,9 @@ test('FinanceService (MVP-10.4 Fase 2B): protege Contas a Receber contra expecte
         if (table === 'payment_events' || table === 'finance_receivable_settlements' || table === 'finance_manual_receivables') {
           return makeQueryBuilder({ data: [], error: null });
         }
+        if (table === 'employee_settlements') {
+          return makeQueryBuilder({ data: [], error: null });
+        }
         throw new Error(`Unexpected table ${table}`);
       },
     }),
@@ -1215,6 +1247,9 @@ test('getDre uses canonical order_financial_projections for Kigula Delivery fixt
           return makeQueryBuilder({ data: [{ order_id: 'ord-k1', fee_cents: 9999 }], error: null });
         }
         if (table === 'finance_manual_receivables' || table === 'finance_payables') {
+          return makeQueryBuilder({ data: [], error: null });
+        }
+        if (table === 'employee_settlements') {
           return makeQueryBuilder({ data: [], error: null });
         }
         throw new Error(`Unexpected table ${table}`);

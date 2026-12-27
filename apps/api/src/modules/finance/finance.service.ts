@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   InternalServerErrorException,
   NotFoundException,
@@ -260,7 +261,9 @@ export class FinanceService {
     tenantId: string,
     storeId: string,
     query: ListPayablesQuery,
+    options?: { canViewEmployeeComp?: boolean },
   ): Promise<PayablesListResponse> {
+    const canViewEmployeeComp = options?.canViewEmployeeComp === true;
     const timezone = await this.getStoreTimezone(tenantId, storeId);
     const todayStr = formatDateInTimezone(new Date(), timezone);
 
@@ -270,6 +273,7 @@ export class FinanceService {
         id, store_id, category_id, supplier_name, description,
         amount_cents, paid_amount_cents, competence_date, due_date,
         paid_at, payment_method, status, document_ref, notes, created_at,
+        employee_settlement_id, employee_advance_id,
         finance_categories!inner(name, dre_group)
       `)
       .eq('tenant_id', tenantId)
@@ -281,7 +285,7 @@ export class FinanceService {
       throw new InternalServerErrorException('Não foi possível consultar contas a pagar');
     }
 
-    const mapped: PayableSummary[] = (allRows ?? []).map((row: any) => {
+    const mappedAll: Array<PayableSummary & { isEmployeeLinked: boolean }> = (allRows ?? []).map((row: any) => {
       const remainingCents = Math.max(0, row.amount_cents - row.paid_amount_cents);
       const isOverdue =
         (row.status === 'open' || row.status === 'partially_paid') &&
@@ -306,10 +310,12 @@ export class FinanceService {
         documentRef: row.document_ref ?? null,
         notes: row.notes ?? null,
         createdAt: row.created_at,
+        isEmployeeLinked: Boolean(row.employee_settlement_id || row.employee_advance_id),
       };
     });
 
-    const overview = mapped.reduce(
+    // Totais agregados preservam todas as obrigações da loja sem expor nomes/IDs de funcionários.
+    const overview = mappedAll.reduce(
       (acc, item) => {
         if (item.status === 'open' || item.status === 'partially_paid') {
           acc.openTotalCents += item.remainingCents;
@@ -325,6 +331,11 @@ export class FinanceService {
       },
       { openTotalCents: 0, overdueTotalCents: 0, overdueCount: 0, paidTotalCents: 0 },
     );
+
+    // Linhas nominais de funcionários só são retornadas para quem possui EMPLOYEES_COMPENSATION_VIEW.
+    const mapped: PayableSummary[] = mappedAll
+      .filter((item) => canViewEmployeeComp || !item.isEmployeeLinked)
+      .map(({ isEmployeeLinked: _ignore, ...rest }) => rest);
 
     const supplierSearch = query.supplier?.trim().toLowerCase();
     const filtered = mapped.filter((item) => {
@@ -353,7 +364,9 @@ export class FinanceService {
     tenantId: string,
     storeId: string,
     payableId: string,
+    options?: { canViewEmployeeComp?: boolean },
   ): Promise<PayableDetail> {
+    const canViewEmployeeComp = options?.canViewEmployeeComp === true;
     const timezone = await this.getStoreTimezone(tenantId, storeId);
     const todayStr = formatDateInTimezone(new Date(), timezone);
 
@@ -364,6 +377,7 @@ export class FinanceService {
         amount_cents, paid_amount_cents, competence_date, due_date,
         paid_at, payment_method, status, document_ref, notes,
         cancel_reason, canceled_at, created_at,
+        employee_settlement_id, employee_advance_id,
         finance_categories!inner(name, dre_group)
       `)
       .eq('tenant_id', tenantId)
@@ -376,6 +390,9 @@ export class FinanceService {
     }
     if (!row) {
       throw new NotFoundException('Conta a pagar não encontrada');
+    }
+    if (((row as any).employee_settlement_id || (row as any).employee_advance_id) && !canViewEmployeeComp) {
+      throw new ForbiddenException('Sem permissão para consultar títulos de funcionários');
     }
 
     const { data: settlements, error: settleError } = await this.db
@@ -534,10 +551,12 @@ export class FinanceService {
     payableId: string,
     actorId: string,
     input: UpdatePayableInput,
+    options?: { canManageEmployeePayments?: boolean },
   ): Promise<PayableDetail> {
+    const canManageEmployeePayments = options?.canManageEmployeePayments === true;
     const { data: current, error: fetchError } = await this.db
       .from('finance_payables')
-      .select('id, status, paid_amount_cents')
+      .select('id, status, paid_amount_cents, employee_settlement_id, employee_advance_id')
       .eq('tenant_id', tenantId)
       .eq('store_id', storeId)
       .eq('id', payableId)
@@ -548,6 +567,9 @@ export class FinanceService {
     }
     if (!current) {
       throw new NotFoundException('Conta a pagar não encontrada');
+    }
+    if (((current as any).employee_settlement_id || (current as any).employee_advance_id) && !canManageEmployeePayments) {
+      throw new ForbiddenException('Sem permissão para alterar títulos de funcionários');
     }
     if (current.status === 'paid' || current.status === 'canceled' || current.paid_amount_cents > 0) {
       throw new ConflictException(
@@ -610,7 +632,29 @@ export class FinanceService {
     payableId: string,
     actorId: string,
     input: SettlePayableInput,
+    options?: { canManageEmployeePayments?: boolean },
   ) {
+    const canManageEmployeePayments = options?.canManageEmployeePayments === true;
+    if (!canManageEmployeePayments) {
+      const { data: linked, error: linkErr } = await this.db
+        .from('finance_payables')
+        .select('employee_settlement_id, employee_advance_id')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .eq('id', payableId)
+        .maybeSingle();
+      if (linkErr) {
+        throw new InternalServerErrorException('Não foi possível validar o vínculo do título');
+      }
+      if (!linked) {
+        throw new NotFoundException('Conta a pagar não encontrada');
+      }
+      if ((linked as any).employee_settlement_id || (linked as any).employee_advance_id) {
+        throw new ForbiddenException('Sem permissão para baixar pagamentos de funcionários');
+      }
+    }
+
+    // Preserva hash legado para compatibilidade total de replay de chaves históricas
     const requestHash = hashPayload({
       payableId,
       amountCents: input.amountCents,
@@ -644,7 +688,28 @@ export class FinanceService {
     payableId: string,
     actorId: string,
     input: CancelFinanceItemInput,
+    options?: { canManageEmployeePayments?: boolean },
   ) {
+    const canManageEmployeePayments = options?.canManageEmployeePayments === true;
+    if (!canManageEmployeePayments) {
+      const { data: linked, error: linkErr } = await this.db
+        .from('finance_payables')
+        .select('employee_settlement_id, employee_advance_id')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .eq('id', payableId)
+        .maybeSingle();
+      if (linkErr) {
+        throw new InternalServerErrorException('Não foi possível validar o vínculo do título');
+      }
+      if (!linked) {
+        throw new NotFoundException('Conta a pagar não encontrada');
+      }
+      if ((linked as any).employee_settlement_id || (linked as any).employee_advance_id) {
+        throw new ForbiddenException('Sem permissão para cancelar títulos de funcionários');
+      }
+    }
+
     const { data, error } = await this.db.rpc('cancel_finance_payable', {
       p_tenant_id: tenantId,
       p_store_id: storeId,
@@ -1739,6 +1804,57 @@ export class FinanceService {
       }
     }
 
+    // MVP-27A: reconhecer no DRE (competência) os vales abatidos nos acertos e os acertos quitados 100% por vale
+    // (evitando dupla contagem: o finance_payable do acerto já contém apenas o saldo líquido a pagar).
+    const { data: empSettlements, error: empSettlementsErr } = await this.db
+      .from('employee_settlements')
+      .select('gross_earnings_cents, deductions_cents, applied_advances_cents, net_payable_cents, payable_id, status')
+      .eq('tenant_id', tenantId)
+      .eq('store_id', storeId)
+      .neq('status', 'canceled')
+      .gte('competence_date', range.startDateStr)
+      .lte('competence_date', range.endDateStr);
+
+    if (empSettlementsErr) {
+      throw new InternalServerErrorException('Não foi possível consolidar acertos de funcionários no DRE');
+    }
+
+    let employeeOffsetExpenseCents = 0;
+    for (const s of empSettlements ?? []) {
+      const appliedAdvances = Number((s as any).applied_advances_cents ?? 0);
+      const netPayable = Number((s as any).net_payable_cents ?? 0);
+      const hasPayable = Boolean((s as any).payable_id);
+      if (hasPayable) {
+        employeeOffsetExpenseCents += appliedAdvances;
+      } else {
+        // Sem payable (ex.: vale cobriu 100% do líquido) -> reconhece custo líquido + vale abatido
+        employeeOffsetExpenseCents += netPayable + appliedAdvances;
+      }
+    }
+
+    if (employeeOffsetExpenseCents > 0) {
+      operatingExpensesCents += employeeOffsetExpenseCents;
+      const { data: salaryCat } = await this.db
+        .from('finance_categories')
+        .select('id, name, dre_group')
+        .eq('tenant_id', tenantId)
+        .eq('code', 'salaries')
+        .maybeSingle();
+
+      const salCatId = salaryCat?.id ?? 'salaries';
+      const existingSalaryLine = categoryTotals.get(salCatId);
+      if (existingSalaryLine) {
+        existingSalaryLine.amountCents += employeeOffsetExpenseCents;
+      } else {
+        categoryTotals.set(salCatId, {
+          categoryId: salCatId,
+          categoryName: salaryCat?.name ?? 'Salários',
+          dreGroup: (salaryCat?.dre_group ?? 'operating_expense') as FinanceDreGroup,
+          amountCents: employeeOffsetExpenseCents,
+        });
+      }
+    }
+
     const grossProfitCents = netRevenueCents - cmvCents;
     const contributionMarginCents =
       grossProfitCents +
@@ -1828,7 +1944,9 @@ export class FinanceService {
     storeId: string,
     query: FinancePeriodQuery,
     now = new Date(),
+    options?: { canViewEmployeeComp?: boolean },
   ): Promise<CashFlowResponse> {
+    const canViewEmployeeComp = options?.canViewEmployeeComp === true;
     const timezone = await this.getStoreTimezone(tenantId, storeId);
     const range = resolveFinanceDateRange(
       query.period,
@@ -1864,7 +1982,7 @@ export class FinanceService {
         .lt('settled_at', range.rangeEndExclusiveUtc.toISOString()),
       this.db
         .from('finance_payable_settlements')
-        .select('id, payable_id, amount_cents, payment_method, settled_at, finance_payables!inner(supplier_name, description)')
+        .select('id, payable_id, amount_cents, payment_method, settled_at, finance_payables!inner(supplier_name, description, employee_settlement_id, employee_advance_id)')
         .eq('tenant_id', tenantId)
         .eq('store_id', storeId)
         .gte('settled_at', range.rangeStartUtc.toISOString())
@@ -1888,7 +2006,7 @@ export class FinanceService {
         .lte('due_date', range.endDateStr),
       this.db
         .from('finance_payables')
-        .select('id, supplier_name, description, payment_method, amount_cents, paid_amount_cents, due_date, status')
+        .select('id, supplier_name, description, payment_method, amount_cents, paid_amount_cents, due_date, status, employee_settlement_id, employee_advance_id')
         .eq('tenant_id', tenantId)
         .eq('store_id', storeId)
         .in('status', ['open', 'partially_paid'])
@@ -1960,12 +2078,16 @@ export class FinanceService {
     for (const ps of paySettlements ?? []) {
       realizedOutflowsCents += ps.amount_cents;
       const pInfo = (ps as any).finance_payables;
+      const isEmployeePayable = Boolean(pInfo?.employee_settlement_id || pInfo?.employee_advance_id);
       entries.push({
         id: ps.id,
         date: formatDateInTimezone(new Date(ps.settled_at), timezone),
         kind: 'realized_outflow',
         source: 'payable',
-        description: `Pagamento: ${pInfo?.supplier_name ?? ''} — ${pInfo?.description ?? ''}`,
+        description:
+          isEmployeePayable && !canViewEmployeeComp
+            ? 'Pagamento: Folha / Acerto de equipe'
+            : `Pagamento: ${pInfo?.supplier_name ?? ''} — ${pInfo?.description ?? ''}`,
         method: ps.payment_method,
         amountCents: ps.amount_cents,
         status: 'paid',
@@ -2020,12 +2142,16 @@ export class FinanceService {
       const rem = Math.max(0, op.amount_cents - op.paid_amount_cents);
       if (rem <= 0) continue;
       expectedOutflowsCents += rem;
+      const isEmployeePayable = Boolean((op as any).employee_settlement_id || (op as any).employee_advance_id);
       entries.push({
         id: op.id,
         date: op.due_date,
         kind: 'expected_outflow',
         source: 'payable',
-        description: `Previsto pagar: ${op.supplier_name} — ${op.description}`,
+        description:
+          isEmployeePayable && !canViewEmployeeComp
+            ? 'Previsto pagar: Folha / Acerto de equipe'
+            : `Previsto pagar: ${op.supplier_name} — ${op.description}`,
         method: op.payment_method ?? 'other',
         amountCents: rem,
         status: op.status,
@@ -2074,6 +2200,7 @@ export class FinanceService {
     storeId: string,
     query: FinancePeriodQuery,
     now = new Date(),
+    options?: { canViewEmployeeComp?: boolean },
   ): Promise<FinanceOverviewResponse> {
     const timezone = await this.getStoreTimezone(tenantId, storeId);
     const range = resolveFinanceDateRange(
@@ -2086,8 +2213,8 @@ export class FinanceService {
 
     const [dreResult, cashFlowResult, payablesResult, receivablesResult] = await Promise.all([
       this.getDre(tenantId, storeId, query, now),
-      this.getCashFlow(tenantId, storeId, query, now),
-      this.listPayables(tenantId, storeId, { status: 'all', limit: 100, offset: 0 }),
+      this.getCashFlow(tenantId, storeId, query, now, options),
+      this.listPayables(tenantId, storeId, { status: 'all', limit: 100, offset: 0 }, options),
       this.listReceivables(
         tenantId,
         storeId,

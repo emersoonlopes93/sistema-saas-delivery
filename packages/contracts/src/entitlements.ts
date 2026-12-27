@@ -15,11 +15,30 @@ export const moduleKeyEnum = z.enum([
   'crm_loyalty',
   'integrations',
   'ai_agents',
+  'employees',
 ]);
 
 export type ModuleKey = z.infer<typeof moduleKeyEnum>;
 
 export const ALL_MODULE_KEYS: readonly ModuleKey[] = moduleKeyEnum.options;
+
+export const MODULE_CATALOG_LABELS: Record<ModuleKey, string> = {
+  core_saas: 'Base da plataforma',
+  catalog: 'Cardápio',
+  orders: 'Pedidos',
+  storefront: 'Loja online',
+  pos: 'PDV',
+  kds: 'Cozinha (KDS)',
+  tables: 'Mesas',
+  cash_control: 'Controle de caixa',
+  delivery_fleet: 'Entregadores e frota',
+  inventory: 'Estoque',
+  finance: 'Financeiro',
+  crm_loyalty: 'CRM e fidelidade',
+  integrations: 'Integrações',
+  ai_agents: 'Agentes de IA',
+  employees: 'Funcionários (opt-in)',
+};
 
 export const planCodeEnum = z.enum(['starter', 'pro', 'enterprise']);
 export type PlanCode = z.infer<typeof planCodeEnum>;

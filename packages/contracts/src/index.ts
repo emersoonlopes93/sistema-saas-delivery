@@ -48,3 +48,4 @@ export * from './pricing.js';
 export * from './transactional-whatsapp.js';
 
 export * from './commercial.js';
+export * from './employees.js';

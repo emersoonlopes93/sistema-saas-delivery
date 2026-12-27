@@ -2,7 +2,7 @@
 
 import * as React from 'react';
 import {
-  ALL_MODULE_KEYS, DEFAULT_ELIGIBLE_REVENUE_RULE, PlatformPermissions,
+  ALL_MODULE_KEYS, DEFAULT_ELIGIBLE_REVENUE_RULE, MODULE_CATALOG_LABELS, PlatformPermissions,
   createPlatformPlanSchema, createPlatformPlanVersionSchema, planVersionSchema,
   orderOriginForRevenueEnum, orderStatusForRevenueEnum,
   type BillingModel, type EligibleRevenueRuleV2, type PlanVersion, type RevenueTier,
@@ -340,7 +340,7 @@ export default function PlatformPlansPage() {
             </details>
             <details><summary className="cursor-pointer font-semibold">Recursos e limites</summary>
               <div className="my-3 grid gap-2 sm:grid-cols-2">
-                {ALL_MODULE_KEYS.map((key) => <Toggle key={key} label={modules.get(key) ?? key.replaceAll('_', ' ')}
+                {ALL_MODULE_KEYS.map((key) => <Toggle key={key} label={modules.get(key) ?? MODULE_CATALOG_LABELS[key] ?? key.replaceAll('_', ' ')}
                   checked={draft.modules.includes(key)} change={() => patchDraft({ modules: toggle(draft.modules, key) })} />)}
               </div>
               <p className="mb-2 text-sm text-muted-foreground">Campo vazio significa ilimitado. Zero bloqueia o recurso.</p>
@@ -363,7 +363,7 @@ export default function PlatformPlansPage() {
                     <select className={inputClass} value={item.moduleKey}
                       onChange={(event) => patchDraft({ addOns: updateRow(draft.addOns, index, { moduleKey: event.target.value as AddOnInput['moduleKey'] }) })}>
                       <option value="">Sem módulo adicional</option>
-                      {ALL_MODULE_KEYS.map((key) => <option key={key} value={key}>{modules.get(key) ?? key.replaceAll('_', ' ')}</option>)}
+                      {ALL_MODULE_KEYS.map((key) => <option key={key} value={key}>{modules.get(key) ?? MODULE_CATALOG_LABELS[key] ?? key.replaceAll('_', ' ')}</option>)}
                     </select>
                   </label>
                   <Button type="button" variant="outline" onClick={() => patchDraft({ addOns: draft.addOns.filter((_, i) => i !== index) })}>Remover adicional</Button>
