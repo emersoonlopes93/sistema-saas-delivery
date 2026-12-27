@@ -19,7 +19,7 @@ function builder(result: unknown) {
 
 function fixture(productCount: number) {
   const products = Array.from({ length: productCount }, (_, i) => ({
-    id: `p${i}`, name: `P${i}`, description: null, category_id: 'c1',
+    id: `p${i}`, name: `P${i}`, description: null, category_id: 'c1', position: i,
     image_path: i % 2 === 0 ? `${T}/p${i}/img.webp` : null,
   }));
   const calls = { single: 0, batch: 0, prices: 0, batchPaths: [] as string[] };
@@ -62,7 +62,8 @@ test('public menu signs all product images in a single Storage call and keeps th
   assert.equal(menu.products[1]!.minPriceCents, 900, 'price override wins');
   assert.equal(menu.products[2]!.minPriceCents, 1002);
   assert.equal(menu.nextOffset, 50);
-  assert.deepEqual(Object.keys(menu.products[0]!).sort(), ['available', 'categoryId', 'description', 'id', 'imageUrl', 'minPriceCents', 'name', 'priceFrom']);
+  assert.deepEqual(Object.keys(menu.products[0]!).sort(), ['available', 'categoryId', 'description', 'id', 'imageUrl', 'minPriceCents', 'name', 'position', 'priceFrom']);
+  assert.equal(menu.products[2]!.position, 2);
 });
 
 test('public menu skips signing entirely when no image is eligible', async () => {

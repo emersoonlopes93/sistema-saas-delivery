@@ -855,10 +855,12 @@ export function MenuImportScreen() {
           <button
             type="button"
             className="btn primary"
-            onClick={() => navigate("/catalog/unified")}
+            onClick={() => navigate("/catalog/categories")}
           >
-            Ver meu cardápio
+            Organizar cardápio
           </button>
+          <button type="button" className="btn" onClick={()=>navigate("/catalog/unified")}>Revisar produtos</button>
+          {(result.summary.createdCombosCount??0)>0&&<button type="button" className="btn" onClick={()=>navigate("/catalog/combos")}>Gerenciar combos</button>}
           <button type="button" className="btn" onClick={resetAll}>
             Importar outro arquivo
           </button>

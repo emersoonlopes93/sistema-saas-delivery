@@ -3,7 +3,7 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { AlertCircle, ArrowDownCircle, ArrowUpCircle, Award, BarChart3, Boxes, Building2, Calculator, CheckCircle2, ChefHat, ChevronDown, ChevronLeft, ChevronRight, CreditCard, FileSpreadsheet, Layers, LayoutDashboard, LifeBuoy, LogOut, Megaphone, Menu, Package, PauseCircle, Plug, Printer, Scale, Settings2, ShoppingBag, Sparkles, TicketPercent, TrendingUp, Truck, Users, UtensilsCrossed, Wallet, X, XCircle } from 'lucide-react';
+import { AlertCircle, ArrowDownCircle, ArrowUpCircle, Award, BarChart3, Boxes, Building2, Calculator, CheckCircle2, ChefHat, ChevronDown, ChevronLeft, ChevronRight, CreditCard, FileSpreadsheet, FolderOpen, Layers, LayoutDashboard, LifeBuoy, LogOut, Megaphone, Menu, Package, PauseCircle, Plug, Printer, Scale, Settings2, ShoppingBag, Sparkles, TicketPercent, TrendingUp, Truck, UserCheck, Users, UtensilsCrossed, Wallet, X, XCircle } from 'lucide-react';
 import { hasPermission, Permissions, type PermissionCode } from '@saas/permissions';
 import { describeStoreOperatingState, type RoleCode, type StoreOperatingState } from '@saas/contracts';
 import { apiClient } from '@/lib/api-client';
@@ -30,7 +30,7 @@ type AssistedEditContext = {
   approvedByTenantUserId?: string | null;
   grantedActions: string[]; expiresAt: string;
 };
-type AdminContext = { assisted: AssistedContext | null; assistedEdit: AssistedEditContext | null; tenantName: string; tenantSlug: string; tenantId: string; storeId: string; userId: string; stores: Store[]; role: RoleCode | null; catalogEnabled: boolean; posEnabled: boolean; kdsEnabled: boolean; inventoryEnabled: boolean; financeEnabled: boolean; crmLoyaltyEnabled: boolean; integrationsEnabled: boolean; loading: boolean; error: string; operatingState: StoreOperatingState | null; operatingStatusState: OperatingStatusLoadState; refreshOperatingStatus: () => Promise<void>; can: (permission: PermissionCode) => boolean; changeStore: (id: string) => void; reload: () => Promise<void> };
+type AdminContext = { assisted: AssistedContext | null; assistedEdit: AssistedEditContext | null; tenantName: string; tenantSlug: string; tenantId: string; storeId: string; userId: string; stores: Store[]; role: RoleCode | null; catalogEnabled: boolean; posEnabled: boolean; kdsEnabled: boolean; inventoryEnabled: boolean; financeEnabled: boolean; employeesEnabled: boolean; crmLoyaltyEnabled: boolean; integrationsEnabled: boolean; loading: boolean; error: string; operatingState: StoreOperatingState | null; operatingStatusState: OperatingStatusLoadState; refreshOperatingStatus: () => Promise<void>; can: (permission: PermissionCode) => boolean; changeStore: (id: string) => void; reload: () => Promise<void> };
 const Context = React.createContext<AdminContext | null>(null);
 export function useMerchantAdmin() { const value = React.useContext(Context); if (!value) throw new Error('Contexto administrativo indisponível'); return value; }
 
@@ -73,6 +73,8 @@ const PAGE_BREADCRUMBS: { href: string; label: string }[] = [
   { href: '/finance/payables', label: 'Contas a pagar' },
   { href: '/finance/accounts', label: 'Contas e caixas' },
   { href: '/finance', label: 'Visão geral financeira' },
+  { href: '/employees/settlements', label: 'Fechamentos e acertos' },
+  { href: '/employees', label: 'Funcionários' },
   { href: '/inventory/pricing', label: 'Precificação inteligente & CMV' },
   { href: '/inventory', label: 'Estoque e fichas técnicas' },
   { href: '/pos', label: 'PDV de balcão' },
@@ -154,6 +156,7 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
   const [posEnabled, setPosEnabled] = React.useState(false); const [kdsEnabled, setKdsEnabled] = React.useState(false);
   const [inventoryEnabled, setInventoryEnabled] = React.useState(false);
   const [financeEnabled, setFinanceEnabled] = React.useState(false);
+  const [employeesEnabled, setEmployeesEnabled] = React.useState(false);
   const [crmLoyaltyEnabled, setCrmLoyaltyEnabled] = React.useState(false);
   const [integrationsEnabled, setIntegrationsEnabled] = React.useState(false);
   const [loading, setLoading] = React.useState(true); const [error, setError] = React.useState('');
@@ -170,6 +173,7 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
     operations: true,
     inventory: true,
     finance: false,
+    employees: true,
     marketing: false,
     integrations: true,
     settings: true,
@@ -210,7 +214,7 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
         setCatalogEnabled(keys.includes('catalog'));
         // The assisted gateway currently exposes ONLY core catalog/orders reads.
         setPosEnabled(false); setKdsEnabled(false); setInventoryEnabled(false);
-        setFinanceEnabled(false); setCrmLoyaltyEnabled(false); setIntegrationsEnabled(false);
+        setFinanceEnabled(false); setEmployeesEnabled(false); setCrmLoyaltyEnabled(false); setIntegrationsEnabled(false);
         return;
       }
       setAssisted(null);
@@ -234,7 +238,7 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
         setUserId(editAccess.actorPlatformUserId);
         setCatalogEnabled(entitlements.activeModules.includes('catalog'));
         setPosEnabled(false); setKdsEnabled(false); setInventoryEnabled(false);
-        setFinanceEnabled(false); setCrmLoyaltyEnabled(false); setIntegrationsEnabled(false);
+        setFinanceEnabled(false); setEmployeesEnabled(false); setCrmLoyaltyEnabled(false); setIntegrationsEnabled(false);
         return;
       }
       setAssistedEdit(null);
@@ -278,6 +282,7 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
       setKdsEnabled(entitlements.activeModules.includes('kds') && entitlements.activeModules.includes('orders'));
       setInventoryEnabled(entitlements.activeModules.includes('inventory') && entitlements.activeModules.includes('catalog'));
       setFinanceEnabled(entitlements.activeModules.includes('finance') && entitlements.activeModules.includes('orders'));
+      setEmployeesEnabled(entitlements.activeModules.includes('employees'));
       setCrmLoyaltyEnabled(entitlements.activeModules.includes('crm_loyalty') && entitlements.activeModules.includes('orders'));
       setIntegrationsEnabled(entitlements.activeModules.includes('integrations') && entitlements.activeModules.includes('orders'));
     } catch (err) {
@@ -529,6 +534,8 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
       title: 'Cardápio',
       items: [
         { href: '/catalog/products', label: 'Produtos', icon: Package, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },
+        { href: '/catalog/categories', label: 'Categorias', icon: FolderOpen, show: catalogEnabled && !assisted && !assistedEdit && can(Permissions.CATALOG_VIEW) },
+        { href: '/catalog/combos', label: 'Combos', icon: Layers, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },
         { href: '/catalog/import', label: 'Importar cardápio', icon: FileSpreadsheet, show: catalogEnabled && !assisted && can(Permissions.CATALOG_CREATE) && can(Permissions.CATALOG_UPDATE) },
         { href: '/catalog/modifiers', label: 'Complementos', icon: ShoppingBag, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },
         { href: '/catalog/showcases', label: 'Vitrines e destaques', icon: Sparkles, show: catalogEnabled && can(Permissions.CATALOG_VIEW) },
@@ -568,6 +575,14 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
         { href: '/finance/dre', label: 'DRE gerencial', icon: FileSpreadsheet, show: financeEnabled && can(Permissions.FINANCE_VIEW) },
         { href: '/finance/profitability', label: 'Rentabilidade', icon: Layers, show: financeEnabled && can(Permissions.FINANCE_VIEW) },
         { href: '/finance/reconciliation', label: 'Conciliação', icon: Scale, show: financeEnabled && can(Permissions.FINANCE_VIEW) },
+      ],
+    },
+    {
+      id: 'employees',
+      title: 'Equipe & Pessoas',
+      items: [
+        { href: '/employees', label: 'Funcionários', icon: UserCheck, show: !assisted && !assistedEdit && employeesEnabled && can(Permissions.EMPLOYEES_VIEW) },
+        { href: '/employees/settlements', label: 'Acertos e fechamentos', icon: FileSpreadsheet, show: !assisted && !assistedEdit && employeesEnabled && can(Permissions.EMPLOYEES_COMPENSATION_VIEW) },
       ],
     },
     {
@@ -809,7 +824,7 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
     router.replace(getDefaultHomeForRole(role));
   }, [loading, role, isRoleRouteAllowed, driverOnly, router]);
 
-  return <Context.Provider value={{ assisted, assistedEdit, tenantName, tenantSlug, tenantId, storeId, userId, stores, role, catalogEnabled, posEnabled, kdsEnabled, inventoryEnabled, financeEnabled, crmLoyaltyEnabled, integrationsEnabled, loading, error, operatingState, operatingStatusState, refreshOperatingStatus, can, changeStore, reload }}>
+  return <Context.Provider value={{ assisted, assistedEdit, tenantName, tenantSlug, tenantId, storeId, userId, stores, role, catalogEnabled, posEnabled, kdsEnabled, inventoryEnabled, financeEnabled, employeesEnabled, crmLoyaltyEnabled, integrationsEnabled, loading, error, operatingState, operatingStatusState, refreshOperatingStatus, can, changeStore, reload }}>
     <div className="min-h-screen bg-muted/30 text-foreground">
       <aside className={`fixed inset-y-0 left-0 z-40 hidden border-r border-border transition-[width] md:block ${collapsed ? 'w-20' : 'w-20 lg:w-64'}`}><div className="hidden h-full lg:block">{sidebar(collapsed)}</div><div className="h-full lg:hidden">{sidebar(true)}</div></aside>
       <dialog ref={dialogRef} onClose={() => setDrawer(false)} onCancel={() => setDrawer(false)} onClick={event => { if (event.target === event.currentTarget) setDrawer(false); }} className="m-0 h-full max-h-none w-72 max-w-[85vw] border-0 bg-transparent p-0 shadow-2xl backdrop:bg-black/50 md:hidden"><div className="relative h-full">{sidebar(false)}<button aria-label="Fechar navegação" onClick={() => setDrawer(false)} className="absolute right-4 top-7 rounded-md p-1 text-muted-foreground"><X className="h-5 w-5" /></button></div></dialog>
@@ -839,10 +854,20 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
             </form>
           </div>
         )}
-        <header className="sticky top-0 z-30 flex min-h-16 items-center justify-between gap-1 border-b border-border bg-background px-2 sm:gap-3 sm:px-7">
+        <header className="sticky top-0 z-30 flex min-h-16 items-center justify-between gap-1.5 border-b border-border bg-background px-2 sm:gap-3 sm:px-7">
           <div className="flex min-w-0 items-center gap-1.5 sm:gap-3"><button type="button" className="grid h-10 w-10 shrink-0 place-items-center rounded-lg hover:bg-muted md:hidden" onClick={() => setDrawer(true)} aria-label="Abrir navegação"><Menu className="h-5 w-5" /></button><div className="hidden min-w-0 text-sm text-muted-foreground sm:block"><span>Painel</span><span className="px-2">/</span><span className="truncate font-medium text-foreground">{breadcrumb}</span></div></div>
-          <div className="flex min-w-0 items-center gap-1 sm:gap-3">{memberships.length > 1 && <label className="sr-only" htmlFor="shell-tenant">Empresa</label>}{memberships.length > 1 && <select id="shell-tenant" className="h-9 min-w-0 max-w-[72px] truncate rounded-lg border border-border bg-card px-1.5 text-xs sm:h-10 sm:max-w-40 sm:px-2 sm:text-sm" value={tenantId} onChange={e => void changeTenant(e.target.value)}>{memberships.filter(item => item.tenantStatus === 'active').map(item => <option key={item.tenantId} value={item.tenantId}>{item.tenantName}</option>)}</select>}
-            <div className="hidden text-right sm:block"><p className="max-w-40 truncate text-xs text-muted-foreground">{tenantName || 'Empresa'}</p><p className="text-xs font-medium">Loja ativa</p></div><div className="flex min-w-0 flex-col sm:block"><span className="max-w-[92px] truncate text-[10px] leading-tight text-muted-foreground sm:hidden">{tenantName || 'Empresa'}</span><label htmlFor="shell-store" className="sr-only">Loja ativa</label><select id="shell-store" value={storeId} onChange={e => changeStore(e.target.value)} className="h-8 min-w-0 max-w-[92px] truncate rounded-lg border border-border bg-card px-1.5 text-xs sm:h-10 sm:max-w-44 sm:px-2 sm:text-sm" disabled={!stores.length || !!assisted || !!assistedEdit}><option value="" disabled>Selecione</option>{stores.map(store => <option value={store.id} key={store.id}>{store.name}</option>)}</select></div>{operatingBadgeNode}{!assisted && !assistedEdit && <NotificationCenter tenantId={tenantId} storeId={storeId} userId={userId} role={role} catalogEnabled={catalogEnabled} can={can} />}<ThemeToggle />
+          <div className="flex min-w-0 flex-1 items-center gap-1 sm:flex-none sm:gap-3">
+            <div className="mr-2 flex min-w-0 flex-1 flex-col gap-0.5 sm:contents">
+              {memberships.length > 1 && <label className="sr-only" htmlFor="shell-tenant">Empresa</label>}
+              {memberships.length > 1 && <select id="shell-tenant" className="h-6 w-full min-w-0 max-w-[132px] truncate rounded-md border border-border bg-card px-1.5 text-[10px] sm:h-10 sm:w-auto sm:max-w-40 sm:rounded-lg sm:px-2 sm:text-sm" value={tenantId} onChange={e => void changeTenant(e.target.value)}>{memberships.filter(item => item.tenantStatus === 'active').map(item => <option key={item.tenantId} value={item.tenantId}>{item.tenantName}</option>)}</select>}
+              <div className="hidden text-right sm:block"><p className="max-w-40 truncate text-xs text-muted-foreground">{tenantName || 'Empresa'}</p><p className="text-xs font-medium">Loja ativa</p></div>
+              <div className="flex min-w-0 flex-col sm:block">
+                {memberships.length <= 1 && <span className="max-w-[132px] truncate text-[10px] leading-tight text-muted-foreground sm:hidden">{tenantName || 'Empresa'}</span>}
+                <label htmlFor="shell-store" className="sr-only">Loja ativa</label>
+                <select id="shell-store" value={storeId} onChange={e => changeStore(e.target.value)} className="h-8 w-full min-w-0 max-w-[132px] truncate rounded-lg border border-border bg-card px-1.5 text-xs sm:h-10 sm:w-auto sm:max-w-44 sm:px-2 sm:text-sm" disabled={!stores.length || !!assisted || !!assistedEdit}><option value="" disabled>Selecione</option>{stores.map(store => <option value={store.id} key={store.id}>{store.name}</option>)}</select>
+              </div>
+            </div>
+            {operatingBadgeNode}{!assisted && !assistedEdit && <NotificationCenter tenantId={tenantId} storeId={storeId} userId={userId} role={role} catalogEnabled={catalogEnabled} can={can} />}<div className="shrink-0"><ThemeToggle /></div>
             <div className="relative shrink-0"><button type="button" aria-label="Menu do usuário" aria-expanded={menuOpen} onClick={() => setMenuOpen(v => !v)} className="grid h-9 w-9 shrink-0 place-items-center rounded-full border border-border bg-card text-primary"><Building2 className="h-4 w-4" /></button>{menuOpen && <div className="absolute right-0 top-11 w-48 rounded-xl border border-border bg-popover p-1 shadow-lg">{!assisted && !assistedEdit && <button type="button" title="Sair do sistema" onClick={() => void logout()} className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm hover:bg-muted"><LogOut className="h-4 w-4" /> Sair da conta</button>}
             {assisted && <button type="submit" form="assisted-exit-form" className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm hover:bg-muted"><LogOut className="h-4 w-4" /> Sair do acesso</button>}
             {assistedEdit && <button type="submit" form="assisted-edit-exit-form" className="flex w-full items-center gap-2 rounded-lg px-3 py-2.5 text-left text-sm hover:bg-muted"><LogOut className="h-4 w-4" /> Sair da edição</button>}</div>}</div>
@@ -943,8 +968,8 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
                 </div>
               </div>
             ) : (
-            <MerchantQueryProvider epoch={contextEpoch} key={JSON.stringify([userId, tenantId, role, assisted?.sessionId, assistedEdit?.sessionId, assistedEdit?.grantedActions, catalogEnabled, posEnabled, kdsEnabled, inventoryEnabled, financeEnabled, crmLoyaltyEnabled, integrationsEnabled])}
-              scope={{ identity: userId, tenantId, storeId, mode: assisted ? 'read' : assistedEdit ? 'edit' : 'normal', sessionId: assisted?.sessionId ?? assistedEdit?.sessionId ?? '', permissions: JSON.stringify([role, assistedEdit?.grantedActions, catalogEnabled, posEnabled, kdsEnabled, inventoryEnabled, financeEnabled, crmLoyaltyEnabled, integrationsEnabled]) }}>
+            <MerchantQueryProvider epoch={contextEpoch} key={JSON.stringify([userId, tenantId, role, assisted?.sessionId, assistedEdit?.sessionId, assistedEdit?.grantedActions, catalogEnabled, posEnabled, kdsEnabled, inventoryEnabled, financeEnabled, employeesEnabled, crmLoyaltyEnabled, integrationsEnabled])}
+              scope={{ identity: userId, tenantId, storeId, mode: assisted ? 'read' : assistedEdit ? 'edit' : 'normal', sessionId: assisted?.sessionId ?? assistedEdit?.sessionId ?? '', permissions: JSON.stringify([role, assistedEdit?.grantedActions, catalogEnabled, posEnabled, kdsEnabled, inventoryEnabled, financeEnabled, employeesEnabled, crmLoyaltyEnabled, integrationsEnabled]) }}>
               {children}
             </MerchantQueryProvider>)}
         </main>

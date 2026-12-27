@@ -101,6 +101,7 @@ export function CombosListScreen() {
         )}
       </div>
 
+      {canCommercial&&<button type="button" className="ghost-btn" onClick={()=>navigate("/catalog/organize?section=products&kind=combo")}>Organizar e selecionar combos</button>}
       <Field label="Buscar combo">
         <input
           type="search"

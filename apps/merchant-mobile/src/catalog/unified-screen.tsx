@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   ChevronLeft,
+  CheckSquare,
+  GripVertical,
   ChevronRight,
   Copy,
   Edit3,
@@ -16,6 +18,8 @@ import {
   X,
 } from "lucide-react";
 import { Permissions } from "@saas/permissions";
+import { CatalogOrganizationPanel, useCatalogProductBulk, ProductBulkToolbar, ProductBulkCheckbox, ProductCategorySelection } from "@saas/ui";
+import { useOrganizationRequest } from "./organization-screen";
 import { api, epoch, queries } from "../client";
 import { randomId } from "../runtime";
 import { useSession } from "../session";
@@ -174,6 +178,12 @@ export function UnifiedCatalogScreen() {
   const total = unified.data?.total ?? 0;
   const page = Math.floor(filters.offset / filters.limit) + 1;
   const totalPages = Math.max(1, Math.ceil(total / filters.limit));
+  const [orderCategories,setOrderCategories]=useState(false);
+  const organizationRequest=useOrganizationRequest();
+  const bulk=useCatalogProductBulk({request:organizationRequest,enabled:Boolean(scope&&canUpdate&&online),scopeKey,onChanged:async()=>{await queries.invalidateQueries();}});
+  useEffect(()=>setOrderCategories(false),[scopeKey,organizationRequest]);
+  const selectedCategory=overview.data?.items.find(cat=>cat.id===filters.categoryId);
+
 
   function updateFilter<K extends keyof UnifiedFilterState>(
     key: K,
@@ -413,6 +423,12 @@ export function UnifiedCatalogScreen() {
         }
       />
 
+      {(bulk.canOrder||bulk.canManage)&&<div className={`grid min-w-0 gap-2 ${bulk.canOrder&&bulk.canManage?"grid-cols-2":"grid-cols-1"}`}>
+        {bulk.canOrder&&<button type="button" className="ds-btn ds-btn-outline min-w-0" style={{minHeight:44,padding:"8px 6px",gap:4,fontSize:13}} aria-label={orderCategories?"Concluir ordenação":"Ordenar categorias"} aria-expanded={orderCategories} disabled={bulk.busy||bulk.active} onClick={()=>setOrderCategories(v=>!v)}><GripVertical size={17} className="shrink-0"/> <span className="min-[400px]:hidden">{orderCategories?"Concluir":"Ordenar"}</span><span className="hidden min-[400px]:inline">{orderCategories?"Concluir ordenação":"Ordenar categorias"}</span></button>}
+        {bulk.canManage&&<button type="button" className={(bulk.active?"ds-btn ds-btn-primary":"ds-btn ds-btn-outline")+" min-w-0"} style={{minHeight:44,padding:"8px 6px",gap:4,fontSize:13}} aria-label={bulk.active?"Concluir seleção":"Selecionar produtos"} aria-pressed={bulk.active} disabled={bulk.busy||orderCategories} onClick={bulk.toggleMode}><CheckSquare size={17} className="shrink-0"/> <span className="min-[400px]:hidden">{bulk.active?"Concluir":"Selecionar"}</span><span className="hidden min-[400px]:inline">{bulk.active?"Concluir seleção":"Selecionar produtos"}</span></button>}
+      </div>}
+      {orderCategories&&bulk.canOrder&&<CatalogOrganizationPanel key={scopeKey+":order"} request={organizationRequest} fixedCategories reorderOnly onChanged={async()=>{await queries.invalidateQueries();}}/>}
+
       <SearchInput
         ariaLabel="Buscar no catálogo"
         placeholder="Buscar no cardápio"
@@ -429,7 +445,7 @@ export function UnifiedCatalogScreen() {
         items={KIND_TABS}
       />
 
-      <div className="catalog-filter-row">
+      <div className="catalog-filter-row" style={{display:"grid",gridTemplateColumns:"auto minmax(0,1fr)",overflow:"visible"}}>
         <button
           type="button"
           className={`catalog-filter-btn ${activeFilterCount > 0 ? "is-active" : ""}`}
@@ -443,7 +459,7 @@ export function UnifiedCatalogScreen() {
         </button>
         <select
           aria-label="Filtrar por categoria"
-          style={{ minHeight: 36, width: "auto", padding: "0 10px", fontSize: 12.5, borderRadius: 999 }}
+          style={{ minHeight: 44, minWidth:0, width:"100%", padding:"0 10px", fontSize:12.5, borderRadius:999 }}
           value={filters.categoryId}
           onChange={(e) => updateFilter("categoryId", e.target.value)}
         >
@@ -454,24 +470,12 @@ export function UnifiedCatalogScreen() {
             </option>
           ))}
         </select>
-        <select
-          aria-label="Filtrar por status"
-          style={{ minHeight: 36, width: "auto", padding: "0 10px", fontSize: 12.5, borderRadius: 999 }}
-          value={filters.status}
-          onChange={(e) =>
-            updateFilter("status", e.target.value as UnifiedFilterState["status"])
-          }
-        >
-          <option value="">Status</option>
-          <option value="active">Ativos</option>
-          <option value="paused">Pausados</option>
-          <option value="draft">Rascunhos</option>
-          <option value="archived">Arquivados</option>
-        </select>
+
       </div>
 
       {activeFilterCount > 0 && (
         <div className="catalog-active-filters" aria-label="Filtros ativos">
+          {filters.status&&<button type="button" className="active-filter-chip" onClick={()=>updateFilter("status","")}><span>{commercialStatusLabel(filters.status)}</span><X size={13}/></button>}
           {filters.availability && (
             <button
               type="button"
@@ -510,6 +514,8 @@ export function UnifiedCatalogScreen() {
 
       {actionError && <p role="alert" className="message error">{actionError}</p>}
 
+      <ProductBulkToolbar bulk={bulk} visible={sortedItems}/>
+      {selectedCategory&&bulk.active&&<ProductCategorySelection bulk={bulk} id={selectedCategory.id} name={selectedCategory.name} archivedOnly={filters.status==="archived"}/>}
       <DataState
         query={unified}
         empty={Boolean(unified.data && sortedItems.length === 0)}
@@ -522,17 +528,27 @@ export function UnifiedCatalogScreen() {
           />
         ) : (
           <div className="stack" style={{ gap: 10 }}>
-            {sortedItems.map((item) => {
+            {sortedItems.map((item,index) => {
               const kindLabel = productKindLabel(item.product_kind);
               const statusLabel = commercialStatusLabel(item.commercial_status);
+              const categoryStart=!filters.categoryId&&sortMode==="position"&&(index===0||sortedItems[index-1]?.category_id!==item.category_id);
               return (
-                <article key={item.id} className="product-card">
+                <div key={item.id} className="stack" style={{gap:6}}>
+                  {categoryStart&&<div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                    <h2 className="text-sm font-semibold">{item.category_name}</h2>
+                    <ProductCategorySelection bulk={bulk} id={item.category_id} name={item.category_name} archivedOnly={filters.status==="archived"}/>
+                  </div>}
+                <article className="product-card" style={{flexWrap:"wrap",gap:bulk.active?6:8}}>
+                  <ProductBulkCheckbox bulk={bulk} item={item}/>
                   <button
                     type="button"
                     className="product-card-main"
-                    onClick={() => openItem(item)}
+                    style={{flex:"1 1 176px"}}
+                    aria-pressed={bulk.active&&bulk.canSelect(item)?bulk.selected.has(item.id):undefined}
+                    disabled={bulk.active&&bulk.busy}
+                    onClick={() => bulk.active&&bulk.canSelect(item)?void bulk.selectVisible([item]):openItem(item)}
                   >
-                    {item.image_url ? (
+                    {bulk.active?null:item.image_url ? (
                       <img
                         src={item.image_url}
                         alt={item.name}
@@ -561,20 +577,21 @@ export function UnifiedCatalogScreen() {
                       </div>
                     </div>
                   </button>
-                  <div className="product-card-right">
+                  <div className="product-card-right" style={{marginLeft:"auto"}}>
                     <span className="product-card-price tabular">
                       {formatCatalogPriceRange(item, money)}
                     </span>
-                    <button
+                    {!bulk.active&&<button
                       type="button"
                       className="ds-icon-btn ds-icon-btn-ghost"
                       aria-label={`Ações para ${item.name}`}
                       onClick={() => setMenuItem(item)}
                     >
                       <MoreVertical size={18} />
-                    </button>
+                    </button>}
                   </div>
                 </article>
+                </div>
               );
             })}
           </div>
@@ -857,6 +874,16 @@ export function UnifiedCatalogScreen() {
               </select>
             </Field>
           </div>
+
+          <Field label="Situação">
+            <select aria-label="Filtrar por status" value={filters.status} onChange={(e)=>updateFilter("status",e.target.value as UnifiedFilterState["status"])}>
+              <option value="">Todas as situações</option>
+              <option value="active">Ativos</option>
+              <option value="paused">Pausados</option>
+              <option value="draft">Rascunhos</option>
+              <option value="archived">Arquivados</option>
+            </select>
+          </Field>
 
           <Field label="Ordenar por">
             <select
