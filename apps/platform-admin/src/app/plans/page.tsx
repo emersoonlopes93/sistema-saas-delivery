@@ -15,6 +15,7 @@ import { PageHeader } from '@/components/page-header';
 import { usePlatformAdmin } from '@/components/platform-shell';
 import { platformApiClient } from '@/lib/api-client';
 import { isEffectiveVersion, MODULE_GROUPS, moduleChanges, selectPlanReference } from '@/lib/plan-management';
+import { auditReasonError, friendlyAdminError, localPlanDate, planDateError, planValidationMessage } from '@/lib/admin-form-validation';
 
 const models: Record<BillingModel, string> = {
   free: 'Gratuito', fixed: 'Preço fixo', revenue_tier_hybrid: 'Por faixa', hybrid_composed: 'Híbrido composto',
@@ -68,6 +69,10 @@ export default function PlatformPlansPage() {
   const [search, setSearch] = React.useState('');
   const [error, setError] = React.useState('');
   const [notice, setNotice] = React.useState('');
+  const [reasonError, setReasonError] = React.useState('');
+  const [dateError, setDateError] = React.useState('');
+  const reasonRef = React.useRef<HTMLTextAreaElement>(null);
+  const dateRef = React.useRef<HTMLInputElement>(null);
   const [busy, setBusy] = React.useState(false);
   const [sales, setSales] = React.useState<Partial<Record<keyof typeof channels, string>>>({});
   const [preview, setPreview] = React.useState<Preview>();
@@ -90,6 +95,8 @@ export default function PlatformPlansPage() {
   function open(plan?: PlanRow, source?: VersionRow) {
     if (!canManage || busy) return;
     setError('');
+    setReasonError('');
+    setDateError('');
     setSales({});
     setSimulatedAddOns([]);
     setSimulatedUsage({});
@@ -120,12 +127,15 @@ export default function PlatformPlansPage() {
 
   function patchDraft(values: Partial<Draft>) {
     setPreview(undefined);
+    if (values.reason !== undefined) setReasonError('');
+    if (values.startsAt !== undefined || values.activation !== undefined) setDateError('');
     setEditor((current) => current && ({ ...current, draft: { ...current.draft, ...values } }));
   }
 
   function buildDraft(draft: Draft, simulate: boolean) {
-    const startsAt = draft.activation === 'active' && !simulate ? new Date().toISOString()
-      : draft.startsAt ? new Date(draft.startsAt).toISOString() : new Date().toISOString();
+    const localDate = draft.activation === 'active' || !draft.startsAt ? null : localPlanDate(draft.startsAt);
+    if (draft.activation !== 'active' && draft.startsAt && !localDate) throw new Error('Informe uma data e um horário válidos.');
+    const startsAt = (localDate ?? new Date()).toISOString();
     let lower = 0;
     const tierInputs = draft.model === 'free' ? [] : draft.model === 'fixed' ? [draft.tiers[0] ?? { fee: '', upper: '' }] : draft.tiers;
     const tiers = tierInputs.map((input, index) => {
@@ -159,7 +169,7 @@ export default function PlatformPlansPage() {
     const planCheck = planVersionSchema.safeParse({
       ...values, planCode: draft.code || (simulate ? 'simulacao' : ''), version: (editor?.source?.version ?? 0) + 1,
     });
-    if (!planCheck.success) throw new Error(validationMessage(planCheck.error.issues));
+    if (!planCheck.success) throw new Error(planValidationMessage(planCheck.error.issues));
     return { values, plan: planCheck.data };
   }
 
@@ -168,16 +178,23 @@ export default function PlatformPlansPage() {
     if (!editor || !canManage || busy) return;
     setError('');
     setNotice('');
+    const { draft, plan } = editor;
+    const invalidDate = draft.activation === 'active' ? '' : planDateError(draft.startsAt, draft.activation === 'scheduled');
+    const invalidReason = auditReasonError(draft.reason, plan ? 5 : 3, 400);
+    setDateError(invalidDate);
+    setReasonError(invalidReason);
+    if (invalidDate || invalidReason) {
+      (invalidDate ? dateRef.current : reasonRef.current)?.focus();
+      return;
+    }
     setBusy(true);
     try {
-      const { draft, plan } = editor;
-      if (draft.activation === 'scheduled' && !draft.startsAt) throw new Error('Informe a data e o fuso da vigência.');
       const { values } = buildDraft(draft, false);
-      const changes = { ...values, activationMode: draft.activation, changeReason: draft.reason };
+      const changes = { ...values, activationMode: draft.activation, changeReason: draft.reason.trim() };
       const validation = plan ? createPlatformPlanVersionSchema.safeParse(changes) : createPlatformPlanSchema.safeParse({
         ...changes, code: draft.code, name: draft.name, description: draft.description,
       });
-      if (!validation.success) throw new Error(validationMessage(validation.error.issues));
+      if (!validation.success) throw new Error(planValidationMessage(validation.error.issues));
       if (draft.activation !== 'draft' && !window.confirm('Confirmar a publicação desta versão para novas contratações?')) return;
       await platformApiClient(plan ? '/platform/plans/' + plan.id + '/versions' : '/platform/plans', {
         method: 'POST', body: JSON.stringify(validation.data),
@@ -186,7 +203,7 @@ export default function PlatformPlansPage() {
       setNotice(draft.activation === 'draft' ? 'Nova versão salva como rascunho.' : draft.activation === 'scheduled' ? 'Nova versão agendada.' : 'Nova versão publicada. As assinaturas existentes não foram alteradas.');
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao salvar versão.');
+      setError(friendlyAdminError(err, 'Não foi possível salvar a versão. Tente novamente.'));
     } finally {
       setBusy(false);
     }
@@ -211,7 +228,7 @@ export default function PlatformPlansPage() {
         }),
       }));
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao simular.');
+      setError(friendlyAdminError(err, 'Não foi possível simular a mensalidade.'));
     } finally {
       setBusy(false);
     }
@@ -229,7 +246,7 @@ export default function PlatformPlansPage() {
       setNotice('Situação da versão atualizada.');
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao alterar versão.');
+      setError(friendlyAdminError(err, 'Não foi possível alterar a versão.'));
     } finally {
       setBusy(false);
     }
@@ -420,21 +437,11 @@ export default function PlatformPlansPage() {
                   onClick={() => patchDraft({ usage: [...draft.usage, { metric: 'orders', quantity: '', fee: '', label: '' }] })}>Adicionar excedente de pedidos</Button>}
               </div>
             </details>
-            <details open><summary className="cursor-pointer font-semibold">Vigência e visibilidade</summary>
+            <details open><summary className="cursor-pointer font-semibold">Condições de acesso e visibilidade</summary>
               <div className="mt-3 grid gap-3 sm:grid-cols-2">
                 <Field label="Dias de teste" type="number" value={draft.trial} change={(trial) => patchDraft({ trial })} />
                 <Field label="Dias de carência" type="number" value={draft.grace} change={(grace) => patchDraft({ grace })} />
                 <Toggle label="Visível no catálogo" checked={draft.public} change={(value) => patchDraft({ public: value })} />
-                <label className="block text-sm">Publicação
-                  <select className={inputClass} value={draft.activation} onChange={(event) => patchDraft({ activation: event.target.value as Draft['activation'] })}>
-                    <option value="draft">Salvar rascunho</option>
-                    <option value="scheduled" disabled={draft.cycle === 'yearly'}>Agendar</option>
-                    <option value="active" disabled={draft.cycle === 'yearly'}>Publicar agora</option>
-                  </select>
-                </label>
-                {draft.activation !== 'active' && <Field label="Vigência em ISO 8601 com fuso" value={draft.startsAt}
-                  change={(startsAt) => patchDraft({ startsAt })} />}
-                <Field label="Motivo da alteração" value={draft.reason} change={(reason) => patchDraft({ reason })} />
                 {draft.cycle === 'yearly' && <p className="text-sm">Ciclo anual legado. A cobrança atual trabalha com competências mensais.</p>}
               </div>
             </details>
@@ -472,6 +479,41 @@ export default function PlatformPlansPage() {
                 <p>Removidos: {changes.removed.length ? changes.removed.map(label).join(', ') : 'Nenhum'}</p>
               </div>}
               <p className="text-xs text-muted-foreground">A referência não é uma fatura. Use a simulação para estimar cobrança por faturamento e adicionais. Clientes existentes mantêm a versão contratada até uma troca explícita.</p>
+            </section>
+            <section aria-label="Publicação e justificativa" className="space-y-3 rounded-lg border p-4">
+              <h3 className="font-semibold">Publicação e justificativa</h3>
+              <label className="block text-sm font-medium">Publicação
+                <select className={inputClass} value={draft.activation} onChange={(event) => patchDraft({ activation: event.target.value as Draft['activation'] })}>
+                  <option value="draft">Salvar rascunho</option>
+                  <option value="scheduled" disabled={draft.cycle === 'yearly'}>Agendar</option>
+                  <option value="active" disabled={draft.cycle === 'yearly'}>Publicar agora</option>
+                </select>
+              </label>
+              <p className="text-sm text-muted-foreground">{draft.activation === 'draft' ? 'Salve sem disponibilizar a nova versão para contratação.' : draft.activation === 'scheduled' ? 'A nova versão entrará em vigor na data escolhida.' : 'A nova versão ficará disponível para novas contratações imediatamente.'}</p>
+              {draft.activation !== 'active' && <div>
+                <label htmlFor="plan-effective-from" className="block text-sm font-medium">Data e horário de início {draft.activation === 'scheduled' ? '(obrigatório)' : '(opcional)'}</label>
+                <input id="plan-effective-from" ref={dateRef} type="datetime-local" value={draft.startsAt}
+                  aria-required={draft.activation === 'scheduled'} aria-invalid={!!dateError} aria-describedby="plan-date-help"
+                  className={inputClass + ' mt-1 min-w-0' + (dateError ? ' border-destructive' : '')}
+                  onChange={(event) => patchDraft({ startsAt: event.target.value })} />
+                <p id="plan-date-help" className={'mt-1 text-xs ' + (dateError ? 'text-destructive' : 'text-muted-foreground')} role={dateError ? 'alert' : undefined}>
+                  {dateError || 'Será utilizado o horário local deste dispositivo.'}
+                </p>
+              </div>}
+              <div>
+                <label htmlFor="plan-change-reason" className="block text-sm font-medium">Motivo da alteração <span className="text-destructive" aria-hidden="true">*</span></label>
+                <textarea id="plan-change-reason" ref={reasonRef} value={draft.reason} maxLength={400}
+                  aria-required="true" aria-invalid={!!reasonError} aria-describedby="plan-reason-help"
+                  className={inputClass + ' mt-1 min-h-20' + (reasonError ? ' border-destructive' : '')}
+                  onChange={(event) => patchDraft({ reason: event.target.value })}
+                  placeholder="Ex.: Habilitar o módulo de funcionários neste plano." />
+                <div className="mt-1 flex flex-wrap justify-between gap-1 text-xs">
+                  <p id="plan-reason-help" className={reasonError ? 'text-destructive' : 'text-muted-foreground'} role={reasonError ? 'alert' : undefined}>
+                    {reasonError || `Obrigatório: mínimo de ${editor?.plan ? 5 : 3} caracteres. Registrado na auditoria.`}
+                  </p>
+                  <span className="text-muted-foreground">{draft.reason.length}/400</span>
+                </div>
+              </div>
             </section>
           </fieldset>
       </ModalForm>}
@@ -561,10 +603,6 @@ function parseQuantity(value: string, field: string) {
   const digits = value.trim();
   if (!/^\d+$/.test(digits) || !Number.isSafeInteger(Number(digits))) throw new Error(field + ': informe um número inteiro não negativo.');
   return Number(digits);
-}
-
-function validationMessage(issues: ReadonlyArray<{ path: ReadonlyArray<string | number>; message: string }>) {
-  return issues.map((issue) => (issue.path.length ? issue.path.join(' / ') + ' — ' : '') + issue.message).join(' · ');
 }
 
 function referencePrice(version: Pick<VersionRow, 'model' | 'base_fee_cents' | 'tiers'>): string {

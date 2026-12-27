@@ -512,8 +512,27 @@ async function testPlatformPlans(browser) {
     assert.equal(await employees.isChecked(), false);
     await employees.check();
     await dialog.getByText(/Incluídos: Funcionários/).waitFor();
-    await dialog.getByLabel('Motivo da alteração').fill('Habilitar funcionários na nova versão');
+    const reasonField = dialog.getByLabel('Motivo da alteração');
+    const saveVersion = dialog.getByRole('button', { name: 'Salvar versão' });
+    await dialog.getByLabel('Publicação').selectOption('scheduled');
+    await reasonField.fill('Habilitar funcionários na nova versão');
+    await saveVersion.click();
+    const dateField = dialog.getByLabel('Data e horário de início (obrigatório)');
+    await dialog.getByText('Escolha a data e o horário de início da vigência.', { exact: true }).waitFor();
+    assert.equal(await dateField.getAttribute('aria-invalid'), 'true');
+    assert.equal(planPost, undefined, 'Agendamento sem data não envia solicitação');
+    await dateField.fill('2000-01-01T12:00');
+    await saveVersion.click();
+    await dialog.getByText('Escolha uma data e um horário futuros.', { exact: true }).waitFor();
+    assert.equal(planPost, undefined);
     await dialog.getByLabel('Publicação').selectOption('active');
+    await reasonField.fill('   abc   ');
+    await saveVersion.click();
+    await dialog.getByText('Informe o motivo da alteração (pelo menos 5 caracteres).', { exact: true }).waitFor();
+    assert.equal(await reasonField.getAttribute('aria-invalid'), 'true');
+    assert.equal(await reasonField.evaluate((el) => document.activeElement === el), true);
+    assert.equal(planPost, undefined, 'Justificativa curta não envia solicitação');
+    await reasonField.fill('  Habilitar funcionários na nova versão  ');
     assert.equal(await dialog.evaluate((el) => el.scrollWidth > el.clientWidth + 2), false);
     await dialog.getByRole('button', { name: 'Salvar versão' }).click();
     await page.getByText(/Nova versão publicada/).waitFor();
@@ -521,6 +540,7 @@ async function testPlatformPlans(browser) {
     assert.deepEqual(planPost.tiers, previous.tiers);
     assert.deepEqual(planPost.limits, previous.limits);
     assert.equal(planPost.activationMode, 'active');
+    assert.equal(planPost.changeReason, 'Habilitar funcionários na nova versão');
     assert.equal(subscriptionPost, undefined, 'Publicação de versão não pode migrar automaticamente o tenant');
 
     await page.goto(`http://127.0.0.1:${ADMIN_PORT}/tenants/${tenantId}`, { waitUntil: 'networkidle' });
@@ -530,7 +550,14 @@ async function testPlatformPlans(browser) {
     await sub.getByLabel('Ação').selectOption('change_plan_now');
     await sub.getByLabel('Plano e versão de destino').selectOption(next.id);
     await sub.getByText(/Módulos incluídos: Funcionários/).waitFor();
-    await sub.getByLabel('Motivo / Auditoria').fill('Liberar funcionários para homologação');
+    const subReason = sub.locator('#sub-reason');
+    await subReason.fill('   abc   ');
+    await sub.getByRole('button', { name: 'Aplicar alteração' }).click();
+    await sub.getByText('Informe o motivo da alteração (pelo menos 5 caracteres).', { exact: true }).waitFor();
+    assert.equal(await subReason.getAttribute('aria-invalid'), 'true');
+    assert.equal(await subReason.evaluate((el) => document.activeElement === el), true);
+    assert.equal(subscriptionPost, undefined);
+    await subReason.fill('  Liberar funcionários para homologação  ');
     await sub.getByRole('button', { name: 'Aplicar alteração' }).click();
     if (scenario.width === 1280) {
       await sub.getByText('Confira a compatibilidade dos adicionais com a versão de destino.', { exact: true }).waitFor();
@@ -542,6 +569,7 @@ async function testPlatformPlans(browser) {
     assert.equal(subscriptionPost.planVersionId, next.id);
     assert.equal(subscriptionPost.effectiveMode, 'immediate');
     assert.equal(subscriptionPost.action, 'change_plan');
+    assert.equal(subscriptionPost.reason, 'Liberar funcionários para homologação');
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 2), false);
     await page.getByText('Histórico de alterações da assinatura (1)').click();
     await page.getByText('Liberar funcionários para homologação').waitFor();
