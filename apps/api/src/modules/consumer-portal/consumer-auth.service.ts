@@ -23,13 +23,26 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID }
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import type { AuthenticatedConsumerContext } from './consumer-auth.guard.js';
 
+import { isReservedStorePublicSlug, STORE_PUBLIC_SLUG_REGEX } from '@saas/contracts';
+
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function normalizeSafePath(pathname: string): string | null {
   if (!pathname || !pathname.startsWith('/') || pathname.startsWith('//')) return null;
   if (pathname.includes('\\') || pathname.includes('@') || pathname.includes('..')) return null;
-  if (!pathname.startsWith('/menu/')) return null;
-  return pathname;
+  if (pathname.startsWith('/menu/')) return pathname;
+  const single = pathname.slice(1).split('?')[0]?.split('#')[0] ?? '';
+  if (
+    single &&
+    !single.includes('/') &&
+    single.length >= 3 &&
+    single.length <= 40 &&
+    STORE_PUBLIC_SLUG_REGEX.test(single) &&
+    !isReservedStorePublicSlug(single)
+  ) {
+    return pathname;
+  }
+  return null;
 }
 
 function extractJwtClaims(token?: string | null): {

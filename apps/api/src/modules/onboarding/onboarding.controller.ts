@@ -65,6 +65,38 @@ export class OnboardingGeoRateGuard implements CanActivate {
   }
 }
 
+const publicLinkSlugQuerySchema = z.object({
+  slug: z.string().max(120).optional().default(''),
+}).strict();
+
+@Injectable()
+export class OnboardingPublicLinkRateGuard implements CanActivate {
+  private readonly buckets = new Map<string, { until: number; count: number }>();
+
+  canActivate(ctx: ExecutionContext) {
+    const req = ctx.switchToHttp().getRequest();
+    const key = String(req.user?.id ?? 'anon');
+    const now = Date.now();
+    let bucket = this.buckets.get(key);
+    if (!bucket || bucket.until <= now) {
+      if (this.buckets.size >= 10000) {
+        for (const [k, v] of this.buckets) {
+          if (v.until <= now) this.buckets.delete(k);
+        }
+      }
+      if (this.buckets.size >= 10000 && !this.buckets.has(key)) {
+        throw new HttpException('Muitas verificações de disponibilidade. Aguarde um instante.', 429);
+      }
+      bucket = { until: now + 60000, count: 0 };
+      this.buckets.set(key, bucket);
+    }
+    if (++bucket.count > 60) {
+      throw new HttpException('Muitas verificações de disponibilidade. Aguarde um instante.', 429);
+    }
+    return true;
+  }
+}
+
 @Controller('onboarding')
 @UseGuards(AuthGuard)
 export class OnboardingController {
@@ -94,6 +126,16 @@ export class OnboardingController {
     if (!parsed.success) throw new BadRequestException('Dados da configuração inválidos.');
     const { expectedUpdatedAt, ...draft } = parsed.data;
     return this.onboardingService.saveDraft(user.id, draft, expectedUpdatedAt ?? null);
+  }
+
+  @Get('public-link/availability')
+  @UseGuards(OnboardingPublicLinkRateGuard)
+  async checkPublicLinkAvailability(@CurrentUser() user: any, @Query() query: unknown) {
+    const parsed = publicLinkSlugQuerySchema.safeParse(query);
+    if (!parsed.success) {
+      throw new BadRequestException('Informe um endereço válido para verificar a disponibilidade.');
+    }
+    return this.onboardingService.checkPublicLinkAvailability(user.id, parsed.data.slug);
   }
 
   @Get('cep/:cep')

@@ -146,9 +146,13 @@ test("order settings and delivery zones validation", () => {
   assert.ok(validateDeliveryZoneInput("A", 500));
 });
 
-test("buildMenuUrl encodes slugs cleanly", () => {
+test("buildMenuUrl encodes slugs cleanly and prefers short publicSlug", () => {
   assert.equal(
     buildMenuUrl("https://pedehub.vercel.app/", "minha-loja", "unidade 1"),
     "https://pedehub.vercel.app/menu/minha-loja/unidade%201",
+  );
+  assert.equal(
+    buildMenuUrl("https://cardapio.pedehub.com/", "pizzaria-xeque-mate", "centro", "xequemate-centro"),
+    "https://cardapio.pedehub.com/xequemate-centro",
   );
 });

@@ -9,9 +9,18 @@ import {
   Optional,
 } from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
-import { BRAZILIAN_UFS, type CreateStoreInput, type StoreAddressPatch, type UpdateStoreInput } from '@saas/contracts';
+import {
+  BRAZILIAN_UFS,
+  buildPublicMenuPath,
+  type CreateStoreInput,
+  type StoreAddressPatch,
+  type StorePublicLinkResponse,
+  type StorePublicSlugAvailabilityResponse,
+  type UpdateStoreInput,
+} from '@saas/contracts';
 import { buildAuditDiff, versionMatches, type AuditResult } from '../settings-audit.js';
 import { EntitlementsService } from '../entitlements/entitlements.service.js';
+import { checkPublicSlugAvailability } from './public-link.helper.js';
 
 export const STORE_CONFLICT_MESSAGE =
   'A loja foi alterada por outro operador. Atualize e tente novamente.';
@@ -181,6 +190,134 @@ export class StoresService {
 
     const audit = await this.recordUpdateAudit(tenantId, storeId, userId, current, updated);
     return { ...updated, audit };
+  }
+
+  async checkPublicLinkAvailability(
+    tenantId: string,
+    rawSlug: string,
+    storeId?: string,
+  ): Promise<StorePublicSlugAvailabilityResponse> {
+    const admin = this.supabaseService.getAdminClient();
+    let ownedStoreId: string | null = null;
+    if (storeId) {
+      const { data: owned } = await admin
+        .from('stores')
+        .select('id')
+        .eq('id', storeId)
+        .eq('tenant_id', tenantId)
+        .maybeSingle();
+      ownedStoreId = owned ? String(owned.id) : null;
+    }
+    try {
+      return await checkPublicSlugAvailability(admin, rawSlug, ownedStoreId);
+    } catch {
+      throw new InternalServerErrorException('Não foi possível verificar a disponibilidade do endereço.');
+    }
+  }
+
+  async getPublicLink(tenantId: string, storeId: string): Promise<StorePublicLinkResponse> {
+    const admin = this.supabaseService.getAdminClient();
+    const [tenantRes, storeRes, historyRes] = await Promise.all([
+      admin.from('tenants').select('id, slug').eq('id', tenantId).maybeSingle(),
+      admin
+        .from('stores')
+        .select('id, slug, public_slug, updated_at')
+        .eq('id', storeId)
+        .eq('tenant_id', tenantId)
+        .maybeSingle(),
+      admin
+        .from('store_public_slug_history')
+        .select('slug, created_at')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .order('created_at', { ascending: false })
+        .limit(20),
+    ]);
+
+    if (tenantRes.error || storeRes.error || historyRes.error) {
+      throw new InternalServerErrorException('Erro ao carregar o link do cardápio.');
+    }
+    if (!tenantRes.data || !storeRes.data) {
+      throw new NotFoundException('Loja não encontrada');
+    }
+
+    const tenantSlug = String(tenantRes.data.slug);
+    const storeSlug = String(storeRes.data.slug);
+    const publicSlug =
+      typeof (storeRes.data as any).public_slug === 'string' && (storeRes.data as any).public_slug
+        ? String((storeRes.data as any).public_slug)
+        : null;
+
+    return {
+      storeId: String(storeRes.data.id),
+      storeSlug,
+      tenantSlug,
+      publicSlug,
+      canonicalPath: buildPublicMenuPath({ tenantSlug, storeSlug, publicSlug }),
+      legacyPath: `/menu/${encodeURIComponent(tenantSlug)}/${encodeURIComponent(storeSlug)}`,
+      history: (historyRes.data ?? []).map((row: any) => ({
+        slug: String(row.slug),
+        createdAt: String(row.created_at),
+      })),
+      updatedAt: storeRes.data.updated_at ? String(storeRes.data.updated_at) : null,
+    };
+  }
+
+  async updatePublicLink(
+    tenantId: string,
+    storeId: string,
+    userId: string,
+    publicSlug: string,
+  ): Promise<StorePublicLinkResponse & { audit: AuditResult }> {
+    const admin = this.supabaseService.getAdminClient();
+    const { data, error } = await admin.rpc('claim_store_public_slug', {
+      p_tenant_id: tenantId,
+      p_store_id: storeId,
+      p_new_slug: publicSlug,
+      p_actor_user_id: userId,
+    });
+
+    if (error) {
+      if (error.code === 'P0002') {
+        throw new NotFoundException('Loja não encontrada');
+      }
+      if (error.code === '23505') {
+        throw new ConflictException(
+          error.message?.includes('reserved_by_other_store')
+            ? 'Este endereço não está disponível. Escolha outro nome.'
+            : 'Este endereço já está sendo usado por outra loja.',
+        );
+      }
+      if (error.code === '22023') {
+        throw new BadRequestException(
+          error.message?.includes('reserved')
+            ? 'Este endereço não está disponível. Escolha outro nome para sua loja.'
+            : 'Use apenas letras minúsculas, números e hífens (entre 3 e 40 caracteres).',
+        );
+      }
+      throw new InternalServerErrorException('Não foi possível salvar o link do cardápio.');
+    }
+
+    const row = Array.isArray(data) ? data[0] : data;
+    let audit: AuditResult = { recorded: false };
+    try {
+      const { error: auditErr } = await admin.from('audit_logs').insert({
+        tenant_id: tenantId,
+        user_id: userId,
+        action: 'STORE_PUBLIC_SLUG_UPDATED',
+        entity_type: 'stores',
+        entity_id: storeId,
+        old_values: { public_slug: row?.previous_slug ?? null },
+        new_values: { public_slug: row?.public_slug ?? publicSlug },
+      });
+      if (!auditErr) audit = { recorded: true };
+      else this.logger.error(`Falha ao registrar auditoria STORE_PUBLIC_SLUG_UPDATED: ${auditErr.code ?? 'sem código'}`);
+    } catch (err) {
+      this.logger.error(`Falha ao registrar auditoria STORE_PUBLIC_SLUG_UPDATED: ${(err as Error).message}`);
+    }
+
+    const result = await this.getPublicLink(tenantId, storeId);
+    return { ...result, audit };
   }
 
   private async recordUpdateAudit(

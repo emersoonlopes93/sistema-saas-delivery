@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import { buildPublicMenuUrl } from '@saas/contracts';
 import { generateQrCodeDataUrl, generateQrCodeSvg } from '@saas/utils';
 
 export function ShareQrModal({
@@ -9,12 +10,14 @@ export function ShareQrModal({
   storeName,
   tenantSlug,
   storeSlug,
+  publicSlug,
 }: {
   open: boolean;
   onClose: () => void;
   storeName: string;
   tenantSlug: string;
   storeSlug: string;
+  publicSlug?: string | null;
 }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [shareUrl, setShareUrl] = useState('');
@@ -31,7 +34,7 @@ export function ShareQrModal({
 
   useEffect(() => {
     if (!open || typeof window === 'undefined') return;
-    const url = `${window.location.origin}/menu/${encodeURIComponent(tenantSlug)}/${encodeURIComponent(storeSlug)}`;
+    const url = buildPublicMenuUrl(window.location.origin, { tenantSlug, storeSlug, publicSlug });
     setShareUrl(url);
     let active = true;
     Promise.all([
@@ -47,7 +50,7 @@ export function ShareQrModal({
     return () => {
       active = false;
     };
-  }, [open, tenantSlug, storeSlug]);
+  }, [open, tenantSlug, storeSlug, publicSlug]);
 
   const handleNativeShare = async () => {
     if (!shareUrl) return;

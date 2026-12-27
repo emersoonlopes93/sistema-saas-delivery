@@ -6,6 +6,7 @@ import {
   Delete,
   Param,
   Body,
+  Query,
   UseGuards,
   UseInterceptors,
   UploadedFile,
@@ -26,6 +27,7 @@ import {
   createStoreSchema,
   storeBrandingUpdateSchema,
   updateStoreInputSchema,
+  updateStorePublicSlugSchema,
 } from '@saas/contracts';
 import { Permissions } from '@saas/permissions';
 
@@ -41,6 +43,49 @@ export class StoresController {
   @RequirePermissions(Permissions.STORE_VIEW)
   async list(@CurrentTenant() tenant: any, @CurrentUser() user: any) {
     return this.storesService.listByTenant(tenant.id, user.accessToken);
+  }
+
+  @Get('public-link/availability')
+  @RequirePermissions(Permissions.STORE_VIEW)
+  async checkPublicLinkAvailability(
+    @CurrentTenant() tenant: any,
+    @Query('slug') slug = '',
+    @Query('storeId') storeId?: string,
+  ) {
+    const safeStoreId =
+      storeId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(storeId)
+        ? storeId
+        : undefined;
+    return this.storesService.checkPublicLinkAvailability(tenant.id, String(slug), safeStoreId);
+  }
+
+  @Get(':storeId/public-link')
+  @UseGuards(StoreGuard)
+  @RequirePermissions(Permissions.STORE_VIEW)
+  async getPublicLink(
+    @CurrentTenant() tenant: any,
+    @Param('storeId', ParseUUIDPipe) storeId: string,
+  ) {
+    return this.storesService.getPublicLink(tenant.id, storeId);
+  }
+
+  @Patch(':storeId/public-link')
+  @UseGuards(StoreGuard)
+  @RequirePermissions(Permissions.STORE_SETTINGS_MANAGE)
+  async updatePublicLink(
+    @CurrentTenant() tenant: any,
+    @CurrentUser() user: any,
+    @Param('storeId', ParseUUIDPipe) storeId: string,
+    @Body() body: unknown,
+  ) {
+    const parsed = updateStorePublicSlugSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException({
+        message: parsed.error.issues[0]?.message || 'Endereço do cardápio inválido.',
+        errors: parsed.error.flatten().fieldErrors,
+      });
+    }
+    return this.storesService.updatePublicLink(tenant.id, storeId, user.id, parsed.data.publicSlug);
   }
 
   @Get(':storeId')

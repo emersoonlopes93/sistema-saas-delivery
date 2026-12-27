@@ -1,4 +1,6 @@
 import type { Metadata, Viewport } from 'next';
+import { redirect } from 'next/navigation';
+import { serializePreservedQueryParams } from '@saas/contracts';
 import { buildStoreBasePath, resolveBrandingVersionParam } from '@/lib/pwa-branding';
 import { fetchInitialMenuSSR, fetchStoreIdentitySSR } from '@/lib/storefront-ssr';
 import Menu from './storefront';
@@ -85,14 +87,24 @@ export async function generateViewport({
 
 export default async function Page({
   params,
+  searchParams,
 }: {
   params: Promise<{ tenantSlug: string; storeSlug: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const { tenantSlug, storeSlug } = await params;
-  const [identityRes, initialMenu] = await Promise.all([
-    fetchStoreIdentitySSR(tenantSlug, storeSlug),
-    fetchInitialMenuSSR(tenantSlug, storeSlug),
-  ]);
+  const identityRes = await fetchStoreIdentitySSR(tenantSlug, storeSlug);
+  const shortSlug = identityRes.resolvedFromApi ? identityRes.identity.store.publicSlug : null;
+  if (shortSlug) {
+    const canonicalPath = buildStoreBasePath(tenantSlug, storeSlug, shortSlug);
+    const legacyPath = buildStoreBasePath(tenantSlug, storeSlug);
+    if (canonicalPath !== legacyPath) {
+      const query = serializePreservedQueryParams(await searchParams);
+      // Use 307 temporary redirect to prevent stale browser-cached redirects across renames.
+      redirect(`${canonicalPath}${query}`);
+    }
+  }
+  const initialMenu = await fetchInitialMenuSSR(tenantSlug, storeSlug);
 
   return (
     <Menu

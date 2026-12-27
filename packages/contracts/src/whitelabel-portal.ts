@@ -88,6 +88,8 @@ export interface StorePublicIdentityResponse {
     id: string;
     name: string;
     slug: string;
+    publicSlug?: string | null;
+    canonicalPath?: string;
     businessName: string;
     tenantSlug: string;
     phone: string | null;

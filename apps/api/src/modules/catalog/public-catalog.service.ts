@@ -1,5 +1,15 @@
 import { Inject, Injectable, InternalServerErrorException, NotFoundException, Optional, ServiceUnavailableException } from '@nestjs/common';
-import { DEFAULT_STORE_BRANDING_COLORS, resolveStorefrontPresentation, type ComboQuoteRequest, type StoreBrandingPublic, type StorePublicIdentityResponse } from '@saas/contracts';
+import {
+  DEFAULT_STORE_BRANDING_COLORS,
+  buildPublicMenuPath,
+  isReservedStorePublicSlug,
+  resolveStorefrontPresentation,
+  STORE_PUBLIC_SLUG_REGEX,
+  type ComboQuoteRequest,
+  type StoreBrandingPublic,
+  type StorePublicIdentityResponse,
+  type StorePublicLinkResolveResponse,
+} from '@saas/contracts';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { EntitlementsService } from '../entitlements/entitlements.service.js';
 import { BrandingService } from '../stores/branding.service.js';
@@ -61,14 +71,55 @@ export class PublicCatalogService {
     if (tenantSlug.length > 120 || storeSlug.length > 120 || !slug.test(tenantSlug) || !slug.test(storeSlug)) throw new NotFoundException('Loja indisponível');
     const tenant = await this.db.from('tenants').select('id,name,slug').eq('slug', tenantSlug).eq('status', 'active').maybeSingle(); this.check(tenant.error);
     if (!tenant.data) throw new NotFoundException('Loja indisponível');
-    const store = await this.db.from('stores').select('id,name,slug,phone,address,minOrderAmount:settings->minOrderAmount,defaultPrepTimeMinutes:settings->defaultPrepTimeMinutes,storefrontPresentation:settings->storefrontPresentation').eq('tenant_id', tenant.data.id).eq('slug', storeSlug).eq('status', 'active').maybeSingle(); this.check(store.error);
+    const store = await this.db.from('stores').select('id,name,slug,public_slug,phone,address,minOrderAmount:settings->minOrderAmount,defaultPrepTimeMinutes:settings->defaultPrepTimeMinutes,storefrontPresentation:settings->storefrontPresentation').eq('tenant_id', tenant.data.id).eq('slug', storeSlug).eq('status', 'active').maybeSingle(); this.check(store.error);
     if (!store.data || !(await this.entitlements.getEntitlements(tenant.data.id)).activeModules.includes('catalog')) throw new NotFoundException('Loja indisponível');
     return { tenant: tenant.data, store: store.data };
   }
 
+  async resolvePublicSlug(rawSlug: string): Promise<StorePublicLinkResolveResponse> {
+    const normalized = String(rawSlug ?? '').trim().toLowerCase();
+    if (
+      normalized.length < 3 ||
+      normalized.length > 40 ||
+      !STORE_PUBLIC_SLUG_REGEX.test(normalized) ||
+      isReservedStorePublicSlug(normalized)
+    ) {
+      throw new NotFoundException('Loja indisponível');
+    }
+
+    const { data, error } = await this.db.rpc('resolve_store_public_slug', { p_slug: normalized });
+    this.check(error);
+    const row = Array.isArray(data) ? data[0] : data;
+    if (!row || row.tenant_status !== 'active' || row.store_status !== 'active') {
+      throw new NotFoundException('Loja indisponível');
+    }
+    if (!(await this.entitlements.getEntitlements(String(row.tenant_id))).activeModules.includes('catalog')) {
+      throw new NotFoundException('Loja indisponível');
+    }
+
+    const tenantSlug = String(row.tenant_slug);
+    const storeSlug = String(row.store_slug);
+    const canonicalPublicSlug =
+      typeof row.canonical_public_slug === 'string' && row.canonical_public_slug
+        ? String(row.canonical_public_slug)
+        : normalized;
+
+    return {
+      tenantSlug,
+      storeSlug,
+      publicSlug: canonicalPublicSlug,
+      canonicalPath: buildPublicMenuPath({
+        tenantSlug,
+        storeSlug,
+        publicSlug: canonicalPublicSlug,
+      }),
+      isHistoricalAlias: Boolean(row.is_historical_alias) && canonicalPublicSlug !== normalized,
+    };
+  }
+
   private async resolveBrandingForStore(
     tenant: { id: string; name: string; slug?: string | null },
-    store: { id: string; name: string; slug?: string | null; phone?: string | null; address?: unknown; storefrontPresentation?: unknown },
+    store: { id: string; name: string; slug?: string | null; public_slug?: string | null; phone?: string | null; address?: unknown; storefrontPresentation?: unknown },
     tenantSlug: string,
     storeSlug: string,
   ): Promise<StorePublicIdentityResponse> {
@@ -107,13 +158,26 @@ export class PublicCatalogService {
           updatedAt: null,
         };
 
+    const resolvedTenantSlug = String(tenant.slug || tenantSlug);
+    const resolvedStoreSlug = String(store.slug || storeSlug);
+    const publicSlug =
+      typeof store.public_slug === 'string' && store.public_slug.trim()
+        ? store.public_slug.trim().toLowerCase()
+        : null;
+
     return {
       store: {
         id: String(store.id),
         name: String(store.name),
-        slug: String(store.slug || storeSlug),
+        slug: resolvedStoreSlug,
+        publicSlug,
+        canonicalPath: buildPublicMenuPath({
+          tenantSlug: resolvedTenantSlug,
+          storeSlug: resolvedStoreSlug,
+          publicSlug,
+        }),
         businessName: String(tenant.name),
-        tenantSlug: String(tenant.slug || tenantSlug),
+        tenantSlug: resolvedTenantSlug,
         phone: store.phone ? String(store.phone) : null,
         addressSummary: formatAddressSummary(store.address),
       },
@@ -138,6 +202,8 @@ export class PublicCatalogService {
           name: store.name,
           businessName: tenant.name,
           slug: identity.store.slug,
+          publicSlug: identity.store.publicSlug ?? null,
+          canonicalPath: identity.store.canonicalPath,
           tenantSlug: identity.store.tenantSlug,
           phone: identity.store.phone,
           addressSummary: identity.store.addressSummary,
@@ -231,6 +297,8 @@ export class PublicCatalogService {
         name: store.name,
         businessName: tenant.name,
         slug: identity.store.slug,
+        publicSlug: identity.store.publicSlug ?? null,
+        canonicalPath: identity.store.canonicalPath,
         tenantSlug: identity.store.tenantSlug,
         phone: identity.store.phone,
         addressSummary: identity.store.addressSummary,
