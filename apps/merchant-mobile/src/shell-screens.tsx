@@ -25,6 +25,7 @@ import {
   Store,
   Sun,
   Tag,
+  UserCheck,
   UserRound,
   Users,
   UtensilsCrossed,
@@ -872,6 +873,14 @@ export function More() {
       hint: "Faturamento, ticket médio e pagamentos",
       icon: <BarChart3 size={18} />,
       show: can(Permissions.ORDERS_VIEW),
+    },
+    {
+      key: "employees",
+      to: "/employees",
+      label: "Funcionários",
+      hint: "Equipe, diárias, vales e acertos",
+      icon: <UserCheck size={18} />,
+      show: hasModule("employees") && can(Permissions.EMPLOYEES_VIEW),
     },
     {
       key: "printing",

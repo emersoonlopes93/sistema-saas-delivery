@@ -81,6 +81,15 @@ export const Permissions = {
   PRINTING_PRINT: 'printing:print',
   PRINTING_MANAGE: 'printing:manage',
 
+  // Funcionários (MVP-27A)
+  EMPLOYEES_VIEW: 'employees:view',
+  EMPLOYEES_MANAGE: 'employees:manage',
+  EMPLOYEES_COMPENSATION_VIEW: 'employees:compensation_view',
+  EMPLOYEES_ENTRIES_MANAGE: 'employees:entries_manage',
+  EMPLOYEES_SETTLEMENTS_APPROVE: 'employees:settlements_approve',
+  EMPLOYEES_PAYMENTS_MANAGE: 'employees:payments_manage',
+  EMPLOYEES_REPORTS_VIEW: 'employees:reports_view',
+
   // Auditoria
   AUDIT_VIEW: 'audit:view',
 } as const;
@@ -141,6 +150,13 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     Permissions.PRINTING_VIEW,
     Permissions.PRINTING_PRINT,
     Permissions.PRINTING_MANAGE,
+    Permissions.EMPLOYEES_VIEW,
+    Permissions.EMPLOYEES_MANAGE,
+    Permissions.EMPLOYEES_COMPENSATION_VIEW,
+    Permissions.EMPLOYEES_ENTRIES_MANAGE,
+    Permissions.EMPLOYEES_SETTLEMENTS_APPROVE,
+    Permissions.EMPLOYEES_PAYMENTS_MANAGE,
+    Permissions.EMPLOYEES_REPORTS_VIEW,
     Permissions.AUDIT_VIEW,
   ],
   admin: [
@@ -188,6 +204,7 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     Permissions.PRINTING_VIEW,
     Permissions.PRINTING_PRINT,
     Permissions.PRINTING_MANAGE,
+    Permissions.EMPLOYEES_VIEW,
     Permissions.AUDIT_VIEW,
   ],
   manager: [
@@ -229,6 +246,7 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     Permissions.PRINTING_VIEW,
     Permissions.PRINTING_PRINT,
     Permissions.PRINTING_MANAGE,
+    Permissions.EMPLOYEES_VIEW,
   ],
   cashier: [
     Permissions.STORE_VIEW,
