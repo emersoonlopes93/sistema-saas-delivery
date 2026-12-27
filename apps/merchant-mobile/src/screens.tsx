@@ -93,7 +93,7 @@ import {
 import { OperationalAlerts, testAlertSound, testAlertVoice } from "./alerts";
 import { applyTheme } from "./theme";
 import type { Order } from "./order-types";
-import { formatOrderDeliveryAddress } from "./order-address";
+import { formatOrderDeliveryAddressLines } from "./order-address";
 import { App } from "@capacitor/app";
 import { PrintingScreen } from "./printing-screen";
 import loginHeroImg from "./assets/login-hero.jpg";
@@ -1503,11 +1503,26 @@ function OrderDetail() {
                           ? "Entrega"
                           : "Retirada na loja"}
                       </strong>
-                      {o.fulfillment_type === "delivery" && (
-                        <p className="muted" style={{ fontSize: 13 }}>
-                          {formatOrderDeliveryAddress(o.delivery_address)}
-                        </p>
-                      )}
+                      {o.fulfillment_type === "delivery" && (() => {
+                        const addr = formatOrderDeliveryAddressLines(o.delivery_address);
+                        return (
+                          <div className="detail-address-block">
+                            <p className="detail-address-primary">{addr.primaryLine}</p>
+                            {addr.complementLine && (
+                              <p className="detail-address-line">{addr.complementLine}</p>
+                            )}
+                            {addr.secondaryLine && (
+                              <p className="detail-address-line">{addr.secondaryLine}</p>
+                            )}
+                            {addr.cepLine && (
+                              <p className="detail-address-line">{addr.cepLine}</p>
+                            )}
+                            {addr.referenceLine && (
+                              <p className="detail-address-line">{addr.referenceLine}</p>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
                   </div>
                 </div>

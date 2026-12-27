@@ -709,7 +709,7 @@ async function main() {
     await page.locator('.portal-form input[type="email"]').fill('ana@cliente.test');
     await page.locator('.portal-form input[type="password"]').fill('SenhaSegura123');
     await page.getByRole('button', { name: 'Entrar na minha conta' }).click();
-    await page.getByText('Pedido #201', { exact: true }).waitFor();
+    await page.locator('.portal-drawer, [role="dialog"]').getByText('Pedido #201', { exact: true }).first().waitFor();
     await page.screenshot({ path: path.join(screenshotDir, 'storefront-portal-390.png') });
 
     // Check Benefits tab
