@@ -819,7 +819,8 @@ BEGIN
 
   SELECT id INTO v_cat_id
   FROM public.finance_categories
-  WHERE tenant_id = p_tenant_id AND code = 'employee_advances'
+  WHERE tenant_id = p_tenant_id
+    AND code = CASE WHEN COALESCE(p_deductible, true) THEN 'employee_advances' ELSE 'salaries' END
   LIMIT 1;
 
   IF v_cat_id IS NULL THEN
@@ -1378,6 +1379,7 @@ SECURITY DEFINER
 SET search_path = ''
 AS $$
 DECLARE
+  v_payable_id uuid;
   v_settlement public.employee_settlements%ROWTYPE;
   v_clean_reason text := NULLIF(trim(p_reason), '');
   v_sa record;
@@ -1386,14 +1388,26 @@ BEGIN
     RAISE EXCEPTION 'cancel_reason_required' USING ERRCODE = 'P0001';
   END IF;
 
-  SELECT * INTO v_settlement
+  -- Leitura leve sem lock para manter ordem única (payable -> settlement) e eliminar deadlock AB-BA
+  SELECT payable_id INTO v_payable_id
   FROM public.employee_settlements
-  WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND id = p_settlement_id
-  FOR UPDATE;
+  WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND id = p_settlement_id;
 
   IF NOT FOUND THEN
     RAISE EXCEPTION 'settlement_not_found' USING ERRCODE = 'P0001';
   END IF;
+
+  IF v_payable_id IS NOT NULL THEN
+    PERFORM 1
+    FROM public.finance_payables
+    WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND id = v_payable_id
+    FOR UPDATE;
+  END IF;
+
+  SELECT * INTO v_settlement
+  FROM public.employee_settlements
+  WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND id = p_settlement_id
+  FOR UPDATE;
 
   IF v_settlement.status = 'canceled' THEN
     RAISE EXCEPTION 'settlement_already_canceled' USING ERRCODE = 'P0001';
@@ -1458,6 +1472,261 @@ BEGIN
   RETURN jsonb_build_object('settlement_id', p_settlement_id, 'status', 'canceled');
 END;
 $$;
+
+-- ============================================================================
+-- 6. DRE canônico (get_dre_analytics): exclui non_operating e reconhece
+--    adiantamentos abatidos / acertos 100% cobertos por vale na competência.
+-- ============================================================================
+CREATE OR REPLACE FUNCTION public.get_dre_analytics(
+  p_tenant_id uuid,
+  p_store_id uuid,
+  p_start_utc timestamptz,
+  p_end_utc timestamptz,
+  p_start_date date,
+  p_end_date date
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_orders jsonb;
+  v_cmv_cents bigint := 0;
+  v_unrec_cmv_cents bigint := 0;
+  v_gateway_fallback_cents bigint := 0;
+  v_other_rev_cents bigint := 0;
+  v_expenses jsonb;
+BEGIN
+  WITH ord_base AS (
+    SELECT
+      o.id,
+      o.operational_status,
+      o.payment_status,
+      o.external_provider,
+      o.total_cents,
+      o.subtotal_cents,
+      o.delivery_fee_cents,
+      o.discount_cents,
+      o.merchant_funded_discount_cents,
+      o.platform_funded_discount_cents,
+      o.platform_commission_cents,
+      o.platform_fee_cents,
+      o.payment_processing_fee_cents,
+      o.platform_logistics_cost_cents,
+      p.order_id AS proj_order_id,
+      p.financial_state,
+      p.effective_gross_sale_cents,
+      p.merchant_discounts_cents,
+      p.marketplace_subsidies_cents,
+      p.commission_cents,
+      p.payment_fees_cents,
+      p.logistics_costs_cents
+    FROM public.orders o
+    LEFT JOIN public.order_financial_projections p
+      ON p.tenant_id = o.tenant_id
+     AND p.store_id = o.store_id
+     AND p.order_id = o.id
+    WHERE o.tenant_id = p_tenant_id
+      AND o.store_id = p_store_id
+      AND o.created_at >= p_start_utc
+      AND o.created_at < p_end_utc
+  ),
+  ord_calc AS (
+    SELECT
+      id,
+      operational_status,
+      payment_status,
+      external_provider,
+      (proj_order_id IS NOT NULL) AS has_proj,
+      (proj_order_id IS NOT NULL AND payment_fees_cents IS NOT NULL) AS has_canonical_fees,
+      CASE
+        WHEN proj_order_id IS NOT NULL
+         AND financial_state = 'known'
+         AND effective_gross_sale_cents IS NOT NULL
+          THEN effective_gross_sale_cents
+        ELSE COALESCE(subtotal_cents, 0) + COALESCE(delivery_fee_cents, 0)
+      END AS order_gross_cents,
+      CASE
+        WHEN proj_order_id IS NOT NULL AND merchant_discounts_cents IS NOT NULL
+          THEN merchant_discounts_cents
+        WHEN merchant_funded_discount_cents IS NOT NULL
+          THEN merchant_funded_discount_cents
+        ELSE COALESCE(discount_cents, 0)
+      END AS order_discount_cents,
+      CASE
+        WHEN proj_order_id IS NOT NULL AND commission_cents IS NOT NULL
+          THEN ABS(commission_cents)
+        ELSE ABS(COALESCE(platform_commission_cents, platform_fee_cents, 0))
+      END AS order_comm_cents,
+      CASE
+        WHEN proj_order_id IS NOT NULL AND payment_fees_cents IS NOT NULL
+          THEN ABS(payment_fees_cents)
+        ELSE ABS(COALESCE(payment_processing_fee_cents, 0))
+      END AS order_pay_fee_cents,
+      CASE
+        WHEN proj_order_id IS NOT NULL AND logistics_costs_cents IS NOT NULL
+          THEN ABS(logistics_costs_cents)
+        ELSE ABS(COALESCE(platform_logistics_cost_cents, 0))
+      END AS order_logi_cents,
+      CASE
+        WHEN proj_order_id IS NOT NULL AND marketplace_subsidies_cents IS NOT NULL
+          THEN ABS(marketplace_subsidies_cents)
+        ELSE ABS(COALESCE(platform_funded_discount_cents, 0))
+      END AS order_subs_cents,
+      (
+        CASE
+          WHEN proj_order_id IS NOT NULL THEN financial_state = 'known'
+          ELSE (external_provider IS NULL OR platform_commission_cents IS NOT NULL OR COALESCE(platform_fee_cents, 0) > 0)
+        END
+      ) AS is_known_fin
+    FROM ord_base
+  )
+  SELECT jsonb_build_object(
+    'totalOrdersCount', count(*)::integer,
+    'pendingProjectionOrdersCount', count(*) FILTER (WHERE NOT has_proj)::integer,
+    'eligibleOrdersCount', count(*) FILTER (WHERE operational_status <> 'canceled' AND payment_status <> 'refunded')::integer,
+    'knownFinancialOrdersCount', count(*) FILTER (WHERE operational_status <> 'canceled' AND payment_status <> 'refunded' AND is_known_fin)::integer,
+    'grossRevenueCents', COALESCE(SUM(order_gross_cents), 0)::bigint,
+    'discountsCents', COALESCE(SUM(order_discount_cents), 0)::bigint,
+    'canceledOrdersCents', COALESCE(SUM(GREATEST(0, order_gross_cents - order_discount_cents)) FILTER (WHERE operational_status = 'canceled'), 0)::bigint,
+    'refundedOrdersCents', COALESCE(SUM(GREATEST(0, order_gross_cents - order_discount_cents)) FILTER (WHERE operational_status <> 'canceled' AND payment_status = 'refunded'), 0)::bigint,
+    'marketplaceFeesCents', COALESCE(SUM(order_comm_cents) FILTER (WHERE operational_status <> 'canceled' AND payment_status <> 'refunded'), 0)::bigint,
+    'orderPaymentProcessingFeesCents', COALESCE(SUM(order_pay_fee_cents) FILTER (WHERE operational_status <> 'canceled' AND payment_status <> 'refunded'), 0)::bigint,
+    'logisticsCostsCents', COALESCE(SUM(order_logi_cents) FILTER (WHERE operational_status <> 'canceled' AND payment_status <> 'refunded'), 0)::bigint,
+    'marketplaceSubsidiesCents', COALESCE(SUM(order_subs_cents) FILTER (WHERE operational_status <> 'canceled' AND payment_status <> 'refunded'), 0)::bigint
+  )
+  INTO v_orders
+  FROM ord_calc;
+
+  SELECT COALESCE(SUM(pc.gateway_fee_cents), 0)::bigint
+  INTO v_gateway_fallback_cents
+  FROM public.payment_charges pc
+  JOIN public.orders o
+    ON o.tenant_id = pc.tenant_id
+   AND o.store_id = pc.store_id
+   AND o.id = pc.order_id
+  LEFT JOIN public.order_financial_projections p
+    ON p.tenant_id = o.tenant_id
+   AND p.store_id = o.store_id
+   AND p.order_id = o.id
+  WHERE pc.tenant_id = p_tenant_id
+    AND pc.store_id = p_store_id
+    AND pc.status IN ('confirmed', 'partially_refunded', 'refunded')
+    AND o.created_at >= p_start_utc
+    AND o.created_at < p_end_utc
+    AND o.operational_status <> 'canceled'
+    AND o.payment_status <> 'refunded'
+    AND (p.order_id IS NULL OR p.payment_fees_cents IS NULL);
+
+  SELECT
+    COALESCE(SUM(c.total_cost_cents) FILTER (WHERE o.operational_status <> 'canceled' AND o.payment_status <> 'refunded'), 0)::bigint,
+    COALESCE(SUM(c.total_cost_cents) FILTER (WHERE o.operational_status = 'canceled'), 0)::bigint
+  INTO v_cmv_cents, v_unrec_cmv_cents
+  FROM public.order_inventory_consumptions c
+  JOIN public.orders o
+    ON o.tenant_id = c.tenant_id
+   AND o.store_id = c.store_id
+   AND o.id = c.order_id
+  WHERE c.tenant_id = p_tenant_id
+    AND c.store_id = p_store_id
+    AND c.status = 'consumed'
+    AND o.created_at >= p_start_utc
+    AND o.created_at < p_end_utc;
+
+  SELECT COALESCE(SUM(r.amount_cents), 0)::bigint
+  INTO v_other_rev_cents
+  FROM public.finance_manual_receivables r
+  WHERE r.tenant_id = p_tenant_id
+    AND r.store_id = p_store_id
+    AND r.status <> 'canceled'
+    AND r.due_date >= p_start_date
+    AND r.due_date <= p_end_date;
+
+  WITH pay_raw AS (
+    SELECT
+      fp.category_id,
+      COALESCE(fc.name, 'Sem categoria') AS category_name,
+      COALESCE(fc.dre_group, 'operating_expense') AS dre_group,
+      fp.amount_cents::bigint AS amount_cents
+    FROM public.finance_payables fp
+    LEFT JOIN public.finance_categories fc
+      ON fc.id = fp.category_id
+    WHERE fp.tenant_id = p_tenant_id
+      AND fp.store_id = p_store_id
+      AND fp.status <> 'canceled'
+      AND fp.competence_date >= p_start_date
+      AND fp.competence_date <= p_end_date
+
+    UNION ALL
+
+    -- MVP-27A: vales abatidos em acertos (e acertos quitados 100% por vale sem payable)
+    -- reconhecidos na competência do acerto, evitando dupla contagem com finance_payables.
+    SELECT
+      COALESCE(sc.id, '00000000-0000-0000-0000-000000000000'::uuid) AS category_id,
+      COALESCE(sc.name, 'Salários') AS category_name,
+      COALESCE(sc.dre_group, 'operating_expense') AS dre_group,
+      CASE
+        WHEN es.payable_id IS NOT NULL THEN es.applied_advances_cents::bigint
+        ELSE (es.net_payable_cents + es.applied_advances_cents)::bigint
+      END AS amount_cents
+    FROM public.employee_settlements es
+    LEFT JOIN public.finance_categories sc
+      ON sc.tenant_id = p_tenant_id AND sc.code = 'salaries'
+    WHERE es.tenant_id = p_tenant_id
+      AND es.store_id = p_store_id
+      AND es.status <> 'canceled'
+      AND es.competence_date >= p_start_date
+      AND es.competence_date <= p_end_date
+      AND (
+        (es.payable_id IS NOT NULL AND es.applied_advances_cents > 0)
+        OR (es.payable_id IS NULL AND (es.net_payable_cents + es.applied_advances_cents) > 0)
+      )
+  ),
+  pay_agg AS (
+    SELECT
+      category_id,
+      category_name,
+      dre_group,
+      SUM(amount_cents)::bigint AS total_cents
+    FROM pay_raw
+    GROUP BY category_id, category_name, dre_group
+  )
+  SELECT jsonb_build_object(
+    'operatingExpensesCents', COALESCE(SUM(total_cents) FILTER (WHERE dre_group NOT IN ('inventory_purchase', 'non_operating')), 0)::bigint,
+    'inventoryPurchasesCents', COALESCE(SUM(total_cents) FILTER (WHERE dre_group = 'inventory_purchase'), 0)::bigint,
+    'categories', COALESCE(
+      (
+        SELECT jsonb_agg(
+          jsonb_build_object(
+            'categoryId', category_id,
+            'categoryName', category_name,
+            'dreGroup', dre_group,
+            'totalCents', total_cents
+          )
+          ORDER BY total_cents DESC
+        )
+        FROM pay_agg
+        WHERE dre_group NOT IN ('inventory_purchase', 'non_operating')
+      ),
+      '[]'::jsonb
+    )
+  )
+  INTO v_expenses
+  FROM pay_agg;
+
+  RETURN jsonb_build_object(
+    'orders', v_orders,
+    'gatewayFallbackFeesCents', ABS(COALESCE(v_gateway_fallback_cents, 0)),
+    'cmvCents', COALESCE(v_cmv_cents, 0),
+    'unrecoverableCancelledCmvCents', COALESCE(v_unrec_cmv_cents, 0),
+    'otherRevenueCents', COALESCE(v_other_rev_cents, 0),
+    'expenses', v_expenses
+  );
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.get_dre_analytics(uuid, uuid, timestamptz, timestamptz, date, date) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.get_dre_analytics(uuid, uuid, timestamptz, timestamptz, date, date) TO service_role;
 
 -- ACL restrito exclusivamente a service_role nas RPCs
 REVOKE ALL ON FUNCTION public.finance_payables_employee_guard() FROM PUBLIC, anon, authenticated, service_role;

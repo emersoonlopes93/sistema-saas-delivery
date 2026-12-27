@@ -64,7 +64,8 @@ export class FinanceController {
   @RequirePermissions(Permissions.FINANCE_VIEW)
   getOverview(@Req() req: any, @Query() query: Record<string, unknown>) {
     const parsed = parseOrThrow(financePeriodQuerySchema, query, 'Parâmetros de período inválidos');
-    return this.financeService.getOverview(req.tenant.id, req.store.id, parsed as any);
+    const canViewEmployeeComp = hasPermission(req.tenant.role, Permissions.EMPLOYEES_COMPENSATION_VIEW);
+    return this.financeService.getOverview(req.tenant.id, req.store.id, parsed as any, new Date(), { canViewEmployeeComp });
   }
 
   @Get('categories')

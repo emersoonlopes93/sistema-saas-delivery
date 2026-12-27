@@ -60,6 +60,7 @@ export default function EmployeeSettlementsPage() {
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState('');
   const [notice, setNotice] = React.useState('');
+  const approveKeyRef = React.useRef<string>(typeof crypto !== 'undefined' ? crypto.randomUUID() : '');
 
   const loadList = React.useCallback(async () => {
     if (!storeId || !employeesEnabled || !canViewComp) return;
@@ -143,9 +144,10 @@ export default function EmployeeSettlementsPage() {
           dueDate,
           entryIds: selectedEntries,
           advanceOffsets,
-          idempotencyKey: crypto.randomUUID(),
+          idempotencyKey: approveKeyRef.current || crypto.randomUUID(),
         }),
       });
+      approveKeyRef.current = crypto.randomUUID();
       setPreview(null);
       setNotice('Acerto aprovado! O saldo restante foi enviado para Contas a pagar sem duplicar vales.');
       await loadList();
@@ -426,6 +428,7 @@ function PaySettlementModal({
   const [proofRef, setProofRef] = React.useState('');
   const [busy, setBusy] = React.useState(false);
   const [err, setErr] = React.useState('');
+  const payKeyRef = React.useRef<string>(typeof crypto !== 'undefined' ? crypto.randomUUID() : '');
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -443,9 +446,10 @@ function PaySettlementModal({
           amountCents,
           paymentMethod,
           proofReference: proofRef || undefined,
-          idempotencyKey: crypto.randomUUID(),
+          idempotencyKey: payKeyRef.current || crypto.randomUUID(),
         }),
       });
+      payKeyRef.current = crypto.randomUUID();
       onSaved();
     } catch (error: any) {
       setErr(error?.message ?? 'Erro ao registrar pagamento.');

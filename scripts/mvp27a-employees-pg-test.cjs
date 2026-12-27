@@ -292,7 +292,94 @@ async function main() {
     assert.equal(payRes.paid_amount_cents, 20000);
     console.log('[ok] Unified lock-order payment verified (partially_paid = R$200)');
 
-    console.log('[PASS] MVP-27A FULL 90->91 upgrade, RLS/ACL, atomicity, concurrency and accounting passed!');
+    // Cross-month canonical get_dre_analytics test (Emp 2: Nov advance R$100, Dec settlement 5*R$100 = R$500 gross - R$100 = R$400 net)
+    const emp2 = JSON.parse(sql(`
+      SET ROLE service_role;
+      SELECT public.create_employee_atomic(
+        '${tenantA}', '${storeA1}', 'João Souza', 'Atendente', 'daily', NULL, NULL, NULL,
+        '2026-11-01', NULL, ARRAY['${storeA1}']::uuid[], '${storeA1}', NULL, NULL, '${actorId}'
+      )::text;
+    `)).employee.id;
+    const novAdv = JSON.parse(sql(`
+      SET ROLE service_role;
+      SELECT public.create_employee_advance_payable(
+        '${tenantA}', '${storeA1}', '${emp2}', 'advance', 10000,
+        '2026-11-20', '2026-11-20', 'pix', 'Vale Nov', NULL,
+        '${actorId}', '${randomUUID()}', '${hash({ novAdv: 1 })}', true
+      )::text;
+    `));
+    sql(`
+      SET ROLE service_role;
+      SELECT public.settle_finance_payable(
+        '${tenantA}', '${storeA1}', '${novAdv.payable_id}', 10000, 'pix',
+        '2026-11-20T15:00:00Z'::timestamptz, 'PIX-NOV', 'Pgto vale Nov',
+        '${actorId}', '${randomUUID()}', '${hash({ payNovAdv: 1 })}'
+      );
+    `);
+    const decEntry = randomUUID();
+    sql(`
+      INSERT INTO public.employee_entries (
+        id, tenant_id, store_id, employee_id, entry_type, direction, competence_date,
+        quantity, unit_amount_cents, total_amount_cents, status, description, idempotency_key, request_hash
+      ) VALUES (
+        '${decEntry}', '${tenantA}', '${storeA1}', '${emp2}', 'bonus', 'credit', '2026-12-15',
+        1, 50000, 50000, 'approved', 'Fechamento Dez', '${randomUUID()}', '${hash({ decEntry })}'
+      );
+    `);
+    const decSet = JSON.parse(sql(`
+      SET ROLE service_role;
+      SELECT public.approve_employee_settlement(
+        '${tenantA}', '${storeA1}', '${emp2}', 'weekly',
+        '2026-12-14', '2026-12-20', '2026-12-15', '2026-12-20',
+        ARRAY['${decEntry}'::uuid],
+        '${JSON.stringify([{ advanceId: novAdv.advance_id, amountCents: 10000 }])}'::jsonb,
+        'Acerto Dez', '${actorId}', '${randomUUID()}', '${hash({ decSet: 1 })}'
+      )::text;
+    `));
+    assert.equal(decSet.net_payable_cents, 40000);
+
+    // Check REAL get_dre_analytics RPC: Nov MUST exclude R$100 advance (= 0); Dec MUST include R$500 (winner) + R$500 (decSet) = R$1000!
+    const novDre = JSON.parse(sql(`
+      SET ROLE service_role;
+      SELECT public.get_dre_analytics(
+        '${tenantA}', '${storeA1}', '2026-11-01T00:00:00Z'::timestamptz, '2026-12-01T00:00:00Z'::timestamptz,
+        '2026-11-01'::date, '2026-11-30'::date
+      )::text;
+    `));
+    const decDre = JSON.parse(sql(`
+      SET ROLE service_role;
+      SELECT public.get_dre_analytics(
+        '${tenantA}', '${storeA1}', '2026-12-01T00:00:00Z'::timestamptz, '2027-01-01T00:00:00Z'::timestamptz,
+        '2026-12-01'::date, '2026-12-31'::date
+      )::text;
+    `));
+    assert.equal(Number(novDre.expenses.operatingExpensesCents), 0, 'Nov DRE must NOT include deductible advance paid in Nov');
+    assert.equal(Number(decDre.expenses.operatingExpensesCents), 100000, 'Dec DRE must include full R$500 + R$500 = R$1000');
+    console.log('[ok] Canonical get_dre_analytics RPC verified cross-month (Nov=R$0, Dec=R$1000, zero shift/duplication)!');
+
+    // Real concurrency: cancel_employee_settlement vs record_employee_settlement_payment (zero AB-BA deadlock!)
+    const [cr1, cr2] = await Promise.all([
+      psqlAsync(CONTAINER, DB, `
+        SET ROLE service_role;
+        SELECT public.cancel_employee_settlement(
+          '${tenantA}', '${storeA1}', '${decSet.settlement_id}', 'Cancelamento concorrente', '${actorId}'
+        )::text;
+      `),
+      psqlAsync(CONTAINER, DB, `
+        SET ROLE service_role;
+        SELECT public.record_employee_settlement_payment(
+          '${tenantA}', '${storeA1}', '${decSet.settlement_id}', 40000, 'pix',
+          now(), 'PIX-RACE', 'Pagamento concorrente', '${actorId}', '${randomUUID()}', '${hash({ payRace: 1 })}'
+        )::text;
+      `),
+    ]);
+    assert.equal(cr1.stderr.includes('deadlock detected'), false, 'Must NEVER deadlock on cancel vs pay');
+    assert.equal(cr2.stderr.includes('deadlock detected'), false, 'Must NEVER deadlock on cancel vs pay');
+    const raceWins = [cr1, cr2].filter((r) => r.code === 0);
+    assert.equal(raceWins.length, 1, `Expected exactly 1 winner between cancel and pay, got ${raceWins.length}`);
+    console.log('[ok] Real concurrency cancel vs pay passed: zero deadlock, exactly 1 winner!');
+
+    console.log('[PASS] MVP-27A FULL 90->91 upgrade, canonical DRE, RLS/ACL, atomicity, concurrency and accounting passed!');
   } finally {
     stopDisposable(CONTAINER);
   }

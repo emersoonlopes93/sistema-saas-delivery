@@ -126,3 +126,27 @@ test('FinanceService.getDre throws when employee_settlements query fails', async
     InternalServerErrorException,
   );
 });
+
+test('FinanceService.settlePayable and cancelPayable fail closed on lookup error without calling RPC', async () => {
+  let rpcCalled = false;
+  const db = {
+    ...createMockDb({
+      finance_payables: () => ({ data: null, error: { message: 'lookup_failed' } }),
+    }),
+    rpc: async () => { rpcCalled = true; return { data: null, error: null }; },
+  };
+  const service = new FinanceService({ getAdminClient: () => db } as any);
+  await assert.rejects(
+    () => service.settlePayable('t1', 's1', 'p1', 'u1', {
+      amountCents: 1000,
+      paymentMethod: 'pix',
+      idempotencyKey: '11111111-1111-4111-8111-111111111111',
+    }, { canManageEmployeePayments: false }),
+    InternalServerErrorException,
+  );
+  await assert.rejects(
+    () => service.cancelPayable('t1', 's1', 'p1', 'u1', { reason: 'teste' }, { canManageEmployeePayments: false }),
+    InternalServerErrorException,
+  );
+  assert.equal(rpcCalled, false, 'RPC must never be called when payable lookup fails');
+});

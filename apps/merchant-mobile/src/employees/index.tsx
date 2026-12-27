@@ -291,6 +291,8 @@ function EmployeeDetailMobile() {
   const [editStatus, setEditStatus] = useState("active");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
+  const [approveKey, setApproveKey] = useState(() => crypto.randomUUID());
+  const [payKey, setPayKey] = useState(() => crypto.randomUUID());
 
   const openEdit = () => {
     if (!detail.data?.employee) return;
@@ -439,6 +441,8 @@ function QuickEntryMobile() {
   const [description, setDescription] = useState("Diária trabalhada");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
+  const [approveKey, setApproveKey] = useState(() => crypto.randomUUID());
+  const [payKey, setPayKey] = useState(() => crypto.randomUUID());
 
   const selectedId = employeeId || list.data?.items?.[0]?.id || "";
 
@@ -589,6 +593,8 @@ function SettlementsMobile() {
   const [payMethod, setPayMethod] = useState("pix");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
+  const [approveKey, setApproveKey] = useState(() => crypto.randomUUID());
+  const [payKey, setPayKey] = useState(() => crypto.randomUUID());
 
   const activeEmpId = empId || employees.data?.items?.[0]?.id || "";
 
@@ -628,9 +634,10 @@ function SettlementsMobile() {
             advanceId: a.id,
             amountCents: a.availableAmountCents,
           })),
-          idempotencyKey: crypto.randomUUID(),
+          idempotencyKey: approveKey,
         }),
       });
+      setApproveKey(crypto.randomUUID());
       setPreview(null);
       setNewOpen(false);
       setMsg("Acerto aprovado!");
@@ -657,9 +664,10 @@ function SettlementsMobile() {
         body: JSON.stringify({
           amountCents: cents,
           paymentMethod: payMethod,
-          idempotencyKey: crypto.randomUUID(),
+          idempotencyKey: payKey,
         }),
       });
+      setPayKey(crypto.randomUUID());
       setPayTarget(null);
       setMsg("Pagamento registrado!");
       await res.refetch();

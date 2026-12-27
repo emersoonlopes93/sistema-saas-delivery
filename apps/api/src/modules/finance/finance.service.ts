@@ -634,24 +634,31 @@ export class FinanceService {
     options?: { canManageEmployeePayments?: boolean },
   ) {
     const canManageEmployeePayments = options?.canManageEmployeePayments === true;
-    const { data: linked } = await this.db
-      .from('finance_payables')
-      .select('employee_settlement_id, employee_advance_id')
-      .eq('tenant_id', tenantId)
-      .eq('store_id', storeId)
-      .eq('id', payableId)
-      .maybeSingle();
-    if (linked && ((linked as any).employee_settlement_id || (linked as any).employee_advance_id) && !canManageEmployeePayments) {
-      throw new ForbiddenException('Sem permissão para baixar pagamentos de funcionários');
+    if (!canManageEmployeePayments) {
+      const { data: linked, error: linkErr } = await this.db
+        .from('finance_payables')
+        .select('employee_settlement_id, employee_advance_id')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .eq('id', payableId)
+        .maybeSingle();
+      if (linkErr) {
+        throw new InternalServerErrorException('Não foi possível validar o vínculo do título');
+      }
+      if (!linked) {
+        throw new NotFoundException('Conta a pagar não encontrada');
+      }
+      if ((linked as any).employee_settlement_id || (linked as any).employee_advance_id) {
+        throw new ForbiddenException('Sem permissão para baixar pagamentos de funcionários');
+      }
     }
 
+    // Preserva hash legado para compatibilidade total de replay de chaves históricas
     const requestHash = hashPayload({
       payableId,
       amountCents: input.amountCents,
       paymentMethod: input.paymentMethod,
-      settledAt: input.settledAt ?? null,
       proofReference: input.proofReference?.trim() || null,
-      notes: input.notes?.trim() || null,
     });
 
     const { data, error } = await this.db.rpc('settle_finance_payable', {
@@ -683,15 +690,23 @@ export class FinanceService {
     options?: { canManageEmployeePayments?: boolean },
   ) {
     const canManageEmployeePayments = options?.canManageEmployeePayments === true;
-    const { data: linked } = await this.db
-      .from('finance_payables')
-      .select('employee_settlement_id, employee_advance_id')
-      .eq('tenant_id', tenantId)
-      .eq('store_id', storeId)
-      .eq('id', payableId)
-      .maybeSingle();
-    if (linked && ((linked as any).employee_settlement_id || (linked as any).employee_advance_id) && !canManageEmployeePayments) {
-      throw new ForbiddenException('Sem permissão para cancelar títulos de funcionários');
+    if (!canManageEmployeePayments) {
+      const { data: linked, error: linkErr } = await this.db
+        .from('finance_payables')
+        .select('employee_settlement_id, employee_advance_id')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .eq('id', payableId)
+        .maybeSingle();
+      if (linkErr) {
+        throw new InternalServerErrorException('Não foi possível validar o vínculo do título');
+      }
+      if (!linked) {
+        throw new NotFoundException('Conta a pagar não encontrada');
+      }
+      if ((linked as any).employee_settlement_id || (linked as any).employee_advance_id) {
+        throw new ForbiddenException('Sem permissão para cancelar títulos de funcionários');
+      }
     }
 
     const { data, error } = await this.db.rpc('cancel_finance_payable', {
@@ -2184,6 +2199,7 @@ export class FinanceService {
     storeId: string,
     query: FinancePeriodQuery,
     now = new Date(),
+    options?: { canViewEmployeeComp?: boolean },
   ): Promise<FinanceOverviewResponse> {
     const timezone = await this.getStoreTimezone(tenantId, storeId);
     const range = resolveFinanceDateRange(
@@ -2196,8 +2212,8 @@ export class FinanceService {
 
     const [dreResult, cashFlowResult, payablesResult, receivablesResult] = await Promise.all([
       this.getDre(tenantId, storeId, query, now),
-      this.getCashFlow(tenantId, storeId, query, now),
-      this.listPayables(tenantId, storeId, { status: 'all', limit: 100, offset: 0 }),
+      this.getCashFlow(tenantId, storeId, query, now, options),
+      this.listPayables(tenantId, storeId, { status: 'all', limit: 100, offset: 0 }, options),
       this.listReceivables(
         tenantId,
         storeId,
