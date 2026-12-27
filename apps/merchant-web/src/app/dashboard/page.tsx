@@ -104,7 +104,7 @@ export default function DashboardPage() {
       ? buildPublicMenuUrl(storefrontOrigin, {
           tenantSlug,
           storeSlug: selected.slug,
-          publicSlug: (selected as { public_slug?: string | null }).public_slug ?? null,
+          publicSlug: selected.publicSlug ?? null,
         })
       : '';
 

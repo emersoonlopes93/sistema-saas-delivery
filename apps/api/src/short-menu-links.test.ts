@@ -171,6 +171,49 @@ describe('short-menu-links API', () => {
     );
   });
 
+  it('uses the canonical address returned by the transactional onboarding RPC, without a second claim', async () => {
+    const calls: string[] = [];
+    const service = new OnboardingService({
+      getClientForUser: () => ({
+        async rpc(name: string, args: { payload: { store: { publicSlug?: string } } }) {
+          calls.push(name);
+          assert.equal(args.payload.store.publicSlug, 'preferido');
+          return { data: { tenant: { id: 't1' }, store: { id: 's1', publicSlug: 'preferido-2' }, role: 'owner' }, error: null };
+        },
+      }),
+      getAdminClient: () => { throw new Error('Unexpected second claim or availability lookup'); },
+    } as any);
+    const response = await service.executeOnboarding('test-token', { tenant: { name: 'Loja', slug: 'loja' }, store: { name: 'Loja', slug: 'loja', phone: '11999999999', publicSlug: 'preferido' } });
+    assert.equal(response.store.publicSlug, 'preferido-2');
+    assert.deepEqual(calls, ['complete_onboarding']);
+  });
+
+  it('returns the store canonical slug in the merchant membership context', async () => {
+    const eligible = {
+      async rpc() { return { data: true, error: null }; },
+      from() {
+        const builder = { select() { return builder; }, eq() { return builder; }, neq() { return builder; }, async maybeSingle() { return { data: null, error: null }; } };
+        return builder;
+      },
+    };
+    const client = {
+      from() {
+        const builder = {
+          select(columns: string) { assert.match(columns, /public_slug/); return builder; },
+          eq(column: string) {
+            if (column === 'status') return Promise.resolve({ data: [{ tenants: { id: 't1', name: 'Loja', slug: 'loja', status: 'active', stores: [{ id: 's1', name: 'Matriz', slug: 'matriz', status: 'active', public_slug: 'loja-curta' }, { id: 's2', name: 'Legada', slug: 'legada', status: 'active' }] }, roles: { code: 'owner' } }], error: null });
+            return builder;
+          },
+        };
+        return builder;
+      },
+    };
+    const service = new OnboardingService({ getAdminClient: () => eligible, getClientForUser: () => client } as any);
+    const [membership] = await service.getUserTenants('user-1', 'test-token');
+    assert.equal(membership.stores[0].storePublicSlug, 'loja-curta');
+    assert.equal(membership.stores[1].storePublicSlug, null);
+  });
+
   it('blocks ineligible identities from checking onboarding public link availability', async () => {
     const rpcCalls: string[] = [];
     const mockSupabase = {

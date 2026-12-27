@@ -16,8 +16,8 @@ import { getSessionContext, invalidateSessionContext, sessionContextVersion, ses
 import { MerchantQueryProvider } from './merchant-query-provider';
 import { authRevalidationAction, createRevalidationGate } from '@/lib/admin-revalidation';
 
-type Store = { id: string; name: string; slug: string; status: string };
-type Membership = { tenantId: string; tenantName: string; tenantSlug: string; tenantStatus: string; role: RoleCode; stores: { storeId: string; storeName: string; storeSlug: string }[] };
+type Store = { id: string; name: string; slug: string; status: string; publicSlug?: string | null };
+type Membership = { tenantId: string; tenantName: string; tenantSlug: string; tenantStatus: string; role: RoleCode; stores: { storeId: string; storeName: string; storeSlug: string; storePublicSlug?: string | null }[] };
 type OperatingStatusLoadState = 'idle' | 'loading' | 'ready' | 'error';
 type AssistedContext = {
   identity: 'assisted_platform_actor'; sessionId: string; tenantId: string;
@@ -254,7 +254,7 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
       localStorage.setItem('saas_tenant_id', membership.tenantId); localStorage.setItem('saas_tenant_name', membership.tenantName);
       const entitlements = await apiClient<{ activeModules: string[] }>('/entitlements', { tenantId: membership.tenantId });
       if (!isCurrentReload()) return;
-      const activeStores = membership.stores.map(store => ({ id: store.storeId, name: store.storeName, slug: store.storeSlug, status: 'active' }));
+      const activeStores = membership.stores.map(store => ({ id: store.storeId, name: store.storeName, slug: store.storeSlug, publicSlug: store.storePublicSlug ?? null, status: 'active' }));
       const wantedStore = localStorage.getItem('saas_store_id');
       const current = activeStores.find(store => store.id === wantedStore) ?? activeStores[0];
       if (current) { localStorage.setItem('saas_store_id', current.id); localStorage.setItem('saas_store_name', current.name); }

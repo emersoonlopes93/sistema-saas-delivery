@@ -175,6 +175,7 @@ export const storeResponseSchema = z.object({
   tenantId: z.string().uuid(),
   name: z.string(),
   slug: z.string(),
+  publicSlug: z.string().nullable().optional(),
   phone: z.string().nullable().optional(),
   document: z.string().nullable().optional(),
   address: addressSchema.nullable().optional(),

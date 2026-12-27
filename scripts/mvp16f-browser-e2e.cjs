@@ -233,6 +233,7 @@ async function testOnboarding(browser) {
               tenantSlug: 'pizzaria-retomada',
               storeName: 'Matriz Retomada',
               storeSlug: 'matriz-retomada',
+              ...(!isMobile ? { publicSlug: 'pizzaria-customizada' } : {}),
               storeCity: 'Santos',
               storeState: 'SP',
             },
@@ -261,7 +262,7 @@ async function testOnboarding(browser) {
           contentType: 'application/json',
           body: JSON.stringify({
             tenant: { id: 't-1', name: submittedPayload.tenant.name, slug: submittedPayload.tenant.slug },
-            store: { id: 's-1', name: submittedPayload.store.name, slug: submittedPayload.store.slug },
+            store: { id: 's-1', name: submittedPayload.store.name, slug: submittedPayload.store.slug, publicSlug: submittedPayload.store.publicSlug ?? submittedPayload.tenant.slug },
             role: 'owner',
           }),
         });
@@ -329,6 +330,7 @@ async function testOnboarding(browser) {
       page.getByRole('button', { name: 'Criar loja e acessar painel' }).click(),
     ]);
     assert.ok(submittedPayload);
+    assert.equal(submittedPayload.store.publicSlug, isMobile ? 'pizzaria-retomada' : 'pizzaria-customizada');
     if (!isMobile) {
       assert.equal(submittedPayload.setup.delivery, true);
       assert.equal(submittedPayload.setup.pickup, false);

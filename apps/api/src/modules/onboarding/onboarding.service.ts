@@ -72,13 +72,6 @@ export class OnboardingService {
       if (!valid.valid) {
         throw new BadRequestException(valid.message);
       }
-      const availability = await checkPublicSlugAvailability(
-        this.supabaseService.getAdminClient(),
-        valid.slug,
-      );
-      if (!availability.available) {
-        throw new ConflictException(availability.message);
-      }
     }
 
     const client = this.supabaseService.getClientForUser(accessToken);
@@ -90,6 +83,9 @@ export class OnboardingService {
       if (error?.code === '23P01') throw new BadRequestException('Os turnos informados não podem se sobrepor.');
       if (error?.code === '22023') throw new BadRequestException('Revise horários, modalidades, entrega e pagamentos.');
       if (error?.code === 'PT409') {
+        if (error.message?.includes('public_slug_allocation_failed')) {
+          throw new ServiceUnavailableException('Não foi possível reservar o endereço do cardápio. Tente novamente.');
+        }
         throw new ServiceUnavailableException('Nenhum plano comercial ativo disponível para concluir o cadastro no momento.');
       }
       if (
@@ -102,24 +98,8 @@ export class OnboardingService {
       throw new InternalServerErrorException('Falha ao concluir a configuração inicial');
     }
 
-    const response = data as OnboardingResponse;
-    if (requestedPublicSlug && response?.tenant?.id && response?.store?.id) {
-      const { error: claimErr } = await this.supabaseService
-        .getAdminClient()
-        .rpc('claim_store_public_slug', {
-          p_tenant_id: response.tenant.id,
-          p_store_id: response.store.id,
-          p_new_slug: requestedPublicSlug,
-          p_actor_user_id: userId ?? null,
-        });
-      if (claimErr) {
-        this.logger.warn(
-          `Não foi possível reservar o link curto '${requestedPublicSlug}' no onboarding (${claimErr.code ?? 'unknown'})`,
-        );
-      }
-    }
-
-    return response;
+    // The onboarding RPC commits the store and its canonical public link together.
+    return data as OnboardingResponse;
   }
 
   async lookupCep(rawCep: string) {
@@ -285,6 +265,7 @@ export class OnboardingService {
           storeId: s.id,
           storeName: s.name,
           storeSlug: s.slug,
+          storePublicSlug: s.public_slug ?? null,
         })),
     }));
   }

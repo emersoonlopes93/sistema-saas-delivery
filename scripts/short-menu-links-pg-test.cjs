@@ -217,6 +217,43 @@ async function main() {
     );
     assert.ok(directHijack && typeof directHijack === 'object' && /public_slug_reserved_by_other_store/.test(directHijack.error));
 
+    // Additive upgrade: preserve existing null/public/historical links and allocate new ones.
+    const autoMigration = fs.readFileSync(
+      path.join(MIGRATIONS_DIR, '20261229120000_automatic_store_public_links.sql'), 'utf8',
+    );
+    const oldStore = psql(`INSERT INTO public.stores (tenant_id,name,slug) VALUES ('${t2}','Legacy','legacy') RETURNING id;`);
+    psql(autoMigration);
+    psql(autoMigration);
+    assert.equal(psql(`SELECT public_slug IS NULL FROM public.stores WHERE id='${oldStore}';`), 't');
+    assert.equal(psql(`SELECT public_slug FROM public.stores WHERE id='${s1}';`), 'xequemate');
+    assert.equal(psql(asService("SELECT canonical_public_slug FROM public.resolve_store_public_slug('xequemate-oficial');")), 'xequemate');
+    assert.equal(psql("SELECT has_function_privilege('authenticated','public.allocate_store_public_slug(text)','EXECUTE');"), 'f');
+
+    // Direct store creation also receives a short link (including a new branch of an existing tenant).
+    const nextSlug = psql(`INSERT INTO public.stores (tenant_id,name,slug) VALUES ('${t1}','Filial Sul','sul') RETURNING public_slug;`);
+    assert.equal(nextSlug, 'pizzaria-xeque-mate-sul');
+    const reservedTenant = psql("INSERT INTO public.tenants(name,slug) VALUES ('Admin','admin') RETURNING id;");
+    assert.equal(psql(`INSERT INTO public.stores (tenant_id,name,slug) VALUES ('${reservedTenant}','Matriz','matriz') RETURNING public_slug;`), 'loja-admin');
+    // Historical aliases remain exclusively owned, even if the proposed default matches one.
+    const historyTenant = psql("INSERT INTO public.tenants(name,slug) VALUES ('Alias','xequemate-oficial') RETURNING id;");
+    assert.equal(psql(`INSERT INTO public.stores (tenant_id,name,slug) VALUES ('${historyTenant}','Matriz','matriz') RETURNING public_slug;`), 'xequemate-oficial-2');
+    // Two independent transactions request the same preferred link.
+    // Unlike manual claims, both creations must succeed with distinct canonical links.
+    const createWithPreferred = (tenantId, storeSlug) => new Promise((resolve) => {
+      const proc = spawn('docker', ['exec', '-i', CONTAINER, 'psql', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-d', 'postgres', '-qAt'], { stdio: ['pipe','pipe','pipe'] });
+      let stdout = '', stderr = '';
+      proc.stdout.on('data', (d) => { stdout += d.toString(); });
+      proc.stderr.on('data', (d) => { stderr += d.toString(); });
+      proc.on('close', (code) => resolve({ code, stdout: stdout.trim(), stderr }));
+      proc.stdin.end(`BEGIN; INSERT INTO public.stores(tenant_id,name,slug,public_slug) VALUES ('${tenantId}','Auto Race','${storeSlug}',public.allocate_store_public_slug('nova-disputa')) RETURNING public_slug; SELECT pg_sleep(0.2); COMMIT;`);
+    });
+    const autoRace = await Promise.all([createWithPreferred(t1,'race-a'),createWithPreferred(t2,'race-b')]);
+    assert.ok(autoRace.every((r) => r.code === 0), JSON.stringify(autoRace));
+    assert.deepEqual(autoRace.map((r) => r.stdout).sort(), ['nova-disputa', 'nova-disputa-2']);
+
+    const clearErr = psql(`UPDATE public.stores SET public_slug=NULL WHERE public_slug='${nextSlug}';`, { ignoreError: true });
+    assert.ok(clearErr && typeof clearErr === 'object' && /public_slug_required/.test(clearErr.error));
+
     console.log('[short-links-pg] Suite A PASSED (isolated schema: idempotent, RLS/ACL, multi-unit, reserved, history, anti-hijack, reclaim, status, tenant isolation, concurrency, trigger guard).');
   } finally {
     try {
@@ -240,6 +277,8 @@ async function runFullMigrationCoexistenceSuite() {
   const m92Name = '20261228120000_short_menu_links.sql';
   const idx91 = files.indexOf(m91Name);
   const idx92 = files.indexOf(m92Name);
+  const m93Name = '20261229120000_automatic_store_public_links.sql';
+  assert.ok(files.indexOf(m93Name) > idx92, 'Automatic links must follow #92');
   assert.ok(idx91 >= 90, `Expected #91 at >=90, got ${idx91}`);
   assert.ok(idx92 > idx91, `Expected #92 after #91, got ${idx92}`);
 
@@ -342,7 +381,17 @@ async function runFullMigrationCoexistenceSuite() {
     assert.equal(legacySlug, 'matriz-sl');
     console.log('[short-links-pg] Upgrade 90 -> 91 -> 92 PASSED (legacy data, CMV/DRE parity, MVP-27A coexistence, isolation).');
 
-    // 2. Clean install of all 92 migrations
+    // Upgrade #93 without touching legacy records or existing canonical links.
+    dPsql(FULL_CONTAINER, upgradeDb, readLf(m93Name));
+    assert.equal(uSql(`SELECT public_slug IS NULL FROM public.stores WHERE id='${store2Id}';`), 't');
+    assert.equal(uSql(`SELECT public_slug FROM public.stores WHERE id='${store1Id}';`), 'coexistencia');
+    const dre93 = JSON.parse(uSql(`
+      SET ROLE service_role;
+      SELECT public.get_dre_analytics('${tenantId}', '${store1Id}', '2026-10-01T00:00:00Z'::timestamptz, '2026-11-01T00:00:00Z'::timestamptz, '2026-10-01'::date, '2026-10-31'::date)::text;
+    `));
+    assert.equal(Number(dre93.cmvCents), Number(dre90.cmvCents), 'CMV regression after automatic links');
+
+    // 2. Clean install of all migrations
     const cleanDb = 'short_links_clean';
     dPsql(FULL_CONTAINER, 'postgres', `CREATE DATABASE ${cleanDb} TEMPLATE template0;`);
     dPsql(FULL_CONTAINER, cleanDb, authSchema);

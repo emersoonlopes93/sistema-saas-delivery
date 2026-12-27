@@ -80,6 +80,7 @@ type OnboardingDraft = {
   tenantSlug: string;
   storeName: string;
   storeSlug: string;
+  publicSlug?: string;
   storeCity: string;
   storeState: string;
 };
@@ -182,6 +183,7 @@ function parseOnboardingDraft(raw: string): OnboardingDraft | null {
       tenantSlug: str('tenantSlug'),
       storeName: str('storeName'),
       storeSlug: str('storeSlug'),
+      publicSlug: typeof d.publicSlug === 'string' ? str('publicSlug', 40) : undefined,
       storeCity: str('storeCity', 80),
       storeState: str('storeState', 2),
     };
@@ -279,6 +281,10 @@ export default function OnboardingPage() {
     setTenantName('');
     setTenantSlug('');
     setTenantDocument('');
+    setPublicSlug('');
+    setPublicSlugEdited(false);
+    setPublicSlugAvailability(null);
+    setCheckingPublicSlug(false);
     setStoreName('');
     setStoreSlug('');
     setStorePhone('');
@@ -375,6 +381,8 @@ export default function OnboardingPage() {
       setTenantSlug(draft.tenantSlug);
       setStoreName(draft.storeName);
       setStoreSlug(draft.storeSlug);
+      setPublicSlug(draft.publicSlug ?? (draft.tenantName ? suggestStorePublicSlug(draft.tenantName) : ''));
+      setPublicSlugEdited(draft.publicSlug !== undefined);
       setStoreCity(draft.storeCity);
       setStoreState(draft.storeState);
     };
@@ -512,6 +520,7 @@ export default function OnboardingPage() {
           tenantSlug,
           storeName,
           storeSlug,
+          ...(publicSlugEdited ? { publicSlug } : {}),
           storeCity,
           storeState,
           setup,
@@ -520,7 +529,7 @@ export default function OnboardingPage() {
     } catch {
       // Ignore storage quota errors
     }
-  }, [isHydrated, draftUserId, authState, step, tenantName, tenantSlug, storeName, storeSlug, storeCity, storeState, setup]);
+  }, [isHydrated, draftUserId, authState, step, tenantName, tenantSlug, storeName, storeSlug, publicSlug, publicSlugEdited, storeCity, storeState, setup]);
 
   const buildValidSetupForPayload = React.useCallback((includeCoordinates: boolean) => {
     const effectiveShifts = setup.shifts.length > 0 ? setup.shifts : [{ opening: setup.opening, closing: setup.closing }];
@@ -569,6 +578,7 @@ export default function OnboardingPage() {
       tenantSlug,
       storeName,
       storeSlug,
+      ...(publicSlugEdited ? { publicSlug } : {}),
       storeCity,
       storeState,
       ...(validSetup ? { setup: validSetup } : {}),
@@ -614,7 +624,7 @@ export default function OnboardingPage() {
     if (authState !== 'ready' || !tenantName.trim() || isLoading) return;
     const timer = window.setTimeout(() => { void saveDraft(); }, 1200);
     return () => window.clearTimeout(timer);
-  }, [authState, step, tenantName, tenantSlug, storeName, storeSlug, storeCity, storeState, setup, isLoading]);
+  }, [authState, step, tenantName, tenantSlug, storeName, storeSlug, publicSlug, publicSlugEdited, storeCity, storeState, setup, isLoading]);
 
   // CEP lookup + map pin centering
   React.useEffect(() => {
@@ -1077,7 +1087,7 @@ export default function OnboardingPage() {
 
                 <div>
                   <Label htmlFor="publicSlug">
-                    Link do seu cardápio (Opcional)
+                    Link do seu cardápio
                   </Label>
                   <div className="flex items-center rounded-md border border-input bg-background focus-within:ring-2 focus-within:ring-ring">
                     <span className="px-2.5 py-2 text-xs text-muted-foreground border-r border-input bg-muted/40 whitespace-nowrap select-none shrink-0 rounded-l-md">
@@ -1122,7 +1132,7 @@ export default function OnboardingPage() {
                         </span>
                         {!publicSlugAvailability.available && publicSlugAvailability.suggestions.length > 0 && (
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="text-muted-foreground">Sugestões:</span>
+                            <span className="text-muted-foreground">Você pode escolher uma sugestão ou receber um endereço disponível automaticamente:</span>
                             {publicSlugAvailability.suggestions.map((suggestion) => (
                               <button
                                 key={suggestion}
@@ -1142,7 +1152,7 @@ export default function OnboardingPage() {
                     )}
                     {!checkingPublicSlug && !publicSlug.trim() && (
                       <span className="text-muted-foreground">
-                        Você pode personalizar agora ou mudar quando quiser nas configurações.
+                        Se deixar em branco, criaremos um endereço curto automaticamente.
                       </span>
                     )}
                   </div>
