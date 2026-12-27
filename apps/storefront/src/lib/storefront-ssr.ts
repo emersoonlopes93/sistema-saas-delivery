@@ -1,4 +1,10 @@
-import { DEFAULT_STORE_BRANDING_COLORS, type StorePublicIdentityResponse } from '@saas/contracts';
+import {
+  DEFAULT_STORE_BRANDING_COLORS,
+  isReservedStorePublicSlug,
+  STORE_PUBLIC_SLUG_REGEX,
+  type StorePublicIdentityResponse,
+  type StorePublicLinkResolveResponse,
+} from '@saas/contracts';
 import { UUID_RE } from './pwa-branding';
 
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -116,6 +122,47 @@ export async function fetchStoreIdentitySSR(
   }
 
   return { identity: buildFallbackIdentity(tenantSlug, storeSlug), resolvedFromApi: false };
+}
+
+export async function fetchResolvedPublicSlugSSR(
+  publicSlug: string,
+): Promise<StorePublicLinkResolveResponse | null> {
+  const normalized = publicSlug.trim().toLowerCase();
+  if (
+    normalized.length < 3 ||
+    normalized.length > 40 ||
+    !STORE_PUBLIC_SLUG_REGEX.test(normalized) ||
+    isReservedStorePublicSlug(normalized)
+  ) {
+    return null;
+  }
+  const base = resolveStorefrontApiBase();
+  if (!base) return null;
+  try {
+    const res = await fetch(
+      `${base}/public/links/resolve/${encodeURIComponent(normalized)}`,
+      { signal: AbortSignal.timeout(3000), cache: 'no-store' },
+    );
+    if (!res.ok) return null;
+    const json = (await res.json()) as Partial<StorePublicLinkResolveResponse>;
+    if (
+      typeof json?.tenantSlug === 'string' &&
+      typeof json?.storeSlug === 'string' &&
+      typeof json?.publicSlug === 'string' &&
+      typeof json?.canonicalPath === 'string'
+    ) {
+      return {
+        tenantSlug: json.tenantSlug,
+        storeSlug: json.storeSlug,
+        publicSlug: json.publicSlug,
+        canonicalPath: json.canonicalPath,
+        isHistoricalAlias: Boolean(json.isHistoricalAlias),
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 export async function fetchInitialMenuSSR(tenantSlug: string, storeSlug: string): Promise<any | null> {

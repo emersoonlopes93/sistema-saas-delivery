@@ -14,14 +14,14 @@ import { PizzasController } from './pizzas.controller.js';
 import { CommercialScopeService } from './commercial-scope.js';
 import { LabelsController } from './labels.controller.js';
 import { LabelsService } from './labels.service.js';
-import { PublicCatalogController } from './public-catalog.controller.js';
+import { PublicCatalogController, PublicLinksController } from './public-catalog.controller.js';
 import { PublicCatalogService } from './public-catalog.service.js';
 import { ShowcasesController } from './showcases.controller.js';
 import { ShowcasesService } from './showcases.service.js';
 
 @Module({
   imports: [EntitlementsModule, StoresModule],
-  controllers: [CatalogOrganizationController, CatalogController, MenuImportController, CombosController, PizzasController, ShowcasesController, LabelsController, PublicCatalogController],
+  controllers: [CatalogOrganizationController, CatalogController, MenuImportController, CombosController, PizzasController, ShowcasesController, LabelsController, PublicCatalogController, PublicLinksController],
   providers: [CatalogService, MenuImportService, MenuMediaExtractorService, CommercialScopeService, CombosService, PizzasService, LabelsService, ShowcasesService, PublicCatalogService],
   exports: [CatalogService, MenuImportService, MenuMediaExtractorService, CommercialScopeService, CombosService, PizzasService, LabelsService, ShowcasesService, PublicCatalogService],
 })

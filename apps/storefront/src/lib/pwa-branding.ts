@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { StoreBrandingPublic } from '@saas/contracts';
+import { buildPublicMenuPath, type StoreBrandingPublic } from '@saas/contracts';
 
 export type PwaIconKind = '192' | '512' | 'maskable' | 'apple';
 
@@ -113,8 +113,12 @@ export function resolveBrandingVersionParam(branding: StoreBrandingPublic): stri
   return `?v=${digest}`;
 }
 
-export function buildStoreBasePath(tenantSlug: string, storeSlug: string): string {
-  return `/menu/${encodeURIComponent(tenantSlug)}/${encodeURIComponent(storeSlug)}`;
+export function buildStoreBasePath(
+  tenantSlug: string,
+  storeSlug: string,
+  publicSlug?: string | null,
+): string {
+  return buildPublicMenuPath({ tenantSlug, storeSlug, publicSlug });
 }
 
 export function resolveBrandingIconCandidates(

@@ -23,7 +23,7 @@ REVOKE ALL ON SCHEMA private FROM PUBLIC,anon,authenticated,service_role;
 GRANT USAGE ON SCHEMA public,extensions TO service_role;
 CREATE TABLE auth.users(id uuid PRIMARY KEY,email text);
 CREATE TABLE public.tenants(id uuid PRIMARY KEY,name text NOT NULL,slug text UNIQUE NOT NULL,status text NOT NULL DEFAULT 'active');
-CREATE TABLE public.stores(id uuid PRIMARY KEY,tenant_id uuid NOT NULL REFERENCES public.tenants(id),name text NOT NULL,slug text NOT NULL,status text NOT NULL DEFAULT 'active',UNIQUE(tenant_id,id));
+CREATE TABLE public.stores(id uuid PRIMARY KEY,tenant_id uuid NOT NULL REFERENCES public.tenants(id),name text NOT NULL,slug text NOT NULL,status text NOT NULL DEFAULT 'active',public_slug text,UNIQUE(tenant_id,id));
 GRANT SELECT ON public.tenants,public.stores TO service_role;
 -- Sentinel legacy objects, unrelated to spatial persistence. No commercial fixtures.
 CREATE TABLE public.delivery_zones(id uuid PRIMARY KEY,fee_cents integer NOT NULL);

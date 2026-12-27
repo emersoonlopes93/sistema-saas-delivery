@@ -112,6 +112,9 @@ async function main() {
       sql(readFileSync(resolve(migrationsDir, file), 'utf8'));
     }
 
+    // Automatic public links preserve pre-existing legacy stores.
+    assert.equal(sql(`SELECT public_slug IS NULL FROM public.stores WHERE id='${preRes.store.id}';`), 't');
+
     // 3. ACL / privilege checks for anon and authenticated.
     for (const role of ['anon', 'authenticated']) {
       assert.equal(sql(`SELECT has_table_privilege('${role}','public.merchant_onboarding_drafts','SELECT');`), 'f');
@@ -119,6 +122,7 @@ async function main() {
       assert.equal(sql(`SELECT has_function_privilege('${role}','public.list_merchant_signup_leads(integer)','EXECUTE');`), 'f');
       assert.equal(sql(`SELECT has_function_privilege('${role}','public.save_merchant_onboarding_draft(uuid,jsonb,timestamptz)','EXECUTE');`), 'f');
       assert.equal(sql(`SELECT has_function_privilege('${role}','public.complete_onboarding_before_setup(jsonb)','EXECUTE');`), 'f');
+      assert.equal(sql(`SELECT has_function_privilege('${role}','public.allocate_store_public_slug(text)','EXECUTE');`), 'f');
     }
     assert.equal(sql(`SELECT has_function_privilege('anon','public.complete_onboarding(jsonb)','EXECUTE');`), 'f');
     assert.equal(sql(`SELECT has_function_privilege('authenticated','public.complete_onboarding(jsonb)','EXECUTE');`), 't');
@@ -226,6 +230,9 @@ async function main() {
     assert.equal(r2.status, 'fulfilled');
     const resDelivery = JSON.parse(r1.value);
     assert.equal(JSON.parse(r2.value).store.id, resDelivery.store.id);
+    assert.equal(resDelivery.store.publicSlug, 'pizzaria-entrega');
+    assert.equal(JSON.parse(r2.value).store.publicSlug, resDelivery.store.publicSlug);
+    assert.equal(sql(`SELECT public_slug FROM public.stores WHERE id='${resDelivery.store.id}';`), resDelivery.store.publicSlug);
     assert.equal(sql(`SELECT count(*) FROM public.merchant_onboarding_drafts WHERE user_id='${uDelivery}';`), '0');
     assert.equal(sql(`SELECT count(*) FROM public.delivery_zones WHERE store_id='${resDelivery.store.id}';`), '1');
     assert.equal(sql(`SELECT fee_cents FROM public.delivery_zones WHERE store_id='${resDelivery.store.id}';`), '500');
@@ -270,10 +277,12 @@ async function main() {
     // 8. Pickup-only onboarding: no delivery zone, no delivery_area_modes row, pickup_enabled=true, delivery_enabled=false.
     const pickupPayload = {
       tenant: { name: 'Cafe Retirada', slug: 'cafe-retirada' },
-      store: { name: 'Cafe Retirada', slug: 'cafe-retirada', phone: '11988887777', address: { city: 'Santos', state: 'SP' } },
+      store: { name: 'Cafe Retirada', slug: 'cafe-retirada', publicSlug: resDelivery.store.publicSlug, phone: '11988887777', address: { city: 'Santos', state: 'SP' } },
       setup: { delivery: false, pickup: true, cash: false, card: true, pix: true, days: [1, 3, 5], opening: '08:00', closing: '18:00', neighborhood: '', feeCents: 0 },
     };
     const resPickup = JSON.parse(asUser(uPickup, 'pickup@test.local', `SELECT public.complete_onboarding('${JSON.stringify(pickupPayload)}');`));
+    assert.equal(resPickup.store.publicSlug, 'pizzaria-entrega-2');
+    assert.equal(sql(`SELECT public_slug FROM public.stores WHERE id='${resPickup.store.id}';`), resPickup.store.publicSlug);
     assert.equal(
       sql(`SELECT NOT delivery_enabled AND pickup_enabled AND NOT cash_enabled AND card_enabled AND pix_enabled FROM public.store_order_settings WHERE store_id='${resPickup.store.id}';`),
       't',
@@ -286,10 +295,11 @@ async function main() {
     sql(`SET ROLE service_role; SELECT public.save_merchant_onboarding_draft('${uLegacy}','{"step":1,"tenantName":"Legacy"}',NULL);`);
     const legacyPayload = {
       tenant: { name: 'Legacy Store', slug: 'legacy-store' },
-      store: { name: 'Legacy Matriz', slug: 'legacy-matriz', phone: '11977776666' },
+      store: { name: 'Legacy Matriz', slug: 'legacy-matriz', publicSlug: 'meu-endereco-curto', phone: '11977776666' },
     };
     const resLegacy = JSON.parse(asUser(uLegacy, 'legacy@test.local', `SELECT public.complete_onboarding('${JSON.stringify(legacyPayload)}');`));
     assert.ok(resLegacy.store.id);
+    assert.equal(resLegacy.store.publicSlug, 'meu-endereco-curto');
     assert.equal(sql(`SELECT count(*) FROM public.merchant_onboarding_drafts WHERE user_id='${uLegacy}';`), '0');
 
     // 10. MVP-16F.1 (Migration #82): Multiple operating shifts + distance_band delivery areas (SHADOW mode).

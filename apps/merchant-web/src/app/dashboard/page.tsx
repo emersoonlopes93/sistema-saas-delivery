@@ -21,6 +21,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import {
+  buildPublicMenuUrl,
   CommercialDashboardResponse,
   DashboardPeriod,
   describeStoreOperatingState,
@@ -100,7 +101,11 @@ export default function DashboardPage() {
     (process.env.NODE_ENV === 'development' ? 'http://localhost:3002' : '');
   const storefrontUrl =
     storefrontOrigin && tenantSlug && selected?.slug
-      ? `${storefrontOrigin.replace(/\/$/, '')}/menu/${encodeURIComponent(tenantSlug)}/${encodeURIComponent(selected.slug)}`
+      ? buildPublicMenuUrl(storefrontOrigin, {
+          tenantSlug,
+          storeSlug: selected.slug,
+          publicSlug: selected.publicSlug ?? null,
+        })
       : '';
 
   const metricsQuery = useMerchantQuery<CommercialDashboardResponse>(`/orders/dashboard?period=${encodeURIComponent(period)}`, !loading && !error && !!tenantId && !!storeId && canViewOrders, 15000);

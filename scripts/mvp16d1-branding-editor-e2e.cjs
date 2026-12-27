@@ -403,8 +403,14 @@ async function main() {
     // 4b. Decode and verify QR Code SVG & PNG module matrices match the official storefront URL
     const QRCode = require(path.join(root, 'packages/utils/node_modules/qrcode'));
     const sharpLib = require(path.join(root, 'apps/api/node_modules/sharp'));
-    const officialUrl = await page.locator('a[target="_blank"]').filter({ hasText: 'Abrir cardápio' }).getAttribute('href');
+    const openLinks = page.locator('a[target="_blank"]').filter({ hasText: 'Abrir cardápio' });
+    const openLinkCount = await openLinks.count();
+    assert.ok(openLinkCount >= 1, 'Expected at least one Abrir cardápio link');
+    const officialUrl = await page.locator('a[target="_blank"]').filter({ hasText: 'Abrir cardápio público' }).getAttribute('href');
     assert.ok(officialUrl && officialUrl.includes('/menu/'));
+    for (let i = 0; i < openLinkCount; i += 1) {
+      assert.equal(await openLinks.nth(i).getAttribute('href'), officialUrl, 'All Abrir cardápio links must match');
+    }
     const expectedQr = QRCode.create(officialUrl, { errorCorrectionLevel: 'M' });
     const qrSize = expectedQr.modules.size;
     const totalModules = qrSize + 8; // margin: 4 on each side

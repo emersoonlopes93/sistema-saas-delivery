@@ -12,9 +12,16 @@ import {
   Badge,
 } from '@saas/ui';
 import { ThemeToggle } from '@/components/theme-provider';
-import { Utensils, Building2, Store, ArrowRight, CheckCircle2, AlertCircle, Plus, Trash2, Search, MapPin } from 'lucide-react';
+import { Utensils, Building2, Store, ArrowRight, CheckCircle2, AlertCircle, Plus, Trash2, Search, MapPin, Loader2, XCircle } from 'lucide-react';
 import { slugify } from '@saas/utils';
-import type { DeliveryAddressSuggestion } from '@saas/contracts';
+import {
+  buildStorefrontHostPrefix,
+  sanitizeStorePublicSlugDraft,
+  suggestStorePublicSlug,
+  validateStorePublicSlug,
+  type DeliveryAddressSuggestion,
+  type StorePublicSlugAvailabilityResponse,
+} from '@saas/contracts';
 import { apiClient } from '@/lib/api-client';
 import { getSupabaseBrowserClient } from '@/lib/supabase';
 import type { StoreCoordinates } from './store-pin-map';
@@ -73,6 +80,7 @@ type OnboardingDraft = {
   tenantSlug: string;
   storeName: string;
   storeSlug: string;
+  publicSlug?: string;
   storeCity: string;
   storeState: string;
 };
@@ -175,6 +183,7 @@ function parseOnboardingDraft(raw: string): OnboardingDraft | null {
       tenantSlug: str('tenantSlug'),
       storeName: str('storeName'),
       storeSlug: str('storeSlug'),
+      publicSlug: typeof d.publicSlug === 'string' ? str('publicSlug', 40) : undefined,
       storeCity: str('storeCity', 80),
       storeState: str('storeState', 2),
     };
@@ -218,6 +227,20 @@ export default function OnboardingPage() {
   const [tenantSlug, setTenantSlug] = React.useState('');
   const [tenantDocument, setTenantDocument] = React.useState('');
 
+  // Store public short link state (optional inside Step 1)
+  const [publicSlug, setPublicSlug] = React.useState('');
+  const [publicSlugEdited, setPublicSlugEdited] = React.useState(false);
+  const [publicSlugAvailability, setPublicSlugAvailability] =
+    React.useState<StorePublicSlugAvailabilityResponse | null>(null);
+  const [checkingPublicSlug, setCheckingPublicSlug] = React.useState(false);
+  const storefrontHostPrefix = React.useMemo(
+    () =>
+      buildStorefrontHostPrefix(
+        process.env.NEXT_PUBLIC_STOREFRONT_URL || 'https://cardapio.pedehub.com',
+      ),
+    [],
+  );
+
   // Store state
   const [storeName, setStoreName] = React.useState('');
   const [storeSlug, setStoreSlug] = React.useState('');
@@ -258,6 +281,10 @@ export default function OnboardingPage() {
     setTenantName('');
     setTenantSlug('');
     setTenantDocument('');
+    setPublicSlug('');
+    setPublicSlugEdited(false);
+    setPublicSlugAvailability(null);
+    setCheckingPublicSlug(false);
     setStoreName('');
     setStoreSlug('');
     setStorePhone('');
@@ -354,6 +381,8 @@ export default function OnboardingPage() {
       setTenantSlug(draft.tenantSlug);
       setStoreName(draft.storeName);
       setStoreSlug(draft.storeSlug);
+      setPublicSlug(draft.publicSlug ?? (draft.tenantName ? suggestStorePublicSlug(draft.tenantName) : ''));
+      setPublicSlugEdited(draft.publicSlug !== undefined);
       setStoreCity(draft.storeCity);
       setStoreState(draft.storeState);
     };
@@ -491,6 +520,7 @@ export default function OnboardingPage() {
           tenantSlug,
           storeName,
           storeSlug,
+          ...(publicSlugEdited ? { publicSlug } : {}),
           storeCity,
           storeState,
           setup,
@@ -499,7 +529,7 @@ export default function OnboardingPage() {
     } catch {
       // Ignore storage quota errors
     }
-  }, [isHydrated, draftUserId, authState, step, tenantName, tenantSlug, storeName, storeSlug, storeCity, storeState, setup]);
+  }, [isHydrated, draftUserId, authState, step, tenantName, tenantSlug, storeName, storeSlug, publicSlug, publicSlugEdited, storeCity, storeState, setup]);
 
   const buildValidSetupForPayload = React.useCallback((includeCoordinates: boolean) => {
     const effectiveShifts = setup.shifts.length > 0 ? setup.shifts : [{ opening: setup.opening, closing: setup.closing }];
@@ -548,6 +578,7 @@ export default function OnboardingPage() {
       tenantSlug,
       storeName,
       storeSlug,
+      ...(publicSlugEdited ? { publicSlug } : {}),
       storeCity,
       storeState,
       ...(validSetup ? { setup: validSetup } : {}),
@@ -593,7 +624,7 @@ export default function OnboardingPage() {
     if (authState !== 'ready' || !tenantName.trim() || isLoading) return;
     const timer = window.setTimeout(() => { void saveDraft(); }, 1200);
     return () => window.clearTimeout(timer);
-  }, [authState, step, tenantName, tenantSlug, storeName, storeSlug, storeCity, storeState, setup, isLoading]);
+  }, [authState, step, tenantName, tenantSlug, storeName, storeSlug, publicSlug, publicSlugEdited, storeCity, storeState, setup, isLoading]);
 
   // CEP lookup + map pin centering
   React.useEffect(() => {
@@ -730,7 +761,11 @@ export default function OnboardingPage() {
   // Auto-generate slugs
   const handleTenantNameChange = (val: string) => {
     setTenantName(val);
-    setTenantSlug(slugify(val));
+    const nextSlug = slugify(val);
+    setTenantSlug(nextSlug);
+    if (!publicSlugEdited) {
+      setPublicSlug(val.trim() ? suggestStorePublicSlug(val) : '');
+    }
   };
 
   const handleStoreNameChange = (val: string) => {
@@ -836,6 +871,9 @@ export default function OnboardingPage() {
         store: {
           name: storeName.trim(),
           slug: storeSlug.trim(),
+          ...(publicSlug.trim() && validateStorePublicSlug(publicSlug.trim()).valid
+            ? { publicSlug: publicSlug.trim().toLowerCase().replace(/-+$/g, '') }
+            : {}),
           phone: storePhone.trim(),
           address: {
             street: street.trim(),
@@ -876,6 +914,53 @@ export default function OnboardingPage() {
       }
     }
   };
+
+  React.useEffect(() => {
+    const candidate = publicSlug.trim().toLowerCase().replace(/-+$/g, '');
+    if (authState !== 'ready' || !candidate) {
+      setCheckingPublicSlug(false);
+      setPublicSlugAvailability(null);
+      return;
+    }
+    const local = validateStorePublicSlug(candidate);
+    if (!local.valid) {
+      setCheckingPublicSlug(false);
+      setPublicSlugAvailability({
+        slug: candidate,
+        available: false,
+        reason: local.reason,
+        message: local.message,
+        suggestions: [],
+      });
+      return;
+    }
+    let cancelled = false;
+    setCheckingPublicSlug(true);
+    const timer = setTimeout(async () => {
+      try {
+        const session = await getSupabaseBrowserClient()?.auth.getSession();
+        const token = session?.data.session?.access_token;
+        if (!token || cancelled) return;
+        const res = await apiClient<StorePublicSlugAvailabilityResponse>(
+          `/onboarding/public-link/availability?slug=${encodeURIComponent(candidate)}`,
+          { token },
+        );
+        if (!cancelled) {
+          setPublicSlugAvailability(res);
+          setCheckingPublicSlug(false);
+        }
+      } catch {
+        if (!cancelled) {
+          setCheckingPublicSlug(false);
+          setPublicSlugAvailability(null);
+        }
+      }
+    }, 350);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [authState, publicSlug]);
 
   return (
     <div className="min-h-dvh flex flex-col justify-center items-center p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] bg-background">
@@ -996,8 +1081,81 @@ export default function OnboardingPage() {
                     onChange={(e) => setTenantSlug(slugify(e.target.value))}
                   />
                   <p className="text-xs text-muted-foreground mt-1">
-                    Usaremos este nome no link do seu cardápio. Escolha algo simples e fácil de lembrar.
+                    Usaremos este nome para organizar sua conta.
                   </p>
+                </div>
+
+                <div>
+                  <Label htmlFor="publicSlug">
+                    Link do seu cardápio
+                  </Label>
+                  <div className="flex items-center rounded-md border border-input bg-background focus-within:ring-2 focus-within:ring-ring">
+                    <span className="px-2.5 py-2 text-xs text-muted-foreground border-r border-input bg-muted/40 whitespace-nowrap select-none shrink-0 rounded-l-md">
+                      {storefrontHostPrefix}
+                    </span>
+                    <Input
+                      id="publicSlug"
+                      placeholder="xequemate"
+                      autoComplete="off"
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      value={publicSlug}
+                      onChange={(e) => {
+                        setPublicSlugEdited(true);
+                        setPublicSlug(sanitizeStorePublicSlugDraft(e.target.value));
+                      }}
+                      className="border-0 shadow-none focus-visible:ring-0 min-w-0 text-sm"
+                    />
+                  </div>
+                  <div className="min-h-[1.25rem] mt-1 text-xs">
+                    {checkingPublicSlug && (
+                      <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                        Verificando disponibilidade...
+                      </span>
+                    )}
+                    {!checkingPublicSlug && publicSlug.trim() && publicSlugAvailability && (
+                      <div className="space-y-1">
+                        <span
+                          className={
+                            publicSlugAvailability.available
+                              ? 'inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400 font-medium'
+                              : 'inline-flex items-center gap-1.5 text-destructive font-medium'
+                          }
+                        >
+                          {publicSlugAvailability.available ? (
+                            <CheckCircle2 className="h-3 w-3 shrink-0" />
+                          ) : (
+                            <XCircle className="h-3 w-3 shrink-0" />
+                          )}
+                          {publicSlugAvailability.message}
+                        </span>
+                        {!publicSlugAvailability.available && publicSlugAvailability.suggestions.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-muted-foreground">Você pode escolher uma sugestão ou receber um endereço disponível automaticamente:</span>
+                            {publicSlugAvailability.suggestions.map((suggestion) => (
+                              <button
+                                key={suggestion}
+                                type="button"
+                                onClick={() => {
+                                  setPublicSlugEdited(true);
+                                  setPublicSlug(suggestion);
+                                }}
+                                className="px-2 py-0.5 rounded-full border border-border bg-muted/50 hover:bg-muted text-foreground"
+                              >
+                                {suggestion}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    {!checkingPublicSlug && !publicSlug.trim() && (
+                      <span className="text-muted-foreground">
+                        Se deixar em branco, criaremos um endereço curto automaticamente.
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 <div>

@@ -42,6 +42,7 @@ import {
 } from '@saas/ui';
 import { Permissions } from '@saas/permissions';
 import {
+  buildPublicMenuUrl,
   DEFAULT_STORE_BRANDING_COLORS,
   type BrandingAssetSlot,
   type StorePublicIdentityResponse,
@@ -49,6 +50,7 @@ import {
 import { generateQrCodeDataUrl, generateQrCodeSvg } from '@saas/utils';
 import { PageHeader } from '@/components/page-header';
 import { useMerchantAdmin } from '@/components/merchant-admin-shell';
+import { StorePublicLinkCard } from '@/components/settings/store-public-link-card';
 import { apiClient } from '@/lib/api-client';
 import { useMerchantFetch } from '@/components/merchant-query-provider';
 import {
@@ -123,7 +125,11 @@ function contrastRatio(hexA: string, hexB: string): number {
   return (lighter + 0.05) / (darker + 0.05);
 }
 
-function buildOfficialStorefrontUrl(tenantSlug: string, storeSlug: string): { url: string; error: string | null } {
+function buildOfficialStorefrontUrl(
+  tenantSlug: string,
+  storeSlug: string,
+  publicSlug?: string | null,
+): { url: string; origin: string; error: string | null } {
   const rawBase =
     process.env.NEXT_PUBLIC_STOREFRONT_URL ||
     (typeof window !== 'undefined' ? window.location.origin.replace(':3000', ':3002') : 'http://localhost:3002');
@@ -134,13 +140,15 @@ function buildOfficialStorefrontUrl(tenantSlug: string, storeSlug: string): { ur
     }
     const cleanBase = parsed.origin + parsed.pathname.replace(/\/$/, '');
     return {
-      url: `${cleanBase}/menu/${encodeURIComponent(tenantSlug)}/${encodeURIComponent(storeSlug)}`,
+      url: buildPublicMenuUrl(cleanBase, { tenantSlug, storeSlug, publicSlug }),
+      origin: cleanBase,
       error: null,
     };
   } catch {
     const fallback = typeof window !== 'undefined' ? window.location.origin.replace(':3000', ':3002') : 'http://localhost:3002';
     return {
-      url: `${fallback}/menu/${encodeURIComponent(tenantSlug)}/${encodeURIComponent(storeSlug)}`,
+      url: buildPublicMenuUrl(fallback, { tenantSlug, storeSlug, publicSlug }),
+      origin: fallback,
       error: 'URL pública configurada inválida; utilizando fallback local seguro.',
     };
   }
@@ -264,8 +272,12 @@ export default function StoreBrandingPage() {
   }, [loadBranding]);
 
   const storefrontUrlInfo = React.useMemo(() => {
-    if (!data) return { url: '', error: null as string | null };
-    return buildOfficialStorefrontUrl(data.store.tenantSlug, data.store.slug);
+    if (!data) return { url: '', origin: '', error: null as string | null };
+    return buildOfficialStorefrontUrl(
+      data.store.tenantSlug,
+      data.store.slug,
+      data.store.publicSlug ?? null,
+    );
   }, [data]);
   const storefrontUrl = storefrontUrlInfo.url;
 
@@ -1081,6 +1093,32 @@ export default function StoreBrandingPage() {
               </div>
             </CardContent>
           </Card>
+
+          {/* Link personalizado do cardápio */}
+          {data && storeId && (
+            <StorePublicLinkCard
+              storeId={storeId}
+              storeName={data.store.name}
+              tenantSlug={data.store.tenantSlug}
+              storeSlug={data.store.slug}
+              initialPublicSlug={data.store.publicSlug ?? null}
+              storefrontOrigin={storefrontUrlInfo.origin}
+              canManage={canManage}
+              onUpdated={(nextPublicSlug) => {
+                setData((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        store: {
+                          ...prev.store,
+                          publicSlug: nextPublicSlug,
+                        },
+                      }
+                    : prev,
+                );
+              }}
+            />
+          )}
 
           {/* Link público & QR Code */}
           <Card>
