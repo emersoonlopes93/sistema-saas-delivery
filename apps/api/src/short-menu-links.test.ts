@@ -1,8 +1,10 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, HttpException, NotFoundException } from '@nestjs/common';
 import { PublicCatalogService } from './modules/catalog/public-catalog.service.js';
 import { checkPublicSlugAvailability } from './modules/stores/public-link.helper.js';
+import { OnboardingController, OnboardingPublicLinkRateGuard } from './modules/onboarding/onboarding.controller.js';
+import { OnboardingService } from './modules/onboarding/onboarding.service.js';
 
 function createMockDb(options: {
   active?: Record<string, string>;
@@ -127,6 +129,74 @@ describe('short-menu-links API', () => {
 
     await assert.rejects(() => activeHistSvc.resolvePublicSlug('login'), NotFoundException);
     await assert.rejects(() => activeHistSvc.resolvePublicSlug('ab'), NotFoundException);
+  });
+
+  it('throttles abusive onboarding availability lookups and validates query strictly', async () => {
+    const guard = new OnboardingPublicLinkRateGuard();
+    const ctxFor = (userId: string) =>
+      ({ switchToHttp: () => ({ getRequest: () => ({ user: { id: userId } }) }) }) as any;
+
+    for (let i = 0; i < 60; i += 1) {
+      assert.equal(guard.canActivate(ctxFor('user-a')), true);
+    }
+    assert.throws(
+      () => guard.canActivate(ctxFor('user-a')),
+      (err: unknown) => err instanceof HttpException && err.getStatus() === 429,
+    );
+    // Isolated bucket per user
+    assert.equal(guard.canActivate(ctxFor('user-b')), true);
+
+    const calls: string[] = [];
+    const controller = new OnboardingController({
+      async checkPublicLinkAvailability(_userId: string, slug: string) {
+        calls.push(slug);
+        return { slug, available: true, message: 'Endereço disponível!', suggestions: [] };
+      },
+    } as any);
+
+    const ok = await controller.checkPublicLinkAvailability({ id: 'user-a' }, { slug: 'xequemate' });
+    assert.equal(ok.available, true);
+    assert.deepEqual(calls, ['xequemate']);
+
+    // Oversized slug rejected
+    await assert.rejects(
+      () => controller.checkPublicLinkAvailability({ id: 'user-a' }, { slug: 'a'.repeat(121) }),
+      BadRequestException,
+    );
+
+    // Extra unexpected parameter rejected (strict schema)
+    await assert.rejects(
+      () => controller.checkPublicLinkAvailability({ id: 'user-a' }, { slug: 'abc', tenantId: 't1' }),
+      BadRequestException,
+    );
+  });
+
+  it('blocks ineligible identities from checking onboarding public link availability', async () => {
+    const rpcCalls: string[] = [];
+    const mockSupabase = {
+      getAdminClient: () => ({
+        async rpc(name: string) {
+          rpcCalls.push(name);
+          return { data: false, error: null };
+        },
+        from() {
+          const b = {
+            select() { return b; },
+            eq() { return b; },
+            neq() { return b; },
+            async maybeSingle() { return { data: null, error: null }; },
+          };
+          return b;
+        },
+      }),
+    } as any;
+
+    const svc = new OnboardingService(mockSupabase);
+    await assert.rejects(
+      () => svc.checkPublicLinkAvailability('consumer-user-id', 'xequemate'),
+      ForbiddenException,
+    );
+    assert.deepEqual(rpcCalls, ['is_operational_user_eligible']);
   });
 });
 

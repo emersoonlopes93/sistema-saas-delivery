@@ -26,7 +26,7 @@ function docker(args, opts = {}) {
 function psql(sql, { user = 'postgres', db = 'postgres', ignoreError = false } = {}) {
   try {
     return docker(
-      ['exec', '-i', CONTAINER, 'psql', '-v', 'ON_ERROR_STOP=1', '-U', user, '-d', db, '-At', '-F', '|'],
+      ['exec', '-i', CONTAINER, 'psql', '-v', 'ON_ERROR_STOP=1', '-U', user, '-d', db, '-qAt', '-F', '|'],
       { input: sql },
     ).trim();
   } catch (err) {
@@ -175,7 +175,48 @@ async function main() {
     );
     assert.ok(wrongTenant && typeof wrongTenant === 'object' && /store_not_found/.test(wrongTenant.error));
 
-    console.log('[short-links-pg] ALL CHECKS PASSED (clean, idempotent, RLS/ACL, multi-unit, reserved, history, anti-hijack, reclaim, status, tenant isolation).');
+    // 8. Concurrent claims on the exact same slug: strictly 1 succeeds, 1 fails
+    const { spawn } = require('node:child_process');
+    const runAsyncClaim = (tenantId, storeId, targetSlug) =>
+      new Promise((resolve) => {
+        const proc = spawn(
+          'docker',
+          ['exec', '-i', CONTAINER, 'psql', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-d', 'postgres', '-At', '-F', '|'],
+          { stdio: ['pipe', 'pipe', 'pipe'] },
+        );
+        let stdout = '';
+        let stderr = '';
+        proc.stdout.on('data', (d) => { stdout += d.toString(); });
+        proc.stderr.on('data', (d) => { stderr += d.toString(); });
+        proc.on('close', (code) => resolve({ code, stdout: stdout.trim(), stderr: stderr.trim() }));
+        proc.stdin.end(`SET ROLE service_role;\nSELECT * FROM public.claim_store_public_slug('${tenantId}', '${storeId}', '${targetSlug}', NULL);\n`);
+      });
+
+    const s4 = psql(`INSERT INTO public.stores (tenant_id, name, slug) VALUES ('${t2}', 'Filial 2', 'filial-2') RETURNING id;`);
+    const [raceA, raceB] = await Promise.all([
+      runAsyncClaim(t1, s2, 'disputa-unica'),
+      runAsyncClaim(t2, s4, 'disputa-unica'),
+    ]);
+    const winners = [raceA, raceB].filter((r) => r.code === 0);
+    const losers = [raceA, raceB].filter((r) => r.code !== 0);
+    assert.equal(winners.length, 1, `Expected exactly 1 winner in concurrent claim race, got ${JSON.stringify([raceA, raceB])}`);
+    assert.equal(losers.length, 1, `Expected exactly 1 loser in concurrent claim race, got ${JSON.stringify([raceA, raceB])}`);
+    assert.ok(/public_slug_taken|duplicate key/i.test(losers[0].stderr), `Unexpected loser error: ${losers[0].stderr}`);
+
+    // 9. Direct update trigger guard rejects reserved words and historical hijacking
+    const directReserved = psql(
+      `UPDATE public.stores SET public_slug = 'checkout' WHERE id = '${s4}';`,
+      { ignoreError: true },
+    );
+    assert.ok(directReserved && typeof directReserved === 'object' && /public_slug_reserved/.test(directReserved.error));
+
+    const directHijack = psql(
+      `UPDATE public.stores SET public_slug = 'xequemate-oficial' WHERE id = '${s4}';`,
+      { ignoreError: true },
+    );
+    assert.ok(directHijack && typeof directHijack === 'object' && /public_slug_reserved_by_other_store/.test(directHijack.error));
+
+    console.log('[short-links-pg] ALL CHECKS PASSED (clean, idempotent, RLS/ACL, multi-unit, reserved, history, anti-hijack, reclaim, status, tenant isolation, concurrency, trigger guard).');
   } finally {
     try {
       docker(['rm', '-f', CONTAINER]);

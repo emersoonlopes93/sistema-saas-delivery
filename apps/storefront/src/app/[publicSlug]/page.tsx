@@ -1,5 +1,5 @@
 import type { Metadata, Viewport } from 'next';
-import { notFound, permanentRedirect } from 'next/navigation';
+import { notFound, redirect } from 'next/navigation';
 import { serializePreservedQueryParams } from '@saas/contracts';
 import { buildStoreBasePath, resolveBrandingVersionParam } from '@/lib/pwa-branding';
 import {
@@ -120,7 +120,9 @@ export default async function ShortMenuPage({
     resolved.publicSlug.toLowerCase() !== normalizedIncoming
   ) {
     const query = serializePreservedQueryParams(await searchParams);
-    permanentRedirect(`${resolved.canonicalPath}${query}`);
+    // Use 307 temporary redirect so successive renames or reclaiming an old link
+    // never cause cached permanent redirect (308) loops in consumer browsers.
+    redirect(`${resolved.canonicalPath}${query}`);
   }
 
   const [identityRes, initialMenu] = await Promise.all([

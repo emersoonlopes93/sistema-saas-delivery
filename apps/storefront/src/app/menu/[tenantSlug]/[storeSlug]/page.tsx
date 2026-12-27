@@ -1,5 +1,5 @@
 import type { Metadata, Viewport } from 'next';
-import { permanentRedirect } from 'next/navigation';
+import { redirect } from 'next/navigation';
 import { serializePreservedQueryParams } from '@saas/contracts';
 import { buildStoreBasePath, resolveBrandingVersionParam } from '@/lib/pwa-branding';
 import { fetchInitialMenuSSR, fetchStoreIdentitySSR } from '@/lib/storefront-ssr';
@@ -100,7 +100,8 @@ export default async function Page({
     const legacyPath = buildStoreBasePath(tenantSlug, storeSlug);
     if (canonicalPath !== legacyPath) {
       const query = serializePreservedQueryParams(await searchParams);
-      permanentRedirect(`${canonicalPath}${query}`);
+      // Use 307 temporary redirect to prevent stale browser-cached redirects across renames.
+      redirect(`${canonicalPath}${query}`);
     }
   }
   const initialMenu = await fetchInitialMenuSSR(tenantSlug, storeSlug);

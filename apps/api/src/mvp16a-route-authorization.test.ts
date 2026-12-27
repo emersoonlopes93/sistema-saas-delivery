@@ -47,6 +47,7 @@ const USER_ONLY_AUTH_ALLOWLIST = new Set([
   'GET /onboarding/user-tenants',
   'GET /onboarding/draft',
   'PUT /onboarding/draft',
+  'GET /onboarding/public-link/availability', // read-only slug availability check during onboarding before tenant exists; requires AuthGuard + operational eligibility + OnboardingPublicLinkRateGuard; never reserves/mutates or leaks tenant data
   'GET /onboarding/cep/:cep',
   'GET /onboarding/address-autocomplete',
   'POST /onboarding/address-geocode',
