@@ -7,7 +7,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 
 /**
  * Checks whether a short public menu link is valid and available across BOTH
- * active `stores.public_slug` and historical `store_public_slug_history.slug`.
+ * active, historical and permanently retired addresses.
  * Never leaks information about other tenants/stores when unavailable.
  */
 export async function checkPublicSlugAvailability(
@@ -33,7 +33,7 @@ export async function checkPublicSlugAvailability(
 
   const slug = validation.slug;
 
-  const [activeRes, historyRes] = await Promise.all([
+  const [activeRes, historyRes, reservationRes] = await Promise.all([
     db
       .from('stores')
       .select('id')
@@ -44,10 +44,11 @@ export async function checkPublicSlugAvailability(
       .select('store_id')
       .eq('slug', slug)
       .maybeSingle(),
+    db.from('store_public_slug_reservations').select('owner_store_id').eq('slug', slug).maybeSingle(),
   ]);
 
-  if (activeRes.error || historyRes.error) {
-    throw activeRes.error || historyRes.error;
+  if (activeRes.error || historyRes.error || reservationRes.error) {
+    throw activeRes.error || historyRes.error || reservationRes.error;
   }
 
   if (activeRes.data) {
@@ -78,6 +79,16 @@ export async function checkPublicSlugAvailability(
         suggestions: [],
       };
     }
+    return {
+      slug,
+      available: false,
+      reason: 'historical_reserved',
+      message: 'Este endereço não está disponível. Escolha outro nome.',
+      suggestions: buildStorePublicSlugSuggestions(slug),
+    };
+  }
+
+  if (reservationRes.data && (!currentStoreId || reservationRes.data.owner_store_id !== currentStoreId)) {
     return {
       slug,
       available: false,

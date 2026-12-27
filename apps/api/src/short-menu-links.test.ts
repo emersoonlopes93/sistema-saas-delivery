@@ -9,6 +9,7 @@ import { OnboardingService } from './modules/onboarding/onboarding.service.js';
 function createMockDb(options: {
   active?: Record<string, string>;
   history?: Record<string, string>;
+  reservations?: Record<string, string | null>;
   resolveRow?: Record<string, unknown> | null;
 }) {
   const active = options.active ?? {};
@@ -26,6 +27,9 @@ function createMockDb(options: {
           }
           if (table === 'store_public_slug_history' && col === 'slug') {
             return { data: history[val] ? { store_id: history[val] } : null, error: null };
+          }
+          if (table === 'store_public_slug_reservations' && col === 'slug' && Object.hasOwn(options.reservations ?? {}, val)) {
+            return { data: { owner_store_id: options.reservations![val] }, error: null };
           }
           return { data: null, error: null };
         },
@@ -67,6 +71,17 @@ describe('short-menu-links API', () => {
     const otherHistory = await checkPublicSlugAvailability(db, 'outra-antiga', 'store-1');
     assert.equal(otherHistory.available, false);
     assert.equal(otherHistory.reason, 'historical_reserved');
+  });
+
+  it('never advertises retired addresses as available, even to the original store', async () => {
+    const db = createMockDb({ reservations: { 'loja-excluida': null, 'alias-protegido': 'store-2' } });
+    for (const currentStoreId of [null, 'store-1', 'store-2']) {
+      const retired = await checkPublicSlugAvailability(db, 'loja-excluida', currentStoreId);
+      assert.equal(retired.available, false);
+      assert.equal(retired.reason, 'historical_reserved');
+    }
+    assert.equal((await checkPublicSlugAvailability(db, 'alias-protegido', 'store-1')).available, false);
+    assert.equal((await checkPublicSlugAvailability(db, 'alias-protegido', 'store-2')).available, true);
   });
 
   it('rejects inactive or blocked stores even via historical aliases', async () => {

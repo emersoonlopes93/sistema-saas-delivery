@@ -254,6 +254,47 @@ async function main() {
     const clearErr = psql(`UPDATE public.stores SET public_slug=NULL WHERE public_slug='${nextSlug}';`, { ignoreError: true });
     assert.ok(clearErr && typeof clearErr === 'object' && /public_slug_required/.test(clearErr.error));
 
+    // Ownership survives physical deletion and remains enforced on every allocation path.
+    const ownership = fs.readFileSync(path.join(MIGRATIONS_DIR, '20261230120000_store_public_slug_ownership.sql'), 'utf8');
+    psql(ownership);
+    psql(ownership);
+    assert.equal(psql(`SELECT owner_store_id FROM public.store_public_slug_reservations WHERE slug='xequemate-oficial';`), s1);
+    assert.equal(psql(`SELECT owner_store_id FROM public.store_public_slug_reservations WHERE slug='xequemate';`), s1);
+    assert.equal(psql(`SELECT public_slug IS NULL FROM public.stores WHERE id='${oldStore}';`), 't');
+    assert.equal(psql("SELECT relrowsecurity FROM pg_class WHERE oid='public.store_public_slug_reservations'::regclass;"), 't');
+    assert.equal(psql("SELECT has_table_privilege('authenticated','public.store_public_slug_reservations','SELECT');"), 'f');
+    assert.equal(psql("SELECT has_table_privilege('service_role','public.store_public_slug_reservations','UPDATE');"), 'f');
+    assert.equal(psql("SELECT has_table_privilege('service_role','public.store_public_slug_history','DELETE');"), 'f');
+    psql("GRANT SELECT, UPDATE ON public.stores TO authenticated;");
+    const forbiddenRename = psql(`SET ROLE authenticated; UPDATE public.stores SET public_slug='bypass-direto' WHERE id='${s1}';`, { ignoreError: true });
+    assert.ok(forbiddenRename && typeof forbiddenRename === 'object' && /public_slug_change_requires_claim/.test(forbiddenRename.error));
+    psql(`SET ROLE authenticated; UPDATE public.stores SET name='Nome atualizado' WHERE id='${s1}';`);
+
+    const deletedTenant = psql("INSERT INTO public.tenants(name,slug) VALUES ('Retirada','retirada') RETURNING id;");
+    const deletedStore = psql(`INSERT INTO public.stores(tenant_id,name,slug) VALUES ('${deletedTenant}','Matriz','matriz') RETURNING id;`);
+    // Even a privileged direct rename preserves the old alias.
+    psql(`UPDATE public.stores SET public_slug='retirada-nova' WHERE id='${deletedStore}';`);
+    assert.equal(psql(asService("SELECT canonical_public_slug FROM public.resolve_store_public_slug('retirada');")), 'retirada-nova');
+    psql(asService(`SELECT public_slug FROM public.claim_store_public_slug('${deletedTenant}','${deletedStore}','retirada');`));
+    assert.equal(psql(asService("SELECT canonical_public_slug FROM public.resolve_store_public_slug('retirada-nova');")), 'retirada');
+    psql(`DELETE FROM public.stores WHERE id='${deletedStore}';`);
+    assert.equal(psql("SELECT count(*) FROM public.store_public_slug_reservations WHERE slug IN ('retirada','retirada-nova') AND owner_store_id IS NULL;"), '2');
+    assert.equal(psql(asService("SELECT count(*) FROM public.resolve_store_public_slug('retirada');")), '0');
+    assert.equal(psql(asService("SELECT count(*) FROM public.resolve_store_public_slug('retirada-nova');")), '0');
+    for (const slug of ['retirada', 'retirada-nova']) {
+      const denied = psql(asService(`SELECT * FROM public.claim_store_public_slug('${t2}','${s4}','${slug}');`), { ignoreError: true });
+      assert.ok(denied && typeof denied === 'object' && /public_slug_reserved_by_other_store/.test(denied.error));
+    }
+    assert.equal(psql(`INSERT INTO public.stores(tenant_id,name,slug) VALUES ('${deletedTenant}','Outra matriz','matriz') RETURNING public_slug;`), 'retirada-2');
+    psql(`DELETE FROM public.tenants WHERE id='${deletedTenant}';`);
+    assert.equal(psql("SELECT owner_store_id IS NULL FROM public.store_public_slug_reservations WHERE slug='retirada-2';"), 't');
+    assert.equal(psql("SELECT public.allocate_store_public_slug('retirada');"), 'retirada-3');
+    const deniedInsert = psql(`INSERT INTO public.stores(tenant_id,name,slug,public_slug) VALUES ('${t2}','Intrusa','intrusa','retirada');`, { ignoreError: true });
+    assert.ok(deniedInsert && typeof deniedInsert === 'object' && /public_slug_reserved_by_other_store/.test(deniedInsert.error));
+    // Deletion of a store existing before the ownership upgrade retires every preexisting alias.
+    psql(`DELETE FROM public.tenants WHERE id='${t1}';`);
+    assert.equal(psql("SELECT count(*) FROM public.store_public_slug_reservations WHERE slug IN ('xequemate','xequemate-oficial') AND owner_store_id IS NULL;"), '2');
+
     console.log('[short-links-pg] Suite A PASSED (isolated schema: idempotent, RLS/ACL, multi-unit, reserved, history, anti-hijack, reclaim, status, tenant isolation, concurrency, trigger guard).');
   } finally {
     try {
@@ -263,7 +304,7 @@ async function main() {
     }
   }
 
-  // Suite B: Full 92-migration clean install + upgrade 90 -> 91 -> 92 on supabase/postgres:17.11.0.011
+  // Suite B: Full migration clean install + upgrade 90 -> 94 on supabase/postgres:17.11.0.011
   // Normalizes CRLF -> LF in memory so migration #91 (versioned LF) is verified unchanged on Windows & Linux.
   await runFullMigrationCoexistenceSuite();
 }
@@ -391,6 +432,12 @@ async function runFullMigrationCoexistenceSuite() {
     `));
     assert.equal(Number(dre93.cmvCents), Number(dre90.cmvCents), 'CMV regression after automatic links');
 
+    const m94Name = '20261230120000_store_public_slug_ownership.sql';
+    assert.ok(files.indexOf(m94Name) > files.indexOf(m93Name));
+    dPsql(FULL_CONTAINER, upgradeDb, readLf(m94Name));
+    assert.equal(uSql("SELECT count(*) FROM public.store_public_slug_reservations WHERE slug='coexistencia';"), '1');
+    assert.equal(uSql(`SELECT public_slug IS NULL FROM public.stores WHERE id='${store2Id}';`), 't');
+
     // 2. Clean install of all migrations
     const cleanDb = 'short_links_clean';
     dPsql(FULL_CONTAINER, 'postgres', `CREATE DATABASE ${cleanDb} TEMPLATE template0;`);
@@ -402,7 +449,7 @@ async function runFullMigrationCoexistenceSuite() {
     const cleanChecks = dPsql(
       FULL_CONTAINER,
       cleanDb,
-      "SELECT to_regclass('public.employees') IS NOT NULL AND to_regclass('public.store_public_slug_history') IS NOT NULL AND to_regprocedure('public.claim_store_public_slug(uuid,uuid,text,uuid)') IS NOT NULL;",
+      "SELECT to_regclass('public.employees') IS NOT NULL AND to_regclass('public.store_public_slug_history') IS NOT NULL AND to_regclass('public.store_public_slug_reservations') IS NOT NULL AND to_regprocedure('public.claim_store_public_slug(uuid,uuid,text,uuid)') IS NOT NULL;",
     ).trim();
     assert.equal(cleanChecks, 't');
     console.log(`[short-links-pg] Clean install 1 -> ${files.length} PASSED.`);
