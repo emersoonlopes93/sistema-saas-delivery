@@ -39,6 +39,7 @@ async function waitReady() {
   for (let i = 0; i < 60; i += 1) {
     try {
       docker(['exec', CONTAINER, 'pg_isready', '-U', 'postgres']);
+      docker(['exec', CONTAINER, 'psql', '-U', 'postgres', '-d', 'postgres', '-tAc', 'SELECT 1']);
       return;
     } catch {
       await new Promise((r) => setTimeout(r, 500));
