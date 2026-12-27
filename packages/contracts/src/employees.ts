@@ -28,6 +28,7 @@ export type CompensationRuleType = z.infer<typeof compensationRuleTypeSchema>;
 
 export const EMPLOYEE_ENTRY_TYPES = [
   'daily_work',
+  'hourly_work',
   'monthly_salary',
   'commission',
   'bonus',
@@ -195,6 +196,7 @@ export const listEmployeeEntriesQuerySchema = z.object({
   entryType: z.enum([
     'all',
     'daily_work',
+    'hourly_work',
     'monthly_salary',
     'commission',
     'bonus',
@@ -217,6 +219,7 @@ export type ListEmployeeEntriesQuery = z.infer<typeof listEmployeeEntriesQuerySc
 export const createEmployeeAdvanceSchema = z.object({
   employeeId: z.string().uuid(),
   advanceType: employeeAdvanceTypeSchema.default('advance'),
+  deductible: z.boolean().default(true),
   amountCents: z.number().int().min(1, 'Valor deve ser maior que zero').max(1000000000),
   competenceDate: isoDateSchema,
   dueDate: isoDateSchema,
@@ -374,6 +377,7 @@ export interface EmployeeAdvance {
   employeeName?: string;
   storeId: string;
   advanceType: EmployeeAdvanceType;
+  deductible: boolean;
   amountCents: number;
   appliedAmountCents: number;
   availableAmountCents: number;

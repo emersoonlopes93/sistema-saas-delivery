@@ -178,7 +178,7 @@ CREATE TABLE IF NOT EXISTS public.employee_entries (
   store_id uuid NOT NULL,
   employee_id uuid NOT NULL,
   entry_type text NOT NULL CHECK (
-    entry_type IN ('daily_work', 'monthly_salary', 'commission', 'bonus', 'reimbursement', 'benefit', 'adjustment', 'deduction')
+    entry_type IN ('daily_work', 'hourly_work', 'monthly_salary', 'commission', 'bonus', 'reimbursement', 'benefit', 'adjustment', 'deduction')
   ),
   direction text NOT NULL DEFAULT 'credit' CHECK (direction IN ('credit', 'debit')),
   competence_date date NOT NULL,
@@ -216,6 +216,17 @@ CREATE UNIQUE INDEX IF NOT EXISTS employee_entries_unique_daily_uidx
   ON public.employee_entries (tenant_id, store_id, employee_id, competence_date)
   WHERE entry_type = 'daily_work' AND direction = 'credit' AND status <> 'canceled';
 
+-- Previne salário mensal duplicado ativo para o mesmo funcionário, loja e mês de competência
+CREATE UNIQUE INDEX IF NOT EXISTS employee_entries_unique_monthly_uidx
+  ON public.employee_entries (
+    tenant_id,
+    store_id,
+    employee_id,
+    (EXTRACT(YEAR FROM competence_date)::int),
+    (EXTRACT(MONTH FROM competence_date)::int)
+  )
+  WHERE entry_type = 'monthly_salary' AND direction = 'credit' AND status <> 'canceled';
+
 CREATE INDEX IF NOT EXISTS employee_entries_emp_status_idx
   ON public.employee_entries (tenant_id, store_id, employee_id, status, competence_date DESC);
 
@@ -232,6 +243,7 @@ CREATE TABLE IF NOT EXISTS public.employee_advances (
   advance_type text NOT NULL DEFAULT 'advance' CHECK (
     advance_type IN ('advance', 'benefit_advance', 'reimbursement_advance')
   ),
+  deductible boolean NOT NULL DEFAULT true,
   amount_cents integer NOT NULL CHECK (amount_cents > 0 AND amount_cents <= 1000000000),
   applied_amount_cents integer NOT NULL DEFAULT 0 CHECK (applied_amount_cents >= 0 AND applied_amount_cents <= amount_cents),
   competence_date date NOT NULL,
@@ -467,7 +479,276 @@ FROM PUBLIC, anon, authenticated;
 -- 5. RPCs transacionais atômicas
 -- ============================================================================
 
--- 5.1 Criar vale + obrigação em finance_payables (categoria non_operating)
+-- 5.1 Cadastro e atualização atômicos de funcionários
+CREATE OR REPLACE FUNCTION public.create_employee_atomic(
+  p_tenant_id uuid,
+  p_store_id uuid,
+  p_full_name text,
+  p_role_title text,
+  p_employment_type text,
+  p_phone text,
+  p_email text,
+  p_cpf_last4 text,
+  p_hired_at date,
+  p_linked_user_id uuid,
+  p_store_ids uuid[],
+  p_primary_store_id uuid,
+  p_notes text,
+  p_initial_rule jsonb,
+  p_actor_id uuid
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_store_ids uuid[];
+  v_valid_store_count integer;
+  v_primary_store_id uuid;
+  v_employee public.employees%ROWTYPE;
+  v_rule_row public.employee_compensation_rules%ROWTYPE;
+  v_rule_json jsonb := NULL;
+BEGIN
+  SELECT array_agg(DISTINCT x) INTO v_store_ids FROM unnest(COALESCE(p_store_ids, ARRAY[]::uuid[])) AS x;
+  IF v_store_ids IS NULL OR array_length(v_store_ids, 1) IS NULL THEN
+    RAISE EXCEPTION 'employee_stores_required' USING ERRCODE = 'P0001';
+  END IF;
+
+  SELECT COUNT(*) INTO v_valid_store_count
+  FROM public.stores
+  WHERE tenant_id = p_tenant_id AND id = ANY(v_store_ids);
+
+  IF v_valid_store_count <> array_length(v_store_ids, 1) THEN
+    RAISE EXCEPTION 'invalid_employee_stores' USING ERRCODE = 'P0001';
+  END IF;
+
+  IF p_linked_user_id IS NOT NULL THEN
+    IF NOT EXISTS (
+      SELECT 1 FROM public.tenant_memberships
+      WHERE tenant_id = p_tenant_id AND user_id = p_linked_user_id AND status = 'active'
+    ) THEN
+      RAISE EXCEPTION 'linked_user_not_tenant_member' USING ERRCODE = 'P0001';
+    END IF;
+  END IF;
+
+  v_primary_store_id := CASE
+    WHEN p_primary_store_id IS NOT NULL AND p_primary_store_id = ANY(v_store_ids) THEN p_primary_store_id
+    ELSE v_store_ids[1]
+  END;
+
+  INSERT INTO public.employees (
+    tenant_id, full_name, role_title, employment_type, status,
+    phone, email, cpf_last4, hired_at, linked_user_id, notes, created_by_user_id
+  ) VALUES (
+    p_tenant_id, trim(p_full_name), trim(p_role_title), p_employment_type, 'active',
+    NULLIF(trim(p_phone), ''), NULLIF(trim(p_email), ''), NULLIF(trim(p_cpf_last4), ''),
+    p_hired_at, p_linked_user_id, NULLIF(trim(p_notes), ''), p_actor_id
+  ) RETURNING * INTO v_employee;
+
+  INSERT INTO public.employee_stores (tenant_id, employee_id, store_id, is_primary, active)
+  SELECT p_tenant_id, v_employee.id, sid, (sid = v_primary_store_id), true
+  FROM unnest(v_store_ids) AS sid;
+
+  IF p_initial_rule IS NOT NULL THEN
+    INSERT INTO public.employee_compensation_rules (
+      tenant_id, employee_id, store_id, rule_type, amount_cents, rate_bps,
+      valid_from, active, notes, created_by_user_id
+    ) VALUES (
+      p_tenant_id, v_employee.id, NULL,
+      p_initial_rule->>'ruleType',
+      COALESCE((p_initial_rule->>'amountCents')::integer, 0),
+      COALESCE((p_initial_rule->>'rateBps')::integer, 0),
+      (p_initial_rule->>'validFrom')::date,
+      true,
+      NULLIF(trim(p_initial_rule->>'notes'), ''),
+      p_actor_id
+    ) RETURNING * INTO v_rule_row;
+    v_rule_json := to_jsonb(v_rule_row);
+  END IF;
+
+  INSERT INTO public.employee_audit_logs (
+    tenant_id, store_id, entity_type, entity_id, action, actor_user_id, payload_json
+  ) VALUES (
+    p_tenant_id, p_store_id, 'employee', v_employee.id, 'create', p_actor_id,
+    jsonb_build_object(
+      'full_name', v_employee.full_name,
+      'role_title', v_employee.role_title,
+      'employment_type', v_employee.employment_type,
+      'store_ids', v_store_ids,
+      'linked_user_id', p_linked_user_id
+    )
+  );
+
+  RETURN jsonb_build_object(
+    'employee', to_jsonb(v_employee),
+    'store_ids', v_store_ids,
+    'primary_store_id', v_primary_store_id,
+    'initial_rule', v_rule_json
+  );
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.update_employee_atomic(
+  p_tenant_id uuid,
+  p_store_id uuid,
+  p_employee_id uuid,
+  p_patch jsonb,
+  p_store_ids uuid[],
+  p_primary_store_id uuid,
+  p_actor_id uuid
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_employee public.employees%ROWTYPE;
+  v_store_ids uuid[];
+  v_valid_store_count integer;
+  v_primary_store_id uuid;
+  v_linked_user_id uuid;
+BEGIN
+  SELECT * INTO v_employee
+  FROM public.employees
+  WHERE tenant_id = p_tenant_id AND id = p_employee_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'employee_not_found' USING ERRCODE = 'P0001';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM public.employee_stores
+    WHERE tenant_id = p_tenant_id AND employee_id = p_employee_id AND store_id = p_store_id
+  ) THEN
+    RAISE EXCEPTION 'employee_not_in_store' USING ERRCODE = 'P0001';
+  END IF;
+
+  -- Valida usuário vinculado antes de qualquer mutação
+  IF p_patch ? 'linkedUserId' THEN
+    v_linked_user_id := NULLIF(p_patch->>'linkedUserId', '')::uuid;
+    IF v_linked_user_id IS NOT NULL AND NOT EXISTS (
+      SELECT 1 FROM public.tenant_memberships
+      WHERE tenant_id = p_tenant_id AND user_id = v_linked_user_id AND status = 'active'
+    ) THEN
+      RAISE EXCEPTION 'linked_user_not_tenant_member' USING ERRCODE = 'P0001';
+    END IF;
+  END IF;
+
+  -- Valida lojas antes de qualquer mutação
+  IF p_store_ids IS NOT NULL THEN
+    SELECT array_agg(DISTINCT x) INTO v_store_ids FROM unnest(p_store_ids) AS x;
+    IF v_store_ids IS NULL OR array_length(v_store_ids, 1) IS NULL THEN
+      RAISE EXCEPTION 'employee_stores_required' USING ERRCODE = 'P0001';
+    END IF;
+    SELECT COUNT(*) INTO v_valid_store_count
+    FROM public.stores
+    WHERE tenant_id = p_tenant_id AND id = ANY(v_store_ids);
+    IF v_valid_store_count <> array_length(v_store_ids, 1) THEN
+      RAISE EXCEPTION 'invalid_employee_stores' USING ERRCODE = 'P0001';
+    END IF;
+  END IF;
+
+  UPDATE public.employees
+  SET
+    full_name = CASE WHEN p_patch ? 'fullName' THEN trim(p_patch->>'fullName') ELSE full_name END,
+    role_title = CASE WHEN p_patch ? 'roleTitle' THEN trim(p_patch->>'roleTitle') ELSE role_title END,
+    employment_type = CASE WHEN p_patch ? 'employmentType' THEN p_patch->>'employmentType' ELSE employment_type END,
+    status = CASE WHEN p_patch ? 'status' THEN p_patch->>'status' ELSE status END,
+    phone = CASE WHEN p_patch ? 'phone' THEN NULLIF(trim(p_patch->>'phone'), '') ELSE phone END,
+    email = CASE WHEN p_patch ? 'email' THEN NULLIF(trim(p_patch->>'email'), '') ELSE email END,
+    cpf_last4 = CASE WHEN p_patch ? 'cpfLast4' THEN NULLIF(trim(p_patch->>'cpfLast4'), '') ELSE cpf_last4 END,
+    hired_at = CASE WHEN p_patch ? 'hiredAt' THEN (p_patch->>'hiredAt')::date ELSE hired_at END,
+    terminated_at = CASE WHEN p_patch ? 'terminatedAt' THEN NULLIF(p_patch->>'terminatedAt', '')::date ELSE terminated_at END,
+    linked_user_id = CASE WHEN p_patch ? 'linkedUserId' THEN NULLIF(p_patch->>'linkedUserId', '')::uuid ELSE linked_user_id END,
+    notes = CASE WHEN p_patch ? 'notes' THEN NULLIF(trim(p_patch->>'notes'), '') ELSE notes END
+  WHERE tenant_id = p_tenant_id AND id = p_employee_id
+  RETURNING * INTO v_employee;
+
+  IF p_store_ids IS NOT NULL THEN
+    v_primary_store_id := CASE
+      WHEN p_primary_store_id IS NOT NULL AND p_primary_store_id = ANY(v_store_ids) THEN p_primary_store_id
+      ELSE v_store_ids[1]
+    END;
+
+    UPDATE public.employee_stores
+    SET active = false, is_primary = false
+    WHERE tenant_id = p_tenant_id AND employee_id = p_employee_id;
+
+    INSERT INTO public.employee_stores (tenant_id, employee_id, store_id, is_primary, active)
+    SELECT p_tenant_id, p_employee_id, sid, (sid = v_primary_store_id), true
+    FROM unnest(v_store_ids) AS sid
+    ON CONFLICT (tenant_id, employee_id, store_id)
+    DO UPDATE SET active = true, is_primary = EXCLUDED.is_primary;
+  END IF;
+
+  INSERT INTO public.employee_audit_logs (
+    tenant_id, store_id, entity_type, entity_id, action, actor_user_id, payload_json
+  ) VALUES (
+    p_tenant_id, p_store_id, 'employee', p_employee_id, 'update', p_actor_id,
+    jsonb_build_object('patch', p_patch, 'store_ids', v_store_ids)
+  );
+
+  RETURN jsonb_build_object('ok', true, 'id', p_employee_id, 'status', v_employee.status);
+END;
+$$;
+
+-- 5.2 Cancelar lançamento individual atomicamente (evita corrida cancelamento x acerto)
+CREATE OR REPLACE FUNCTION public.cancel_employee_entry(
+  p_tenant_id uuid,
+  p_store_id uuid,
+  p_entry_id uuid,
+  p_reason text,
+  p_actor_id uuid
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_entry public.employee_entries%ROWTYPE;
+  v_clean_reason text := NULLIF(trim(p_reason), '');
+BEGIN
+  IF v_clean_reason IS NULL OR char_length(v_clean_reason) < 3 THEN
+    RAISE EXCEPTION 'cancel_reason_required' USING ERRCODE = 'P0001';
+  END IF;
+
+  SELECT * INTO v_entry
+  FROM public.employee_entries
+  WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND id = p_entry_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'entry_not_found' USING ERRCODE = 'P0001';
+  END IF;
+
+  IF v_entry.status = 'settled' OR v_entry.settlement_id IS NOT NULL THEN
+    RAISE EXCEPTION 'cannot_cancel_settled_entry' USING ERRCODE = 'P0001';
+  END IF;
+
+  IF v_entry.status = 'canceled' THEN
+    RETURN jsonb_build_object('ok', true, 'id', p_entry_id, 'status', 'canceled', 'replayed', true);
+  END IF;
+
+  UPDATE public.employee_entries
+  SET status = 'canceled',
+      canceled_by_user_id = p_actor_id,
+      canceled_at = now(),
+      cancel_reason = v_clean_reason
+  WHERE id = p_entry_id;
+
+  INSERT INTO public.employee_audit_logs (
+    tenant_id, store_id, entity_type, entity_id, action, actor_user_id, payload_json
+  ) VALUES (
+    p_tenant_id, p_store_id, 'entry', p_entry_id, 'cancel', p_actor_id,
+    jsonb_build_object('reason', v_clean_reason)
+  );
+
+  RETURN jsonb_build_object('ok', true, 'id', p_entry_id, 'status', 'canceled', 'replayed', false);
+END;
+$$;
+
+-- 5.3 Criar vale + obrigação em finance_payables (categoria non_operating)
 CREATE OR REPLACE FUNCTION public.create_employee_advance_payable(
   p_tenant_id uuid,
   p_store_id uuid,
@@ -481,7 +762,8 @@ CREATE OR REPLACE FUNCTION public.create_employee_advance_payable(
   p_notes text,
   p_actor_id uuid,
   p_idempotency_key uuid,
-  p_request_hash text
+  p_request_hash text,
+  p_deductible boolean DEFAULT true
 ) RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -545,11 +827,11 @@ BEGIN
   END IF;
 
   INSERT INTO public.employee_advances (
-    tenant_id, store_id, employee_id, advance_type, amount_cents,
+    tenant_id, store_id, employee_id, advance_type, deductible, amount_cents,
     competence_date, due_date, payment_method, status, description, notes,
     authorized_by_user_id, idempotency_key, request_hash
   ) VALUES (
-    p_tenant_id, p_store_id, p_employee_id, p_advance_type, p_amount_cents,
+    p_tenant_id, p_store_id, p_employee_id, p_advance_type, COALESCE(p_deductible, true), p_amount_cents,
     p_competence_date, p_due_date, p_payment_method, 'pending_payment', trim(p_description), NULLIF(trim(p_notes), ''),
     p_actor_id, p_idempotency_key, p_request_hash
   ) RETURNING id INTO v_advance_id;
@@ -593,7 +875,91 @@ BEGIN
 END;
 $$;
 
--- 5.2 Aprovar fechamento/acerto atomicamente (bloqueia itens e vales, sem dupla contagem)
+-- 5.4 Cancelar vale pendente ainda não pago (ordem de locks: payable -> advance)
+CREATE OR REPLACE FUNCTION public.cancel_employee_advance(
+  p_tenant_id uuid,
+  p_store_id uuid,
+  p_advance_id uuid,
+  p_reason text,
+  p_actor_id uuid
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_payable_id uuid;
+  v_adv public.employee_advances%ROWTYPE;
+  v_payable public.finance_payables%ROWTYPE;
+  v_clean_reason text := NULLIF(trim(p_reason), '');
+BEGIN
+  IF v_clean_reason IS NULL OR char_length(v_clean_reason) < 3 THEN
+    RAISE EXCEPTION 'cancel_reason_required' USING ERRCODE = 'P0001';
+  END IF;
+
+  SELECT payable_id INTO v_payable_id
+  FROM public.employee_advances
+  WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND id = p_advance_id;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'advance_not_found' USING ERRCODE = 'P0001';
+  END IF;
+
+  -- Lock consistente: finance_payables antes de employee_advances
+  IF v_payable_id IS NOT NULL THEN
+    SELECT * INTO v_payable
+    FROM public.finance_payables
+    WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND id = v_payable_id
+    FOR UPDATE;
+  END IF;
+
+  SELECT * INTO v_adv
+  FROM public.employee_advances
+  WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND id = p_advance_id
+  FOR UPDATE;
+
+  IF v_adv.status = 'canceled' THEN
+    RETURN jsonb_build_object('ok', true, 'advance_id', p_advance_id, 'status', 'canceled', 'replayed', true);
+  END IF;
+
+  IF v_adv.applied_amount_cents > 0 THEN
+    RAISE EXCEPTION 'cannot_cancel_applied_advance' USING ERRCODE = 'P0001';
+  END IF;
+
+  IF v_payable_id IS NOT NULL AND v_payable.paid_amount_cents > 0 THEN
+    RAISE EXCEPTION 'cannot_cancel_paid_advance' USING ERRCODE = 'P0001';
+  END IF;
+
+  PERFORM pg_catalog.set_config('app.employee_internal', 'on', true);
+
+  IF v_payable_id IS NOT NULL THEN
+    UPDATE public.finance_payables
+    SET status = 'canceled',
+        canceled_by_user_id = p_actor_id,
+        canceled_at = now(),
+        cancel_reason = v_clean_reason
+    WHERE id = v_payable_id;
+  END IF;
+
+  UPDATE public.employee_advances
+  SET status = 'canceled',
+      canceled_by_user_id = p_actor_id,
+      canceled_at = now(),
+      cancel_reason = v_clean_reason
+  WHERE id = p_advance_id;
+
+  INSERT INTO public.employee_audit_logs (
+    tenant_id, store_id, entity_type, entity_id, action, actor_user_id, payload_json
+  ) VALUES (
+    p_tenant_id, p_store_id, 'advance', p_advance_id, 'cancel', p_actor_id,
+    jsonb_build_object('reason', v_clean_reason, 'payable_id', v_payable_id)
+  );
+
+  RETURN jsonb_build_object('ok', true, 'advance_id', p_advance_id, 'status', 'canceled', 'replayed', false);
+END;
+$$;
+
+-- 5.5 Aprovar fechamento/acerto atomicamente (bloqueia itens e vales, sem dupla contagem)
 CREATE OR REPLACE FUNCTION public.approve_employee_settlement(
   p_tenant_id uuid,
   p_store_id uuid,
@@ -670,6 +1036,14 @@ BEGIN
     RAISE EXCEPTION 'employee_not_found' USING ERRCODE = 'P0001';
   END IF;
 
+  -- Verifica se o funcionário já teve vínculo com a loja (permite fechar histórico após inativação)
+  IF NOT EXISTS (
+    SELECT 1 FROM public.employee_stores
+    WHERE tenant_id = p_tenant_id AND employee_id = p_employee_id AND store_id = p_store_id
+  ) THEN
+    RAISE EXCEPTION 'employee_not_in_store' USING ERRCODE = 'P0001';
+  END IF;
+
   -- Revalida idempotência após lock
   SELECT * INTO v_existing
   FROM public.employee_settlements
@@ -689,6 +1063,19 @@ BEGIN
       'net_payable_cents', v_existing.net_payable_cents,
       'status', v_existing.status
     );
+  END IF;
+
+  -- Impede sobreposição de período para o mesmo funcionário, loja e periodicidade
+  IF EXISTS (
+    SELECT 1 FROM public.employee_settlements
+    WHERE tenant_id = p_tenant_id
+      AND store_id = p_store_id
+      AND employee_id = p_employee_id
+      AND period_type = p_period_type
+      AND status <> 'canceled'
+      AND daterange(period_start, period_end, '[]') && daterange(p_period_start, p_period_end, '[]')
+  ) THEN
+    RAISE EXCEPTION 'settlement_period_overlaps_existing' USING ERRCODE = 'P0001';
   END IF;
 
   SELECT COUNT(DISTINCT x) INTO v_expected_count FROM unnest(p_entry_ids) AS x;
@@ -719,6 +1106,18 @@ BEGIN
     RAISE EXCEPTION 'settlement_entry_unavailable_or_already_settled' USING ERRCODE = 'P0001';
   END IF;
 
+  -- Valida que todos os lançamentos selecionados pertencem ao período do fechamento
+  IF EXISTS (
+    SELECT 1 FROM public.employee_entries
+    WHERE tenant_id = p_tenant_id
+      AND store_id = p_store_id
+      AND employee_id = p_employee_id
+      AND id = ANY(p_entry_ids)
+      AND (competence_date < p_period_start OR competence_date > p_period_end)
+  ) THEN
+    RAISE EXCEPTION 'settlement_entry_outside_period' USING ERRCODE = 'P0001';
+  END IF;
+
   -- Valida e soma os abatimentos de vales sob lock
   IF p_advance_offsets IS NOT NULL AND jsonb_array_length(p_advance_offsets) > 0 THEN
     FOR v_offset IN
@@ -747,6 +1146,10 @@ BEGIN
 
       IF v_adv.status NOT IN ('paid', 'partially_applied') THEN
         RAISE EXCEPTION 'advance_not_eligible_for_offset' USING ERRCODE = 'P0001';
+      END IF;
+
+      IF NOT v_adv.deductible THEN
+        RAISE EXCEPTION 'advance_not_deductible' USING ERRCODE = 'P0001';
       END IF;
 
       v_available := v_adv.amount_cents - v_adv.applied_amount_cents;
@@ -888,17 +1291,30 @@ SECURITY DEFINER
 SET search_path = ''
 AS $$
 DECLARE
+  v_payable_id uuid;
   v_settlement public.employee_settlements%ROWTYPE;
   v_res jsonb;
 BEGIN
-  SELECT * INTO v_settlement
+  -- Leitura leve sem lock para obter o payable_id e manter ordem única de locks (payable -> settlement)
+  SELECT payable_id INTO v_payable_id
   FROM public.employee_settlements
-  WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND id = p_settlement_id
-  FOR UPDATE;
+  WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND id = p_settlement_id;
 
   IF NOT FOUND THEN
     RAISE EXCEPTION 'settlement_not_found' USING ERRCODE = 'P0001';
   END IF;
+
+  IF v_payable_id IS NOT NULL THEN
+    PERFORM 1
+    FROM public.finance_payables
+    WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND id = v_payable_id
+    FOR UPDATE;
+  END IF;
+
+  SELECT * INTO v_settlement
+  FROM public.employee_settlements
+  WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND id = p_settlement_id
+  FOR UPDATE;
 
   IF v_settlement.status = 'canceled' THEN
     RAISE EXCEPTION 'settlement_canceled' USING ERRCODE = 'P0001';
@@ -1050,8 +1466,20 @@ REVOKE ALL ON FUNCTION public.sync_employee_payable_status() FROM PUBLIC, anon, 
 REVOKE ALL ON FUNCTION public.ensure_default_finance_categories(uuid) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.ensure_default_finance_categories(uuid) TO service_role;
 
-REVOKE ALL ON FUNCTION public.create_employee_advance_payable(uuid, uuid, uuid, text, integer, date, date, text, text, text, uuid, uuid, text) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.create_employee_advance_payable(uuid, uuid, uuid, text, integer, date, date, text, text, text, uuid, uuid, text) TO service_role;
+REVOKE ALL ON FUNCTION public.create_employee_atomic(uuid, uuid, text, text, text, text, text, text, date, uuid, uuid[], uuid, text, jsonb, uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.create_employee_atomic(uuid, uuid, text, text, text, text, text, text, date, uuid, uuid[], uuid, text, jsonb, uuid) TO service_role;
+
+REVOKE ALL ON FUNCTION public.update_employee_atomic(uuid, uuid, uuid, jsonb, uuid[], uuid, uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.update_employee_atomic(uuid, uuid, uuid, jsonb, uuid[], uuid, uuid) TO service_role;
+
+REVOKE ALL ON FUNCTION public.cancel_employee_entry(uuid, uuid, uuid, text, uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.cancel_employee_entry(uuid, uuid, uuid, text, uuid) TO service_role;
+
+REVOKE ALL ON FUNCTION public.create_employee_advance_payable(uuid, uuid, uuid, text, integer, date, date, text, text, text, uuid, uuid, text, boolean) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.create_employee_advance_payable(uuid, uuid, uuid, text, integer, date, date, text, text, text, uuid, uuid, text, boolean) TO service_role;
+
+REVOKE ALL ON FUNCTION public.cancel_employee_advance(uuid, uuid, uuid, text, uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.cancel_employee_advance(uuid, uuid, uuid, text, uuid) TO service_role;
 
 REVOKE ALL ON FUNCTION public.approve_employee_settlement(uuid, uuid, uuid, text, date, date, date, date, uuid[], jsonb, text, uuid, uuid, text) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.approve_employee_settlement(uuid, uuid, uuid, text, date, date, date, date, uuid[], jsonb, text, uuid, uuid, text) TO service_role;

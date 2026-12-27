@@ -48,6 +48,30 @@ function mapEmployeeRpcError(error: { message?: string; code?: string }): never 
   if (msg.includes('employee_not_in_store')) {
     throw new BadRequestException('Este funcionário não está vinculado à loja selecionada');
   }
+  if (msg.includes('invalid_employee_stores') || msg.includes('employee_stores_required')) {
+    throw new BadRequestException('Uma ou mais lojas selecionadas são inválidas para esta empresa');
+  }
+  if (msg.includes('linked_user_not_tenant_member')) {
+    throw new BadRequestException('O usuário vinculado precisa ser um membro desta empresa');
+  }
+  if (msg.includes('entry_not_found')) {
+    throw new NotFoundException('Lançamento não encontrado');
+  }
+  if (msg.includes('cannot_cancel_settled_entry')) {
+    throw new ConflictException('Não é possível cancelar um lançamento já fechado em acerto');
+  }
+  if (msg.includes('cannot_cancel_applied_advance') || msg.includes('cannot_cancel_paid_advance')) {
+    throw new ConflictException('Não é possível cancelar um vale que já foi pago ou abatido');
+  }
+  if (msg.includes('advance_not_deductible')) {
+    throw new BadRequestException('Este vale foi marcado como não descontável e não pode ser abatido do acerto');
+  }
+  if (msg.includes('settlement_entry_outside_period')) {
+    throw new BadRequestException('Todos os lançamentos selecionados devem pertencer ao período informado');
+  }
+  if (msg.includes('settlement_period_overlaps_existing')) {
+    throw new ConflictException('Já existe um acerto ativo com período sobreposto para este funcionário e periodicidade');
+  }
   if (msg.includes('advance_not_found')) {
     throw new NotFoundException('Vale ou adiantamento não encontrado');
   }
@@ -86,6 +110,9 @@ function mapEmployeeRpcError(error: { message?: string; code?: string }): never 
   }
   if (msg.includes('cancel_reason_required')) {
     throw new BadRequestException('Informe um motivo válido para o cancelamento');
+  }
+  if (msg.includes('employee_entries_unique_monthly_uidx')) {
+    throw new ConflictException('Já existe um lançamento de salário mensal ativo para este funcionário nesta competência');
   }
   if (msg.includes('employee_entries_unique_daily_uidx') || error.code === '23505') {
     throw new ConflictException('Já existe um registro de diária ativo para este funcionário nesta data');
@@ -170,6 +197,28 @@ export class EmployeesService {
     };
   }
 
+  private resolveActiveRule(
+    rules: EmployeeCompensationRule[],
+    storeId: string,
+    referenceDate = new Date().toISOString().slice(0, 10),
+  ): EmployeeCompensationRule | null {
+    const eligible = rules.filter(
+      (r) =>
+        r.active &&
+        r.validFrom <= referenceDate &&
+        (!r.validTo || r.validTo >= referenceDate) &&
+        (!r.storeId || r.storeId === storeId),
+    );
+    if (eligible.length === 0) return null;
+    eligible.sort((a, b) => {
+      const aStoreSpec = a.storeId === storeId ? 1 : 0;
+      const bStoreSpec = b.storeId === storeId ? 1 : 0;
+      if (aStoreSpec !== bStoreSpec) return bStoreSpec - aStoreSpec;
+      return a.validFrom < b.validFrom ? 1 : a.validFrom > b.validFrom ? -1 : 0;
+    });
+    return eligible[0];
+  }
+
   private mapAdvance(row: any, employeeName?: string): EmployeeAdvance {
     const amountCents = Number(row.amount_cents ?? 0);
     const appliedAmountCents = Number(row.applied_amount_cents ?? 0);
@@ -179,6 +228,7 @@ export class EmployeesService {
       employeeName: employeeName ?? row.employees?.full_name,
       storeId: row.store_id,
       advanceType: row.advance_type,
+      deductible: row.deductible !== false,
       amountCents,
       appliedAmountCents,
       availableAmountCents: Math.max(0, amountCents - appliedAmountCents),
@@ -380,9 +430,10 @@ export class EmployeesService {
         .in('employee_id', ids),
       this.db
         .from('tenant_memberships')
-        .select('user_id')
+        .select('user_id, roles!inner(code)')
         .eq('tenant_id', tenantId)
-        .eq('role', 'driver'),
+        .eq('status', 'active')
+        .eq('roles.code', 'driver'),
     ]);
 
     const driverUserIds = new Set((driverMemberships ?? []).map((m: any) => m.user_id as string));
@@ -428,10 +479,15 @@ export class EmployeesService {
           .in('employee_id', ids),
       ]);
 
+      const rulesGrouped = new Map<string, EmployeeCompensationRule[]>();
       for (const r of rules ?? []) {
-        if (!rulesByEmp.has(r.employee_id)) {
-          rulesByEmp.set(r.employee_id, this.mapRule(r));
-        }
+        const list = rulesGrouped.get(r.employee_id) ?? [];
+        list.push(this.mapRule(r));
+        rulesGrouped.set(r.employee_id, list);
+      }
+      for (const [eid, list] of rulesGrouped.entries()) {
+        const resolved = this.resolveActiveRule(list, storeId);
+        if (resolved) rulesByEmp.set(eid, resolved);
       }
       for (const p of pending ?? []) {
         const cur = pendingByEmp.get(p.employee_id) ?? { count: 0, cents: 0 };
@@ -484,92 +540,36 @@ export class EmployeesService {
     input: CreateEmployeeInput,
     canManageCompensation: boolean,
   ): Promise<EmployeeSummary> {
-    const storeIds = Array.from(new Set(input.storeIds));
-    const { data: validStores, error: storeErr } = await this.db
+    const { data, error } = await this.db.rpc('create_employee_atomic', {
+      p_tenant_id: tenantId,
+      p_store_id: storeId,
+      p_full_name: input.fullName.trim(),
+      p_role_title: input.roleTitle.trim(),
+      p_employment_type: input.employmentType,
+      p_phone: input.phone?.trim() || null,
+      p_email: input.email?.trim() || null,
+      p_cpf_last4: input.cpfLast4?.trim() || null,
+      p_hired_at: input.hiredAt,
+      p_linked_user_id: input.linkedUserId ?? null,
+      p_store_ids: Array.from(new Set(input.storeIds)),
+      p_primary_store_id: input.primaryStoreId ?? null,
+      p_notes: input.notes?.trim() || null,
+      p_initial_rule: input.initialRule && canManageCompensation ? input.initialRule : null,
+      p_actor_id: actorId,
+    });
+
+    if (error) {
+      mapEmployeeRpcError(error);
+    }
+
+    const emp = (data as any).employee;
+    const storeIds: string[] = (data as any).store_ids ?? [];
+    const primaryStoreId: string = (data as any).primary_store_id ?? storeIds[0];
+    const { data: validStores } = await this.db
       .from('stores')
       .select('id, name')
       .eq('tenant_id', tenantId)
       .in('id', storeIds);
-
-    if (storeErr || !validStores || validStores.length !== storeIds.length) {
-      throw new BadRequestException('Uma ou mais lojas selecionadas são inválidas para esta empresa');
-    }
-
-    const { data: emp, error } = await this.db
-      .from('employees')
-      .insert({
-        tenant_id: tenantId,
-        full_name: input.fullName.trim(),
-        role_title: input.roleTitle.trim(),
-        employment_type: input.employmentType,
-        status: 'active',
-        phone: input.phone?.trim() || null,
-        email: input.email?.trim() || null,
-        cpf_last4: input.cpfLast4?.trim() || null,
-        hired_at: input.hiredAt,
-        linked_user_id: input.linkedUserId ?? null,
-        notes: input.notes?.trim() || null,
-        created_by_user_id: actorId,
-      })
-      .select('*')
-      .single();
-
-    if (error) {
-      throw new InternalServerErrorException('Não foi possível cadastrar o funcionário');
-    }
-
-    const primaryStoreId = input.primaryStoreId && storeIds.includes(input.primaryStoreId)
-      ? input.primaryStoreId
-      : storeIds[0];
-
-    await this.db.from('employee_stores').insert(
-      storeIds.map((sid) => ({
-        tenant_id: tenantId,
-        employee_id: emp.id,
-        store_id: sid,
-        is_primary: sid === primaryStoreId,
-        active: true,
-      })),
-    );
-
-    let createdRule: EmployeeCompensationRule | null = null;
-    if (input.initialRule && canManageCompensation) {
-      const { data: ruleRow, error: ruleErr } = await this.db
-        .from('employee_compensation_rules')
-        .insert({
-          tenant_id: tenantId,
-          employee_id: emp.id,
-          store_id: null,
-          rule_type: input.initialRule.ruleType,
-          amount_cents: input.initialRule.amountCents,
-          rate_bps: input.initialRule.rateBps,
-          valid_from: input.initialRule.validFrom,
-          active: true,
-          notes: input.initialRule.notes?.trim() || null,
-          created_by_user_id: actorId,
-        })
-        .select('*')
-        .single();
-
-      if (!ruleErr && ruleRow) {
-        createdRule = this.mapRule(ruleRow);
-      }
-    }
-
-    await this.db.from('employee_audit_logs').insert({
-      tenant_id: tenantId,
-      store_id: storeId,
-      entity_type: 'employee',
-      entity_id: emp.id,
-      action: 'create',
-      actor_user_id: actorId,
-      payload_json: {
-        full_name: emp.full_name,
-        role_title: emp.role_title,
-        employment_type: emp.employment_type,
-        store_ids: storeIds,
-      },
-    });
 
     return {
       id: emp.id,
@@ -583,7 +583,7 @@ export class EmployeesService {
       hiredAt: emp.hired_at,
       terminatedAt: emp.terminated_at ?? null,
       linkedUserId: emp.linked_user_id ?? null,
-      stores: validStores.map((s: any) => ({
+      stores: (validStores ?? []).map((s: any) => ({
         storeId: s.id,
         storeName: s.name,
         isPrimary: s.id === primaryStoreId,
@@ -591,7 +591,14 @@ export class EmployeesService {
       notes: emp.notes ?? null,
       createdAt: emp.created_at,
       updatedAt: emp.updated_at,
-      ...(canManageCompensation ? { currentRule: createdRule, pendingEntriesCount: 0, pendingAmountCents: 0, openAdvancesCents: 0 } : {}),
+      ...(canManageCompensation
+        ? {
+            currentRule: (data as any).initial_rule ? this.mapRule((data as any).initial_rule) : null,
+            pendingEntriesCount: 0,
+            pendingAmountCents: 0,
+            openAdvancesCents: 0,
+          }
+        : {}),
     };
   }
 
@@ -614,10 +621,11 @@ export class EmployeesService {
     if (emp.linked_user_id) {
       const { data: drv } = await this.db
         .from('tenant_memberships')
-        .select('id')
+        .select('id, roles!inner(code)')
         .eq('tenant_id', tenantId)
         .eq('user_id', emp.linked_user_id)
-        .eq('role', 'driver')
+        .eq('status', 'active')
+        .eq('roles.code', 'driver')
         .maybeSingle();
       hasDriverProfileWarning = Boolean(drv);
     }
@@ -683,11 +691,12 @@ export class EmployeesService {
         .limit(50),
     ]);
 
-    base.currentRule = rules && rules[0] ? this.mapRule(rules[0]) : null;
+    const mappedRules = (rules ?? []).map((r: any) => this.mapRule(r));
+    base.currentRule = this.resolveActiveRule(mappedRules, storeId);
     return {
       employee: base,
       canViewCompensation: true,
-      rules: (rules ?? []).map((r: any) => this.mapRule(r)),
+      rules: mappedRules,
       entries: (entries ?? []).map((e: any) => this.mapEntry(e, emp.full_name)),
       advances: (advances ?? []).map((a: any) => this.mapAdvance(a, emp.full_name)),
       settlements: (settlements ?? []).map((s: any) => this.mapSettlement(s, emp.full_name)),
@@ -701,79 +710,33 @@ export class EmployeesService {
     actorId: string,
     input: UpdateEmployeeInput,
   ) {
-    await this.ensureEmployeeInStore(tenantId, storeId, employeeId);
-
     const patch: Record<string, unknown> = {};
-    if (input.fullName !== undefined) patch.full_name = input.fullName.trim();
-    if (input.roleTitle !== undefined) patch.role_title = input.roleTitle.trim();
-    if (input.employmentType !== undefined) patch.employment_type = input.employmentType;
+    if (input.fullName !== undefined) patch.fullName = input.fullName.trim();
+    if (input.roleTitle !== undefined) patch.roleTitle = input.roleTitle.trim();
+    if (input.employmentType !== undefined) patch.employmentType = input.employmentType;
     if (input.status !== undefined) patch.status = input.status;
     if (input.phone !== undefined) patch.phone = input.phone?.trim() || null;
     if (input.email !== undefined) patch.email = input.email?.trim() || null;
-    if (input.cpfLast4 !== undefined) patch.cpf_last4 = input.cpfLast4?.trim() || null;
-    if (input.hiredAt !== undefined) patch.hired_at = input.hiredAt;
-    if (input.terminatedAt !== undefined) patch.terminated_at = input.terminatedAt;
-    if (input.linkedUserId !== undefined) patch.linked_user_id = input.linkedUserId;
+    if (input.cpfLast4 !== undefined) patch.cpfLast4 = input.cpfLast4?.trim() || null;
+    if (input.hiredAt !== undefined) patch.hiredAt = input.hiredAt;
+    if (input.terminatedAt !== undefined) patch.terminatedAt = input.terminatedAt ?? null;
+    if (input.linkedUserId !== undefined) patch.linkedUserId = input.linkedUserId ?? null;
     if (input.notes !== undefined) patch.notes = input.notes?.trim() || null;
 
-    if (Object.keys(patch).length > 0) {
-      const { error } = await this.db
-        .from('employees')
-        .update(patch)
-        .eq('tenant_id', tenantId)
-        .eq('id', employeeId);
-      if (error) {
-        throw new InternalServerErrorException('Não foi possível atualizar funcionário');
-      }
-    }
-
-    if (input.storeIds) {
-      const uniqueIds = Array.from(new Set(input.storeIds));
-      const { data: validStores } = await this.db
-        .from('stores')
-        .select('id')
-        .eq('tenant_id', tenantId)
-        .in('id', uniqueIds);
-      if (!validStores || validStores.length !== uniqueIds.length) {
-        throw new BadRequestException('Uma ou mais lojas inválidas');
-      }
-      const primaryStoreId = input.primaryStoreId && uniqueIds.includes(input.primaryStoreId)
-        ? input.primaryStoreId
-        : uniqueIds[0];
-
-      await this.db
-        .from('employee_stores')
-        .update({ active: false, is_primary: false })
-        .eq('tenant_id', tenantId)
-        .eq('employee_id', employeeId);
-
-      for (const sid of uniqueIds) {
-        await this.db
-          .from('employee_stores')
-          .upsert(
-            {
-              tenant_id: tenantId,
-              employee_id: employeeId,
-              store_id: sid,
-              is_primary: sid === primaryStoreId,
-              active: true,
-            },
-            { onConflict: 'tenant_id,employee_id,store_id' },
-          );
-      }
-    }
-
-    await this.db.from('employee_audit_logs').insert({
-      tenant_id: tenantId,
-      store_id: storeId,
-      entity_type: 'employee',
-      entity_id: employeeId,
-      action: 'update',
-      actor_user_id: actorId,
-      payload_json: patch,
+    const { data, error } = await this.db.rpc('update_employee_atomic', {
+      p_tenant_id: tenantId,
+      p_store_id: storeId,
+      p_employee_id: employeeId,
+      p_patch: patch,
+      p_store_ids: input.storeIds ? Array.from(new Set(input.storeIds)) : null,
+      p_primary_store_id: input.primaryStoreId ?? null,
+      p_actor_id: actorId,
     });
 
-    return { ok: true, id: employeeId };
+    if (error) {
+      mapEmployeeRpcError(error);
+    }
+    return data;
   }
 
   // ===========================================================================
@@ -878,9 +841,12 @@ export class EmployeesService {
       entryType: input.entryType,
       direction,
       competenceDate: input.competenceDate,
+      referenceStart: input.referenceStart ?? null,
+      referenceEnd: input.referenceEnd ?? null,
       quantity: input.quantity,
       unitAmountCents: input.unitAmountCents,
       description: input.description.trim(),
+      notes: input.notes?.trim() ?? null,
     });
 
     const { data: existing } = await this.db
@@ -951,49 +917,18 @@ export class EmployeesService {
     actorId: string,
     input: CancelEmployeeItemInput,
   ) {
-    const { data: entry, error } = await this.db
-      .from('employee_entries')
-      .select('*')
-      .eq('tenant_id', tenantId)
-      .eq('store_id', storeId)
-      .eq('id', entryId)
-      .maybeSingle();
-
-    if (error || !entry) {
-      throw new NotFoundException('Lançamento não encontrado');
-    }
-    if (entry.status === 'settled' || entry.settlement_id) {
-      throw new ConflictException('Não é possível cancelar um lançamento já fechado em acerto');
-    }
-    if (entry.status === 'canceled') {
-      return { ok: true, id: entryId, status: 'canceled' };
-    }
-
-    const { error: updErr } = await this.db
-      .from('employee_entries')
-      .update({
-        status: 'canceled',
-        canceled_by_user_id: actorId,
-        canceled_at: new Date().toISOString(),
-        cancel_reason: input.reason.trim(),
-      })
-      .eq('id', entryId);
-
-    if (updErr) {
-      throw new InternalServerErrorException('Não foi possível cancelar lançamento');
-    }
-
-    await this.db.from('employee_audit_logs').insert({
-      tenant_id: tenantId,
-      store_id: storeId,
-      entity_type: 'entry',
-      entity_id: entryId,
-      action: 'cancel',
-      actor_user_id: actorId,
-      payload_json: { reason: input.reason.trim() },
+    const { data, error } = await this.db.rpc('cancel_employee_entry', {
+      p_tenant_id: tenantId,
+      p_store_id: storeId,
+      p_entry_id: entryId,
+      p_reason: input.reason.trim(),
+      p_actor_id: actorId,
     });
 
-    return { ok: true, id: entryId, status: 'canceled' };
+    if (error) {
+      mapEmployeeRpcError(error);
+    }
+    return data;
   }
 
   // ===========================================================================
@@ -1028,13 +963,17 @@ export class EmployeesService {
     actorId: string,
     input: CreateEmployeeAdvanceInput,
   ) {
+    const deductible = input.deductible !== false;
     const requestHash = hashPayload({
       employeeId: input.employeeId,
       advanceType: input.advanceType,
+      deductible,
       amountCents: input.amountCents,
       competenceDate: input.competenceDate,
       dueDate: input.dueDate,
+      paymentMethod: input.paymentMethod ?? null,
       description: input.description.trim(),
+      notes: input.notes?.trim() ?? null,
     });
 
     const { data, error } = await this.db.rpc('create_employee_advance_payable', {
@@ -1051,6 +990,28 @@ export class EmployeesService {
       p_actor_id: actorId,
       p_idempotency_key: input.idempotencyKey,
       p_request_hash: requestHash,
+      p_deductible: deductible,
+    });
+
+    if (error) {
+      mapEmployeeRpcError(error);
+    }
+    return data;
+  }
+
+  async cancelAdvance(
+    tenantId: string,
+    storeId: string,
+    advanceId: string,
+    actorId: string,
+    input: CancelEmployeeItemInput,
+  ) {
+    const { data, error } = await this.db.rpc('cancel_employee_advance', {
+      p_tenant_id: tenantId,
+      p_store_id: storeId,
+      p_advance_id: advanceId,
+      p_reason: input.reason.trim(),
+      p_actor_id: actorId,
     });
 
     if (error) {
@@ -1088,7 +1049,9 @@ export class EmployeesService {
       payableId: adv.payable_id,
       amountCents: input.amountCents,
       paymentMethod: input.paymentMethod,
-      proofReference: input.proofReference ?? null,
+      settledAt: input.settledAt ?? null,
+      proofReference: input.proofReference?.trim() ?? null,
+      notes: input.notes?.trim() ?? null,
     });
 
     const { data, error } = await this.db.rpc('settle_finance_payable', {
@@ -1147,7 +1110,7 @@ export class EmployeesService {
     const mappedEntries = (entries ?? []).map((e: any) => this.mapEntry(e, emp.full_name));
     const mappedAdvances = (advances ?? [])
       .map((a: any) => this.mapAdvance(a, emp.full_name))
-      .filter((a: EmployeeAdvance) => a.availableAmountCents > 0);
+      .filter((a: EmployeeAdvance) => a.deductible && a.availableAmountCents > 0);
 
     const grossEarningsCents = mappedEntries
       .filter((e: EmployeeEntry) => e.direction === 'credit')
@@ -1218,6 +1181,7 @@ export class EmployeesService {
       dueDate: input.dueDate,
       entryIds: [...input.entryIds].sort(),
       advanceOffsets: [...input.advanceOffsets].sort((a, b) => a.advanceId.localeCompare(b.advanceId)),
+      notes: input.notes?.trim() ?? null,
     });
 
     const { data, error } = await this.db.rpc('approve_employee_settlement', {
@@ -1254,7 +1218,9 @@ export class EmployeesService {
       settlementId,
       amountCents: input.amountCents,
       paymentMethod: input.paymentMethod,
-      proofReference: input.proofReference ?? null,
+      settledAt: input.settledAt ?? null,
+      proofReference: input.proofReference?.trim() ?? null,
+      notes: input.notes?.trim() ?? null,
     });
 
     const { data, error } = await this.db.rpc('record_employee_settlement_payment', {

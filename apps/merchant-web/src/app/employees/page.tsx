@@ -452,15 +452,39 @@ export default function EmployeesPage() {
                       {ADVANCE_STATUS_LABELS[adv.status] ?? adv.status}
                     </td>
                     <td className="whitespace-nowrap px-4 py-3 text-right">
-                      {canPay && adv.status === 'pending_payment' && (
-                        <button
-                          type="button"
-                          onClick={() => setPayAdvanceTarget(adv)}
-                          className="rounded-lg bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground"
-                        >
-                          Registrar pagamento
-                        </button>
-                      )}
+                      <div className="inline-flex items-center gap-1.5">
+                        {canPay && adv.status === 'pending_payment' && (
+                          <button
+                            type="button"
+                            onClick={() => setPayAdvanceTarget(adv)}
+                            className="rounded-lg bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground"
+                          >
+                            Registrar pagamento
+                          </button>
+                        )}
+                        {canEntries && adv.status === 'pending_payment' && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const reason = window.prompt('Motivo do cancelamento deste vale:');
+                              if (!reason || reason.trim().length < 3) return;
+                              try {
+                                await apiClient(`/employees/advances/${adv.id}/cancel`, {
+                                  method: 'POST',
+                                  body: JSON.stringify({ reason: reason.trim() }),
+                                });
+                                setNotice('Vale cancelado com sucesso.');
+                                await loadData();
+                              } catch (err: any) {
+                                setError(err?.message ?? 'Erro ao cancelar vale.');
+                              }
+                            }}
+                            className="rounded-lg border border-border px-2.5 py-1 text-xs font-medium text-muted-foreground hover:text-destructive"
+                          >
+                            Cancelar
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))
@@ -796,6 +820,7 @@ function CreateEntryModal({
               className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
             >
               <option value="daily_work">Diária</option>
+              <option value="hourly_work">Horas trabalhadas</option>
               <option value="monthly_salary">Salário mensal</option>
               <option value="bonus">Bonificação</option>
               <option value="commission">Comissão</option>
@@ -856,6 +881,8 @@ function CreateAdvanceModal({
   onSaved: () => void;
 }) {
   const [employeeId, setEmployeeId] = React.useState(employees[0]?.id ?? '');
+  const [advanceType, setAdvanceType] = React.useState('advance');
+  const [deductible, setDeductible] = React.useState(true);
   const [amountStr, setAmountStr] = React.useState('100,00');
   const [date, setDate] = React.useState(todayISO());
   const [description, setDescription] = React.useState('Adiantamento salarial');
@@ -876,7 +903,8 @@ function CreateAdvanceModal({
         method: 'POST',
         body: JSON.stringify({
           employeeId,
-          advanceType: 'advance',
+          advanceType,
+          deductible,
           amountCents,
           competenceDate: date,
           dueDate: date,
@@ -922,6 +950,23 @@ function CreateAdvanceModal({
             <input type="date" required value={date} onChange={(e) => setDate(e.target.value)} className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm" />
           </div>
         </div>
+        <div>
+          <label className="mb-1 block text-xs font-medium">Tipo</label>
+          <select value={advanceType} onChange={(e) => {
+            const val = e.target.value;
+            setAdvanceType(val);
+            if (val === 'reimbursement_advance') setDeductible(false);
+            if (val === 'advance') setDeductible(true);
+          }} className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm">
+            <option value="advance">Vale salarial</option>
+            <option value="benefit_advance">Adiantamento de benefício</option>
+            <option value="reimbursement_advance">Reembolso antecipado</option>
+          </select>
+        </div>
+        <label className="flex items-center gap-2 text-xs">
+          <input type="checkbox" checked={deductible} onChange={(e) => setDeductible(e.target.checked)} />
+          Descontar este valor no próximo acerto
+        </label>
         <div>
           <label className="mb-1 block text-xs font-medium">Descrição</label>
           <input required value={description} onChange={(e) => setDescription(e.target.value)} className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm" />

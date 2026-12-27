@@ -106,6 +106,17 @@ export class EmployeesController {
     return this.employeesService.payAdvance(req.tenant.id, req.store.id, id, req.user.id, parsed as any);
   }
 
+  @Post('advances/:id/cancel')
+  @RequirePermissions(Permissions.EMPLOYEES_ENTRIES_MANAGE)
+  cancelAdvance(
+    @Req() req: any,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() body: unknown,
+  ) {
+    const parsed = parseOrThrow(cancelEmployeeItemSchema, body, 'Motivo de cancelamento inválido');
+    return this.employeesService.cancelAdvance(req.tenant.id, req.store.id, id, req.user.id, parsed as any);
+  }
+
   @Get('settlements')
   @RequirePermissions(Permissions.EMPLOYEES_COMPENSATION_VIEW)
   listSettlements(@Req() req: any, @Query() query: Record<string, unknown>) {

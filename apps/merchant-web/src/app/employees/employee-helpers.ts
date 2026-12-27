@@ -41,6 +41,7 @@ export const RULE_TYPE_LABELS: Record<string, string> = {
 
 export const ENTRY_TYPE_LABELS: Record<string, string> = {
   daily_work: 'Diária',
+  hourly_work: 'Horas trabalhadas',
   monthly_salary: 'Salário mensal',
   commission: 'Comissão',
   bonus: 'Bonificação',

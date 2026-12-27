@@ -48,6 +48,13 @@ export default function EmployeeDetailPage() {
   const [ruleAmount, setRuleAmount] = React.useState('');
   const [ruleValidFrom, setRuleValidFrom] = React.useState(todayISO());
   const [savingRule, setSavingRule] = React.useState(false);
+  const [editOpen, setEditOpen] = React.useState(false);
+  const [editName, setEditName] = React.useState('');
+  const [editRole, setEditRole] = React.useState('');
+  const [editPhone, setEditPhone] = React.useState('');
+  const [editStatus, setEditStatus] = React.useState('active');
+  const [editLinkedUserId, setEditLinkedUserId] = React.useState('');
+  const [savingEdit, setSavingEdit] = React.useState(false);
 
   const load = React.useCallback(async () => {
     if (!params?.id || !storeId) return;
@@ -113,6 +120,40 @@ export default function EmployeeDetailPage() {
 
   const { employee, canViewCompensation, rules, entries, advances, settlements } = data;
   const canApprove = can(Permissions.EMPLOYEES_SETTLEMENTS_APPROVE);
+  const canManage = can(Permissions.EMPLOYEES_MANAGE);
+
+  const openEditModal = () => {
+    setEditName(employee.fullName);
+    setEditRole(employee.roleTitle);
+    setEditPhone(employee.phone ?? '');
+    setEditStatus(employee.status);
+    setEditLinkedUserId(employee.linkedUserId ?? '');
+    setEditOpen(true);
+  };
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingEdit(true);
+    setError('');
+    try {
+      await apiClient(`/employees/${employee.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          fullName: editName.trim(),
+          roleTitle: editRole.trim(),
+          phone: editPhone.trim() || null,
+          status: editStatus,
+          linkedUserId: editLinkedUserId.trim() || null,
+        }),
+      });
+      setEditOpen(false);
+      await load();
+    } catch (err: any) {
+      setError(err?.message ?? 'Não foi possível atualizar o funcionário.');
+    } finally {
+      setSavingEdit(false);
+    }
+  };
 
   return (
     <div className="mx-auto max-w-5xl space-y-6 p-4 sm:p-6">
@@ -130,6 +171,15 @@ export default function EmployeeDetailPage() {
           <span className="inline-flex items-center rounded-full bg-muted px-3 py-1 text-xs font-medium">
             {EMPLOYEE_STATUS_LABELS[employee.status] ?? employee.status}
           </span>
+          {canManage && (
+            <button
+              type="button"
+              onClick={openEditModal}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-2 text-sm font-medium hover:bg-muted"
+            >
+              Editar
+            </button>
+          )}
           {canViewCompensation && (
             <Link
               href={`/employees/settlements?employeeId=${employee.id}`}
@@ -324,6 +374,46 @@ export default function EmployeeDetailPage() {
             </section>
           </div>
         </>
+      )}
+
+      {editOpen && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 sm:items-center sm:p-4">
+          <div className="w-full max-w-md rounded-t-2xl border border-border bg-card p-5 shadow-xl sm:rounded-2xl">
+            <h2 className="mb-3 text-lg font-semibold">Editar funcionário</h2>
+            <form onSubmit={handleSaveEdit} className="space-y-3">
+              <div>
+                <label className="mb-1 block text-xs font-medium">Nome completo</label>
+                <input required value={editName} onChange={(e) => setEditName(e.target.value)} className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm" />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium">Cargo / função</label>
+                <input required value={editRole} onChange={(e) => setEditRole(e.target.value)} className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm" />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium">Telefone</label>
+                <input value={editPhone} onChange={(e) => setEditPhone(e.target.value)} className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm" />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium">Situação</label>
+                <select value={editStatus} onChange={(e) => setEditStatus(e.target.value)} className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm">
+                  <option value="active">Ativo</option>
+                  <option value="on_leave">Afastado</option>
+                  <option value="inactive">Inativo (mantém histórico e não revoga login)</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium">ID de usuário vinculado (opcional)</label>
+                <input value={editLinkedUserId} onChange={(e) => setEditLinkedUserId(e.target.value)} placeholder="Deixe vazio se não usar login" className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm" />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setEditOpen(false)} className="rounded-lg border border-border px-4 py-2 text-sm">Cancelar</button>
+                <button type="submit" disabled={savingEdit} className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground">
+                  {savingEdit ? 'Salvando...' : 'Salvar alterações'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
     </div>
   );

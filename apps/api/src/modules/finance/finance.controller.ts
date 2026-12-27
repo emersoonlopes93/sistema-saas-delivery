@@ -29,7 +29,7 @@ import {
   updateFinanceCategorySchema,
   updatePayableSchema,
 } from '@saas/contracts';
-import { Permissions } from '@saas/permissions';
+import { hasPermission, Permissions } from '@saas/permissions';
 import { AuthGuard } from '../../core/guards/auth.guard.js';
 import { EntitlementsGuard, RequireModule } from '../../core/guards/entitlements.guard.js';
 import { PermissionsGuard, RequirePermissions } from '../../core/guards/permissions.guard.js';
@@ -95,13 +95,15 @@ export class FinanceController {
   @RequirePermissions(Permissions.FINANCE_VIEW)
   listPayables(@Req() req: any, @Query() query: Record<string, unknown>) {
     const parsed = parseOrThrow(listPayablesQuerySchema, query, 'Filtros de contas a pagar inválidos');
-    return this.financeService.listPayables(req.tenant.id, req.store.id, parsed as any);
+    const canViewEmployeeComp = hasPermission(req.tenant.role, Permissions.EMPLOYEES_COMPENSATION_VIEW);
+    return this.financeService.listPayables(req.tenant.id, req.store.id, parsed as any, { canViewEmployeeComp });
   }
 
   @Get('payables/:id')
   @RequirePermissions(Permissions.FINANCE_VIEW)
   getPayableDetail(@Req() req: any, @Param('id', ParseUUIDPipe) id: string) {
-    return this.financeService.getPayableDetail(req.tenant.id, req.store.id, id);
+    const canViewEmployeeComp = hasPermission(req.tenant.role, Permissions.EMPLOYEES_COMPENSATION_VIEW);
+    return this.financeService.getPayableDetail(req.tenant.id, req.store.id, id, { canViewEmployeeComp });
   }
 
   @Post('payables')
@@ -119,7 +121,8 @@ export class FinanceController {
     @Body() body: unknown,
   ) {
     const parsed = parseOrThrow(updatePayableSchema, body, 'Dados de atualização inválidos');
-    return this.financeService.updatePayable(req.tenant.id, req.store.id, id, req.user.id, parsed as any);
+    const canManageEmployeePayments = hasPermission(req.tenant.role, Permissions.EMPLOYEES_PAYMENTS_MANAGE);
+    return this.financeService.updatePayable(req.tenant.id, req.store.id, id, req.user.id, parsed as any, { canManageEmployeePayments });
   }
 
   @Post('payables/:id/settle')
@@ -130,7 +133,8 @@ export class FinanceController {
     @Body() body: unknown,
   ) {
     const parsed = parseOrThrow(settlePayableSchema, body, 'Dados de baixa inválidos');
-    return this.financeService.settlePayable(req.tenant.id, req.store.id, id, req.user.id, parsed as any);
+    const canManageEmployeePayments = hasPermission(req.tenant.role, Permissions.EMPLOYEES_PAYMENTS_MANAGE);
+    return this.financeService.settlePayable(req.tenant.id, req.store.id, id, req.user.id, parsed as any, { canManageEmployeePayments });
   }
 
   @Post('payables/:id/cancel')
@@ -141,7 +145,8 @@ export class FinanceController {
     @Body() body: unknown,
   ) {
     const parsed = parseOrThrow(cancelFinanceItemSchema, body, 'Motivo de cancelamento inválido');
-    return this.financeService.cancelPayable(req.tenant.id, req.store.id, id, req.user.id, parsed as any);
+    const canManageEmployeePayments = hasPermission(req.tenant.role, Permissions.EMPLOYEES_PAYMENTS_MANAGE);
+    return this.financeService.cancelPayable(req.tenant.id, req.store.id, id, req.user.id, parsed as any, { canManageEmployeePayments });
   }
 
   @Get('receivables')
@@ -225,7 +230,8 @@ export class FinanceController {
   @RequirePermissions(Permissions.FINANCE_VIEW)
   getCashFlow(@Req() req: any, @Query() query: Record<string, unknown>) {
     const parsed = parseOrThrow(financePeriodQuerySchema, query, 'Parâmetros de período inválidos');
-    return this.financeService.getCashFlow(req.tenant.id, req.store.id, parsed as any);
+    const canViewEmployeeComp = hasPermission(req.tenant.role, Permissions.EMPLOYEES_COMPENSATION_VIEW);
+    return this.financeService.getCashFlow(req.tenant.id, req.store.id, parsed as any, new Date(), { canViewEmployeeComp });
   }
 
   @Get('dre')
