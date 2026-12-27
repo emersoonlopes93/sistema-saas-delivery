@@ -16,11 +16,12 @@ import {
   ModalForm,
 } from '@saas/ui';
 import { formatCurrencyCentsBRL } from '@saas/utils';
-import { PlatformPermissions, ASSISTED_CATALOG_EDIT_ACTIONS, ASSISTED_CATALOG_ACTION_DETAILS, type AssistedCatalogEditAction } from '@saas/contracts';
+import { MODULE_CATALOG_LABELS, PlatformPermissions, ASSISTED_CATALOG_EDIT_ACTIONS, ASSISTED_CATALOG_ACTION_DETAILS, type AssistedCatalogEditAction } from '@saas/contracts';
 import { PageHeader } from '@/components/page-header';
 import { PlatformFood99FinancialSection } from '@/components/platform-food99-financial-section';
 import { usePlatformAdmin } from '@/components/platform-shell';
 import { platformApiClient } from '@/lib/api-client';
+import { isEffectiveVersion, moduleChanges } from '@/lib/plan-management';
 import { OwnerInspectionWorkspace } from './owner-inspection-workspace';
 
 export default function PlatformTenantDetailPage() {
@@ -45,6 +46,7 @@ export default function PlatformTenantDetailPage() {
   const [subDays, setSubDays] = React.useState('');
   const [subReason, setSubReason] = React.useState('');
   const [subBusy, setSubBusy] = React.useState(false);
+  const [subError, setSubError] = React.useState('');
 
   // Support access request modal
   const [grantModalOpen, setGrantModalOpen] = React.useState(false);
@@ -103,14 +105,31 @@ export default function PlatformTenantDetailPage() {
     void load();
   }, [load]);
 
+  function openSubscription(action = 'change_plan') {
+    setSubAction(action);
+    setSelectedVersionId('');
+    setSelectedAddOnCodes(detail?.subscription?.scheduledAddOnCodes ?? detail?.subscription?.activeAddOns?.map((item: any) => item.addonCode) ?? []);
+    setSubDays('');
+    setSubReason('');
+    setSubError('');
+    setSubModalOpen(true);
+  }
+
   async function handleSubAction(e: React.FormEvent) {
     e.preventDefault();
-    if (!tenantId) return;
+    if (!tenantId || subBusy || !can(PlatformPermissions.SUBSCRIPTIONS_MANAGE)) return;
     setSubBusy(true);
+    setSubError('');
     setError('');
     setNotice('');
     try {
       const isPlanChange = subAction === 'change_plan' || subAction === 'change_plan_now';
+      if (isPlanChange && !plans.some((plan) => plan.is_active && plan.versions?.some((version: any) => version.id === selectedVersionId && version.billing_cycle === 'monthly' && isEffectiveVersion(version)))) {
+        throw new Error('Selecione uma versão mensal publicada e em vigor.');
+      }
+      if (isPlanChange && !window.confirm(subAction === 'change_plan_now'
+        ? 'Confirmar a troca imediata deste cliente? Os recursos e condições comerciais serão alterados agora.'
+        : 'Confirmar o agendamento da troca de plano deste cliente?')) return;
       await platformApiClient(`/platform/tenants/${tenantId}/subscription`, {
         method: 'POST',
         body: JSON.stringify({
@@ -139,7 +158,7 @@ export default function PlatformTenantDetailPage() {
       );
       await load();
     } catch (err: any) {
-      setError(err?.message || 'Falha ao atualizar assinatura.');
+      setSubError(err?.message || 'Falha ao atualizar assinatura.');
     } finally {
       setSubBusy(false);
     }
@@ -343,6 +362,13 @@ export default function PlatformTenantDetailPage() {
   if (!detail) return null;
 
   const { tenant, stores, metrics, subscription, invoices } = detail;
+  const planOptions = plans.filter((plan) => plan.is_active).flatMap((plan) =>
+    (plan.versions ?? []).filter((version: any) => version.billing_cycle === 'monthly' && isEffectiveVersion(version))
+      .map((version: any) => ({ plan, version })));
+  const target = planOptions.find(({ version }) => version.id === selectedVersionId);
+  const targetChanges = target ? moduleChanges(subscription?.planVersion?.moduleKeys ?? [], target.version.module_keys ?? []) : undefined;
+  const contractedVersion = plans.flatMap((plan) => plan.versions ?? []).find((version) => version.id === subscription?.planVersion?.id);
+  const currentPrice = contractedVersion ? priceReference(contractedVersion) : subscription?.planVersion && priceReference(subscription.planVersion);
 
   return (
     <div className="space-y-6">
@@ -377,7 +403,7 @@ export default function PlatformTenantDetailPage() {
               </Button>
             ) : null}
             {can(PlatformPermissions.SUBSCRIPTIONS_MANAGE) && (
-              <Button onClick={() => setSubModalOpen(true)}>
+              <Button onClick={() => openSubscription()}>
                 Gerenciar Assinatura
               </Button>
             )}
@@ -418,7 +444,10 @@ export default function PlatformTenantDetailPage() {
 
         <Card>
           <CardContent className="space-y-4 p-6">
-            <h2 className="text-base font-semibold">Assinatura e Módulos</h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-base font-semibold">Assinatura e módulos</h2>
+              {subscription && can(PlatformPermissions.SUBSCRIPTIONS_MANAGE) && <Button size="sm" variant="outline" onClick={() => openSubscription()}>Alterar plano</Button>}
+            </div>
             {!subscription ? (
               <p className="text-sm text-muted-foreground">Sem assinatura vinculada.</p>
             ) : (
@@ -433,18 +462,21 @@ export default function PlatformTenantDetailPage() {
                     <Badge variant="outline">v{subscription.planVersion.version}</Badge>
                   )}
                 </div>
+                {currentPrice && <p className="text-sm"><span className="text-muted-foreground">Referência do plano: </span><span className="font-semibold">{currentPrice}</span></p>}
                 <div>
                   <p className="mb-1.5 text-xs font-medium text-muted-foreground">
-                    Módulos Habilitados
+                    Módulos incluídos no plano contratado
                   </p>
                   <div className="flex flex-wrap gap-1.5">
                     {(subscription.planVersion?.moduleKeys ?? []).map((m: string) => (
                       <Badge key={m} variant="outline">
-                        {m}
+                        {moduleLabel(m)}
                       </Badge>
                     ))}
                   </div>
                 </div>
+                {!subscription.planVersion?.moduleKeys?.includes('employees') && !subscription.activeAddOns?.some((addon: any) => addon.moduleKey === 'employees') && <p className="text-xs text-muted-foreground">Funcionários não está incluído na assinatura atual.</p>}
+                {subscription.scheduledChangeEffectiveAt && <p className="text-xs text-muted-foreground">Troca de plano agendada: {new Date(subscription.scheduledChangeEffectiveAt).toLocaleString('pt-BR')}.</p>}
                 {subscription.activeAddOns?.length > 0 && (
                   <div>
                     <p className="mb-1.5 text-xs font-medium text-muted-foreground">Add-ons</p>
@@ -463,6 +495,19 @@ export default function PlatformTenantDetailPage() {
         </Card>
       </div>
 
+      {can(PlatformPermissions.SUBSCRIPTIONS_VIEW) && Array.isArray(detail.subscriptionEvents) && <Card>
+        <CardContent className="space-y-3 p-4 sm:p-6">
+          <details>
+            <summary className="cursor-pointer font-semibold">Histórico de alterações da assinatura ({detail.subscriptionEvents.length})</summary>
+            {detail.subscriptionEvents.length === 0 ? <p className="mt-3 text-sm text-muted-foreground">Nenhuma alteração registrada.</p> : <div className="mt-3 divide-y divide-border">
+              {detail.subscriptionEvents.map((event: any) => <div key={event.id} className="space-y-1 py-3 text-sm">
+                <div className="flex flex-wrap justify-between gap-2"><span className="font-medium">{subscriptionEventLabel(event.event_type)}</span><span className="text-xs text-muted-foreground">{new Date(event.created_at).toLocaleString('pt-BR')}</span></div>
+                {event.reason && <p className="break-words text-muted-foreground">{event.reason}</p>}
+              </div>)}
+            </div>}
+          </details>
+        </CardContent>
+      </Card>}
       {can(PlatformPermissions.BILLING_VIEW) && Array.isArray(invoices) && (
         <Card>
           <CardContent className="space-y-3 p-6">
@@ -621,12 +666,15 @@ export default function PlatformTenantDetailPage() {
       <ModalForm
         open={subModalOpen}
         onOpenChange={setSubModalOpen}
-        title="Gerenciar Assinatura do Tenant"
-        submitLabel="Aplicar Alteração"
+        title="Gerenciar assinatura"
+        description="Selecione uma operação para este cliente. A alteração exige justificativa e fica registrada na auditoria."
+        maxWidth="2xl"
+        submitLabel="Aplicar alteração"
         isLoading={subBusy}
         onSubmit={handleSubAction}
       >
         <div className="space-y-3">
+          {subError && <p role="alert" className="rounded-md border border-destructive/40 bg-destructive/5 p-3 text-sm text-destructive">{subError}</p>}
           <div>
             <Label htmlFor="sub-action">Ação</Label>
             <select
@@ -634,6 +682,7 @@ export default function PlatformTenantDetailPage() {
               value={subAction}
               onChange={(e) => {
                 setSubAction(e.target.value);
+                setSubError('');
                 setSelectedVersionId('');
                 setSubDays('');
                 setSelectedAddOnCodes(subscription?.scheduledAddOnCodes ?? subscription?.activeAddOns?.map((item: { addonCode: string }) => item.addonCode) ?? []);
@@ -664,14 +713,18 @@ export default function PlatformTenantDetailPage() {
                 className="mt-1 h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
               >
                 <option value="">Selecione um plano...</option>
-                {plans.filter((plan) => plan.is_active).flatMap((plan) =>
-                  (plan.versions ?? []).filter((version: { status: string; billing_cycle: string; effective_from: string }) =>
-                    version.status === 'active' && version.billing_cycle === 'monthly' && Date.parse(version.effective_from) <= Date.now(),
-                  ).map((version: { id: string; version: number }) =>
-                    <option key={version.id} value={version.id}>{plan.name} · v{version.version}</option>,
-                  ),
-                )}
+                {planOptions.map(({ plan, version }) => <option key={version.id} value={version.id}>{plan.name} · v{version.version}{version.id === subscription?.planVersion?.id ? ' (atual)' : ''}</option>)}
               </select>
+              {target && targetChanges && <section aria-label="Impacto da troca de plano" className="mt-3 space-y-2 rounded-lg border bg-muted/20 p-3 text-sm">
+                <h3 className="font-semibold">Conferir alteração</h3>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div><p className="text-xs text-muted-foreground">Plano atual</p><p className="font-medium">{subscription?.plan?.name ?? 'Sem plano'} {subscription?.planVersion ? '· v' + subscription.planVersion.version : ''}</p>{currentPrice && <p>{currentPrice}</p>}</div>
+                  <div><p className="text-xs text-muted-foreground">Plano de destino</p><p className="font-medium">{target.plan.name} · v{target.version.version}</p><p>{priceReference(target.version)}</p></div>
+                </div>
+                <p>Módulos incluídos: {targetChanges.added.length ? targetChanges.added.map(moduleLabel).join(', ') : 'Nenhum novo módulo'}</p>
+                <p>Módulos removidos: {targetChanges.removed.length ? targetChanges.removed.map(moduleLabel).join(', ') : 'Nenhum'}</p>
+                <p className="text-xs text-muted-foreground">Comparação dos módulos dos planos, sem adicionais. O valor exibido é a referência comercial, não uma fatura. A API valida a compatibilidade dos adicionais ativos e a vigência da troca.</p>
+              </section>}
               {subAction === 'change_plan_now' && (
                 <p className="mt-1.5 text-xs text-amber-600">
                   A troca entra em vigor imediatamente e libera os módulos do novo plano na hora.
@@ -853,4 +906,27 @@ export default function PlatformTenantDetailPage() {
       </ModalForm>
     </div>
   );
+}
+
+
+function moduleLabel(key: string): string {
+  return MODULE_CATALOG_LABELS[key as keyof typeof MODULE_CATALOG_LABELS] ?? key.replaceAll('_', ' ');
+}
+
+function priceReference(version: any): string | undefined {
+  if (version.model === 'free') return 'Base gratuita';
+  if (!Array.isArray(version.tiers) || !version.tiers.length) return undefined;
+  const min = Math.min(...version.tiers.map((tier: any) => Number(tier.monthlyFeeCents)));
+  const base = version.model === 'hybrid_composed' ? Number(version.base_fee_cents ?? version.baseFeeCents ?? 0) : 0;
+  if (!Number.isFinite(min + base)) return undefined;
+  return (version.tiers.length > 1 ? 'A partir de ' : '') + formatCurrencyCentsBRL(min + base);
+}
+
+function subscriptionEventLabel(type: string): string {
+  const labels: Record<string, string> = {
+    plan_version_migrated: 'Versão do plano alterada', plan_changed: 'Plano alterado', plan_change_scheduled: 'Troca de plano agendada',
+    addon_added: 'Adicionais atualizados', addons_changed: 'Adicionais alterados', addons_change_scheduled: 'Adicionais agendados',
+    scheduled_change_applied: 'Alteração agendada efetivada',
+  };
+  return labels[type] ?? type.replaceAll('_', ' ');
 }

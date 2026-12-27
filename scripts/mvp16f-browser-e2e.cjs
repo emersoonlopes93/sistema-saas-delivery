@@ -441,6 +441,115 @@ async function testPlatformLeads(browser) {
   console.log('Browser E2E /leads (AAL2 desktop+mobile, error/retry, paginação, empty, AAL1 blocked, no-perm blocked): OK');
 }
 
+async function testPlatformPlans(browser) {
+  const planId = '11111111-1111-4111-8111-111111111111';
+  const tenantId = '22222222-2222-4222-8222-222222222222';
+  const previous = {
+    id: '33333333-3333-4333-8333-333333333333', version: 1, status: 'active',
+    model: 'fixed', billing_cycle: 'monthly', base_fee_cents: 0,
+    tiers: [{ fromCents: 0, upToCents: null, monthlyFeeCents: 9990 }],
+    addons: [], usage_rules: [], module_keys: ['core_saas', 'catalog', 'orders'],
+    limits: { stores: 2 }, trial_days: null, grace_days: 7, is_public: true,
+    effective_from: '2025-01-01T00:00:00Z',
+  };
+  const draft = { ...previous, id: '44444444-4444-4444-8444-444444444444', version: 2, status: 'draft', module_keys: ['core_saas'] };
+  const next = { ...previous, id: '55555555-5555-4555-8555-555555555555', version: 5, module_keys: [...previous.module_keys, 'employees'] };
+  const expired = { ...previous, id: '66666666-6666-4666-8666-666666666666', version: 4, effective_until: '2025-12-31T00:00:00Z' };
+
+  for (const scenario of [
+    { width: 1280, height: 800, manage: true },
+    { width: 390, height: 844, manage: true },
+    { width: 390, height: 844, manage: false },
+  ]) {
+    const context = await browser.newContext({ viewport: { width: scenario.width, height: scenario.height }, serviceWorkers: 'block' });
+    await injectSupabaseSession(context, 'user-16f', 'admin@pedehub.local');
+    const page = await context.newPage();
+    page.on('dialog', (dialog) => dialog.accept());
+    let planPost, subscriptionPost;
+    let versions = [expired, draft, previous];
+    let currentVersion = previous;
+    let rejectedOnce = false;
+    await page.route(`${SUPABASE_ORIGIN}/**`, (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ id: 'user-16f', aud: 'authenticated', role: 'authenticated', email: 'admin@pedehub.local' }) }));
+    await page.route(`${API_ORIGIN}/**`, async (route) => {
+      const request = route.request();
+      const pathname = new URL(request.url()).pathname;
+      let body = {};
+      if (pathname === '/api/platform/me') {
+        body = { platformUserId: 'pu-1', userId: 'user-16f', email: 'admin@pedehub.local', fullName: 'Admin Teste', role: 'saas_admin', mfaEnforced: true, aal: 'aal2', isMfaVerified: true, permissions: ['platform:plans:view', 'platform:tenants:view', 'platform:subscriptions:view', ...(scenario.manage ? ['platform:plans:manage', 'platform:subscriptions:manage'] : [])], activeSupportGrantsCount: 0 };
+      } else if (pathname === '/api/platform/plans') {
+        body = { plans: [{ id: planId, code: 'teste', name: 'Plano Teste', description: 'Plano de homologação', is_active: true, versions }], modules: [] };
+      } else if (pathname === `/api/platform/plans/${planId}/versions` && request.method() === 'POST') {
+        planPost = request.postDataJSON();
+        versions = [next, expired, draft, { ...previous, status: 'retired' }];
+        body = { id: next.id };
+      } else if (pathname === `/api/platform/tenants/${tenantId}`) {
+        body = { tenant: { id: tenantId, name: 'Loja Teste', slug: 'loja-teste' }, stores: [], metrics: { storesCount: 0, activeUsersCount: 1, openSupportTicketsCount: 0 }, subscription: { status: 'active', accessLevel: 'full', plan: { name: 'Plano Teste' }, planVersion: { id: currentVersion.id, version: currentVersion.version, model: 'fixed', moduleKeys: currentVersion.module_keys }, activeAddOns: [] }, subscriptionEvents: subscriptionPost ? [{ id: 'ev-1', event_type: 'plan_version_migrated', reason: subscriptionPost.reason, created_at: '2026-01-01T00:00:00Z' }] : [] };
+      } else if (pathname === `/api/platform/tenants/${tenantId}/subscription` && request.method() === 'POST') {
+        if (scenario.width === 1280 && !rejectedOnce) {
+          rejectedOnce = true;
+          return route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ message: 'Confira a compatibilidade dos adicionais com a versão de destino.' }) });
+        }
+        subscriptionPost = request.postDataJSON();
+        currentVersion = next;
+      } else if (pathname.includes('/financial/connections')) body = [];
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+    });
+    await page.goto(`http://127.0.0.1:${ADMIN_PORT}/plans`, { waitUntil: 'networkidle' });
+    await page.getByRole('heading', { name: 'Plano Teste' }).waitFor();
+    await page.getByText('v1 · Ativa · Preço fixo', { exact: true }).waitFor();
+    const configure = page.getByRole('button', { name: 'Configurar plano' });
+    if (!scenario.manage) {
+      assert.equal(await configure.count(), 0);
+      await page.getByText(/Você tem acesso somente para consulta/).waitFor();
+      assert.equal(planPost, undefined);
+      await context.close();
+      continue;
+    }
+    await configure.click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByText(/A partir da versão 1/).waitFor();
+    const employees = dialog.getByRole('checkbox', { name: /Funcionários/ });
+    assert.equal(await employees.isChecked(), false);
+    await employees.check();
+    await dialog.getByText(/Incluídos: Funcionários/).waitFor();
+    await dialog.getByLabel('Motivo da alteração').fill('Habilitar funcionários na nova versão');
+    await dialog.getByLabel('Publicação').selectOption('active');
+    assert.equal(await dialog.evaluate((el) => el.scrollWidth > el.clientWidth + 2), false);
+    await dialog.getByRole('button', { name: 'Salvar versão' }).click();
+    await page.getByText(/Nova versão publicada/).waitFor();
+    assert.deepEqual(planPost.moduleKeys, next.module_keys);
+    assert.deepEqual(planPost.tiers, previous.tiers);
+    assert.deepEqual(planPost.limits, previous.limits);
+    assert.equal(planPost.activationMode, 'active');
+    assert.equal(subscriptionPost, undefined, 'Publicação de versão não pode migrar automaticamente o tenant');
+
+    await page.goto(`http://127.0.0.1:${ADMIN_PORT}/tenants/${tenantId}`, { waitUntil: 'networkidle' });
+    await page.getByText('Funcionários não está incluído na assinatura atual.').waitFor();
+    await page.getByRole('button', { name: 'Alterar plano', exact: true }).click();
+    const sub = page.getByRole('dialog');
+    await sub.getByLabel('Ação').selectOption('change_plan_now');
+    await sub.getByLabel('Plano e versão de destino').selectOption(next.id);
+    await sub.getByText(/Módulos incluídos: Funcionários/).waitFor();
+    await sub.getByLabel('Motivo / Auditoria').fill('Liberar funcionários para homologação');
+    await sub.getByRole('button', { name: 'Aplicar alteração' }).click();
+    if (scenario.width === 1280) {
+      await sub.getByText('Confira a compatibilidade dos adicionais com a versão de destino.', { exact: true }).waitFor();
+      assert.equal(await sub.getByLabel('Plano e versão de destino').inputValue(), next.id);
+      assert.equal(subscriptionPost, undefined);
+      await sub.getByRole('button', { name: 'Aplicar alteração' }).click();
+    }
+    await page.getByText('Plano alterado imediatamente.').waitFor();
+    assert.equal(subscriptionPost.planVersionId, next.id);
+    assert.equal(subscriptionPost.effectiveMode, 'immediate');
+    assert.equal(subscriptionPost.action, 'change_plan');
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 2), false);
+    await page.getByText('Histórico de alterações da assinatura (1)').click();
+    await page.getByText('Liberar funcionários para homologação').waitFor();
+    await context.close();
+  }
+  console.log('Browser E2E /plans: edição versionada, funcionários, troca explícita de assinatura, auditoria, desktop/mobile e somente leitura: OK');
+}
+
 async function main() {
   const buildEnv = {
     NEXT_PUBLIC_API_URL: `${API_ORIGIN}/api`,
@@ -467,6 +576,7 @@ async function main() {
     await testSignup(browser);
     await testOnboarding(browser);
     await testPlatformLeads(browser);
+    await testPlatformPlans(browser);
     console.log('MVP-16F Browser E2E suite PASSED.');
   } finally {
     if (browser) await browser.close().catch(() => {});
@@ -476,7 +586,9 @@ async function main() {
   }
 }
 
-main().catch((err) => {
+if (require.main === module) main().catch((err) => {
   console.error(err);
   process.exitCode = 1;
 });
+
+module.exports = { testPlatformPlans, startNext, waitForUrl, startAuthStub };

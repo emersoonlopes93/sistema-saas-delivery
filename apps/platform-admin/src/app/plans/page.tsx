@@ -1,17 +1,20 @@
 'use client';
 
 import * as React from 'react';
+import Link from 'next/link';
+import { Check, History, Layers, Pencil, Plus, Users } from 'lucide-react';
 import {
   ALL_MODULE_KEYS, DEFAULT_ELIGIBLE_REVENUE_RULE, MODULE_CATALOG_LABELS, PlatformPermissions,
   createPlatformPlanSchema, createPlatformPlanVersionSchema, planVersionSchema,
   orderOriginForRevenueEnum, orderStatusForRevenueEnum,
   type BillingModel, type EligibleRevenueRuleV2, type PlanVersion, type RevenueTier,
 } from '@saas/contracts';
-import { Badge, Button, Card, CardContent, ErrorState, Input, LoadingState } from '@saas/ui';
+import { Badge, Button, Card, CardContent, ErrorState, Input, LoadingState, ModalForm } from '@saas/ui';
 import { formatCurrencyCentsBRL, parseBrlReaisToCents } from '@saas/utils';
 import { PageHeader } from '@/components/page-header';
 import { usePlatformAdmin } from '@/components/platform-shell';
 import { platformApiClient } from '@/lib/api-client';
+import { isEffectiveVersion, MODULE_GROUPS, moduleChanges, selectPlanReference } from '@/lib/plan-management';
 
 const models: Record<BillingModel, string> = {
   free: 'Gratuito', fixed: 'Preço fixo', revenue_tier_hybrid: 'Por faixa', hybrid_composed: 'Híbrido composto',
@@ -32,7 +35,7 @@ type VersionRow = {
   base_fee_cents: number; tiers: RevenueTier[]; addons: PlanVersion['addOns']; usage_rules: PlanVersion['usageRules'];
   module_keys: PlanVersion['moduleKeys']; limits: PlanVersion['limits'];
   eligible_revenue_rule?: EligibleRevenueRuleV2 | null; trial_days: number | null; grace_days: number | null;
-  is_public: boolean; effective_from: string;
+  is_public: boolean; effective_from: string; effective_until?: string | null;
 };
 type PlanRow = { id: string; code: string; name: string; description: string | null; is_active: boolean; versions: VersionRow[] };
 type TierInput = { upper: string; fee: string };
@@ -62,6 +65,7 @@ export default function PlatformPlansPage() {
   const [loading, setLoading] = React.useState(true);
   const [loadError, setLoadError] = React.useState('');
   const [editor, setEditor] = React.useState<{ plan?: PlanRow; source?: VersionRow; draft: Draft }>();
+  const [search, setSearch] = React.useState('');
   const [error, setError] = React.useState('');
   const [notice, setNotice] = React.useState('');
   const [busy, setBusy] = React.useState(false);
@@ -84,6 +88,7 @@ export default function PlatformPlansPage() {
   React.useEffect(() => { void load(); }, [load]);
 
   function open(plan?: PlanRow, source?: VersionRow) {
+    if (!canManage || busy) return;
     setError('');
     setSales({});
     setSimulatedAddOns([]);
@@ -109,7 +114,7 @@ export default function PlatformPlansPage() {
       grace: source?.grace_days == null ? '' : String(source.grace_days),
       public: source?.is_public ?? true,
       rule: source ? source.eligible_revenue_rule ?? undefined : { ...DEFAULT_ELIGIBLE_REVENUE_RULE, originSemantics: 'independent', ruleVersion: 2 },
-      activation: 'draft', startsAt: source ? new Date(source.effective_from).toISOString() : '', reason: '',
+      activation: 'draft', startsAt: '', reason: '',
     } });
   }
 
@@ -160,7 +165,7 @@ export default function PlatformPlansPage() {
 
   async function save(event: React.FormEvent) {
     event.preventDefault();
-    if (!editor) return;
+    if (!editor || !canManage || busy) return;
     setError('');
     setNotice('');
     setBusy(true);
@@ -178,7 +183,7 @@ export default function PlatformPlansPage() {
         method: 'POST', body: JSON.stringify(validation.data),
       });
       setEditor(undefined);
-      setNotice('Versão salva.');
+      setNotice(draft.activation === 'draft' ? 'Nova versão salva como rascunho.' : draft.activation === 'scheduled' ? 'Nova versão agendada.' : 'Nova versão publicada. As assinaturas existentes não foram alteradas.');
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao salvar versão.');
@@ -233,19 +238,61 @@ export default function PlatformPlansPage() {
   const draft = editor?.draft;
   const rule = draft?.rule ?? DEFAULT_ELIGIBLE_REVENUE_RULE;
   const modules = new Map(data?.modules.map((module) => [module.key, module.name]));
+  const label = (key: string) => MODULE_CATALOG_LABELS[key as keyof typeof MODULE_CATALOG_LABELS] ?? modules.get(key) ?? key.replaceAll('_', ' ');
+  const filteredPlans = data?.plans.filter((plan) => [plan.name, plan.code, plan.description].some((value) => value?.toLocaleLowerCase('pt-BR').includes(search.trim().toLocaleLowerCase('pt-BR'))));
+  const changes = draft ? moduleChanges(editor?.source?.module_keys ?? [], draft.modules) : undefined;
+  const uncategorized = ALL_MODULE_KEYS.filter((key) => !MODULE_GROUPS.some((group) => group.keys.includes(key)));
+  const moduleGroups = uncategorized.length ? [...MODULE_GROUPS, { title: 'Outros recursos', keys: uncategorized }] : MODULE_GROUPS;
+  let candidatePrice: string | undefined;
+  if (draft) {
+    try {
+      const { values } = buildDraft(draft, true);
+      candidatePrice = referencePrice({ model: values.model, base_fee_cents: values.baseFeeCents, tiers: values.tiers });
+    } catch { /* Incomplete drafts are validated at save; do not display a misleading price. */ }
+  }
   return (
     <div className="space-y-6">
-      <PageHeader title="Planos e versões" description="Configure preços, recursos e regras de faturamento da assinatura."
-        action={canManage && <Button onClick={() => open()}>Novo plano</Button>} />
+      <PageHeader title="Planos e versões" description="Gerencie os módulos, preços e versões comerciais dos planos."
+        action={<>{can(PlatformPermissions.AUDIT_VIEW) && <Link className="inline-flex h-10 items-center gap-2 rounded-md border px-3 text-sm font-medium hover:bg-muted" href="/audit"><History className="h-4 w-4" />Auditoria</Link>}
+          {canManage && <Button onClick={() => open()} disabled={busy}><Plus className="mr-2 h-4 w-4" />Novo plano</Button>}</>} />
+      {!canManage && <div className="rounded-lg border bg-muted/30 p-3 text-sm">Você tem acesso somente para consulta. Para criar versões ou configurar módulos, é necessária a permissão de gerenciamento de planos.</div>}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <Input aria-label="Buscar planos" placeholder="Buscar por nome ou código" className="max-w-sm" value={search} onChange={(event) => setSearch(event.target.value)} />
+        {can(PlatformPermissions.TENANTS_VIEW) && <Link href="/tenants" className="inline-flex items-center gap-2 text-sm font-medium text-primary hover:underline"><Users className="h-4 w-4" />Gerenciar assinaturas dos clientes</Link>}
+      </div>
       {notice && <p role="status">{notice}</p>}
       {loadError && <ErrorState message={loadError} onRetry={() => void load()} />}
       {loading && <LoadingState message="Carregando planos…" />}
-      {draft && <Card><CardContent className="p-4 sm:p-6">
-        <form onSubmit={save} className="space-y-5">
-          <h2 className="text-xl font-semibold">{editor?.source ? 'Clonar versão ' + editor.source.version : 'Novo plano'}</h2>
-          {editor?.source && <p className="text-sm text-muted-foreground">As assinaturas existentes continuam vinculadas à versão que contrataram.</p>}
+      {draft && <ModalForm open={!!editor} onOpenChange={(nextOpen) => { if (!nextOpen) setEditor(undefined); }}
+        title={editor?.source ? 'Configurar plano — ' + editor.plan?.name : 'Novo plano'}
+        description={editor?.source ? 'A partir da versão ' + editor.source.version + '. Será criada uma nova versão; nenhuma assinatura existente será alterada automaticamente.' : 'Defina módulos e condições comerciais antes de publicar.'}
+        maxWidth="4xl" submitLabel="Salvar versão" isLoading={busy} onSubmit={save}>
           {error && <p className="text-sm text-destructive" role="alert">{error}</p>}
-          <fieldset disabled={busy} className="space-y-4">
+          <fieldset disabled={busy || !canManage} className="space-y-4">
+            <details open className="rounded-lg border p-3 sm:p-4"><summary className="cursor-pointer font-semibold">Recursos e limites</summary>
+              <div className="my-3 space-y-4">
+                <p className="text-sm text-muted-foreground">{draft.modules.length} módulos habilitados nesta versão. Funcionários é um recurso de ativação opcional.</p>
+                {moduleGroups.map((group) => <div key={group.title} className="space-y-2">
+                  <h3 className="text-sm font-semibold">{group.title}</h3>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    {group.keys.map((key) => <label key={key} className={'flex cursor-pointer items-center justify-between gap-3 rounded-lg border px-3 py-2.5 text-sm ' + (draft.modules.includes(key) ? 'border-primary/50 bg-primary/5' : 'hover:bg-muted/30')}>
+                      <span className="min-w-0">{label(key)}<span className="block text-xs text-muted-foreground">{draft.modules.includes(key) ? 'Habilitado' : 'Desabilitado'}</span></span>
+                      <input type="checkbox" checked={draft.modules.includes(key)} onChange={() => patchDraft({ modules: toggle(draft.modules, key) })} className="h-5 w-5 shrink-0 accent-primary" />
+                    </label>)}
+                  </div>
+                </div>)}
+              </div>
+              <h3 className="mb-1 text-sm font-semibold">Limites de utilização</h3>
+              <p className="mb-2 text-sm text-muted-foreground">Campo vazio significa ilimitado. Zero bloqueia o recurso.</p>
+              <div className="space-y-2">
+                {draft.limits.map((limit, index) => <div key={index} className="flex flex-wrap items-end gap-2 rounded-md border p-2">
+                  <Field label="Recurso" value={limit.resource} change={(resource) => patchDraft({ limits: updateRow(draft.limits, index, { resource }) })} />
+                  <Field label="Limite" value={limit.quantity} type="number" change={(quantity) => patchDraft({ limits: updateRow(draft.limits, index, { quantity }) })} />
+                  <Button type="button" variant="outline" onClick={() => patchDraft({ limits: draft.limits.filter((_, i) => i !== index) })}>Remover limite</Button>
+                </div>)}
+                <Button type="button" variant="outline" onClick={() => patchDraft({ limits: [...draft.limits, { resource: '', quantity: '' }] })}>Adicionar limite</Button>
+              </div>
+            </details>
             <details open><summary className="cursor-pointer font-semibold">Identificação</summary>
               <div className="mt-3 grid gap-3 sm:grid-cols-2">
                 <Field label="Código" value={draft.code} readOnly={!!editor?.plan} change={(code) => patchDraft({ code })} />
@@ -338,21 +385,7 @@ export default function PlatformPlansPage() {
                 <p className="text-sm text-muted-foreground">A composição bruta ignora descontos e taxas de pagamento. A política de estornos continua aplicável.</p>
               </div>
             </details>
-            <details><summary className="cursor-pointer font-semibold">Recursos e limites</summary>
-              <div className="my-3 grid gap-2 sm:grid-cols-2">
-                {ALL_MODULE_KEYS.map((key) => <Toggle key={key} label={modules.get(key) ?? MODULE_CATALOG_LABELS[key] ?? key.replaceAll('_', ' ')}
-                  checked={draft.modules.includes(key)} change={() => patchDraft({ modules: toggle(draft.modules, key) })} />)}
-              </div>
-              <p className="mb-2 text-sm text-muted-foreground">Campo vazio significa ilimitado. Zero bloqueia o recurso.</p>
-              <div className="space-y-2">
-                {draft.limits.map((limit, index) => <div key={index} className="flex flex-wrap items-end gap-2 rounded-md border p-2">
-                  <Field label="Recurso" value={limit.resource} change={(resource) => patchDraft({ limits: updateRow(draft.limits, index, { resource }) })} />
-                  <Field label="Limite" value={limit.quantity} type="number" change={(quantity) => patchDraft({ limits: updateRow(draft.limits, index, { quantity }) })} />
-                  <Button type="button" variant="outline" onClick={() => patchDraft({ limits: draft.limits.filter((_, i) => i !== index) })}>Remover limite</Button>
-                </div>)}
-                <Button type="button" variant="outline" onClick={() => patchDraft({ limits: [...draft.limits, { resource: '', quantity: '' }] })}>Adicionar limite</Button>
-              </div>
-            </details>
+
             <details><summary className="cursor-pointer font-semibold">Adicionais e excedentes</summary>
               <div className="mt-3 space-y-3">
                 {draft.addOns.map((item, index) => <div key={index} className="grid gap-2 rounded-md border p-3 sm:grid-cols-2">
@@ -363,7 +396,7 @@ export default function PlatformPlansPage() {
                     <select className={inputClass} value={item.moduleKey}
                       onChange={(event) => patchDraft({ addOns: updateRow(draft.addOns, index, { moduleKey: event.target.value as AddOnInput['moduleKey'] }) })}>
                       <option value="">Sem módulo adicional</option>
-                      {ALL_MODULE_KEYS.map((key) => <option key={key} value={key}>{modules.get(key) ?? MODULE_CATALOG_LABELS[key] ?? key.replaceAll('_', ' ')}</option>)}
+                      {ALL_MODULE_KEYS.map((key) => <option key={key} value={key}>{label(key)}</option>)}
                     </select>
                   </label>
                   <Button type="button" variant="outline" onClick={() => patchDraft({ addOns: draft.addOns.filter((_, i) => i !== index) })}>Remover adicional</Button>
@@ -428,36 +461,73 @@ export default function PlatformPlansPage() {
                 <strong>Estimativa {money(preview.invoice.subtotalCents)}</strong>
               </div>}
             </details>
-            <div className="flex flex-wrap gap-2">
-              <Button type="submit">{busy ? 'Processando…' : 'Salvar versão'}</Button>
-              <Button type="button" variant="outline" onClick={() => setEditor(undefined)}>Cancelar</Button>
-            </div>
+            <section aria-label="Impacto da nova versão" className="space-y-2 rounded-lg border bg-muted/20 p-4">
+              <h3 className="font-semibold">Revisão antes de salvar</h3>
+              <div className="grid gap-3 sm:grid-cols-2 text-sm">
+                <div><p className="text-muted-foreground">Referência atual</p><p className="font-semibold">{editor?.source ? referencePrice(editor.source) : 'Novo plano'}</p></div>
+                <div><p className="text-muted-foreground">Referência proposta</p><p className="font-semibold">{candidatePrice ?? 'Preencha as condições de cobrança'}</p></div>
+              </div>
+              {changes && <div className="space-y-1 text-sm">
+                <p>Incluídos: {changes.added.length ? changes.added.map(label).join(', ') : 'Nenhum'}</p>
+                <p>Removidos: {changes.removed.length ? changes.removed.map(label).join(', ') : 'Nenhum'}</p>
+              </div>}
+              <p className="text-xs text-muted-foreground">A referência não é uma fatura. Use a simulação para estimar cobrança por faturamento e adicionais. Clientes existentes mantêm a versão contratada até uma troca explícita.</p>
+            </section>
           </fieldset>
-        </form>
-      </CardContent></Card>}
+      </ModalForm>}
       {!draft && error && <p role="alert" className="text-destructive">{error}</p>}
-      {data?.plans.map((plan) => <Card key={plan.id}><CardContent className="space-y-3 p-4 sm:p-6">
-        <div className="flex flex-wrap items-center gap-2">
-          <h2 className="text-lg font-semibold">{plan.name}</h2>
-          <Badge variant="outline">{plan.code}</Badge>
-          <Badge variant={plan.is_active ? 'success' : 'secondary'}>{plan.is_active ? 'Disponível' : 'Indisponível'}</Badge>
-        </div>
-        {plan.description && <p className="text-sm">{plan.description}</p>}
-        {plan.versions.map((version) => <details className="rounded-md border p-3" key={version.id}>
-          <summary className="cursor-pointer text-sm font-medium">v{version.version} · {states[version.status]} · {models[version.model]} · {referencePrice(version)}</summary>
-          <div className="mt-3 space-y-2 text-sm">
-            <p>Vigência {new Date(version.effective_from).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })}</p>
-            {version.tiers.map((tier) => <p key={tier.fromCents}>{money(tier.fromCents)} {tier.upToCents === null ? 'em diante' : 'até ' + money(tier.upToCents - 1)} · {money(tier.monthlyFeeCents)}</p>)}
-            {canManage && <div className="flex flex-wrap gap-2">
-              <Button size="sm" variant="outline" onClick={() => open(plan, version)}>Clonar versão</Button>
-              {['draft', 'scheduled'].includes(version.status) && version.billing_cycle === 'monthly' &&
-                <Button size="sm" disabled={busy || Date.parse(version.effective_from) > Date.now()} onClick={() => void transition(plan, version, 'activate')}>Ativar</Button>}
-              {['active', 'scheduled'].includes(version.status) &&
-                <Button size="sm" variant="outline" disabled={busy} onClick={() => void transition(plan, version, 'retire')}>Aposentar</Button>}
-            </div>}
+      {filteredPlans?.map((plan) => {
+        const reference = selectPlanReference(plan.versions);
+        const effective = reference && isEffectiveVersion(reference);
+        return <Card key={plan.id}><CardContent className="space-y-4 p-4 sm:p-6">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0 space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-lg font-semibold">{plan.name}</h2>
+                <Badge variant={plan.is_active ? 'success' : 'secondary'}>{plan.is_active ? 'Disponível' : 'Indisponível'}</Badge>
+              </div>
+              <p className="text-xs text-muted-foreground">{plan.code}</p>
+              {plan.description && <p className="text-sm text-muted-foreground">{plan.description}</p>}
+            </div>
+            {canManage && reference && <Button disabled={busy} onClick={() => open(plan, reference)} className="w-full sm:w-auto"><Pencil className="mr-2 h-4 w-4" />Configurar plano</Button>}
           </div>
-        </details>)}
-      </CardContent></Card>)}
+          {reference ? <div className="space-y-3 rounded-lg border bg-muted/20 p-3 sm:p-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div><p className="text-xs font-medium text-muted-foreground">{effective ? 'Versão em vigor' : 'Última versão (sem versão em vigor)'}</p>
+                <p className="mt-1 text-sm font-semibold">v{reference.version} · {states[reference.status] ?? reference.status} · {models[reference.model]}</p>
+                <p className="text-xs text-muted-foreground">Vigência: {new Date(reference.effective_from).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })}{reference.effective_until ? ' até ' + new Date(reference.effective_until).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' }) : ''}</p></div>
+              <div><p className="text-xs text-muted-foreground">Referência comercial</p><p className="text-lg font-semibold">{referencePrice(reference)}</p></div>
+            </div>
+            <div className="space-y-2">
+              <h3 className="flex items-center gap-2 text-sm font-medium"><Layers className="h-4 w-4" />Módulos incluídos ({reference.module_keys.length})</h3>
+              <div className="flex flex-wrap gap-1.5">
+                {reference.module_keys.map((key) => <Badge key={key} variant="outline"><Check className="mr-1 h-3 w-3" />{label(key)}</Badge>)}
+              </div>
+              {!reference.module_keys.includes('employees') && <div className="text-xs text-muted-foreground">Funcionários: desabilitado nesta versão.</div>}
+            </div>
+          </div> : <p className="text-sm text-muted-foreground">Nenhuma versão registrada.</p>}
+          <details className="rounded-lg border p-3">
+            <summary className="cursor-pointer text-sm font-medium">Histórico de versões ({plan.versions.length})</summary>
+            <div className="mt-3 space-y-2">
+              {[...plan.versions].sort((a,b) => b.version - a.version).map((version) => <details className="rounded-md border p-3" key={version.id}>
+                <summary className="cursor-pointer text-sm font-medium">v{version.version} · {states[version.status]} · {models[version.model]} · {referencePrice(version)}</summary>
+                <div className="mt-3 space-y-2 text-sm">
+                  <p>Vigência {new Date(version.effective_from).toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' })}</p>
+                  {version.tiers.map((tier) => <p key={tier.fromCents}>{money(tier.fromCents)} {tier.upToCents === null ? 'em diante' : 'até ' + money(tier.upToCents - 1)} · {money(tier.monthlyFeeCents)}</p>)}
+                  <div className="flex flex-wrap gap-1.5">{version.module_keys.map((key) => <Badge key={key} variant="outline">{label(key)}</Badge>)}</div>
+                  {canManage && <div className="flex flex-wrap gap-2">
+                    <Button size="sm" variant="outline" disabled={busy} onClick={() => open(plan, version)}>Clonar versão</Button>
+                    {['draft', 'scheduled'].includes(version.status) && version.billing_cycle === 'monthly' &&
+                      <Button size="sm" disabled={busy || Date.parse(version.effective_from) > Date.now()} onClick={() => void transition(plan, version, 'activate')}>Ativar</Button>}
+                    {['active', 'scheduled'].includes(version.status) && <Button size="sm" variant="outline" disabled={busy} onClick={() => void transition(plan, version, 'retire')}>Aposentar</Button>}
+                  </div>}
+                </div>
+              </details>)}
+            </div>
+          </details>
+        </CardContent></Card>;
+      })}
+      {!loading && !!data?.plans.length && filteredPlans?.length === 0 && <p className="text-sm text-muted-foreground">Nenhum plano encontrado para a busca.</p>}
       {!loading && data?.plans.length === 0 && <p>Nenhum plano cadastrado.</p>}
     </div>
   );
@@ -497,7 +567,7 @@ function validationMessage(issues: ReadonlyArray<{ path: ReadonlyArray<string | 
   return issues.map((issue) => (issue.path.length ? issue.path.join(' / ') + ' — ' : '') + issue.message).join(' · ');
 }
 
-function referencePrice(version: VersionRow): string {
+function referencePrice(version: Pick<VersionRow, 'model' | 'base_fee_cents' | 'tiers'>): string {
   if (version.model === 'free') return 'Base gratuita';
   const minimum = version.tiers.length ? Math.min(...version.tiers.map((tier) => tier.monthlyFeeCents)) : 0;
   const base = version.model === 'hybrid_composed' ? version.base_fee_cents : 0;
