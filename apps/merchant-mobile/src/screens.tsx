@@ -1993,6 +1993,7 @@ function Account() {
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [alertsEnabled, setAlertsEnabled] = useState(false);
+  const [pushConsent, setPushConsent] = useState(false);
   const prefs = useResource<UserOperationalAlertPreferences>(
     "preferences",
     "/notifications/preferences",
@@ -2016,6 +2017,7 @@ function Account() {
           setSound(p.sound);
           setVibration(p.vibration);
           setAlertsEnabled(p.alertsEnabled);
+          setPushConsent(p.consent);
         }
       })
       .catch(() => setMessage("Armazenamento seguro indisponível."));
@@ -2071,6 +2073,7 @@ function Account() {
           body: { soundEnabled: sound },
         });
         await enablePush(scope, sound, vibration, true, session!.user.id);
+        setPushConsent(true);
         setMessage("Notificações ativadas para esta unidade.");
       } else {
         await disableLocalPush();
@@ -2250,22 +2253,24 @@ function Account() {
         </div>
 
         <div className="actions">
-          <button
-            type="button"
-            className="compact-btn"
-            disabled={busy || !online}
-            onClick={() => void push(true)}
-          >
-            Ativar push
-          </button>
-          <button
-            type="button"
-            className="compact-btn"
-            disabled={busy}
-            onClick={() => void push(false)}
-          >
-            Desativar push
-          </button>
+          {!Capacitor.isNativePlatform() ? (
+            <p className="muted" style={{ fontSize: 12.5, width: "100%", margin: 0 }}>
+              Alertas em segundo plano funcionam no aplicativo Android instalado. No navegador, mantenha esta página aberta.
+            </p>
+          ) : !pushConsent ? (
+            <button
+              type="button"
+              className="compact-btn primary"
+              disabled={busy || !online}
+              onClick={() => void push(true)}
+            >
+              Permitir notificações neste aparelho
+            </button>
+          ) : (
+            <p className="muted" style={{ fontSize: 12.5, width: "100%", margin: 0 }}>
+              Notificações ativas neste aparelho.
+            </p>
+          )}
           <button
             type="button"
             className="compact-btn"

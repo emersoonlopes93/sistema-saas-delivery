@@ -1,3 +1,4 @@
+import { Capacitor } from "@capacitor/core";
 import { Native, secureStorage, browserTest } from "./native";
 import { api, epoch, type Scope } from "./client";
 import {
@@ -194,8 +195,8 @@ export const enablePush = (
   const captured = epoch.generation;
   return queue.run(async () => {
     epoch.assert(captured);
-    if (browserTest)
-      throw new Error("Push exige Android com Google Play Services.");
+    if (browserTest || !Capacitor.isNativePlatform())
+      throw new Error("Push nativo disponível apenas no aplicativo Android.");
     await retryPending();
     epoch.assert(captured);
     const i = await installation();
