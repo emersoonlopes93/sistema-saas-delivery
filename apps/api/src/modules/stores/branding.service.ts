@@ -11,6 +11,7 @@ import {
 import { randomUUID } from 'node:crypto';
 import {
   DEFAULT_STORE_BRANDING_COLORS,
+  buildPublicMenuPath,
   type BrandingAssetSlot,
   type StoreBrandingPublic,
   type StoreBrandingUpdateInput,
@@ -150,7 +151,7 @@ export class BrandingService implements OnModuleInit, OnModuleDestroy {
       this.db.from('tenants').select('id, name, slug, status').eq('id', tenantId).maybeSingle(),
       this.db
         .from('stores')
-        .select('id, tenant_id, name, slug, phone, address, status')
+        .select('id, tenant_id, name, slug, public_slug, phone, address, status')
         .eq('tenant_id', tenantId)
         .eq('id', storeId)
         .maybeSingle(),
@@ -176,13 +177,22 @@ export class BrandingService implements OnModuleInit, OnModuleDestroy {
       brandingRes.data ?? null,
     );
 
+    const tenantSlug = String(tenantRes.data.slug);
+    const storeSlug = String(storeRes.data.slug);
+    const publicSlug =
+      typeof (storeRes.data as any).public_slug === 'string' && (storeRes.data as any).public_slug
+        ? String((storeRes.data as any).public_slug)
+        : null;
+
     return {
       store: {
         id: String(storeRes.data.id),
         name: String(storeRes.data.name),
-        slug: String(storeRes.data.slug),
+        slug: storeSlug,
+        publicSlug,
+        canonicalPath: buildPublicMenuPath({ tenantSlug, storeSlug, publicSlug }),
         businessName: String(tenantRes.data.name),
-        tenantSlug: String(tenantRes.data.slug),
+        tenantSlug,
         phone: storeRes.data.phone ? String(storeRes.data.phone) : null,
         addressSummary: formatAddressSummary(storeRes.data.address),
       },

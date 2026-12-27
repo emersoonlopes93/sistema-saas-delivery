@@ -135,6 +135,7 @@ export const onboardingDraftSchema = z
     tenantSlug: z.string().max(120),
     storeName: z.string().max(120),
     storeSlug: z.string().max(120),
+    publicSlug: z.string().max(40).optional(),
     storeCity: z.string().max(80),
     storeState: z.string().max(2),
     setup: onboardingSetupSchema.optional(),

@@ -57,6 +57,7 @@ export const createStoreSchema = z.object({
     .string()
     .min(2, 'O slug da loja deve ter pelo menos 2 caracteres')
     .regex(/^[a-z0-9-]+$/, 'O slug deve conter apenas letras minúsculas, números e traços'),
+  publicSlug: z.string().trim().toLowerCase().max(40).optional(),
   phone: z.string().min(8, 'Telefone de contato obrigatório'),
   document: z.string().optional(),
   address: addressSchema.optional(),

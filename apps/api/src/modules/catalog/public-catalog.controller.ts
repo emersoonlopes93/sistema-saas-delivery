@@ -47,3 +47,15 @@ export class PublicCatalogController {
     return this.publicCatalog.comboPrice(tenant, store, id, parsed.data);
   }
 }
+
+@Controller('public/links')
+@UseGuards(PublicRateGuard)
+export class PublicLinksController {
+  constructor(private readonly publicCatalog: PublicCatalogService) {}
+
+  @Get('resolve/:publicSlug')
+  @Header('Cache-Control', 'no-store')
+  resolve(@Param('publicSlug') publicSlug: string) {
+    return this.publicCatalog.resolvePublicSlug(publicSlug);
+  }
+}

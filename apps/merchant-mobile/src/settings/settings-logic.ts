@@ -367,11 +367,13 @@ export function validateDeliveryZoneInput(name: string, feeCents: number): strin
   return null;
 }
 
+import { buildPublicMenuUrl } from "@saas/contracts";
+
 export function buildMenuUrl(
   baseOrigin: string,
   tenantSlug: string,
   storeSlug: string,
+  publicSlug?: string | null,
 ): string {
-  const clean = baseOrigin.trim().replace(/\/+$/, "");
-  return `${clean}/menu/${encodeURIComponent(tenantSlug)}/${encodeURIComponent(storeSlug)}`;
+  return buildPublicMenuUrl(baseOrigin, { tenantSlug, storeSlug, publicSlug });
 }

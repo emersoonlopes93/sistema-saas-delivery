@@ -96,6 +96,11 @@ export class OnboardingController {
     return this.onboardingService.saveDraft(user.id, draft, expectedUpdatedAt ?? null);
   }
 
+  @Get('public-link/availability')
+  async checkPublicLinkAvailability(@CurrentUser() user: any, @Query('slug') slug = '') {
+    return this.onboardingService.checkPublicLinkAvailability(user.id, String(slug));
+  }
+
   @Get('cep/:cep')
   async lookupCep(@Param('cep') cep: string) {
     return this.onboardingService.lookupCep(cep);

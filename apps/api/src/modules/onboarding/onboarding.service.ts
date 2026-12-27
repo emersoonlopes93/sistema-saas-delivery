@@ -11,8 +11,9 @@ import {
   Logger,
 } from '@nestjs/common';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
-import { OnboardingInput, OnboardingResponse } from '@saas/contracts';
+import { OnboardingInput, OnboardingResponse, validateStorePublicSlug } from '@saas/contracts';
 import { GEOCODING_PROVIDER, type GeocodingProvider } from '../orders/geocoding.provider.js';
+import { checkPublicSlugAvailability } from '../stores/public-link.helper.js';
 
 @Injectable()
 export class OnboardingService {
@@ -43,6 +44,15 @@ export class OnboardingService {
     }
   }
 
+  async checkPublicLinkAvailability(userId: string, rawSlug: string) {
+    await this.ensureOperationalOnboardingEligible(userId);
+    try {
+      return await checkPublicSlugAvailability(this.supabaseService.getAdminClient(), rawSlug);
+    } catch {
+      throw new InternalServerErrorException('Não foi possível verificar a disponibilidade do endereço.');
+    }
+  }
+
   async executeOnboarding(
     accessToken: string,
     input: OnboardingInput & { setup?: unknown },
@@ -50,6 +60,25 @@ export class OnboardingService {
   ): Promise<OnboardingResponse> {
     if (userId) {
       await this.ensureOperationalOnboardingEligible(userId);
+    }
+
+    const requestedPublicSlug =
+      typeof input.store?.publicSlug === 'string' && input.store.publicSlug.trim()
+        ? input.store.publicSlug.trim().toLowerCase()
+        : null;
+
+    if (requestedPublicSlug) {
+      const valid = validateStorePublicSlug(requestedPublicSlug);
+      if (!valid.valid) {
+        throw new BadRequestException(valid.message);
+      }
+      const availability = await checkPublicSlugAvailability(
+        this.supabaseService.getAdminClient(),
+        valid.slug,
+      );
+      if (!availability.available) {
+        throw new ConflictException(availability.message);
+      }
     }
 
     const client = this.supabaseService.getClientForUser(accessToken);
@@ -72,7 +101,25 @@ export class OnboardingService {
       }
       throw new InternalServerErrorException('Falha ao concluir a configuração inicial');
     }
-    return data as OnboardingResponse;
+
+    const response = data as OnboardingResponse;
+    if (requestedPublicSlug && response?.tenant?.id && response?.store?.id) {
+      const { error: claimErr } = await this.supabaseService
+        .getAdminClient()
+        .rpc('claim_store_public_slug', {
+          p_tenant_id: response.tenant.id,
+          p_store_id: response.store.id,
+          p_new_slug: requestedPublicSlug,
+          p_actor_user_id: userId ?? null,
+        });
+      if (claimErr) {
+        this.logger.warn(
+          `Não foi possível reservar o link curto '${requestedPublicSlug}' no onboarding (${claimErr.code ?? 'unknown'})`,
+        );
+      }
+    }
+
+    return response;
   }
 
   async lookupCep(rawCep: string) {
@@ -215,7 +262,7 @@ export class OnboardingService {
           name,
           slug,
           status,
-          stores(id, name, slug, status)
+          stores(id, name, slug, public_slug, status)
         )
       `)
       .eq('user_id', userId)
