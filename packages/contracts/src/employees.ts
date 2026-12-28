@@ -143,6 +143,7 @@ export const inviteEmployeeAccessSchema = z
     email: z.string().trim().email('Informe um e-mail válido para o convite').max(255),
     roleCode: teamAssignableRoleEnum,
     storeIds: z.array(z.string().uuid()).max(100),
+    replacePendingInvitation: z.boolean().optional(),
   })
   .strict()
   .superRefine((data, ctx) => {
@@ -441,6 +442,8 @@ export interface EmployeeAccessInfo {
   invitationExpiresAt: string | null;
   isOwner: boolean;
   hasDriverProfile: boolean;
+  hasLinkConflict?: boolean;
+  linkConflictMessage?: string | null;
 }
 
 export interface EmployeeAccessResult {

@@ -105,6 +105,8 @@ export default function EmployeeDetailPage() {
   const [grantOpen, setGrantOpen] = React.useState(false);
   const [permOpen, setPermOpen] = React.useState(false);
   const [revokeOpen, setRevokeOpen] = React.useState(false);
+  const [cancelInviteOpen, setCancelInviteOpen] = React.useState(false);
+  const [resendInviteOpen, setResendInviteOpen] = React.useState(false);
   const [unlinkOpen, setUnlinkOpen] = React.useState(false);
   const [offboardOpen, setOffboardOpen] = React.useState(false);
   const [actionBusy, setActionBusy] = React.useState(false);
@@ -228,10 +230,13 @@ export default function EmployeeDetailPage() {
     setError('');
     try {
       await apiClient(`/employees/${employee.id}/access/invitation`, { method: 'DELETE' });
-      setNotice('Convite cancelado com sucesso.');
+      setCancelInviteOpen(false);
+      setNotice('Convite pendente cancelado e desvinculado do cadastro.');
       await load();
     } catch (err: any) {
+      setCancelInviteOpen(false);
       setError(err?.message ?? 'Não foi possível cancelar o convite.');
+      await load();
     } finally {
       setActionBusy(false);
     }
@@ -248,12 +253,16 @@ export default function EmployeeDetailPage() {
           email: access.email,
           roleCode: access.roleCode,
           storeIds: access.storeIds,
+          replacePendingInvitation: true,
         }),
       });
-      setNotice(`Novo convite enviado para ${access.email}.`);
+      setResendInviteOpen(false);
+      setNotice(`Novo convite enviado para ${access.email}. O link anterior foi cancelado.`);
       await load();
     } catch (err: any) {
+      setResendInviteOpen(false);
       setError(err?.message ?? 'Não foi possível reenviar o convite.');
+      await load();
     } finally {
       setActionBusy(false);
     }
@@ -480,9 +489,17 @@ export default function EmployeeDetailPage() {
             )}
           </div>
 
-          {canManageAccess && (
+              {access?.hasLinkConflict && (
+                <div className="mt-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs text-amber-800 dark:text-amber-200">
+                  <strong>Atenção — conflito de vínculo:</strong>{' '}
+                  {access.linkConflictMessage ||
+                    'O convite foi aceito e concedeu acesso ao sistema, mas o vínculo automático precisou de revisão manual.'}
+                </div>
+              )}
+
+              {canManageAccess && (
             <div className="flex flex-wrap gap-2">
-              {accessStatus === 'none' && (
+              {accessStatus === 'none' && !access?.hasLinkConflict && (
                 <button
                   type="button"
                   onClick={() => setGrantOpen(true)}
@@ -497,23 +514,31 @@ export default function EmployeeDetailPage() {
                   <button
                     type="button"
                     disabled={actionBusy}
-                    onClick={() => void handleResendInvite()}
+                    onClick={() => setResendInviteOpen(true)}
                     className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs font-medium hover:bg-muted disabled:opacity-60"
                   >
-                    <RefreshCw className="h-3.5 w-3.5" /> Reenviar convite
+                    <RefreshCw className="h-3.5 w-3.5" /> Substituir e reenviar convite
                   </button>
                   <button
                     type="button"
                     disabled={actionBusy}
-                    onClick={() => void handleCancelInvite()}
+                    onClick={() => setCancelInviteOpen(true)}
                     className="inline-flex items-center gap-1.5 rounded-lg border border-destructive/40 px-3 py-1.5 text-xs font-medium text-destructive hover:bg-destructive/10 disabled:opacity-60"
                   >
                     <X className="h-3.5 w-3.5" /> Cancelar convite
                   </button>
+                  <button
+                    type="button"
+                    disabled={actionBusy}
+                    onClick={() => setUnlinkOpen(true)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-muted-foreground hover:bg-muted disabled:opacity-60"
+                  >
+                    <Unlink className="h-3.5 w-3.5" /> Desvincular cadastro
+                  </button>
                 </>
               )}
 
-              {accessStatus === 'active' && (
+              {accessStatus === 'active' && !access?.hasLinkConflict && (
                 <>
                   <button
                     type="button"
@@ -536,12 +561,34 @@ export default function EmployeeDetailPage() {
                     onClick={() => setUnlinkOpen(true)}
                     className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-muted-foreground hover:bg-muted"
                   >
-                    <Unlink className="h-3.5 w-3.5" /> Desvincular
+                    <Unlink className="h-3.5 w-3.5" /> Desvincular cadastro
                   </button>
                 </>
               )}
 
-              {accessStatus === 'blocked' && (
+              {access?.hasLinkConflict && (
+                <>
+                  {accessStatus === 'active' && (
+                    <button
+                      type="button"
+                      disabled={!canModifyLinkedOwner}
+                      onClick={() => setRevokeOpen(true)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-destructive/40 px-3 py-1.5 text-xs font-medium text-destructive hover:bg-destructive/10 disabled:opacity-50"
+                    >
+                      <ShieldOff className="h-3.5 w-3.5" /> Revogar acesso
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setUnlinkOpen(true)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-muted-foreground hover:bg-muted"
+                  >
+                    <Unlink className="h-3.5 w-3.5" /> Desvincular cadastro
+                  </button>
+                </>
+              )}
+
+              {accessStatus === 'blocked' && !access?.hasLinkConflict && (
                 <>
                   <button
                     type="button"
@@ -564,7 +611,7 @@ export default function EmployeeDetailPage() {
                     onClick={() => setUnlinkOpen(true)}
                     className="inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs font-medium text-muted-foreground hover:bg-muted"
                   >
-                    <Unlink className="h-3.5 w-3.5" /> Desvincular
+                    <Unlink className="h-3.5 w-3.5" /> Desvincular cadastro
                   </button>
                 </>
               )}
@@ -865,15 +912,58 @@ export default function EmployeeDetailPage() {
         </ModalShell>
       )}
 
-      {/* Modal: Desvincular conta */}
-      {unlinkOpen && (
-        <ModalShell title="Desvincular conta de usuário" onClose={() => setUnlinkOpen(false)}>
+      {/* Modal: Substituir e reenviar convite */}
+      {resendInviteOpen && access && (
+        <ModalShell title="Substituir e reenviar convite" onClose={() => setResendInviteOpen(false)}>
           <div className="space-y-4">
             <p className="text-sm text-muted-foreground">
-              Esta ação apenas remove a ligação entre o cadastro administrativo de <strong className="text-foreground">{employee.fullName}</strong> e a conta de acesso em Equipe e acessos.
+              O convite pendente anterior enviado para <strong className="text-foreground">{access.email}</strong> será cancelado e um novo link de acesso será enviado por e-mail.
+            </p>
+            <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-200">
+              Se o colaborador já tiver acabado de aceitar o convite anterior, esta operação será bloqueada para evitar inconsistências.
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setResendInviteOpen(false)} className="rounded-lg border border-border px-4 py-2 text-sm">Voltar</button>
+              <button type="button" disabled={actionBusy} onClick={() => void handleResendInvite()} className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:opacity-60">
+                {actionBusy ? 'Enviando...' : 'Confirmar reenvio'}
+              </button>
+            </div>
+          </div>
+        </ModalShell>
+      )}
+
+      {/* Modal: Cancelar convite */}
+      {cancelInviteOpen && access && (
+        <ModalShell title="Cancelar convite pendente" onClose={() => setCancelInviteOpen(false)}>
+          <div className="space-y-4">
+            <p className="text-sm text-muted-foreground">
+              Tem certeza que deseja cancelar o convite enviado para <strong className="text-foreground">{access.email}</strong>?
+            </p>
+            <div className="rounded-lg border border-border bg-muted/40 p-3 text-xs text-muted-foreground">
+              O link do convite será invalidado imediatamente. O cadastro administrativo e o histórico financeiro de <strong>{employee.fullName}</strong> serão preservados.
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setCancelInviteOpen(false)} className="rounded-lg border border-border px-4 py-2 text-sm">Voltar</button>
+              <button type="button" disabled={actionBusy} onClick={() => void handleCancelInvite()} className="rounded-lg bg-destructive px-4 py-2 text-sm font-medium text-destructive-foreground disabled:opacity-60">
+                {actionBusy ? 'Cancelando...' : 'Confirmar cancelamento'}
+              </button>
+            </div>
+          </div>
+        </ModalShell>
+      )}
+
+      {/* Modal: Desvincular cadastro */}
+      {unlinkOpen && (
+        <ModalShell title="Desvincular cadastro" onClose={() => setUnlinkOpen(false)}>
+          <div className="space-y-4">
+            <p className="text-sm text-muted-foreground">
+              Esta ação apenas remove a ligação entre o cadastro administrativo de <strong className="text-foreground">{employee.fullName}</strong> e {accessStatus === 'invite_pending' ? 'o convite pendente' : 'a conta de acesso'} em Equipe e acessos.
             </p>
             <p className="text-xs text-muted-foreground">
-              O acesso do usuário <strong>não será revogado</strong> e o histórico financeiro do funcionário será preservado.
+              {accessStatus === 'invite_pending'
+                ? 'O convite continuará pendente em Equipe e acessos (para invalidá-lo, use "Cancelar convite").'
+                : 'O acesso do usuário não será revogado (para bloqueá-lo, use "Revogar acesso").'}{' '}
+              O histórico financeiro do funcionário será preservado.
             </p>
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" onClick={() => setUnlinkOpen(false)} className="rounded-lg border border-border px-4 py-2 text-sm">Cancelar</button>

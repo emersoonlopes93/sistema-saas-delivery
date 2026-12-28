@@ -4,6 +4,13 @@
 -- e tenant_memberships (acesso/RBAC).
 -- Não vincula registros automaticamente por nome, telefone ou e-mail.
 -- Não exclui, funde nem modifica registros comerciais existentes.
+--
+-- Ordem canônica global de locks (prevenção de deadlocks):
+--   1. advisory('identity:' || user_id)            [apenas accept_team_invitation]
+--   2. tenant_memberships (ORDER BY id FOR UPDATE) [quando alterar/revogar acesso do tenant]
+--   3. team_invitations (FOR UPDATE)
+--   4. employees (FOR UPDATE)
+--   5. advisory('emp_user_link:...') / advisory('emp_inv_link:...')
 
 BEGIN;
 
@@ -37,7 +44,6 @@ END $$;
 ALTER TABLE public.employees
   ADD COLUMN IF NOT EXISTS linked_invitation_id uuid NULL REFERENCES public.team_invitations(id) ON DELETE SET NULL;
 
--- Substitui índice não-único por índices únicos parciais por tenant
 DROP INDEX IF EXISTS public.employees_linked_user_idx;
 
 CREATE UNIQUE INDEX IF NOT EXISTS employees_tenant_linked_user_uidx
@@ -48,10 +54,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS employees_tenant_linked_invitation_uidx
   ON public.employees (tenant_id, linked_invitation_id)
   WHERE linked_invitation_id IS NOT NULL;
 
--- Amplia CHECK de entity_type em employee_audit_logs somente se necessário (idempotente)
 DO $$
 BEGIN
-  -- Mantemos os entity_types existentes ('employee', ...) e adicionamos 'employee_access'
   IF EXISTS (
     SELECT 1 FROM pg_constraint
     WHERE conrelid = 'public.employee_audit_logs'::regclass
@@ -243,6 +247,7 @@ $$;
 
 -- ============================================================================
 -- 5. Atualização segura de update_employee_atomic (mesma assinatura)
+--    Não descarta silenciosamente convite pendente ao vincular outro usuário.
 -- ============================================================================
 CREATE OR REPLACE FUNCTION public.update_employee_atomic(
   p_tenant_id uuid,
@@ -264,7 +269,19 @@ DECLARE
   v_primary_store_id uuid;
   v_linked_user_id uuid;
   v_changing_link boolean := false;
+  v_pending_inv_id uuid;
 BEGIN
+  -- Lê referência de convite sem lock para manter ordem team_invitations -> employees
+  SELECT linked_invitation_id INTO v_pending_inv_id
+  FROM public.employees
+  WHERE tenant_id = p_tenant_id AND id = p_employee_id;
+
+  IF p_patch ? 'linkedUserId' AND v_pending_inv_id IS NOT NULL THEN
+    PERFORM 1 FROM public.team_invitations
+    WHERE tenant_id = p_tenant_id AND id = v_pending_inv_id
+    FOR UPDATE;
+  END IF;
+
   SELECT * INTO v_employee
   FROM public.employees
   WHERE tenant_id = p_tenant_id AND id = p_employee_id
@@ -281,12 +298,22 @@ BEGIN
     RAISE EXCEPTION 'employee_not_in_store' USING ERRCODE = 'P0001';
   END IF;
 
-  -- Valida usuário vinculado somente se estiver sendo alterado
   IF p_patch ? 'linkedUserId' THEN
     v_linked_user_id := NULLIF(p_patch->>'linkedUserId', '')::uuid;
     v_changing_link := (v_linked_user_id IS DISTINCT FROM v_employee.linked_user_id);
 
     IF v_changing_link AND v_linked_user_id IS NOT NULL THEN
+      -- Não descarta silenciosamente convite pendente ainda válido
+      IF v_employee.linked_invitation_id IS NOT NULL AND EXISTS (
+        SELECT 1 FROM public.team_invitations
+        WHERE tenant_id = p_tenant_id
+          AND id = v_employee.linked_invitation_id
+          AND status = 'pending'
+          AND expires_at > pg_catalog.now()
+      ) THEN
+        RAISE EXCEPTION 'employee_has_pending_invitation' USING ERRCODE = 'P0001';
+      END IF;
+
       PERFORM pg_catalog.pg_advisory_xact_lock(
         pg_catalog.hashtextextended('emp_user_link:' || p_tenant_id::text || ':' || v_linked_user_id::text, 0)
       );
@@ -309,7 +336,6 @@ BEGIN
     END IF;
   END IF;
 
-  -- Valida lojas antes de qualquer mutação
   IF p_store_ids IS NOT NULL THEN
     SELECT array_agg(DISTINCT x) INTO v_store_ids FROM unnest(p_store_ids) AS x;
     IF v_store_ids IS NULL OR array_length(v_store_ids, 1) IS NULL THEN
@@ -373,6 +399,9 @@ $$;
 
 -- ============================================================================
 -- 6. RPC atômica e idempotente para vínculo/desvínculo de acesso
+--    Ordem canônica: team_invitations -> employees -> advisory lock
+--    Não sobrescreve silenciosamente convite pendente ainda válido.
+--    Em unlink_invitation com p_target_id informado, só desvincula se bater.
 -- ============================================================================
 CREATE OR REPLACE FUNCTION public.link_employee_access_atomic(
   p_tenant_id uuid,
@@ -389,13 +418,47 @@ AS $$
 DECLARE
   v_employee public.employees%ROWTYPE;
   v_inv public.team_invitations%ROWTYPE;
+  v_existing_inv_id uuid;
+  v_existing_inv public.team_invitations%ROWTYPE;
   v_prev_user_id uuid;
   v_prev_invitation_id uuid;
+  v_lock_inv_ids uuid[];
+  v_lid uuid;
 BEGIN
   IF p_mode NOT IN ('user', 'invitation', 'unlink_user', 'unlink_invitation') THEN
     RAISE EXCEPTION 'invalid_access_link_mode' USING ERRCODE = 'P0001';
   END IF;
 
+  -- Pré-leitura sem lock apenas para descobrir linked_invitation_id e ordenar locks
+  SELECT linked_invitation_id INTO v_existing_inv_id
+  FROM public.employees
+  WHERE tenant_id = p_tenant_id AND id = p_employee_id;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'employee_not_found' USING ERRCODE = 'P0001';
+  END IF;
+
+  -- Trava team_invitations em ordem determinística (id ASC) ANTES de employees
+  v_lock_inv_ids := ARRAY[]::uuid[];
+  IF p_mode = 'invitation' AND p_target_id IS NOT NULL THEN
+    v_lock_inv_ids := array_append(v_lock_inv_ids, p_target_id);
+  END IF;
+  IF v_existing_inv_id IS NOT NULL AND NOT (v_existing_inv_id = ANY(v_lock_inv_ids)) THEN
+    v_lock_inv_ids := array_append(v_lock_inv_ids, v_existing_inv_id);
+  END IF;
+
+  IF array_length(v_lock_inv_ids, 1) IS NOT NULL THEN
+    FOR v_lid IN
+      SELECT id FROM public.team_invitations
+      WHERE tenant_id = p_tenant_id AND id = ANY(v_lock_inv_ids)
+      ORDER BY id
+      FOR UPDATE
+    LOOP
+      NULL;
+    END LOOP;
+  END IF;
+
+  -- Agora trava employees
   SELECT * INTO v_employee
   FROM public.employees
   WHERE tenant_id = p_tenant_id AND id = p_employee_id
@@ -405,8 +468,6 @@ BEGIN
     RAISE EXCEPTION 'employee_not_found' USING ERRCODE = 'P0001';
   END IF;
 
-  -- Quando store_id é informado, garante pertencimento à loja (fluxo /employees).
-  -- Quando p_store_id IS NULL (fluxo tenant-wide /team), a checagem de tenant acima garante isolamento.
   IF p_store_id IS NOT NULL AND NOT EXISTS (
     SELECT 1 FROM public.employee_stores
     WHERE tenant_id = p_tenant_id AND employee_id = p_employee_id AND store_id = p_store_id
@@ -432,6 +493,19 @@ BEGIN
 
     IF v_employee.linked_user_id IS NOT NULL THEN
       RAISE EXCEPTION 'employee_already_linked_to_user' USING ERRCODE = 'P0001';
+    END IF;
+
+    -- Não descarta silenciosamente convite ainda pendente e válido
+    IF v_employee.linked_invitation_id IS NOT NULL THEN
+      SELECT * INTO v_existing_inv
+      FROM public.team_invitations
+      WHERE tenant_id = p_tenant_id AND id = v_employee.linked_invitation_id;
+      IF FOUND AND v_existing_inv.status = 'pending' AND v_existing_inv.expires_at > pg_catalog.now() THEN
+        RAISE EXCEPTION 'employee_has_pending_invitation' USING ERRCODE = 'P0001';
+      END IF;
+      IF FOUND AND v_existing_inv.status = 'accepted' THEN
+        RAISE EXCEPTION 'employee_has_accepted_invitation' USING ERRCODE = 'P0001';
+      END IF;
     END IF;
 
     IF NOT EXISTS (
@@ -484,10 +558,22 @@ BEGIN
       RAISE EXCEPTION 'employee_already_linked_to_user' USING ERRCODE = 'P0001';
     END IF;
 
+    -- Não sobrescreve silenciosamente outro convite ainda pendente ou aceito
+    IF v_employee.linked_invitation_id IS NOT NULL THEN
+      SELECT * INTO v_existing_inv
+      FROM public.team_invitations
+      WHERE tenant_id = p_tenant_id AND id = v_employee.linked_invitation_id;
+      IF FOUND AND v_existing_inv.status = 'pending' AND v_existing_inv.expires_at > pg_catalog.now() THEN
+        RAISE EXCEPTION 'employee_has_pending_invitation' USING ERRCODE = 'P0001';
+      END IF;
+      IF FOUND AND v_existing_inv.status = 'accepted' THEN
+        RAISE EXCEPTION 'employee_has_accepted_invitation' USING ERRCODE = 'P0001';
+      END IF;
+    END IF;
+
     SELECT * INTO v_inv
     FROM public.team_invitations
-    WHERE tenant_id = p_tenant_id AND id = p_target_id
-    FOR UPDATE;
+    WHERE tenant_id = p_tenant_id AND id = p_target_id;
 
     IF NOT FOUND THEN
       RAISE EXCEPTION 'invitation_not_found' USING ERRCODE = 'P0001';
@@ -540,9 +626,12 @@ BEGIN
     RETURN jsonb_build_object('ok', true, 'replayed', false, 'employee_id', p_employee_id);
   END IF;
 
-  -- unlink_invitation
+  -- unlink_invitation (condicional quando p_target_id é informado)
   IF v_employee.linked_invitation_id IS NULL THEN
     RETURN jsonb_build_object('ok', true, 'replayed', true, 'employee_id', p_employee_id);
+  END IF;
+  IF p_target_id IS NOT NULL AND v_employee.linked_invitation_id IS DISTINCT FROM p_target_id THEN
+    RETURN jsonb_build_object('ok', true, 'replayed', true, 'skipped_mismatch', true, 'employee_id', p_employee_id);
   END IF;
 
   UPDATE public.employees
@@ -561,26 +650,64 @@ END;
 $$;
 
 -- ============================================================================
--- 7. RPC atômica para desligamento administrativo preservando históricos
+-- 7. RPC atômica para revogação de acesso (previne corrida com aceite)
+--    Ordem canônica: tenant_memberships -> team_invitations -> employees
 -- ============================================================================
-CREATE OR REPLACE FUNCTION public.offboard_employee_atomic(
+CREATE OR REPLACE FUNCTION public.revoke_employee_access_atomic(
   p_tenant_id uuid,
   p_store_id uuid,
   p_employee_id uuid,
-  p_terminated_at date,
-  p_notes text,
-  p_access_revoked boolean,
-  p_invitation_canceled boolean,
-  p_actor_id uuid
+  p_actor_id uuid,
+  p_actor_role_code text
 ) RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = ''
 AS $$
 DECLARE
+  v_snap_user_id uuid;
+  v_snap_inv_id uuid;
   v_employee public.employees%ROWTYPE;
-  v_clean_notes text := NULLIF(trim(p_notes), '');
+  v_inv public.team_invitations%ROWTYPE;
+  v_target_user_id uuid;
+  v_target_role_code text;
+  v_target_status text;
+  v_upd_result jsonb;
+  v_access_revoked boolean := false;
+  v_invitation_canceled boolean := false;
+  v_invitation_expired boolean := false;
 BEGIN
+  IF p_actor_role_code IS NULL OR p_actor_role_code NOT IN ('owner', 'admin', 'super_admin') THEN
+    RAISE EXCEPTION 'forbidden_manage_access' USING ERRCODE = 'P0001';
+  END IF;
+
+  -- Pré-leitura sem lock
+  SELECT linked_user_id, linked_invitation_id
+  INTO v_snap_user_id, v_snap_inv_id
+  FROM public.employees
+  WHERE tenant_id = p_tenant_id AND id = p_employee_id;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'employee_not_found' USING ERRCODE = 'P0001';
+  END IF;
+
+  -- 1. Lock tenant_memberships (mesma ordem de update_team_member_access)
+  IF v_snap_user_id IS NOT NULL OR v_snap_inv_id IS NOT NULL THEN
+    PERFORM id FROM public.tenant_memberships
+    WHERE tenant_id = p_tenant_id
+    ORDER BY id
+    FOR UPDATE;
+  END IF;
+
+  -- 2. Lock team_invitations
+  IF v_snap_inv_id IS NOT NULL THEN
+    SELECT * INTO v_inv
+    FROM public.team_invitations
+    WHERE tenant_id = p_tenant_id AND id = v_snap_inv_id
+    FOR UPDATE;
+  END IF;
+
+  -- 3. Lock employees
   SELECT * INTO v_employee
   FROM public.employees
   WHERE tenant_id = p_tenant_id AND id = p_employee_id
@@ -590,54 +717,483 @@ BEGIN
     RAISE EXCEPTION 'employee_not_found' USING ERRCODE = 'P0001';
   END IF;
 
-  IF NOT EXISTS (
+  IF p_store_id IS NOT NULL AND NOT EXISTS (
     SELECT 1 FROM public.employee_stores
     WHERE tenant_id = p_tenant_id AND employee_id = p_employee_id AND store_id = p_store_id
   ) THEN
     RAISE EXCEPTION 'employee_not_in_store' USING ERRCODE = 'P0001';
   END IF;
 
-  IF p_terminated_at < v_employee.hired_at THEN
-    RAISE EXCEPTION 'terminated_before_hired' USING ERRCODE = 'P0001';
+  -- Detecta corrida caso linked_user_id ou linked_invitation_id tenha mudado entre pré-leitura e lock
+  IF (v_employee.linked_user_id IS DISTINCT FROM v_snap_user_id)
+     OR (v_employee.linked_invitation_id IS DISTINCT FROM v_snap_inv_id) THEN
+    IF v_employee.linked_user_id IS DISTINCT FROM v_snap_user_id
+       AND v_snap_user_id IS NULL
+       AND v_snap_inv_id IS NULL THEN
+      RAISE EXCEPTION 'concurrent_access_change' USING ERRCODE = '40001';
+    END IF;
+    IF v_employee.linked_invitation_id IS NOT NULL
+       AND v_employee.linked_invitation_id IS DISTINCT FROM v_snap_inv_id THEN
+      RAISE EXCEPTION 'concurrent_access_change' USING ERRCODE = '40001';
+    END IF;
   END IF;
 
-  UPDATE public.employees
-  SET status = 'inactive',
-      terminated_at = p_terminated_at,
-      linked_invitation_id = CASE WHEN p_invitation_canceled THEN NULL ELSE linked_invitation_id END,
-      notes = CASE
-        WHEN v_clean_notes IS NULL THEN notes
-        WHEN notes IS NULL OR trim(notes) = '' THEN v_clean_notes
-        ELSE pg_catalog.left(notes || E'\nDesligamento: ' || v_clean_notes, 1000)
-      END
-  WHERE tenant_id = p_tenant_id AND id = p_employee_id
-  RETURNING * INTO v_employee;
+  v_target_user_id := v_employee.linked_user_id;
 
-  INSERT INTO public.employee_audit_logs (
-    tenant_id, store_id, entity_type, entity_id, action, actor_user_id, payload_json
-  ) VALUES (
-    p_tenant_id, p_store_id, 'employee', p_employee_id, 'offboard', p_actor_id,
-    jsonb_build_object(
-      'terminated_at', p_terminated_at,
-      'access_revoked', p_access_revoked,
-      'invitation_canceled', p_invitation_canceled,
-      'has_notes', (v_clean_notes IS NOT NULL)
-    )
-  );
+  -- Trata convite vinculado (nunca sobrescreve convite recém-aceito!)
+  IF v_employee.linked_invitation_id IS NOT NULL AND v_inv.id IS NOT NULL THEN
+    IF v_inv.status = 'pending' AND v_inv.expires_at > pg_catalog.now() THEN
+      -- Checa permissão para cancelar convite de owner
+      SELECT r.code INTO v_target_role_code FROM public.roles r WHERE r.id = v_inv.role_id;
+      IF p_actor_role_code <> 'owner' AND v_target_role_code = 'owner' THEN
+        RAISE EXCEPTION 'forbidden_owner' USING ERRCODE = 'P0001';
+      END IF;
+      UPDATE public.team_invitations
+      SET status = 'revoked', revoked_at = pg_catalog.now()
+      WHERE id = v_inv.id AND status = 'pending';
+      v_invitation_canceled := true;
+      UPDATE public.employees SET linked_invitation_id = NULL WHERE id = p_employee_id;
+    ELSIF v_inv.status = 'pending' AND v_inv.expires_at <= pg_catalog.now() THEN
+      UPDATE public.team_invitations
+      SET status = 'expired'
+      WHERE id = v_inv.id AND status = 'pending';
+      v_invitation_expired := true;
+      UPDATE public.employees SET linked_invitation_id = NULL WHERE id = p_employee_id;
+    ELSIF v_inv.status = 'accepted' AND v_inv.accepted_by IS NOT NULL THEN
+      -- Convite acabou de ser aceito: revoga o acesso real do accepted_by sem sobrescrever status 'accepted'!
+      IF v_target_user_id IS NULL THEN
+        v_target_user_id := v_inv.accepted_by;
+      END IF;
+    ELSE
+      UPDATE public.employees SET linked_invitation_id = NULL WHERE id = p_employee_id;
+    END IF;
+  END IF;
+
+  IF v_target_user_id IS NOT NULL THEN
+    SELECT r.code, tm.status
+    INTO v_target_role_code, v_target_status
+    FROM public.tenant_memberships tm
+    JOIN public.roles r ON r.id = tm.role_id
+    WHERE tm.tenant_id = p_tenant_id AND tm.user_id = v_target_user_id;
+
+    IF FOUND AND v_target_status = 'active' THEN
+      v_upd_result := public.update_team_member_access(
+        p_tenant_id,
+        p_actor_id,
+        p_actor_role_code,
+        v_target_user_id,
+        CASE WHEN v_target_role_code = 'super_admin' THEN 'admin' ELSE v_target_role_code END,
+        ARRAY[]::uuid[],
+        'revoked'
+      );
+
+      IF NOT COALESCE((v_upd_result->>'updated')::boolean, false) THEN
+        RAISE EXCEPTION '%', COALESCE(v_upd_result->>'reason', 'access_revoke_failed') USING ERRCODE = 'P0001';
+      END IF;
+
+      v_access_revoked := true;
+    END IF;
+  END IF;
+
+  IF v_access_revoked OR v_invitation_canceled OR v_invitation_expired THEN
+    INSERT INTO public.employee_audit_logs (
+      tenant_id, store_id, entity_type, entity_id, action, actor_user_id, payload_json
+    ) VALUES (
+      p_tenant_id, p_store_id, 'employee_access', p_employee_id, 'revoke_access', p_actor_id,
+      jsonb_build_object(
+        'target_user_id', v_target_user_id,
+        'access_revoked', v_access_revoked,
+        'invitation_canceled', v_invitation_canceled,
+        'invitation_expired', v_invitation_expired
+      )
+    );
+  END IF;
+
+  IF v_access_revoked THEN
+    INSERT INTO public.audit_logs (
+      tenant_id, user_id, action, entity_type, entity_id, old_values, new_values
+    ) VALUES (
+      p_tenant_id, p_actor_id, 'TEAM_MEMBER_REVOKED', 'tenant_memberships',
+      (v_upd_result->>'membershipId')::uuid,
+      jsonb_build_object('roleCode', v_upd_result->>'previousRoleCode', 'status', v_upd_result->>'previousStatus'),
+      jsonb_build_object('roleCode', v_upd_result->>'roleCode', 'status', 'revoked', 'storeCount', 0, 'source', 'employee_access_revoke')
+    );
+  END IF;
+
+  IF v_invitation_canceled AND v_inv.id IS NOT NULL THEN
+    INSERT INTO public.audit_logs (
+      tenant_id, user_id, action, entity_type, entity_id, old_values, new_values
+    ) VALUES (
+      p_tenant_id, p_actor_id, 'TEAM_INVITATION_REVOKED', 'team_invitations',
+      v_inv.id,
+      jsonb_build_object('status', 'pending'),
+      jsonb_build_object('status', 'revoked', 'source', 'employee_access_revoke')
+    );
+  END IF;
 
   RETURN jsonb_build_object(
     'ok', true,
-    'employee_id', p_employee_id,
-    'status', v_employee.status,
-    'terminated_at', v_employee.terminated_at
+    'status', CASE WHEN v_access_revoked OR (v_target_user_id IS NOT NULL AND v_target_status = 'revoked') THEN 'blocked' ELSE 'none' END,
+    'accessRevoked', v_access_revoked,
+    'invitationCanceled', v_invitation_canceled,
+    'invitationExpired', v_invitation_expired,
+    'replayed', NOT (v_access_revoked OR v_invitation_canceled OR v_invitation_expired)
   );
 END;
 $$;
 
 -- ============================================================================
--- 8. Atualização aditiva de accept_team_invitation:
---    preserva integralmente a proteção MVP-16D e promove apenas vínculo
---    explícito (employees.linked_invitation_id = v_inv.id), nunca por e-mail.
+-- 8. RPC atômica e idempotente para desligamento completo (P0):
+--    Executa validação, revogação/cancelamento (reutilizando update_team_member_access
+--    e proteção do último proprietário) e desligamento em UMA ÚNICA TRANSAÇÃO.
+--    Idempotente: não duplica notes nem logs em chamadas repetidas.
+-- ============================================================================
+CREATE OR REPLACE FUNCTION public.offboard_employee_atomic(
+  p_tenant_id uuid,
+  p_store_id uuid,
+  p_employee_id uuid,
+  p_terminated_at date,
+  p_notes text,
+  p_revoke_access boolean,
+  p_actor_id uuid,
+  p_actor_role_code text
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_snap_user_id uuid;
+  v_snap_inv_id uuid;
+  v_snap_hired_at date;
+  v_employee public.employees%ROWTYPE;
+  v_inv public.team_invitations%ROWTYPE;
+  v_clean_notes text := NULLIF(trim(p_notes), '');
+  v_target_user_id uuid;
+  v_target_role_code text;
+  v_target_status text;
+  v_upd_result jsonb;
+  v_access_revoked boolean := false;
+  v_invitation_canceled boolean := false;
+  v_invitation_expired boolean := false;
+  v_was_already_inactive boolean := false;
+  v_state_changed boolean := false;
+BEGIN
+  IF p_terminated_at IS NULL THEN
+    RAISE EXCEPTION 'terminated_at_required' USING ERRCODE = 'P0001';
+  END IF;
+
+  -- Pré-leitura sem lock para validar antes de qualquer mutação e ordenar locks
+  SELECT linked_user_id, linked_invitation_id, hired_at
+  INTO v_snap_user_id, v_snap_inv_id, v_snap_hired_at
+  FROM public.employees
+  WHERE tenant_id = p_tenant_id AND id = p_employee_id;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'employee_not_found' USING ERRCODE = 'P0001';
+  END IF;
+
+  IF p_store_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM public.employee_stores
+    WHERE tenant_id = p_tenant_id AND employee_id = p_employee_id AND store_id = p_store_id
+  ) THEN
+    RAISE EXCEPTION 'employee_not_in_store' USING ERRCODE = 'P0001';
+  END IF;
+
+  IF p_terminated_at < v_snap_hired_at THEN
+    RAISE EXCEPTION 'terminated_before_hired' USING ERRCODE = 'P0001';
+  END IF;
+
+  -- 1. Lock tenant_memberships se houver revogação solicitada
+  IF p_revoke_access AND (v_snap_user_id IS NOT NULL OR v_snap_inv_id IS NOT NULL) THEN
+    IF p_actor_role_code IS NULL OR p_actor_role_code NOT IN ('owner', 'admin', 'super_admin') THEN
+      RAISE EXCEPTION 'forbidden_manage_access' USING ERRCODE = 'P0001';
+    END IF;
+    PERFORM id FROM public.tenant_memberships
+    WHERE tenant_id = p_tenant_id
+    ORDER BY id
+    FOR UPDATE;
+  END IF;
+
+  -- 2. Lock team_invitations
+  IF p_revoke_access AND v_snap_inv_id IS NOT NULL THEN
+    SELECT * INTO v_inv
+    FROM public.team_invitations
+    WHERE tenant_id = p_tenant_id AND id = v_snap_inv_id
+    FOR UPDATE;
+  END IF;
+
+  -- 3. Lock employees
+  SELECT * INTO v_employee
+  FROM public.employees
+  WHERE tenant_id = p_tenant_id AND id = p_employee_id
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'employee_not_found' USING ERRCODE = 'P0001';
+  END IF;
+
+  IF p_terminated_at < v_employee.hired_at THEN
+    RAISE EXCEPTION 'terminated_before_hired' USING ERRCODE = 'P0001';
+  END IF;
+
+  -- Proteção contra alteração concorrente de vínculo durante pré-leitura
+  IF p_revoke_access AND (
+    (v_employee.linked_user_id IS DISTINCT FROM v_snap_user_id AND v_snap_user_id IS NULL AND v_snap_inv_id IS NULL)
+    OR (v_employee.linked_invitation_id IS NOT NULL AND v_employee.linked_invitation_id IS DISTINCT FROM v_snap_inv_id)
+  ) THEN
+    RAISE EXCEPTION 'concurrent_access_change' USING ERRCODE = '40001';
+  END IF;
+
+  v_was_already_inactive := (v_employee.status = 'inactive');
+
+  -- Executa revogação/cancelamento DENTRO da mesma transação
+  IF p_revoke_access THEN
+    v_target_user_id := v_employee.linked_user_id;
+
+    IF v_employee.linked_invitation_id IS NOT NULL AND v_inv.id IS NOT NULL THEN
+      IF v_inv.status = 'pending' AND v_inv.expires_at > pg_catalog.now() THEN
+        SELECT r.code INTO v_target_role_code FROM public.roles r WHERE r.id = v_inv.role_id;
+        IF p_actor_role_code <> 'owner' AND v_target_role_code = 'owner' THEN
+          RAISE EXCEPTION 'forbidden_owner' USING ERRCODE = 'P0001';
+        END IF;
+        UPDATE public.team_invitations
+        SET status = 'revoked', revoked_at = pg_catalog.now()
+        WHERE id = v_inv.id AND status = 'pending';
+        v_invitation_canceled := true;
+      ELSIF v_inv.status = 'pending' AND v_inv.expires_at <= pg_catalog.now() THEN
+        UPDATE public.team_invitations
+        SET status = 'expired'
+        WHERE id = v_inv.id AND status = 'pending';
+        v_invitation_expired := true;
+      ELSIF v_inv.status = 'accepted' AND v_inv.accepted_by IS NOT NULL THEN
+        -- Nunca sobrescreve convite aceito; revoga o acesso do accepted_by!
+        IF v_target_user_id IS NULL THEN
+          v_target_user_id := v_inv.accepted_by;
+        END IF;
+      END IF;
+    END IF;
+
+    IF v_target_user_id IS NOT NULL THEN
+      SELECT r.code, tm.status
+      INTO v_target_role_code, v_target_status
+      FROM public.tenant_memberships tm
+      JOIN public.roles r ON r.id = tm.role_id
+      WHERE tm.tenant_id = p_tenant_id AND tm.user_id = v_target_user_id;
+
+      IF FOUND AND v_target_status = 'active' THEN
+        v_upd_result := public.update_team_member_access(
+          p_tenant_id,
+          p_actor_id,
+          p_actor_role_code,
+          v_target_user_id,
+          CASE WHEN v_target_role_code = 'super_admin' THEN 'admin' ELSE v_target_role_code END,
+          ARRAY[]::uuid[],
+          'revoked'
+        );
+
+        IF NOT COALESCE((v_upd_result->>'updated')::boolean, false) THEN
+          RAISE EXCEPTION '%', COALESCE(v_upd_result->>'reason', 'access_revoke_failed') USING ERRCODE = 'P0001';
+        END IF;
+
+        v_access_revoked := true;
+      END IF;
+    END IF;
+  END IF;
+
+  -- Idempotência real: se já desligado na mesma data e nada mudou no acesso, não duplica notes nem logs
+  IF v_was_already_inactive
+     AND v_employee.terminated_at = p_terminated_at
+     AND NOT v_access_revoked
+     AND NOT v_invitation_canceled
+     AND NOT v_invitation_expired THEN
+    RETURN jsonb_build_object(
+      'ok', true,
+      'replayed', true,
+      'employee_id', p_employee_id,
+      'status', v_employee.status,
+      'terminated_at', v_employee.terminated_at,
+      'accessRevoked', false,
+      'invitationCanceled', false
+    );
+  END IF;
+
+  v_state_changed := NOT v_was_already_inactive
+    OR v_employee.terminated_at IS DISTINCT FROM p_terminated_at
+    OR v_access_revoked
+    OR v_invitation_canceled
+    OR v_invitation_expired;
+
+  UPDATE public.employees
+  SET status = 'inactive',
+      terminated_at = p_terminated_at,
+      linked_invitation_id = CASE
+        WHEN (v_invitation_canceled OR v_invitation_expired) THEN NULL
+        ELSE linked_invitation_id
+      END,
+      notes = CASE
+        WHEN v_clean_notes IS NULL THEN notes
+        WHEN v_was_already_inactive THEN notes
+        WHEN notes IS NULL OR trim(notes) = '' THEN v_clean_notes
+        WHEN pg_catalog.strpos(notes, v_clean_notes) > 0 THEN notes
+        ELSE pg_catalog.left(notes || E'\nDesligamento: ' || v_clean_notes, 1000)
+      END
+  WHERE tenant_id = p_tenant_id AND id = p_employee_id
+  RETURNING * INTO v_employee;
+
+  IF v_state_changed THEN
+    INSERT INTO public.employee_audit_logs (
+      tenant_id, store_id, entity_type, entity_id, action, actor_user_id, payload_json
+    ) VALUES (
+      p_tenant_id, p_store_id, 'employee', p_employee_id, 'offboard', p_actor_id,
+      jsonb_build_object(
+        'terminated_at', p_terminated_at,
+        'access_revoked', v_access_revoked,
+        'invitation_canceled', v_invitation_canceled,
+        'invitation_expired', v_invitation_expired,
+        'has_notes', (v_clean_notes IS NOT NULL)
+      )
+    );
+  END IF;
+
+  IF v_access_revoked THEN
+    INSERT INTO public.audit_logs (
+      tenant_id, user_id, action, entity_type, entity_id, old_values, new_values
+    ) VALUES (
+      p_tenant_id, p_actor_id, 'TEAM_MEMBER_REVOKED', 'tenant_memberships',
+      (v_upd_result->>'membershipId')::uuid,
+      jsonb_build_object('roleCode', v_upd_result->>'previousRoleCode', 'status', v_upd_result->>'previousStatus'),
+      jsonb_build_object('roleCode', v_upd_result->>'roleCode', 'status', 'revoked', 'storeCount', 0, 'source', 'employee_offboard')
+    );
+  END IF;
+
+  IF v_invitation_canceled AND v_inv.id IS NOT NULL THEN
+    INSERT INTO public.audit_logs (
+      tenant_id, user_id, action, entity_type, entity_id, old_values, new_values
+    ) VALUES (
+      p_tenant_id, p_actor_id, 'TEAM_INVITATION_REVOKED', 'team_invitations',
+      v_inv.id,
+      jsonb_build_object('status', 'pending'),
+      jsonb_build_object('status', 'revoked', 'source', 'employee_offboard')
+    );
+  END IF;
+
+  RETURN jsonb_build_object(
+    'ok', true,
+    'replayed', false,
+    'employee_id', p_employee_id,
+    'status', v_employee.status,
+    'terminated_at', v_employee.terminated_at,
+    'accessRevoked', v_access_revoked,
+    'invitationCanceled', v_invitation_canceled
+  );
+END;
+$$;
+
+-- ============================================================================
+-- 9. Listagem e paginação server-side com filtro accessStatus (P1)
+-- ============================================================================
+CREATE OR REPLACE FUNCTION public.list_employee_ids_filtered(
+  p_tenant_id uuid,
+  p_store_id uuid,
+  p_status text,
+  p_employment_type text,
+  p_access_status text,
+  p_search text,
+  p_limit integer,
+  p_offset integer
+) RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_safe_search text := NULLIF(trim(regexp_replace(COALESCE(p_search, ''), '[%_,]', '', 'g')), '');
+  v_total bigint := 0;
+  v_ids uuid[] := ARRAY[]::uuid[];
+BEGIN
+  WITH base AS (
+    SELECT
+      e.id,
+      e.full_name,
+      CASE
+        WHEN e.linked_user_id IS NOT NULL THEN
+          CASE tm.status
+            WHEN 'active' THEN 'active'
+            WHEN 'revoked' THEN 'blocked'
+            ELSE 'none'
+          END
+        WHEN e.linked_invitation_id IS NOT NULL THEN
+          CASE
+            WHEN ti.status = 'pending' AND ti.expires_at > pg_catalog.now() THEN 'invite_pending'
+            WHEN ti.status = 'accepted' THEN
+              CASE tm_acc.status
+                WHEN 'active' THEN 'active'
+                WHEN 'revoked' THEN 'blocked'
+                ELSE 'none'
+              END
+            ELSE 'none'
+          END
+        ELSE 'none'
+      END AS effective_access_status
+    FROM public.employees e
+    JOIN public.employee_stores es
+      ON es.tenant_id = e.tenant_id
+     AND es.employee_id = e.id
+     AND es.store_id = p_store_id
+     AND es.active = true
+    LEFT JOIN public.tenant_memberships tm
+      ON tm.tenant_id = e.tenant_id
+     AND tm.user_id = e.linked_user_id
+    LEFT JOIN public.team_invitations ti
+      ON ti.tenant_id = e.tenant_id
+     AND ti.id = e.linked_invitation_id
+    LEFT JOIN public.tenant_memberships tm_acc
+      ON tm_acc.tenant_id = e.tenant_id
+     AND ti.status = 'accepted'
+     AND tm_acc.user_id = ti.accepted_by
+    WHERE e.tenant_id = p_tenant_id
+      AND (p_status = 'all' OR e.status = p_status)
+      AND (p_employment_type = 'all' OR e.employment_type = p_employment_type)
+      AND (
+        v_safe_search IS NULL
+        OR e.full_name ILIKE '%' || v_safe_search || '%'
+        OR e.role_title ILIKE '%' || v_safe_search || '%'
+      )
+  ),
+  filtered AS (
+    SELECT id, full_name
+    FROM base
+    WHERE p_access_status = 'all' OR effective_access_status = p_access_status
+  ),
+  counted AS (
+    SELECT COUNT(*) AS total FROM filtered
+  ),
+  paged AS (
+    SELECT id
+    FROM filtered
+    ORDER BY full_name ASC, id ASC
+    LIMIT GREATEST(1, LEAST(200, COALESCE(p_limit, 100)))
+    OFFSET GREATEST(0, COALESCE(p_offset, 0))
+  )
+  SELECT
+    (SELECT total FROM counted),
+    COALESCE((SELECT array_agg(id) FROM paged), ARRAY[]::uuid[])
+  INTO v_total, v_ids;
+
+  RETURN jsonb_build_object(
+    'total', v_total,
+    'ids', pg_catalog.to_jsonb(v_ids)
+  );
+END;
+$$;
+
+-- ============================================================================
+-- 10. Atualização aditiva de accept_team_invitation:
+--     Ordem canônica: advisory('identity') -> team_invitations -> tenant_memberships -> employees
+--     Preserva integralmente proteção MVP-16D e promove SOMENTE vínculo explícito.
+--     Em caso de conflito de vínculo, mantém linked_invitation_id para sinalizar conflito
+--     (nunca exibe "Sem acesso" quando houve concessão efetiva!).
 -- ============================================================================
 CREATE OR REPLACE FUNCTION public.accept_team_invitation(
     p_token_hash TEXT,
@@ -661,6 +1217,7 @@ DECLARE
     v_existing_kind TEXT;
     v_emp public.employees%ROWTYPE;
     v_linked_employee_id UUID := NULL;
+    v_link_conflict BOOLEAN := FALSE;
 BEGIN
     IF p_token_hash IS NULL OR pg_catalog.length(p_token_hash) < 32 OR p_user_id IS NULL OR v_clean_email = '' THEN
         RETURN jsonb_build_object('accepted', false, 'reason', 'invalid_input');
@@ -764,8 +1321,7 @@ BEGIN
                 status = 'active';
     END LOOP;
 
-    -- MVP-27A.1: promove SOMENTE vínculo explícito por linked_invitation_id.
-    -- Convites criados sem vínculo explícito NÃO são associados automaticamente por e-mail/nome/telefone.
+    -- Promoção exclusiva de vínculo explícito por linked_invitation_id
     SELECT * INTO v_emp
     FROM public.employees
     WHERE tenant_id = v_inv.tenant_id
@@ -801,6 +1357,10 @@ BEGIN
                 )
             );
         ELSE
+            -- Mantém linked_invitation_id para que a UI/API reflitam o acesso real (accepted_by)
+            -- e sinalizem explicitamente o conflito para revisão humana.
+            v_link_conflict := TRUE;
+
             INSERT INTO public.employee_audit_logs (
                 tenant_id, store_id, entity_type, entity_id, action, actor_user_id, payload_json
             ) VALUES (
@@ -820,13 +1380,14 @@ BEGIN
         'tenantId', v_inv.tenant_id,
         'roleCode', v_role.code,
         'storeIds', pg_catalog.to_jsonb(v_valid_store_ids),
-        'linkedEmployeeId', v_linked_employee_id
+        'linkedEmployeeId', v_linked_employee_id,
+        'linkConflict', v_link_conflict
     );
 END;
 $$;
 
 -- ============================================================================
--- 9. ACL restrito exclusivamente a service_role
+-- 11. ACL restrito exclusivamente a service_role
 -- ============================================================================
 REVOKE ALL ON FUNCTION public.create_employee_atomic(uuid, uuid, text, text, text, text, text, text, date, uuid, uuid[], uuid, text, jsonb, uuid) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.create_employee_atomic(uuid, uuid, text, text, text, text, text, text, date, uuid, uuid[], uuid, text, jsonb, uuid) TO service_role;
@@ -837,8 +1398,14 @@ GRANT EXECUTE ON FUNCTION public.update_employee_atomic(uuid, uuid, uuid, jsonb,
 REVOKE ALL ON FUNCTION public.link_employee_access_atomic(uuid, uuid, uuid, text, uuid, uuid) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.link_employee_access_atomic(uuid, uuid, uuid, text, uuid, uuid) TO service_role;
 
-REVOKE ALL ON FUNCTION public.offboard_employee_atomic(uuid, uuid, uuid, date, text, boolean, boolean, uuid) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.offboard_employee_atomic(uuid, uuid, uuid, date, text, boolean, boolean, uuid) TO service_role;
+REVOKE ALL ON FUNCTION public.revoke_employee_access_atomic(uuid, uuid, uuid, uuid, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.revoke_employee_access_atomic(uuid, uuid, uuid, uuid, text) TO service_role;
+
+REVOKE ALL ON FUNCTION public.offboard_employee_atomic(uuid, uuid, uuid, date, text, boolean, uuid, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.offboard_employee_atomic(uuid, uuid, uuid, date, text, boolean, uuid, text) TO service_role;
+
+REVOKE ALL ON FUNCTION public.list_employee_ids_filtered(uuid, uuid, text, text, text, text, integer, integer) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.list_employee_ids_filtered(uuid, uuid, text, text, text, text, integer, integer) TO service_role;
 
 REVOKE ALL ON FUNCTION public.accept_team_invitation(TEXT, UUID, TEXT, TEXT) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.accept_team_invitation(TEXT, UUID, TEXT, TEXT) TO service_role;

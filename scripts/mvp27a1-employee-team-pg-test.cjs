@@ -152,9 +152,19 @@ async function main() {
       'authenticated denied link_employee_access_atomic',
     );
     await expectError(
-      `SET ROLE anon; SELECT public.offboard_employee_atomic('${tenantA}', '${storeA1}', '${randomUUID()}', '2026-12-28', NULL, false, false, '${ownerA}');`,
+      `SET ROLE anon; SELECT public.offboard_employee_atomic('${tenantA}', '${storeA1}', '${randomUUID()}', '2026-12-28', NULL, false, '${ownerA}', 'owner');`,
       /permission denied/,
       'anon denied offboard_employee_atomic',
+    );
+    await expectError(
+      `SET ROLE authenticated; SELECT public.revoke_employee_access_atomic('${tenantA}', '${storeA1}', '${randomUUID()}', '${ownerA}', 'owner');`,
+      /permission denied/,
+      'authenticated denied revoke_employee_access_atomic',
+    );
+    await expectError(
+      `SET ROLE authenticated; SELECT public.list_employee_ids_filtered('${tenantA}', '${storeA1}', 'all', 'all', 'active', NULL, 10, 0);`,
+      /permission denied/,
+      'authenticated denied list_employee_ids_filtered',
     );
 
     // 5. Create employee WITHOUT access
@@ -299,7 +309,7 @@ async function main() {
     assert.equal([r1, r2].filter((r) => r.code === 0).length, 1, 'exactly one concurrent link must succeed');
     assert.equal([r1, r2].filter((r) => r.code !== 0).length, 1, 'exactly one concurrent link must fail');
 
-    // 12. Offboard preserves financial history (entry + advance + settlement)
+    // 12. P0 offboard consistency: invalid date does NOT revoke access, last-owner rollback, idempotency, history preserved
     sql(`
       INSERT INTO public.employee_entries (
         tenant_id, store_id, employee_id, entry_type, direction, competence_date,
@@ -310,27 +320,157 @@ async function main() {
       );
     `);
 
-    const revokeMember = JSON.parse(sql(`
+    // 12a. terminated_before_hired MUST fail WITHOUT revoking memberA access!
+    await expectError(`
       SET ROLE service_role;
-      SELECT public.update_team_member_access(
-        '${tenantA}', '${ownerA}', 'owner', '${memberA}', 'attendant', ARRAY[]::uuid[], 'revoked'
-      )::text;
-    `));
-    assert.equal(revokeMember.updated, true);
+      SELECT public.offboard_employee_atomic(
+        '${tenantA}', '${storeA1}', '${empLinked}', '2020-01-01', 'Inválido', true, '${ownerA}', 'owner'
+      );
+    `, /terminated_before_hired/, 'invalid date must abort before revoking access');
+    assert.equal(sql(`SELECT status FROM public.tenant_memberships WHERE tenant_id = '${tenantA}' AND user_id = '${memberA}';`), 'active');
 
+    // 12b. Single atomic offboard revokes access + marks inactive + preserves history
     const offRes = JSON.parse(sql(`
       SET ROLE service_role;
       SELECT public.offboard_employee_atomic(
-        '${tenantA}', '${storeA1}', '${empLinked}', '2026-12-28', 'Fim de contrato', true, false, '${ownerA}'
+        '${tenantA}', '${storeA1}', '${empLinked}', '2026-12-28', 'Fim de contrato', true, '${ownerA}', 'owner'
       )::text;
     `));
     assert.equal(offRes.status, 'inactive');
+    assert.equal(offRes.accessRevoked, true);
+    assert.equal(offRes.replayed, false);
     assert.equal(sql(`SELECT COUNT(*) FROM public.employee_entries WHERE employee_id = '${empLinked}';`), '1');
     assert.equal(sql(`SELECT status FROM public.tenant_memberships WHERE tenant_id = '${tenantA}' AND user_id = '${memberA}';`), 'revoked');
-    // Employee record still points to memberA so UI shows "Acesso bloqueado"
     assert.equal(sql(`SELECT linked_user_id FROM public.employees WHERE id = '${empLinked}';`), memberA);
 
-    // 13. Last owner protection & admin cannot revoke owner
+    // 12c. Idempotent retry: MUST NOT duplicate notes or offboard audit logs!
+    const offRetry = JSON.parse(sql(`
+      SET ROLE service_role;
+      SELECT public.offboard_employee_atomic(
+        '${tenantA}', '${storeA1}', '${empLinked}', '2026-12-28', 'Fim de contrato', true, '${ownerA}', 'owner'
+      )::text;
+    `));
+    assert.equal(offRetry.replayed, true);
+    assert.equal(sql(`SELECT COUNT(*) FROM public.employee_audit_logs WHERE entity_id = '${empLinked}' AND action = 'offboard';`), '1');
+    assert.equal(sql(`SELECT notes FROM public.employees WHERE id = '${empLinked}';`), 'Fim de contrato');
+
+    // 12d. Last owner offboard with revokeAccess=true MUST roll back cleanly (employee stays active!)
+    const empOwner = JSON.parse(sql(`
+      SET ROLE service_role;
+      SELECT public.create_employee_atomic(
+        '${tenantA}', '${storeA1}', 'Owner Emp', 'Proprietário', 'monthly',
+        NULL, 'owner-a@mvp27a1.local', NULL, '2026-01-01', '${ownerA}', ARRAY['${storeA1}'::uuid], '${storeA1}', NULL, NULL, '${ownerA}'
+      )::text;
+    `)).employee.id;
+    await expectError(`
+      SET ROLE service_role;
+      SELECT public.offboard_employee_atomic(
+        '${tenantA}', '${storeA1}', '${empOwner}', '2026-12-28', 'Teste último owner', true, '${ownerA}', 'owner'
+      );
+    `, /last_owner/, 'offboard last owner must rollback');
+    assert.equal(sql(`SELECT status FROM public.employees WHERE id = '${empOwner}';`), 'active');
+    assert.equal(sql(`SELECT status FROM public.tenant_memberships WHERE tenant_id = '${tenantA}' AND user_id = '${ownerA}';`), 'active');
+
+    // 13. P1 no silent overwrite of pending invitation + conditional unlink
+    const pendingEmp = JSON.parse(sql(`
+      SET ROLE service_role;
+      SELECT public.create_employee_atomic(
+        '${tenantA}', '${storeA1}', 'Com Convite Pendente', 'Atendente', 'monthly',
+        NULL, 'pend@mvp27a1.local', NULL, '2026-12-01', NULL, ARRAY['${storeA1}'::uuid], '${storeA1}', NULL, NULL, '${ownerA}'
+      )::text;
+    `)).employee.id;
+    const invP1 = randomUUID();
+    const invP2 = randomUUID();
+    const tokP1 = hash({ t: 'p1' });
+    const tokP2 = hash({ t: 'p2' });
+    sql(`
+      INSERT INTO public.team_invitations (id, tenant_id, email, role_id, store_ids, token_hash, status, invited_by, expires_at) VALUES
+        ('${invP1}', '${tenantA}', 'p1@mvp27a1.local', (SELECT id FROM public.roles WHERE code = 'attendant'), ARRAY['${storeA1}'::uuid], '${tokP1}', 'pending', '${ownerA}', now() + interval '7 days'),
+        ('${invP2}', '${tenantA}', 'p2@mvp27a1.local', (SELECT id FROM public.roles WHERE code = 'attendant'), ARRAY['${storeA1}'::uuid], '${tokP2}', 'pending', '${ownerA}', now() + interval '7 days');
+    `);
+    sql(`
+      SET ROLE service_role;
+      SELECT public.link_employee_access_atomic('${tenantA}', '${storeA1}', '${pendingEmp}', 'invitation', '${invP1}', '${ownerA}');
+    `);
+    await expectError(`
+      SET ROLE service_role;
+      SELECT public.link_employee_access_atomic('${tenantA}', '${storeA1}', '${pendingEmp}', 'invitation', '${invP2}', '${ownerA}');
+    `, /employee_has_pending_invitation/, 'reject silent overwrite of pending invitation');
+    await expectError(`
+      SET ROLE service_role;
+      SELECT public.link_employee_access_atomic('${tenantA}', '${storeA1}', '${pendingEmp}', 'user', '${inviteeExplicit}', '${ownerA}');
+    `, /employee_has_pending_invitation/, 'reject linking user while valid pending invitation exists');
+    // Conditional unlink with wrong target_id keeps invP1 intact
+    const skipUnlink = JSON.parse(sql(`
+      SET ROLE service_role;
+      SELECT public.link_employee_access_atomic('${tenantA}', '${storeA1}', '${pendingEmp}', 'unlink_invitation', '${invP2}', '${ownerA}')::text;
+    `));
+    assert.equal(skipUnlink.skipped_mismatch, true);
+    assert.equal(sql(`SELECT linked_invitation_id FROM public.employees WHERE id = '${pendingEmp}';`), invP1);
+
+    // 14. P0 race: accept_team_invitation vs revoke_employee_access_atomic (zero deadlock, accepted never overwritten as revoked)
+    const raceUser = randomUUID();
+    sql(`INSERT INTO auth.users (id, email) VALUES ('${raceUser}', 'p1@mvp27a1.local');`);
+    const [acceptRace, revokeRace] = await Promise.all([
+      psqlRawAsync(CONTAINER, DB, `SET ROLE service_role; SELECT public.accept_team_invitation('${tokP1}', '${raceUser}', 'p1@mvp27a1.local', 'Race User');`),
+      psqlRawAsync(CONTAINER, DB, `SET ROLE service_role; SELECT public.revoke_employee_access_atomic('${tenantA}', '${storeA1}', '${pendingEmp}', '${ownerA}', 'owner');`),
+    ]);
+    assert.equal(acceptRace.code, 0, `accept race should not deadlock: ${acceptRace.stderr}`);
+    assert.equal(revokeRace.code, 0, `revoke race should not deadlock: ${revokeRace.stderr}`);
+    const finalInvStatus = sql(`SELECT status FROM public.team_invitations WHERE id = '${invP1}';`);
+    const finalMemStatus = sql(`SELECT COALESCE((SELECT status FROM public.tenant_memberships WHERE tenant_id = '${tenantA}' AND user_id = '${raceUser}'), 'none');`);
+    // If invite was accepted, it MUST remain 'accepted' (never overwritten to 'revoked'), regardless of whether membership was subsequently revoked!
+    if (finalMemStatus !== 'none') {
+      assert.equal(finalInvStatus, 'accepted', 'accepted invitation must NEVER be overwritten as revoked');
+    } else {
+      assert.equal(finalInvStatus, 'revoked');
+    }
+
+    // 15. P0 conflict on accept keeps linked_invitation_id and list_employee_ids_filtered sees 'active'
+    const conflictEmp = JSON.parse(sql(`
+      SET ROLE service_role;
+      SELECT public.create_employee_atomic(
+        '${tenantA}', '${storeA1}', 'Conflito Aceite', 'Caixa', 'monthly',
+        NULL, 'conf@mvp27a1.local', NULL, '2026-12-01', NULL, ARRAY['${storeA1}'::uuid], '${storeA1}', NULL, NULL, '${ownerA}'
+      )::text;
+    `)).employee.id;
+    const invConf = randomUUID();
+    const tokConf = hash({ t: 'conflict' });
+    sql(`
+      INSERT INTO public.team_invitations (id, tenant_id, email, role_id, store_ids, token_hash, status, invited_by, expires_at)
+      VALUES ('${invConf}', '${tenantA}', 'explicit@mvp27a1.local', (SELECT id FROM public.roles WHERE code = 'cashier'), ARRAY['${storeA1}'::uuid], '${tokConf}', 'pending', '${ownerA}', now() + interval '7 days');
+    `);
+    sql(`SET ROLE service_role; SELECT public.link_employee_access_atomic('${tenantA}', '${storeA1}', '${conflictEmp}', 'invitation', '${invConf}', '${ownerA}');`);
+    // inviteeExplicit is ALREADY linked to empForExplicitInv -> triggers linkConflict!
+    const accConflict = JSON.parse(sql(`
+      SET ROLE service_role;
+      SELECT public.accept_team_invitation('${tokConf}', '${inviteeExplicit}', 'explicit@mvp27a1.local', 'Explícito')::text;
+    `));
+    assert.equal(accConflict.accepted, true);
+    assert.equal(accConflict.linkConflict, true);
+    assert.equal(sql(`SELECT linked_invitation_id FROM public.employees WHERE id = '${conflictEmp}';`), invConf);
+
+    // 16. P1 server-side pagination + total for accessStatus filter
+    const allActiveTotal = Number(JSON.parse(sql(`
+      SET ROLE service_role;
+      SELECT public.list_employee_ids_filtered('${tenantA}', '${storeA1}', 'all', 'all', 'active', NULL, 2, 0)::text;
+    `)).total);
+    assert.ok(allActiveTotal >= 3, `Expected at least 3 active-access employees, got ${allActiveTotal}`);
+    const page1 = JSON.parse(sql(`
+      SET ROLE service_role;
+      SELECT public.list_employee_ids_filtered('${tenantA}', '${storeA1}', 'all', 'all', 'active', NULL, 2, 0)::text;
+    `));
+    const page2 = JSON.parse(sql(`
+      SET ROLE service_role;
+      SELECT public.list_employee_ids_filtered('${tenantA}', '${storeA1}', 'all', 'all', 'active', NULL, 2, 2)::text;
+    `));
+    assert.equal(page1.total, page2.total);
+    assert.equal(page1.ids.length, 2);
+    assert.ok(page2.ids.length >= 1);
+    const overlap = page1.ids.filter((id) => page2.ids.includes(id));
+    assert.equal(overlap.length, 0, 'paginated pages must not overlap');
+
+    // 17. Last owner protection & admin cannot revoke owner
     const adminTriesOwner = JSON.parse(sql(`
       SET ROLE service_role;
       SELECT public.update_team_member_access(
@@ -347,7 +487,7 @@ async function main() {
     `));
     assert.equal(lastOwner.reason, 'last_owner');
 
-    console.log('[mvp27a1-pg] ALL CHECKS PASSED (upgrade 94->95, dup audit, uniqueness, concurrency, cross-tenant, identity isolation, explicit vs email-only invite accept, offboard+history, last-owner, ACL).');
+    console.log('[mvp27a1-pg] ALL CHECKS PASSED (upgrade 94->95, dup audit, uniqueness, concurrency, cross-tenant, identity isolation, explicit vs email-only invite accept, offboard atomic+idempotent+last-owner rollback, pending invite overwrite guard, accept-vs-revoke race, link conflict, server-side pagination, ACL).');
   } finally {
     await stopDisposable(CONTAINER);
   }

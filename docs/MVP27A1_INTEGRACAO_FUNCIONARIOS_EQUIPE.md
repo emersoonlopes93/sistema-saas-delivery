@@ -90,10 +90,35 @@ Mantém-se rigorosamente a separação de responsabilidades no PostgreSQL:
 | Regressão PostgreSQL 17.11 — `scripts/mvp27a-employees-pg-test.cjs` (`90→91`, CMV MVP-18A, DRE canônico, Caixa, concorrência, RLS/ACL) | **PASS** |
 | `@saas/contracts` build + testes | **157/157 PASS** |
 | `@saas/permissions` testes | **14/14 PASS** |
-| `@saas/api` `nest build` + suíte offline completa (`mvp27a1-employee-team.test.ts`, `mvp16a-route-authorization.test.ts`, `team.service.test.ts`, `employees.spec.ts` e regressões) | **622/622 PASS** |
+| `@saas/api` `nest build` + suíte offline completa (`mvp27a1-employee-team.test.ts`, `mvp16a-route-authorization.test.ts`, `team.service.test.ts`, `employees.spec.ts` e regressões) | **627/627 PASS** |
 | `@saas/merchant-mobile` build (`tsc --noEmit && vite build`) + testes | **78/78 PASS** |
 | `node scripts/check-env-docs.cjs` | **ENV_DOCS_CHECK_PASS** |
 | `@saas/merchant-web` `next build` (typecheck + lint + 75/75 páginas) | **PASS** |
+
+---
+
+## 5.1 Rodada de Correções da Revisão Independente (PR #131)
+
+Todos os 5 achados da revisão independente (3 P0 + 2 P1) foram corrigidos e cobertos por testes de regressão:
+
+1. **P0 — Consistência transacional e idempotência do desligamento (`offboard_employee_atomic`):**
+   - Validação (`terminated_at >= hired_at`, pertencimento à loja), revogação/cancelamento de acesso (reutilizando `public.update_team_member_access` e proteção de último proprietário), atualização administrativa e auditoria em `employee_audit_logs` + `audit_logs` agora ocorrem em **uma única transação PostgreSQL**.
+   - Se a data for inválida ou a revogação falhar (ex.: `last_owner` ou `forbidden_owner`), ocorre rollback integral sem deixar acesso revogado com funcionário ativo.
+   - Idempotência real: chamadas repetidas retornam `replayed: true`, sem duplicar `notes` nem logs `offboard`.
+2. **P0 — Concorrência na criação de convites (`beforeSend` + ordem canônica de locks):**
+   - `TeamService.createInvitation` aceita `beforeSend`/`onRollback` opcionais (preservando integralmente convites tradicionais para tenants sem `employees`).
+   - O convite é vinculado ao funcionário **antes** do envio SMTP; se `beforeSend` falhar, nenhum e-mail é enviado e o convite pendente é removido. Em falha SMTP, a remoção é condicional (`status = 'pending'`) e `unlink_invitation` também é condicional (`p_target_id`).
+   - Ordem canônica global de locks aplicada em todas as RPCs (`advisory('identity')` → `tenant_memberships` → `team_invitations` → `employees` → `advisory('emp_*_link')`), eliminando risco de deadlock.
+3. **P0 — Comportamento *fail-closed* e revogação efetiva:**
+   - `buildAccessInfoMap` e `TeamService.listTeam` agora lançam `InternalServerErrorException` em qualquer falha de consulta (nunca tratam erro como `"Sem acesso"`).
+   - `revoke_employee_access_atomic` e `TeamService.revokeInvitation` condicional (`.eq('status', 'pending')`) garantem que um convite recém-aceito **nunca** seja sobrescrito como `revoked`.
+   - Em conflito de vínculo no aceite (`linkConflict: true`), `linked_invitation_id` é preservado e `buildAccessInfoMap` consulta `accepted_by` para exibir o status real (`active`/`blocked`) com alerta de conflito (`hasLinkConflict: true`).
+4. **P1 — Substituição segura de vínculos e confirmações na UI:**
+   - `link_employee_access_atomic` e `update_employee_atomic` bloqueiam descartar/sobrescrever silenciosamente um convite pendente válido (`employee_has_pending_invitation`).
+   - `inviteEmployeeAccess` exige `replacePendingInvitation: true` para substituir convite pendente.
+   - A ficha do funcionário diferencia explicitamente **Desvincular cadastro**, **Cancelar convite**, **Substituir e reenviar convite** e **Revogar acesso**, cada qual com modal de confirmação adequado.
+5. **P1 — Filtragem e paginação server-side de `accessStatus`:**
+   - Nova RPC `list_employee_ids_filtered` calcula o `effective_access_status` (inclusive conflitos de vínculo), aplica `COUNT(*)` sobre todo o conjunto filtrado e pagina no PostgreSQL (`LIMIT`/`OFFSET`).
 
 ---
 

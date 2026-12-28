@@ -645,6 +645,11 @@ function EmployeeDetailMobile() {
                   <strong>{empAccess?.email}</strong> · {empAccess?.roleName}
                 </div>
               )}
+              {empAccess?.hasLinkConflict && (
+                <div style={{ fontSize: 12, color: "var(--warning, #b45309)" }}>
+                  {empAccess.linkConflictMessage ?? "Conflito no vínculo automático após aceite do convite. Revise em Equipe e acessos."}
+                </div>
+              )}
               {canManageAccess && empAccessStatus === "active" && !empAccess?.isOwner && (
                 <button
                   type="button"

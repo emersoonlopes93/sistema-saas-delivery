@@ -226,21 +226,28 @@ export class TeamService {
     const unlinkedByEmail = new Map<string, TeamSuggestedEmployeeRef[]>();
 
     if (employeesModuleEnabled) {
-      const { data: emps } = await admin
+      const { data: emps, error: empErr } = await admin
         .from('employees')
         .select('id, full_name, role_title, status, email, linked_user_id, linked_invitation_id')
         .eq('tenant_id', tenantId)
         .order('full_name', { ascending: true });
 
+      if (empErr) {
+        throw new InternalServerErrorException('Não foi possível consultar o vínculo com funcionários.');
+      }
+
       const empIds = (emps || []).map((e: any) => e.id as string);
       const empStoresById = new Map<string, { id: string; name: string; isPrimary: boolean }[]>();
       if (empIds.length > 0) {
-        const { data: empStoreRows } = await admin
+        const { data: empStoreRows, error: empStoreErr } = await admin
           .from('employee_stores')
           .select('employee_id, store_id, is_primary, active')
           .eq('tenant_id', tenantId)
           .eq('active', true)
           .in('employee_id', empIds);
+        if (empStoreErr) {
+          throw new InternalServerErrorException('Não foi possível consultar as lojas vinculadas dos funcionários.');
+        }
         for (const es of empStoreRows || []) {
           const list = empStoresById.get(es.employee_id) || [];
           list.push({
@@ -562,6 +569,10 @@ export class TeamService {
     actorUserId: string,
     actorRole: RoleCode,
     rawInput: unknown,
+    options?: {
+      beforeSend?: (invitationId: string) => Promise<void>;
+      onRollback?: (invitationId: string) => Promise<void>;
+    },
   ) {
     const input = this.parseOrThrow(
       createTeamInvitationSchema,
@@ -673,8 +684,28 @@ export class TeamService {
     }
 
     if (!this.mailer) {
-      await admin.from('team_invitations').delete().eq('id', created.id).eq('tenant_id', tenantId);
+      await admin
+        .from('team_invitations')
+        .delete()
+        .eq('id', created.id)
+        .eq('tenant_id', tenantId)
+        .eq('status', 'pending');
       throw new InternalServerErrorException('Serviço de e-mail indisponível.');
+    }
+
+    // Vincula/valida ANTES de enviar o e-mail para que o token nunca chegue ao destinatário sem vínculo persistido.
+    if (options?.beforeSend) {
+      try {
+        await options.beforeSend(created.id);
+      } catch (beforeErr) {
+        await admin
+          .from('team_invitations')
+          .delete()
+          .eq('id', created.id)
+          .eq('tenant_id', tenantId)
+          .eq('status', 'pending');
+        throw beforeErr;
+      }
     }
 
     try {
@@ -686,7 +717,17 @@ export class TeamService {
         expiresAt,
       });
     } catch (mailError) {
-      await admin.from('team_invitations').delete().eq('id', created.id).eq('tenant_id', tenantId);
+      // Remoção condicional (status = 'pending') evita apagar convite aceito por corrida.
+      const { data: deletedRows } = await admin
+        .from('team_invitations')
+        .delete()
+        .eq('id', created.id)
+        .eq('tenant_id', tenantId)
+        .eq('status', 'pending')
+        .select('id');
+      if (deletedRows && deletedRows.length > 0 && options?.onRollback) {
+        await options.onRollback(created.id).catch(() => undefined);
+      }
       throw mailError;
     }
 
@@ -740,17 +781,33 @@ export class TeamService {
 
     const nextStatus =
       new Date(existing.expires_at).getTime() <= Date.now() ? 'expired' : 'revoked';
-    const { error: updateErr } = await admin
+    const { data: updatedRows, error: updateErr } = await admin
       .from('team_invitations')
       .update({
         status: nextStatus,
         ...(nextStatus === 'revoked' ? { revoked_at: new Date().toISOString() } : {}),
       })
       .eq('id', invitationId)
-      .eq('tenant_id', tenantId);
+      .eq('tenant_id', tenantId)
+      .eq('status', 'pending')
+      .select('id, status');
 
     if (updateErr) {
       throw new InternalServerErrorException('Não foi possível cancelar o convite.');
+    }
+    if (!updatedRows || updatedRows.length === 0) {
+      const { data: latest } = await admin
+        .from('team_invitations')
+        .select('status')
+        .eq('id', invitationId)
+        .eq('tenant_id', tenantId)
+        .maybeSingle();
+      if (latest?.status === 'accepted') {
+        throw new ConflictException(
+          'Este convite acabou de ser aceito pelo colaborador. Atualize a página para revogar o acesso ativo se desejar.',
+        );
+      }
+      throw new ConflictException('Apenas convites pendentes podem ser cancelados.');
     }
 
     await this.recordAudit(tenantId, actorUserId, 'TEAM_INVITATION_REVOKED', 'team_invitations', invitationId, { status: 'pending' }, { status: nextStatus });
