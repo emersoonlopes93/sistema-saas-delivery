@@ -482,13 +482,14 @@ export default function PlatformPlansPage() {
             </section>
             <section aria-label="Publicação e justificativa" className="space-y-3 rounded-lg border p-4">
               <h3 className="font-semibold">Publicação e justificativa</h3>
-              <label className="block text-sm font-medium">Publicação
-                <select className={inputClass} value={draft.activation} onChange={(event) => patchDraft({ activation: event.target.value as Draft['activation'] })}>
+              <div>
+                <label htmlFor="plan-publication" className="block text-sm font-medium">Publicação</label>
+                <select id="plan-publication" className={inputClass + ' mt-1'} value={draft.activation} onChange={(event) => patchDraft({ activation: event.target.value as Draft['activation'] })}>
                   <option value="draft">Salvar rascunho</option>
                   <option value="scheduled" disabled={draft.cycle === 'yearly'}>Agendar</option>
                   <option value="active" disabled={draft.cycle === 'yearly'}>Publicar agora</option>
                 </select>
-              </label>
+              </div>
               <p className="text-sm text-muted-foreground">{draft.activation === 'draft' ? 'Salve sem disponibilizar a nova versão para contratação.' : draft.activation === 'scheduled' ? 'A nova versão entrará em vigor na data escolhida.' : 'A nova versão ficará disponível para novas contratações imediatamente.'}</p>
               {draft.activation !== 'active' && <div>
                 <label htmlFor="plan-effective-from" className="block text-sm font-medium">Data e horário de início {draft.activation === 'scheduled' ? '(obrigatório)' : '(opcional)'}</label>

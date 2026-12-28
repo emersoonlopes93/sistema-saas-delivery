@@ -514,7 +514,7 @@ async function testPlatformPlans(browser) {
     await dialog.getByText(/Incluídos: Funcionários/).waitFor();
     const reasonField = dialog.getByLabel('Motivo da alteração');
     const saveVersion = dialog.getByRole('button', { name: 'Salvar versão' });
-    await dialog.getByLabel('Publicação').selectOption('scheduled');
+    await dialog.getByRole('combobox', { name: 'Publicação', exact: true }).selectOption('scheduled');
     await reasonField.fill('Habilitar funcionários na nova versão');
     await saveVersion.click();
     const dateField = dialog.getByLabel('Data e horário de início (obrigatório)');
@@ -525,7 +525,7 @@ async function testPlatformPlans(browser) {
     await saveVersion.click();
     await dialog.getByText('Escolha uma data e um horário futuros.', { exact: true }).waitFor();
     assert.equal(planPost, undefined);
-    await dialog.getByLabel('Publicação').selectOption('active');
+    await dialog.getByRole('combobox', { name: 'Publicação', exact: true }).selectOption('active');
     await reasonField.fill('   abc   ');
     await saveVersion.click();
     await dialog.getByText('Informe o motivo da alteração (pelo menos 5 caracteres).', { exact: true }).waitFor();
