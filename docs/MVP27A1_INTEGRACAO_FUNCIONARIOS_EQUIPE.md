@@ -108,13 +108,13 @@ Todos os 5 achados da revisão independente (3 P0 + 2 P1) foram corrigidos e cob
 2. **P0 — Concorrência na criação de convites (`beforeSend` + ordem canônica de locks):**
    - `TeamService.createInvitation` aceita `beforeSend`/`onRollback` opcionais (preservando integralmente convites tradicionais para tenants sem `employees`).
    - O convite é vinculado ao funcionário **antes** do envio SMTP; se `beforeSend` falhar, nenhum e-mail é enviado e o convite pendente é removido. Em falha SMTP, a remoção é condicional (`status = 'pending'`) e `unlink_invitation` também é condicional (`p_target_id`).
-   - Ordem canônica global de locks aplicada em todas as RPCs (`advisory('identity')` → `tenant_memberships` → `team_invitations` → `employees` → `advisory('emp_*_link')`), eliminando risco de deadlock.
+   - Ordem canônica global de locks aplicada em todas as RPCs (`advisory('identity')` → `tenant_memberships ORDER BY id` → `team_invitations` → `employees` → `advisory('emp_*_link')`), incluindo `accept_team_invitation` (pré-leitura de `tenant_id` antes do lock em `tenant_memberships`), eliminando deadlocks inclusive quando o destinatário já possui membership previamente revogado.
 3. **P0 — Comportamento *fail-closed* e revogação efetiva:**
    - `buildAccessInfoMap` e `TeamService.listTeam` agora lançam `InternalServerErrorException` em qualquer falha de consulta (nunca tratam erro como `"Sem acesso"`).
    - `revoke_employee_access_atomic` e `TeamService.revokeInvitation` condicional (`.eq('status', 'pending')`) garantem que um convite recém-aceito **nunca** seja sobrescrito como `revoked`.
    - Em conflito de vínculo no aceite (`linkConflict: true`), `linked_invitation_id` é preservado e `buildAccessInfoMap` consulta `accepted_by` para exibir o status real (`active`/`blocked`) com alerta de conflito (`hasLinkConflict: true`).
 4. **P1 — Substituição segura de vínculos e confirmações na UI:**
-   - `link_employee_access_atomic` e `update_employee_atomic` bloqueiam descartar/sobrescrever silenciosamente um convite pendente válido (`employee_has_pending_invitation`).
+   - `link_employee_access_atomic` e `update_employee_atomic` bloqueiam descartar/sobrescrever silenciosamente tanto convite pendente válido (`employee_has_pending_invitation`) quanto convite aceito com conflito (`employee_has_accepted_invitation`).
    - `inviteEmployeeAccess` exige `replacePendingInvitation: true` para substituir convite pendente.
    - A ficha do funcionário diferencia explicitamente **Desvincular cadastro**, **Cancelar convite**, **Substituir e reenviar convite** e **Revogar acesso**, cada qual com modal de confirmação adequado.
 5. **P1 — Filtragem e paginação server-side de `accessStatus`:**

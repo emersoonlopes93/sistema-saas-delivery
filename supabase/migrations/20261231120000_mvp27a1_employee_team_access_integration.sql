@@ -303,15 +303,26 @@ BEGIN
     v_changing_link := (v_linked_user_id IS DISTINCT FROM v_employee.linked_user_id);
 
     IF v_changing_link AND v_linked_user_id IS NOT NULL THEN
-      -- Não descarta silenciosamente convite pendente ainda válido
-      IF v_employee.linked_invitation_id IS NOT NULL AND EXISTS (
-        SELECT 1 FROM public.team_invitations
-        WHERE tenant_id = p_tenant_id
-          AND id = v_employee.linked_invitation_id
-          AND status = 'pending'
-          AND expires_at > pg_catalog.now()
-      ) THEN
-        RAISE EXCEPTION 'employee_has_pending_invitation' USING ERRCODE = 'P0001';
+      -- Não descarta silenciosamente convite pendente ainda válido nem aceito com conflito
+      IF v_employee.linked_invitation_id IS NOT NULL THEN
+        IF EXISTS (
+          SELECT 1 FROM public.team_invitations
+          WHERE tenant_id = p_tenant_id
+            AND id = v_employee.linked_invitation_id
+            AND status = 'pending'
+            AND expires_at > pg_catalog.now()
+        ) THEN
+          RAISE EXCEPTION 'employee_has_pending_invitation' USING ERRCODE = 'P0001';
+        END IF;
+
+        IF EXISTS (
+          SELECT 1 FROM public.team_invitations
+          WHERE tenant_id = p_tenant_id
+            AND id = v_employee.linked_invitation_id
+            AND status = 'accepted'
+        ) THEN
+          RAISE EXCEPTION 'employee_has_accepted_invitation' USING ERRCODE = 'P0001';
+        END IF;
       END IF;
 
       PERFORM pg_catalog.pg_advisory_xact_lock(
@@ -1190,7 +1201,10 @@ $$;
 
 -- ============================================================================
 -- 10. Atualização aditiva de accept_team_invitation:
---     Ordem canônica: advisory('identity') -> team_invitations -> tenant_memberships -> employees
+--     Ordem canônica: advisory('identity') -> tenant_memberships (ORDER BY id)
+--                     -> team_invitations -> employees -> advisory('emp_user_link')
+--     Elimina deadlock inclusive quando o destinatário já possui membership
+--     existente (ex.: usuário previamente revogado).
 --     Preserva integralmente proteção MVP-16D e promove SOMENTE vínculo explícito.
 --     Em caso de conflito de vínculo, mantém linked_invitation_id para sinalizar conflito
 --     (nunca exibe "Sem acesso" quando houve concessão efetiva!).
@@ -1207,6 +1221,7 @@ SECURITY DEFINER
 SET search_path = ''
 AS $$
 DECLARE
+    v_snap_tenant_id UUID;
     v_inv public.team_invitations%ROWTYPE;
     v_role public.roles%ROWTYPE;
     v_valid_store_ids UUID[];
@@ -1237,6 +1252,24 @@ BEGIN
         RETURN jsonb_build_object('accepted', false, 'reason', 'platform_identity_isolated');
     END IF;
 
+    -- Pré-leitura sem lock apenas para descobrir tenant_id e adquirir locks na ordem canônica global:
+    -- tenant_memberships (ORDER BY id) -> team_invitations -> employees.
+    SELECT tenant_id INTO v_snap_tenant_id
+    FROM public.team_invitations
+    WHERE token_hash = p_token_hash;
+
+    IF NOT FOUND THEN
+        RETURN jsonb_build_object('accepted', false, 'reason', 'not_found');
+    END IF;
+
+    -- 1. Lock tenant_memberships (mesma ordem de update_team_member_access, revoke e offboard)
+    PERFORM id
+    FROM public.tenant_memberships
+    WHERE tenant_id = v_snap_tenant_id
+    ORDER BY id
+    FOR UPDATE;
+
+    -- 2. Lock team_invitations
     SELECT * INTO v_inv
     FROM public.team_invitations
     WHERE token_hash = p_token_hash
@@ -1244,6 +1277,10 @@ BEGIN
 
     IF NOT FOUND THEN
         RETURN jsonb_build_object('accepted', false, 'reason', 'not_found');
+    END IF;
+
+    IF v_inv.tenant_id IS DISTINCT FROM v_snap_tenant_id THEN
+        RAISE EXCEPTION 'concurrent_access_change' USING ERRCODE = '40001';
     END IF;
 
     IF v_inv.status = 'revoked' THEN

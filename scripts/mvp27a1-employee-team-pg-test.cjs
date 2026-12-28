@@ -38,7 +38,7 @@ function hash(val) {
 
 function psqlRawAsync(container, db, sqlText) {
   return new Promise((res) => {
-    const child = spawn('docker', ['exec', '-i', container, 'psql', '-X', '-At', '-v', 'ON_ERROR_STOP=1', '-U', 'supabase_admin', '-d', db]);
+    const child = spawn('docker', ['exec', '-i', container, 'psql', '-X', '-At', '-q', '-v', 'ON_ERROR_STOP=1', '-U', 'supabase_admin', '-d', db]);
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (d) => (stdout += d));
@@ -408,25 +408,95 @@ async function main() {
     assert.equal(skipUnlink.skipped_mismatch, true);
     assert.equal(sql(`SELECT linked_invitation_id FROM public.employees WHERE id = '${pendingEmp}';`), invP1);
 
-    // 14. P0 race: accept_team_invitation vs revoke_employee_access_atomic (zero deadlock, accepted never overwritten as revoked)
+    // 14. P0 races: accept_team_invitation vs revoke / offboard (new user AND previously revoked member)
+    //     Reproducible multi-iteration check proving zero deadlock (40P01) and consistent final state.
+    const runAcceptRace = async ({ label, mode, preRevoked, iter }) => {
+      const uEmail = `race-${mode}-${preRevoked ? 'prevrev' : 'new'}-${iter}@mvp27a1.local`;
+      const uId = randomUUID();
+      const invId = randomUUID();
+      const tok = hash({ label, mode, preRevoked, iter });
+      sql(`INSERT INTO auth.users (id, email) VALUES ('${uId}', '${uEmail}');`);
+      if (preRevoked) {
+        sql(`
+          INSERT INTO public.profiles (id, email, full_name) VALUES ('${uId}', '${uEmail}', 'Prev Revoked')
+          ON CONFLICT (id) DO NOTHING;
+          INSERT INTO public.tenant_memberships (tenant_id, user_id, role_id, status)
+          VALUES ('${tenantA}', '${uId}', (SELECT id FROM public.roles WHERE code = 'attendant'), 'revoked');
+        `);
+      }
+      const empId = JSON.parse(sql(`
+        SET ROLE service_role;
+        SELECT public.create_employee_atomic(
+          '${tenantA}', '${storeA1}', 'Race ${iter}', 'Atendente', 'monthly',
+          NULL, '${uEmail}', NULL, '2026-12-01', NULL, ARRAY['${storeA1}'::uuid], '${storeA1}', NULL, NULL, '${ownerA}'
+        )::text;
+      `)).employee.id;
+      sql(`
+        INSERT INTO public.team_invitations (id, tenant_id, email, role_id, store_ids, token_hash, status, invited_by, expires_at)
+        VALUES ('${invId}', '${tenantA}', '${uEmail}', (SELECT id FROM public.roles WHERE code = 'attendant'), ARRAY['${storeA1}'::uuid], '${tok}', 'pending', '${ownerA}', now() + interval '7 days');
+      `);
+      sql(`SET ROLE service_role; SELECT public.link_employee_access_atomic('${tenantA}', '${storeA1}', '${empId}', 'invitation', '${invId}', '${ownerA}');`);
+
+      const competingSql =
+        mode === 'revoke'
+          ? `SET ROLE service_role; SELECT public.revoke_employee_access_atomic('${tenantA}', '${storeA1}', '${empId}', '${ownerA}', 'owner');`
+          : `SET ROLE service_role; SELECT public.offboard_employee_atomic('${tenantA}', '${storeA1}', '${empId}', '2026-12-28', 'Race offboard', true, '${ownerA}', 'owner');`;
+
+      const [accRes, compRes] = await Promise.all([
+        psqlRawAsync(CONTAINER, DB, `SET ROLE service_role; SELECT public.accept_team_invitation('${tok}', '${uId}', '${uEmail}', 'Race User');`),
+        psqlRawAsync(CONTAINER, DB, competingSql),
+      ]);
+
+      assert.doesNotMatch(`${accRes.stderr}\n${compRes.stderr}`, /deadlock detected|40P01/i, `${label}: deadlock detected!`);
+      assert.equal(accRes.code, 0, `${label}: accept failed unexpectedly: ${accRes.stderr}`);
+      assert.equal(compRes.code, 0, `${label}: ${mode} failed unexpectedly: ${compRes.stderr}`);
+
+      const accJson = JSON.parse(accRes.stdout);
+      const finalInvStatus = sql(`SELECT status FROM public.team_invitations WHERE id = '${invId}';`);
+      if (accJson.accepted) {
+        assert.equal(finalInvStatus, 'accepted', `${label}: accepted invitation must NEVER be overwritten as revoked`);
+        // Como o accept venceu primeiro, o revoke/offboard subsequente DEVE ter revogado o membership real!
+        assert.equal(
+          sql(`SELECT status FROM public.tenant_memberships WHERE tenant_id = '${tenantA}' AND user_id = '${uId}';`),
+          'revoked',
+          `${label}: accepted user must end revoked after concurrent ${mode}`,
+        );
+      } else {
+        assert.equal(finalInvStatus, 'revoked', `${label}: unaccepted invitation must be revoked`);
+      }
+      if (mode === 'offboard') {
+        assert.equal(sql(`SELECT status FROM public.employees WHERE id = '${empId}';`), 'inactive', `${label}: employee must end inactive`);
+      }
+    };
+
+    // Original race scenario on pendingEmp (new user + revoke)
     const raceUser = randomUUID();
     sql(`INSERT INTO auth.users (id, email) VALUES ('${raceUser}', 'p1@mvp27a1.local');`);
     const [acceptRace, revokeRace] = await Promise.all([
       psqlRawAsync(CONTAINER, DB, `SET ROLE service_role; SELECT public.accept_team_invitation('${tokP1}', '${raceUser}', 'p1@mvp27a1.local', 'Race User');`),
       psqlRawAsync(CONTAINER, DB, `SET ROLE service_role; SELECT public.revoke_employee_access_atomic('${tenantA}', '${storeA1}', '${pendingEmp}', '${ownerA}', 'owner');`),
     ]);
-    assert.equal(acceptRace.code, 0, `accept race should not deadlock: ${acceptRace.stderr}`);
-    assert.equal(revokeRace.code, 0, `revoke race should not deadlock: ${revokeRace.stderr}`);
+    assert.doesNotMatch(`${acceptRace.stderr}\n${revokeRace.stderr}`, /deadlock detected|40P01/i, 'pendingEmp race deadlock!');
+    assert.equal(acceptRace.code, 0, `accept race should not fail: ${acceptRace.stderr}`);
+    assert.equal(revokeRace.code, 0, `revoke race should not fail: ${revokeRace.stderr}`);
     const finalInvStatus = sql(`SELECT status FROM public.team_invitations WHERE id = '${invP1}';`);
     const finalMemStatus = sql(`SELECT COALESCE((SELECT status FROM public.tenant_memberships WHERE tenant_id = '${tenantA}' AND user_id = '${raceUser}'), 'none');`);
-    // If invite was accepted, it MUST remain 'accepted' (never overwritten to 'revoked'), regardless of whether membership was subsequently revoked!
     if (finalMemStatus !== 'none') {
       assert.equal(finalInvStatus, 'accepted', 'accepted invitation must NEVER be overwritten as revoked');
     } else {
       assert.equal(finalInvStatus, 'revoked');
     }
 
-    // 15. P0 conflict on accept keeps linked_invitation_id and list_employee_ids_filtered sees 'active'
+    // Multi-iteration reproducible matrix covering all 4 requested concurrency scenarios
+    for (let iter = 1; iter <= 5; iter++) {
+      await runAcceptRace({ label: `new+revoke#${iter}`, mode: 'revoke', preRevoked: false, iter });
+      await runAcceptRace({ label: `prevRevoked+revoke#${iter}`, mode: 'revoke', preRevoked: true, iter });
+      await runAcceptRace({ label: `new+offboard#${iter}`, mode: 'offboard', preRevoked: false, iter });
+      await runAcceptRace({ label: `prevRevoked+offboard#${iter}`, mode: 'offboard', preRevoked: true, iter });
+    }
+    console.log('[mvp27a1-pg] 20/20 concurrency races (new & prev-revoked x revoke & offboard) passed with zero deadlocks!');
+
+    // 15. P0 conflict on accept keeps linked_invitation_id AND P1 update_employee_atomic refuses silent discard
     const conflictEmp = JSON.parse(sql(`
       SET ROLE service_role;
       SELECT public.create_employee_atomic(
@@ -449,6 +519,34 @@ async function main() {
     assert.equal(accConflict.accepted, true);
     assert.equal(accConflict.linkConflict, true);
     assert.equal(sql(`SELECT linked_invitation_id FROM public.employees WHERE id = '${conflictEmp}';`), invConf);
+
+    // P1 regression: legacy update_employee_atomic linkedUserId MUST NOT silently discard accepted-with-conflict invitation!
+    const otherActiveMember = randomUUID();
+    sql(`
+      INSERT INTO auth.users (id, email) VALUES ('${otherActiveMember}', 'other-active@mvp27a1.local');
+      INSERT INTO public.profiles (id, email, full_name) VALUES ('${otherActiveMember}', 'other-active@mvp27a1.local', 'Other Active')
+      ON CONFLICT (id) DO NOTHING;
+      INSERT INTO public.tenant_memberships (tenant_id, user_id, role_id, status)
+      VALUES ('${tenantA}', '${otherActiveMember}', (SELECT id FROM public.roles WHERE code = 'attendant'), 'active');
+    `);
+    await expectError(`
+      SET ROLE service_role;
+      SELECT public.update_employee_atomic(
+        '${tenantA}', '${storeA1}', '${conflictEmp}',
+        '{"linkedUserId":"${otherActiveMember}"}'::jsonb,
+        NULL, NULL, '${ownerA}'
+      );
+    `, /employee_has_accepted_invitation/, 'update_employee_atomic must reject replacing accepted-with-conflict invitation');
+    assert.equal(sql(`SELECT linked_invitation_id FROM public.employees WHERE id = '${conflictEmp}';`), invConf);
+    assert.equal(sql(`SELECT COALESCE(linked_user_id::text, '') FROM public.employees WHERE id = '${conflictEmp}';`), '');
+
+    // Also confirm link_employee_access_atomic rejects the same operation
+    await expectError(`
+      SET ROLE service_role;
+      SELECT public.link_employee_access_atomic(
+        '${tenantA}', '${storeA1}', '${conflictEmp}', 'user', '${otherActiveMember}', '${ownerA}'
+      );
+    `, /employee_has_accepted_invitation/, 'link_employee_access_atomic must reject replacing accepted-with-conflict invitation');
 
     // 16. P1 server-side pagination + total for accessStatus filter
     const allActiveTotal = Number(JSON.parse(sql(`
