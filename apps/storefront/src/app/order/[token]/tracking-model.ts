@@ -1,3 +1,4 @@
+import type { PublicOrderTrackingItem as ContractTrackingItem } from '@saas/contracts';
 export type PublicOperationalStatus =
   | 'pending'
   | 'accepted'
@@ -23,23 +24,11 @@ export interface PublicOrderDeliveryInfo {
   zoneName: string | null;
 }
 
-export interface PublicOrderTrackingItem {
-  product_name: string;
-  variant_name: string;
-  quantity: number;
-  total_cents: number;
-  item_kind?: 'simple' | 'combo';
+export interface PublicOrderTrackingItem extends ContractTrackingItem {
   comboComponents?: Array<{
     productName: string;
     variantName: string;
-    modifiers?: Array<{
-      optionName: string;
-      quantity: number;
-    }>;
-  }>;
-  modifiers?: Array<{
-    option_name: string;
-    quantity: number;
+    modifiers?: Array<{ optionName: string; quantity: number }>;
   }>;
 }
 
