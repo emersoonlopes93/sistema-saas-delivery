@@ -512,12 +512,12 @@ async function testPlatformPlans(browser) {
     assert.equal(await employees.isChecked(), false);
     await employees.check();
     await dialog.getByText(/Incluídos: Funcionários/).waitFor();
-    const reasonField = dialog.getByLabel('Motivo da alteração');
+    const reasonField = dialog.locator('#plan-change-reason');
     const saveVersion = dialog.getByRole('button', { name: 'Salvar versão' });
     await dialog.getByRole('combobox', { name: 'Publicação', exact: true }).selectOption('scheduled');
     await reasonField.fill('Habilitar funcionários na nova versão');
     await saveVersion.click();
-    const dateField = dialog.getByLabel('Data e horário de início (obrigatório)');
+    const dateField = dialog.locator('#plan-effective-from');
     await dialog.getByText('Escolha a data e o horário de início da vigência.', { exact: true }).waitFor();
     assert.equal(await dateField.getAttribute('aria-invalid'), 'true');
     assert.equal(planPost, undefined, 'Agendamento sem data não envia solicitação');
@@ -547,8 +547,8 @@ async function testPlatformPlans(browser) {
     await page.getByText('Funcionários não está incluído na assinatura atual.').waitFor();
     await page.getByRole('button', { name: 'Alterar plano', exact: true }).click();
     const sub = page.getByRole('dialog');
-    await sub.getByLabel('Ação').selectOption('change_plan_now');
-    await sub.getByLabel('Plano e versão de destino').selectOption(next.id);
+    await sub.getByRole('combobox', { name: 'Ação', exact: true }).selectOption('change_plan_now');
+    await sub.getByRole('combobox', { name: 'Plano e versão de destino', exact: true }).selectOption(next.id);
     await sub.getByText(/Módulos incluídos: Funcionários/).waitFor();
     const subReason = sub.locator('#sub-reason');
     await subReason.fill('   abc   ');
@@ -561,7 +561,7 @@ async function testPlatformPlans(browser) {
     await sub.getByRole('button', { name: 'Aplicar alteração' }).click();
     if (scenario.width === 1280) {
       await sub.getByText('Confira a compatibilidade dos adicionais com a versão de destino.', { exact: true }).waitFor();
-      assert.equal(await sub.getByLabel('Plano e versão de destino').inputValue(), next.id);
+      assert.equal(await sub.getByRole('combobox', { name: 'Plano e versão de destino', exact: true }).inputValue(), next.id);
       assert.equal(subscriptionPost, undefined);
       await sub.getByRole('button', { name: 'Aplicar alteração' }).click();
     }
