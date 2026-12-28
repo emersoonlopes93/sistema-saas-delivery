@@ -2872,23 +2872,37 @@ export class Nine9FoodAdapter {
         dsNum === 500 ||
         dsNum === 600 ||
         /ARRIVED_AT_CUSTOMER|DELIVERED|COMPLETED|CANCEL/.test(dsStr);
-      // Só sinaliza chegada de entregador parceiro quando houver evidência de entrega da plataforma e status 130/ARRIVED_AT_SHOP explícito
+
+      const osNum = this.numberValue(data.order_status ?? data.orderStatus ?? extractedOrder?.order_status);
+      // Precedência canônica: cancelamento > concluído > em rota (delivery_status ou order_status 150) > pronto na loja > confirmado.
+      // Em entregas da própria 99Food (delivery_type=1), order_status pode permanecer 130/140 enquanto delivery_status avança para 400 (em rota) ou 600 (entregue).
+      const isCanceled = osNum === 170 || osNum === 180 || /CANCEL/.test(dsStr);
+      const isDelivered =
+        osNum === 160 || dsNum === 600 || /DELIVERED|CONCLUDED|COMPLETED|FINISH/.test(dsStr);
+      const isDispatched =
+        osNum === 150 ||
+        dsNum === 400 ||
+        /DISPATCH|DELIVERING|PICKED|ON_THE_WAY|IN_TRANSIT/.test(dsStr);
+
+      // Só sinaliza chegada de entregador parceiro quando houver evidência de entrega da plataforma, status 130/ARRIVED_AT_SHOP explícito e pedido ainda não retirado/finalizado.
       courierArrivedAtStore =
         !isCustomerArrivalOrDelivered &&
+        !isCanceled &&
+        !isDelivered &&
+        !isDispatched &&
         (dsNum === 130 || dsStr === '130' || /ARRIVED_AT_SHOP|COURIER_ARRIVED/.test(dsStr)) &&
         nativeDeliveryOwnership === 'marketplace';
 
-      const osNum = this.numberValue(data.order_status ?? data.orderStatus ?? extractedOrder?.order_status);
-      if (osNum === 120) {
-        mappedType = 'ORDER_CONFIRMED';
+      if (isCanceled) {
+        mappedType = 'ORDER_CANCELLED';
+      } else if (isDelivered) {
+        mappedType = 'ORDER_DELIVERED';
+      } else if (isDispatched) {
+        mappedType = 'ORDER_DISPATCHED';
       } else if (osNum === 130 || osNum === 140) {
         mappedType = 'ORDER_READY';
-      } else if (osNum === 150 || dsNum === 400 || /DISPATCH|DELIVERING|PICKED|ON_THE_WAY|IN_TRANSIT/.test(dsStr)) {
-        mappedType = 'ORDER_DISPATCHED';
-      } else if (osNum === 160 || dsNum === 600 || /DELIVERED|CONCLUDED|COMPLETED|FINISH/.test(dsStr)) {
-        mappedType = 'ORDER_DELIVERED';
-      } else if (osNum === 170 || osNum === 180) {
-        mappedType = 'ORDER_CANCELLED';
+      } else if (osNum === 120) {
+        mappedType = 'ORDER_CONFIRMED';
       } else {
         mappedType = 'STORE_AVAILABILITY_CHECK';
         kind = 'informational_event';

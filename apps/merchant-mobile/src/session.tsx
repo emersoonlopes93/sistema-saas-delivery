@@ -11,7 +11,7 @@ import { App as CapacitorApp } from "@capacitor/app";
 import { SplashScreen } from "@capacitor/splash-screen";
 import { focusManager } from "@tanstack/react-query";
 import {
-  isInvalidSessionError,
+  classifyAuthError,
   RecoveryLinks,
   sessionIdentity,
 } from "./runtime";
@@ -21,6 +21,7 @@ import {
   auth,
   authActions,
   clearLocalSession,
+  ensureFreshSession,
   revokeLoggedOutSession,
   configured,
   epoch,
@@ -232,23 +233,52 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       current.current.session = next;
       saveSession(next);
     };
-    const sub = auth.auth.onAuthStateChange((_event, next) => accept(next));
-    void authActions
-      .run(async () => {
-        if (!configured)
-          throw new Error(
-            "Configure a chave pública Supabase para conectar este aplicativo.",
-          );
-        const { data, error } = await auth.auth.getSession();
-        if (error) throw error;
-        if (data.session) {
-          const { error } = await auth.auth.getUser();
-          if (error) throw error;
-          accept(data.session);
+    const sub = auth.auth.onAuthStateChange((event, next) => {
+      if (event === "SIGNED_OUT") {
+        accept(null);
+        return;
+      }
+      accept(next);
+    });
+    const validateStoredSession = async (refreshIfNeeded = false) => {
+      if (!configured)
+        throw new Error(
+          "Configure a chave pública Supabase para conectar este aplicativo.",
+        );
+      const result = await ensureFreshSession(refreshIfNeeded);
+      if (result.kind === "invalid_session") {
+        if (active) invalid();
+        return;
+      }
+      if (!result.session) return;
+      if (result.kind === "transient") {
+        // Keep stored session alive during offline/network hiccups; never force destructive logout.
+        accept(result.session);
+        if (active) setError("");
+        return;
+      }
+      // Accept fresh session immediately, then confirm it has not been revoked on the server.
+      accept(result.session);
+      if (!navigator.onLine) return;
+      const captured = epoch.generation;
+      const { error: userError } = await authActions.run(() =>
+        auth.auth.getUser(result.session!.access_token),
+      );
+      if (!active || captured !== epoch.generation) return;
+      if (userError) {
+        const kind = classifyAuthError(userError);
+        if (kind === "invalid_session") {
+          const retried = await ensureFreshSession(true);
+          if (!active || captured !== epoch.generation) return;
+          if (retried.kind === "invalid_session") invalid();
+          else if (retried.session) accept(retried.session);
         }
-      })
+        // Transient errors keep the session safely intact.
+      }
+    };
+    void validateStoredSession(false)
       .catch((e) => {
-        if (active) setError(e.message);
+        if (active && classifyAuthError(e) !== "transient") setError(e.message);
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -256,6 +286,15 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const invalid = () => {
       setError("Sua sessão está inválida ou expirou. Entre novamente.");
       void handlers.current.logout();
+    };
+    const onOnline = () => {
+      if (!active || !current.current.session) return;
+      void validateStoredSession(false).then(() => {
+        if (active && current.current.session) {
+          void queries.invalidateQueries();
+          void recoverPendingRevocations().catch(() => undefined);
+        }
+      });
     };
     const contextInvalid = () => {
       const owner = current.current.session?.user.id;
@@ -290,6 +329,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         });
     window.addEventListener("session-invalid", invalid);
     window.addEventListener("context-invalid", contextInvalid);
+    window.addEventListener("online", onOnline);
     const foreground = browserTest
       ? null
       : CapacitorApp.addListener("appStateChange", ({ isActive }) => {
@@ -298,14 +338,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
             void queries.cancelQueries();
             return;
           }
-          const captured = epoch.generation;
-          void authActions
-            .run(() => auth.auth.getUser())
-            .then(({ error }) => {
-              if (captured !== epoch.generation) return;
-              if (isInvalidSessionError(error)) invalid();
-              else if (!error) void queries.invalidateQueries();
-            });
+          if (!current.current.session) return;
+          void validateStoredSession(false).then(() => {
+            if (active && current.current.session) {
+              void queries.invalidateQueries();
+            }
+          });
           void recoverPendingRevocations().catch(() => undefined);
         });
     const callback = browserTest
@@ -321,6 +359,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       sub.data.subscription.unsubscribe();
       window.removeEventListener("session-invalid", invalid);
       window.removeEventListener("context-invalid", contextInvalid);
+      window.removeEventListener("online", onOnline);
       void foreground?.then((l) => l.remove());
       void callback?.then((l) => l.remove());
     };

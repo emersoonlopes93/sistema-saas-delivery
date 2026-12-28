@@ -83,16 +83,15 @@ import {
 } from "./printing";
 import {
   disableLocalPush,
-  enablePush,
-  getDevicePreferences,
   reconcilePush,
   recoverPendingRevocations,
   revokePush,
-  updateDevicePreferences,
 } from "./push";
-import { OperationalAlerts, testAlertSound, testAlertVoice } from "./alerts";
+import { OperationalAlerts } from "./alerts";
+import { AlertsSettingsCard } from "./AlertsSettingsCard";
 import { applyTheme } from "./theme";
 import type { Order } from "./order-types";
+import { formatOrderDeliveryAddressLines } from "./order-address";
 import { App } from "@capacitor/app";
 import { PrintingScreen } from "./printing-screen";
 import loginHeroImg from "./assets/login-hero.jpg";
@@ -201,13 +200,6 @@ const IS_PROD_ENV = APP_ENV === "production" || APP_ENV === "prod";
 
 export function MobileApp() {
   const { session, loading, scope, error } = useSession();
-  const [bootSplash, setBootSplash] = useState(() => !browserTest);
-
-  useEffect(() => {
-    if (!bootSplash) return;
-    const timer = window.setTimeout(() => setBootSplash(false), 1200);
-    return () => window.clearTimeout(timer);
-  }, [bootSplash]);
   const navigate = useNavigate();
   const location = useLocation();
   useKeyboardOpen();
@@ -306,7 +298,7 @@ export function MobileApp() {
     navOrdersQ.data?.items.filter((o) => o.operational_status === "pending")
       .length ?? 0;
 
-  if (loading || bootSplash) {
+  if (loading) {
     return <AnimatedSplash error={error} />;
   }
   if (!session) return <Login />;
@@ -1502,19 +1494,26 @@ function OrderDetail() {
                           ? "Entrega"
                           : "Retirada na loja"}
                       </strong>
-                      {o.delivery_address && (
-                        <p className="muted" style={{ fontSize: 13 }}>
-                          {Object.entries(o.delivery_address)
-                            .filter(
-                              ([k, v]) =>
-                                typeof v === "string" &&
-                                v.trim() !== "" &&
-                                !["source", "latitude", "longitude", "lat", "lng", "lon"].includes(k),
-                            )
-                            .map(([, v]) => v)
-                            .join(" · ")}
-                        </p>
-                      )}
+                      {o.fulfillment_type === "delivery" && (() => {
+                        const addr = formatOrderDeliveryAddressLines(o.delivery_address);
+                        return (
+                          <div className="detail-address-block">
+                            <p className="detail-address-primary">{addr.primaryLine}</p>
+                            {addr.complementLine && (
+                              <p className="detail-address-line">{addr.complementLine}</p>
+                            )}
+                            {addr.secondaryLine && (
+                              <p className="detail-address-line">{addr.secondaryLine}</p>
+                            )}
+                            {addr.cepLine && (
+                              <p className="detail-address-line">{addr.cepLine}</p>
+                            )}
+                            {addr.referenceLine && (
+                              <p className="detail-address-line">{addr.referenceLine}</p>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
                   </div>
                 </div>
@@ -1976,18 +1975,8 @@ const THEME_OPTIONS = [
 function Account() {
   const { scope, session, logout, chooseContext } = useSession();
   const navigate = useNavigate();
-  const online = useOnline();
   const [theme, setTheme] = useState(
     localStorage.getItem("pedehub-theme") || "auto",
-  );
-  const [sound, setSound] = useState(false);
-  const [vibration, setVibration] = useState(true);
-  const [message, setMessage] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [alertsEnabled, setAlertsEnabled] = useState(false);
-  const prefs = useResource<UserOperationalAlertPreferences>(
-    "preferences",
-    "/notifications/preferences",
   );
 
   useEffect(() => {
@@ -1999,83 +1988,6 @@ function Account() {
     window.dispatchEvent(new Event("pedehub:theme-changed"));
     return () => media.removeEventListener("change", apply);
   }, [theme]);
-
-  useEffect(() => {
-    let active = true;
-    void getDevicePreferences(session!.user.id)
-      .then((p) => {
-        if (active) {
-          setSound(p.sound);
-          setVibration(p.vibration);
-          setAlertsEnabled(p.alertsEnabled);
-        }
-      })
-      .catch(() => setMessage("Armazenamento seguro indisponível."));
-    return () => {
-      active = false;
-    };
-  }, [session?.user.id]);
-
-  const saveAlerts = async () => {
-    setBusy(true);
-    try {
-      await api("/notifications/preferences", {
-        method: "PUT",
-        body: { soundEnabled: sound },
-      });
-      await updateDevicePreferences(session!.user.id, {
-        alertsEnabled,
-        sound,
-        vibration,
-      });
-      await prefs.refetch();
-      await reconcilePush(scope!).catch(() => undefined);
-      setMessage("Preferências salvas neste aparelho.");
-    } catch (e) {
-      setMessage(e instanceof Error ? e.message : "Não foi possível salvar.");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const saveServerPreference = async (body: Record<string, unknown>) => {
-    try {
-      await api("/notifications/preferences", { method: "PUT", body });
-      await prefs.refetch();
-      await queries.invalidateQueries({
-        queryKey: [scope!.tenantId, scope!.storeId, "operational-alert-feed"],
-      });
-    } catch (e) {
-      setMessage(
-        e instanceof Error
-          ? e.message
-          : "Não foi possível salvar a preferência.",
-      );
-    }
-  };
-
-  const push = async (enable: boolean) => {
-    setBusy(true);
-    try {
-      if (enable && scope) {
-        await api("/notifications/preferences", {
-          method: "PUT",
-          body: { soundEnabled: sound },
-        });
-        await enablePush(scope, sound, vibration, true, session!.user.id);
-        setMessage("Notificações ativadas para esta unidade.");
-      } else {
-        await disableLocalPush();
-        await revokePush(true, session!.user.id);
-        window.dispatchEvent(new Event("device-preferences-changed"));
-        setMessage("Notificações desativadas neste aparelho.");
-      }
-    } catch (e) {
-      setMessage(e instanceof Error ? e.message : "Configuração indisponível");
-    } finally {
-      setBusy(false);
-    }
-  };
 
   return (
     <div className="stack">
@@ -2106,182 +2018,7 @@ function Account() {
         />
       </section>
 
-      <section className="section-card">
-        <h2>Alertas e notificações</h2>
-        <p className="muted" style={{ fontSize: 13 }}>
-          Autorize alertas para a unidade selecionada. Você controla som e
-          vibração nos canais Android.
-        </p>
-        <div className="adv-toggle-list">
-          <label className="adv-toggle-row">
-            <span>Alertas com o aplicativo aberto</span>
-            <input
-              type="checkbox"
-              checked={alertsEnabled}
-              onChange={(e) => setAlertsEnabled(e.target.checked)}
-            />
-          </label>
-          <label className="adv-toggle-row">
-            <span>Som de novos pedidos</span>
-            <input
-              type="checkbox"
-              checked={sound}
-              onChange={(e) => setSound(e.target.checked)}
-            />
-          </label>
-          <label className="adv-toggle-row">
-            <span>Vibração</span>
-            <input
-              type="checkbox"
-              checked={vibration}
-              onChange={(e) => setVibration(e.target.checked)}
-            />
-          </label>
-          <label className="adv-toggle-row">
-            <span>Avisos por voz</span>
-            <input
-              type="checkbox"
-              checked={prefs.data?.voiceEnabled ?? false}
-              disabled={!online || !prefs.data}
-              onChange={(e) =>
-                void saveServerPreference({ voiceEnabled: e.target.checked })
-              }
-            />
-          </label>
-        </div>
-
-        <div className="actions">
-          <Button
-            variant="primary"
-            disabled={busy || !online}
-            onClick={() => void saveAlerts()}
-          >
-            Salvar alertas
-          </Button>
-          <button
-            type="button"
-            className="compact-btn"
-            onClick={() => {
-              if (browserTest) testAlertSound(prefs.data?.soundVolume);
-              else
-                void Native.playOperationalAlert({
-                  contextKey: `${session!.user.id}:${scope!.tenantId}:${scope!.storeId}`,
-                  revision: epoch.generation,
-                  preview: true,
-                  sound: true,
-                  soundVolume: prefs.data?.soundVolume ?? 0.8,
-                  phrase: "",
-                  voiceVolume: 0.9,
-                }).catch(() => setMessage("Não foi possível tocar o alerta."));
-            }}
-          >
-            Testar som
-          </button>
-          <button
-            type="button"
-            className="compact-btn"
-            onClick={() => {
-              if (browserTest)
-                testAlertVoice("Novo pedido recebido.", prefs.data?.voiceVolume);
-              else
-                void Native.playOperationalAlert({
-                  contextKey: `${session!.user.id}:${scope!.tenantId}:${scope!.storeId}`,
-                  revision: epoch.generation,
-                  preview: true,
-                  sound: false,
-                  soundVolume: 0,
-                  phrase: "Novo pedido recebido.",
-                  voiceVolume: prefs.data?.voiceVolume ?? 0.9,
-                  eventType: "order.created",
-                }).catch(() =>
-                  setMessage("Não foi possível reproduzir a voz."),
-                );
-            }}
-          >
-            Testar voz
-          </button>
-        </div>
-
-        <label style={{ marginBottom: 0 }}>
-          Volume do alerta
-          <input
-            type="range"
-            min="0"
-            max="1"
-            step="0.1"
-            value={prefs.data?.soundVolume ?? 0.8}
-            disabled={!online}
-            onChange={(e) =>
-              void saveServerPreference({ soundVolume: Number(e.target.value) })
-            }
-          />
-        </label>
-
-        <div className="adv-toggle-list">
-          {(
-            [
-              ["newOrderSoundEnabled", "Novos pedidos"],
-              ["orderCanceledSoundEnabled", "Cancelamentos"],
-              ["orderReadySoundEnabled", "Pedidos prontos"],
-              ["courierArrivedSoundEnabled", "Chegada de entregador"],
-              ["integrationDegradedSoundEnabled", "Integrações"],
-            ] as const
-          ).map(([key, label]) => (
-            <label className="adv-toggle-row" key={key}>
-              <span>{label}</span>
-              <input
-                type="checkbox"
-                checked={prefs.data?.[key] ?? true}
-                disabled={!online}
-                onChange={(e) =>
-                  void saveServerPreference({ [key]: e.target.checked })
-                }
-              />
-            </label>
-          ))}
-        </div>
-
-        <div className="actions">
-          <button
-            type="button"
-            className="compact-btn"
-            disabled={busy || !online}
-            onClick={() => void push(true)}
-          >
-            Ativar push
-          </button>
-          <button
-            type="button"
-            className="compact-btn"
-            disabled={busy}
-            onClick={() => void push(false)}
-          >
-            Desativar push
-          </button>
-          <button
-            type="button"
-            className="compact-btn"
-            disabled={!online}
-            onClick={() =>
-              void saveServerPreference({
-                snoozedUntil: new Date(Date.now() + 15 * 60_000).toISOString(),
-              })
-            }
-          >
-            Silenciar 15 min
-          </button>
-          <button
-            type="button"
-            className="compact-btn"
-            disabled={!online}
-            onClick={() => void saveServerPreference({ snoozedUntil: null })}
-          >
-            Retomar alertas
-          </button>
-        </div>
-
-        {message && <Message>{message}</Message>}
-      </section>
+      <AlertsSettingsCard />
 
       <section className="section-card">
         <h2>PedeHub Gestor</h2>

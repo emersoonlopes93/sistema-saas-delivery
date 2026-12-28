@@ -18,10 +18,15 @@ import {
 import { Badge, Button, EmptyState, ModalForm, cn } from '@saas/ui';
 import { Permissions, type PermissionCode } from '@saas/permissions';
 import {
+  ALERT_DELIVERY_MODES,
+  ALERT_DELIVERY_MODE_LABELS,
+  ALERT_EVENT_GROUPS,
   ALERT_SOUND_PROFILES,
   ALERT_SOUND_PROFILE_LABELS,
   DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES,
+  getEffectiveEventAlertMode,
   OPERATIONAL_NOTIFICATION_EVENT_LABELS,
+  type AlertDeliveryMode,
   type AlertSoundProfile,
   type OperationalNotificationModule,
   type OperationalNotificationOrigin,
@@ -1508,7 +1513,60 @@ export function NotificationCenter({
 
           <section className="space-y-2.5 rounded-xl border border-border bg-muted/20 p-3.5">
             <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-              Eventos que tocam alerta sonoro
+              Modo de alerta por evento
+            </p>
+            <p className="text-xs text-muted-foreground">
+              Defina som e voz de forma independente para cada categoria operacional.
+            </p>
+            <div className="space-y-2">
+              {ALERT_EVENT_GROUPS.filter((group) => {
+                if (group.moduleKey === 'deliveries') return false;
+                if (group.moduleKey === 'inventory' || group.moduleKey === 'pricing') {
+                  return canInventoryView;
+                }
+                return true;
+              }).map((group) => {
+                const primaryEvent = group.events[0]!;
+                const currentMode = getEffectiveEventAlertMode(primaryEvent, prefsDraft);
+                return (
+                  <div
+                    key={group.id}
+                    className="flex flex-col gap-1.5 rounded-lg border border-border/70 bg-background/80 p-2.5 sm:flex-row sm:items-center sm:justify-between"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-sm font-medium text-foreground">{group.label}</p>
+                      <p className="text-xs text-muted-foreground">{group.description}</p>
+                    </div>
+                    <select
+                      aria-label={`Modo de alerta para ${group.label}`}
+                      value={currentMode}
+                      onChange={(e) => {
+                        const mode = e.target.value as AlertDeliveryMode;
+                        setPrefsDraft((prev) => {
+                          const nextModes = { ...(prev.eventModes ?? {}) };
+                          for (const ev of group.events) {
+                            nextModes[ev] = mode;
+                          }
+                          return { ...prev, eventModes: nextModes };
+                        });
+                      }}
+                      className="h-9 shrink-0 rounded-md border border-input bg-background px-2.5 text-sm text-foreground"
+                    >
+                      {ALERT_DELIVERY_MODES.map((m) => (
+                        <option key={m} value={m}>
+                          {ALERT_DELIVERY_MODE_LABELS[m]}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          <section className="space-y-2.5 rounded-xl border border-border bg-muted/20 p-3.5">
+            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              Eventos que tocam alerta sonoro (compatibilidade)
             </p>
             <div className="grid gap-2 sm:grid-cols-2">
               {(

@@ -422,6 +422,40 @@ async function main() {
       "3",
       "initial, configured automatic trigger and intentional reprint remain distinct",
     );
+    // Hotfix migration 20270102120000: native_push_devices accepts all 16 merchant categories and rejects unknown events.
+    const all16 = [
+      "order.created",
+      "order.canceled",
+      "order.ready",
+      "courier.arrived_at_store",
+      "integration.degraded",
+      "integration.recovered",
+      "order.acceptance_delayed",
+      "order.preparation_delayed",
+      "courier.waiting_pickup_delayed",
+      "printing.job_failed",
+      "inventory.low_stock",
+      "inventory.out_of_stock",
+      "inventory.negative_stock",
+      "inventory.production_needed",
+      "pricing.margin_below_target",
+      "pricing.negative_contribution",
+    ];
+    const install16 = randomUUID();
+    const token16 = "c".repeat(64);
+    const v2row = JSON.parse(
+      sql(
+        `SELECT row_to_json(x) FROM public.register_native_push_device_v2('${install16}','${secret}',0,'${u}','${session}','${t}','${s}','v1:encrypted:test:16','${token16}',ARRAY[${all16.map((c) => `'${c}'`).join(",")}],true,true,'merchant_mobile') x;`,
+      ),
+    );
+    eq(Number(v2row.generation), 1, "register_native_push_device_v2 accepts all 16 merchant categories");
+    denied(
+      () =>
+        sql(
+          `SELECT * FROM public.register_native_push_device_v2('${randomUUID()}','${secret}',0,'${u}','${session}','${t}','${s}','v1:encrypted:test:bad','${"d".repeat(64)}',ARRAY['unknown.event'],true,true,'merchant_mobile');`,
+        ),
+      /native_push_devices_categories_check/,
+    );
     console.log(
       JSON.stringify({ result: "PASS", postgres: "17.11", migrations, checks }),
     );

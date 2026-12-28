@@ -9,8 +9,9 @@ const config: CapacitorConfig = {
   cordova: { accessOrigins: ['https://localhost', 'https://api.pedehub.com', 'https://supabase.pedehub.com', 'https://api2.kigula.dpdns.org', 'https://supabase-dev.kigula.dpdns.org'] },
   plugins: {
     SplashScreen: {
-      launchAutoHide: false,
-      backgroundColor: "#111827",
+      launchAutoHide: true,
+      launchShowDuration: 0,
+      backgroundColor: "#0F1722",
       showSpinner: false,
     },
     Keyboard: { resize: KeyboardResize.Body },

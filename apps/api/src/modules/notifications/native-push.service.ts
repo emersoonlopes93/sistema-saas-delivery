@@ -9,8 +9,11 @@ import {
 } from "@nestjs/common";
 import {
   DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES,
+  LEGACY_NATIVE_PUSH_CORE_CATEGORIES,
+  MERCHANT_NATIVE_PUSH_CATEGORIES,
   nativeInstallationSchema,
   registerNativeDeviceSchema,
+  resolveEventAlertBehavior,
   type OperationalNotificationEventType,
   type RoleCode,
 } from "@saas/contracts";
@@ -78,28 +81,61 @@ export class NativePushService implements OnModuleInit, OnModuleDestroy {
         "Criptografia nativa indisponível.",
       );
     }
-    const { data, error } = await this.db.rpc("register_native_push_device_v2", {
-      p_installation: x.installationId,
-      p_secret_hash: nativeHash(x.installationSecret),
-      p_expected: x.expectedGeneration,
-      p_user: req.user.id,
-      p_session: req.user.sessionId,
-      p_tenant: req.tenant.id,
-      p_store: req.store.id,
-      p_ciphertext: ciphertext,
-      p_token_hash: nativeHash(x.token),
-      p_categories: x.categories,
-      p_sound: x.sound,
-      p_vibration: x.vibration,
-      p_app_kind: x.appKind ?? "merchant_mobile",
-    });
+    const appKind = x.appKind ?? "merchant_mobile";
+    const merchantAllowed = new Set<OperationalNotificationEventType>(
+      MERCHANT_NATIVE_PUSH_CATEGORIES,
+    );
+    const filteredCategories =
+      appKind === "merchant_mobile"
+        ? x.categories.filter((c) => merchantAllowed.has(c))
+        : x.categories;
+    const targetCategories =
+      filteredCategories.length > 0
+        ? filteredCategories
+        : [...LEGACY_NATIVE_PUSH_CORE_CATEGORIES];
+
+    const callRegisterRpc = (categories: readonly OperationalNotificationEventType[]) =>
+      this.db.rpc("register_native_push_device_v2", {
+        p_installation: x.installationId,
+        p_secret_hash: nativeHash(x.installationSecret),
+        p_expected: x.expectedGeneration,
+        p_user: req.user.id,
+        p_session: req.user.sessionId,
+        p_tenant: req.tenant.id,
+        p_store: req.store.id,
+        p_ciphertext: ciphertext,
+        p_token_hash: nativeHash(x.token),
+        p_categories: [...categories],
+        p_sound: x.sound,
+        p_vibration: x.vibration,
+        p_app_kind: appKind,
+      });
+
+    let { data, error } = await callRegisterRpc(targetCategories);
+    // Compatibility fallback while remote databases are still on the pre-#96 8-category CHECK constraint.
+    if (
+      error &&
+      (error.code === "23514" ||
+        error.message?.includes("native_push_devices_categories_check")) &&
+      appKind === "merchant_mobile"
+    ) {
+      const legacySet = new Set<OperationalNotificationEventType>(
+        LEGACY_NATIVE_PUSH_CORE_CATEGORIES,
+      );
+      const legacyCategories = targetCategories.filter((c) => legacySet.has(c));
+      if (legacyCategories.length > 0 && legacyCategories.length < targetCategories.length) {
+        const retry = await callRegisterRpc(legacyCategories);
+        data = retry.data;
+        error = retry.error;
+      }
+    }
     if (error?.message?.includes("generation_conflict"))
       throw new ConflictException("Registro mudou. Reconcilie o dispositivo.");
     if (error?.message?.includes("context_forbidden"))
       throw new ForbiddenException("Contexto revogado.");
     if (error || !data?.[0])
       throw new ServiceUnavailableException(
-        "Não foi possível registrar o dispositivo.",
+        "Não foi possível registrar o dispositivo neste momento.",
       );
     return data[0];
   }
@@ -284,17 +320,14 @@ export class NativePushService implements OnModuleInit, OnModuleDestroy {
       };
       if (prefs.snoozedUntil && Date.parse(prefs.snoozedUntil) > Date.now())
         return this.finish(q, "skipped", "snoozed");
-      const categoryPreference: Record<string, string> = {
-        "order.created": "newOrderSoundEnabled",
-        "order.canceled": "orderCanceledSoundEnabled",
-        "order.ready": "orderReadySoundEnabled",
-        "courier.arrived_at_store": "courierArrivedSoundEnabled",
-        "integration.degraded": "integrationDegradedSoundEnabled",
-      };
-      const sound =
-        d.sound &&
-        prefs.soundEnabled &&
-        (prefs as any)[categoryPreference[event] ?? "soundEnabled"] !== false;
+      const behavior = resolveEventAlertBehavior(event, prefs);
+      if (!behavior.enabled)
+        return this.finish(q, "skipped", "event_disabled");
+      const hasExplicitEventMode = Boolean(prefs.eventModes?.[event]);
+      const sound = hasExplicitEventMode
+        ? behavior.sound
+        : Boolean(d.sound && behavior.sound);
+      const voice = Boolean(behavior.voice);
       // Final authoritative session/context/generation/lease gate after OAuth and all policy reads.
       const ready = await this.db.rpc("native_push_ready", {
         p_id: q.id,
@@ -310,6 +343,12 @@ export class NativePushService implements OnModuleInit, OnModuleDestroy {
           generation: String(d.generation),
           installationId: d.installation_id,
           channel: `orders_${sound ? "sound" : "silent"}_${d.vibration ? "vibrate" : "quiet"}`,
+          eventType: event,
+          origin: typeof n.origin === "string" ? n.origin : "system",
+          alertMode: behavior.mode,
+          sound: sound ? "1" : "0",
+          voice: voice ? "1" : "0",
+          vibrate: d.vibration ? "1" : "0",
         },
         bearer,
       );

@@ -7,6 +7,8 @@ import {
   ContextEpoch,
   SingleFlight,
   SerialQueue,
+  classifyAuthError,
+  isSessionExpiringSoon,
   requestSignal,
 } from "./runtime";
 
@@ -56,6 +58,7 @@ export class ApiError extends Error {
   constructor(
     public status: number,
     message: string,
+    public kind?: "invalid_session" | "transient" | "other",
   ) {
     super(message);
   }
@@ -73,26 +76,120 @@ export function setScope(next?: Scope) {
   queries.clear();
   scope = next;
 }
+
+export async function ensureFreshSession(
+  force = false,
+): Promise<{
+  session: import("@supabase/supabase-js").Session | null;
+  error: unknown;
+  kind: "ok" | "invalid_session" | "transient";
+}> {
+  const captured = epoch.generation;
+  const load = async () => {
+    epoch.assert(captured);
+    const { data, error } = await auth.auth.getSession();
+    epoch.assert(captured);
+    if (error) {
+      const k = classifyAuthError(error);
+      return {
+        session: null,
+        error,
+        kind: k === "transient" ? ("transient" as const) : ("invalid_session" as const),
+      };
+    }
+    const existing = data.session;
+    if (!existing) {
+      return { session: null, error: null, kind: "ok" as const };
+    }
+    if (!force && !isSessionExpiringSoon(existing)) {
+      return { session: existing, error: null, kind: "ok" as const };
+    }
+    if (!navigator.onLine) {
+      return {
+        session: existing,
+        error: new ApiError(503, "Sem conexão para renovar a sessão.", "transient"),
+        kind: "transient" as const,
+      };
+    }
+    const refreshed = await auth.auth.refreshSession();
+    epoch.assert(captured);
+    if (refreshed.error || !refreshed.data.session) {
+      const k = classifyAuthError(refreshed.error ?? { status: 401 });
+      if (k === "transient") {
+        return {
+          session: existing,
+          error: refreshed.error ?? new ApiError(503, "Falha temporária ao renovar a sessão.", "transient"),
+          kind: "transient" as const,
+        };
+      }
+      return {
+        session: null,
+        error: refreshed.error ?? new ApiError(401, "Sua sessão expirou. Entre novamente.", "invalid_session"),
+        kind: "invalid_session" as const,
+      };
+    }
+    return { session: refreshed.data.session, error: null, kind: "ok" as const };
+  };
+
+  if (force) {
+    const res = await refresh.run(() => authActions.run(load).then((r) => r.session?.access_token ?? ""));
+    if (res) {
+      const { data } = await auth.auth.getSession();
+      return { session: data.session, error: null, kind: "ok" };
+    }
+    return authActions.run(load);
+  }
+  return authActions.run(load);
+}
+
 async function accessToken(force = false): Promise<string> {
   const captured = epoch.generation;
-  if (force)
+  if (force) {
     return refresh.run(() =>
       authActions.run(async () => {
         epoch.assert(captured);
+        if (!navigator.onLine) {
+          throw new ApiError(
+            503,
+            "Sem conexão para renovar a sessão. Tente novamente.",
+            "transient",
+          );
+        }
         const { data, error } = await auth.auth.refreshSession();
-        if (error || !data.session)
-          throw new ApiError(401, "Sessão inválida. Entre novamente.");
         epoch.assert(captured);
+        if (error || !data.session) {
+          const kind = classifyAuthError(error ?? { status: 401 });
+          if (kind === "transient") {
+            throw new ApiError(
+              503,
+              "Não foi possível renovar a sessão agora. Verifique sua internet.",
+              "transient",
+            );
+          }
+          throw new ApiError(
+            401,
+            "Sua sessão expirou ou foi encerrada. Entre novamente.",
+            "invalid_session",
+          );
+        }
         return data.session.access_token;
       }),
     );
+  }
   const { data, error } = await authActions.run(() => {
     epoch.assert(captured);
     return auth.auth.getSession();
   });
   epoch.assert(captured);
-  if (error || !data.session) throw new ApiError(401, "Entre para continuar.");
-  return (data.session.expires_at ?? 0) * 1000 < Date.now() + 60_000
+  if (error) {
+    const kind = classifyAuthError(error);
+    if (kind === "transient") {
+      throw new ApiError(503, "Falha temporária ao ler a sessão.", "transient");
+    }
+    throw new ApiError(401, "Entre para continuar.", "invalid_session");
+  }
+  if (!data.session) throw new ApiError(401, "Entre para continuar.", "invalid_session");
+  return isSessionExpiringSoon(data.session)
     ? accessToken(true)
     : data.session.access_token;
 }
@@ -144,8 +241,14 @@ export async function api<T>(
   try {
     let response = await send();
     // Only reads may be repeated; an ambiguous business mutation is reconciled by its caller.
-    if (response.status === 401 && method === "GET")
-      response = await send(true);
+    if (response.status === 401) {
+      if (method === "GET") {
+        response = await send(true);
+      } else {
+        // Confirm whether the session is truly revoked before dispatching logout; never replay mutations.
+        await accessToken(true);
+      }
+    }
     const body = await response.json().catch(() => ({}));
     epoch.assert(captured);
     if (!response.ok) {

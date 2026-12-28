@@ -504,6 +504,7 @@ async function main() {
             createdAt: '2026-12-01T12:00:00.000Z',
             updatedAt: '2026-12-01T12:00:00.000Z',
             storeName: 'Kigula Burger',
+            storePhone: '11999990001',
             items: [{ product_name: 'X-Bacon Duplo', variant_name: 'Individual', quantity: 1, total_cents: 3490 }],
             delivery: null,
             statusHistory: [{ status: 'pending', previousStatus: null, timestamp: '2026-12-01T12:00:00.000Z', reason: null }],
@@ -649,6 +650,50 @@ async function main() {
     await page.locator('input[name="phone"]').fill('11999990001');
     await page.getByRole('button', { name: 'Confirmar pedido' }).click();
     await page.getByText('Seu pedido foi enviado para a loja.').waitFor();
+    const whatsappLink = page.getByRole('link', { name: 'Enviar pedido pelo WhatsApp' });
+    await whatsappLink.waitFor({state:'visible'});
+    const whatsappUrl = new URL(await whatsappLink.getAttribute('href'));
+    const whatsappMessage = whatsappUrl.searchParams.get('text');
+    assert.equal(whatsappUrl.origin,'https://wa.me');
+    assert.equal(whatsappUrl.pathname,'/5511999990001');
+    assert.match(whatsappMessage,/#201/);
+    assert.match(whatsappMessage,/X-Bacon Duplo/);
+    assert.match(whatsappMessage,/34,90/);
+    assert.ok(!whatsappMessage.includes(ORDER_TOKEN));
+    assert.ok(!whatsappMessage.includes('Visitante E2E'));
+    // Layout regression: all three actions occupy independent, full-width touch targets.
+    for (const [width,height] of [[320,568],[358,800],[390,844],[1280,900]]) {
+      await page.setViewportSize({width,height});
+      const layout = await page.getByTestId('checkout-confirmation-actions').evaluate(group=>{
+        const bounds = el => {const {x,y,width,height}=el.getBoundingClientRect();return {x,y,width,height};};
+        const dialog=group.closest('dialog');
+        return {
+          group:bounds(group),
+          actions:[...group.querySelectorAll('a,button')].map(bounds),
+          overflow:dialog.scrollWidth-dialog.clientWidth,
+        };
+      });
+      assert.equal(layout.actions.length,3);
+      assert.ok(layout.overflow<=1,`Confirmation overflows at ${width}px`);
+      for (const [index,box] of layout.actions.entries()) {
+        assert.ok(box.height>=44,`Action ${index} too short at ${width}px`);
+        assert.ok(Math.abs(box.x-layout.group.x)<=1 && Math.abs(box.width-layout.group.width)<=1,`Action ${index} not full width at ${width}px`);
+        if(index>0) {
+          const prior=layout.actions[index-1];
+          assert.ok(box.y>=prior.y+prior.height+8,`Overlapping actions at ${width}px`);
+        }
+      }
+    }
+    await page.setViewportSize({width:390,height:844});
+    await page.screenshot({path:path.join(screenshotDir,'storefront-confirmation-390.png')});
+    const orderPage = await context390.newPage();
+    await orderPage.goto(`${storefrontSrv.baseUrl}/order/${ORDER_TOKEN}`);
+    const trackingWhatsapp = orderPage.getByRole('link',{name:'Enviar pedido pelo WhatsApp'});
+    await trackingWhatsapp.waitFor({state:'visible'});
+    assert.equal(new URL(await trackingWhatsapp.getAttribute('href')).searchParams.get('text'),whatsappMessage);
+    const trackingButton = await trackingWhatsapp.evaluate(el=>({height:el.getBoundingClientRect().height,width:el.getBoundingClientRect().width,parentWidth:el.parentElement.clientWidth,display:getComputedStyle(el).display}));
+    assert.ok(trackingButton.height >= 44 && trackingButton.width <= trackingButton.parentWidth && trackingButton.display==='flex','Tracking WhatsApp link must be a full-sized action');
+    await orderPage.close();
     await page.getByRole('button', { name: 'Voltar ao cardápio' }).click();
 
     // Share / QR modal: the compact header keeps a single accessible trigger.
@@ -664,7 +709,7 @@ async function main() {
     await page.locator('.portal-form input[type="email"]').fill('ana@cliente.test');
     await page.locator('.portal-form input[type="password"]').fill('SenhaSegura123');
     await page.getByRole('button', { name: 'Entrar na minha conta' }).click();
-    await page.getByText('Pedido #201', { exact: true }).waitFor();
+    await page.locator('dialog.portal-sheet .portal-card-head strong', { hasText: /^Pedido #201$/ }).first().waitFor({ state: 'visible' });
     await page.screenshot({ path: path.join(screenshotDir, 'storefront-portal-390.png') });
 
     // Check Benefits tab
@@ -698,7 +743,13 @@ async function main() {
       return urls;
     });
     for (const u of cachedKeys) {
-      assert.doesNotMatch(u, /\/api\/|\/customer-portal\/|\/order\//);
+      const cachedUrl = new URL(u);
+      // A static Next.js route chunk may contain /app/order/ in its path; it holds no order data.
+      // Keep the sensitive route check anchored at the URL root and enforce the SW allowlist.
+      assert.doesNotMatch(cachedUrl.pathname, /^\/(api|customer-portal|order)(?:\/|$)/);
+      assert.equal(cachedUrl.origin,new URL(storefrontSrv.baseUrl).origin);
+      assert.ok(cachedUrl.pathname.startsWith('/_next/static/') || cachedUrl.pathname.startsWith('/icons/') || cachedUrl.pathname==='/offline.html',`Unexpected cached URL: ${u}`);
+      assert.ok(!cachedUrl.searchParams.has('_rsc'),`RSC response stored in cache: ${u}`);
     }
     await context390.close();
 

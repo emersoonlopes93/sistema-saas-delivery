@@ -17,8 +17,8 @@
 
 
     <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
-        <item name="windowSplashScreenBackground">#111827</item>
-        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_pedehub_launcher</item>
+        <item name="windowSplashScreenBackground">#0F1722</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_pedehub_splash</item>
         <item name="postSplashScreenTheme">@style/AppTheme.NoActionBar</item>
     </style>
 </resources>

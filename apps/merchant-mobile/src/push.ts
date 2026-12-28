@@ -1,10 +1,31 @@
+import { Capacitor } from "@capacitor/core";
 import { Native, secureStorage, browserTest } from "./native";
 import { api, epoch, type Scope } from "./client";
 import {
-  OPERATIONAL_NOTIFICATION_EVENT_TYPES,
+  MERCHANT_NATIVE_PUSH_CATEGORIES,
   type NativeDeviceSummary,
 } from "@saas/contracts";
 import { randomId, requestSignal, SerialQueue } from "./runtime";
+
+export type PushDiagnosticStatus =
+  | "active"
+  | "prompt"
+  | "denied"
+  | "blocked"
+  | "pending"
+  | "temporary_error"
+  | "unavailable";
+
+export interface PushDiagnostic {
+  status: PushDiagnosticStatus;
+  title: string;
+  description: string;
+  canRequestPermission: boolean;
+  canOpenSettings: boolean;
+  canRetry: boolean;
+  serverRegistered: boolean;
+  consent: boolean;
+}
 
 export interface DevicePreferences {
   ownerId: string;
@@ -194,18 +215,18 @@ export const enablePush = (
   const captured = epoch.generation;
   return queue.run(async () => {
     epoch.assert(captured);
-    if (browserTest)
-      throw new Error("Push exige Android com Google Play Services.");
+    if (browserTest || !Capacitor.isNativePlatform())
+      throw new Error("Alertas em segundo plano funcionam no aplicativo Android instalado.");
     await retryPending();
     epoch.assert(captured);
     const i = await installation();
     epoch.assert(captured);
     if ((ownerId && i.ownerId !== ownerId) || (!explicit && !i.consent)) return;
-    const config = await api<{ enabled: boolean }>(
+    const config = await api<{ enabled: boolean; workerEnabled?: boolean }>(
       "/notifications/native/config",
     );
     if (!config.enabled)
-      throw new Error("Push nativo está desativado no servidor.");
+      throw new Error("Notificações em segundo plano ainda não estão disponíveis neste ambiente.");
     const existing = await api<{ generation: number }>(
       "/notifications/native/devices/reconcile",
       { method: "POST", body: capability(i) },
@@ -229,7 +250,7 @@ export const enablePush = (
         consent: true,
         sound,
         vibration,
-        categories: OPERATIONAL_NOTIFICATION_EVENT_TYPES,
+        categories: [...MERCHANT_NATIVE_PUSH_CATEGORIES],
       },
     });
     i.expectedGeneration = Number(r.generation);
@@ -259,6 +280,172 @@ export const enablePush = (
     return scope.storeName;
   });
 };
+
+export async function getPushDiagnostic(
+  ownerId: string,
+): Promise<PushDiagnostic> {
+  if (browserTest || !Capacitor.isNativePlatform()) {
+    return {
+      status: "unavailable",
+      title: "Indisponível no navegador",
+      description:
+        "Alertas em segundo plano funcionam no aplicativo Android instalado. No navegador, mantenha esta tela aberta.",
+      canRequestPermission: false,
+      canOpenSettings: false,
+      canRetry: false,
+      serverRegistered: false,
+      consent: false,
+    };
+  }
+  try {
+    const nativeStatus = await Native.getNotificationStatus();
+    if (!nativeStatus.fcmAvailable || !nativeStatus.supported) {
+      return {
+        status: "unavailable",
+        title: "Funcionalidade indisponível",
+        description:
+          "Esta versão do aplicativo ainda não possui suporte completo a notificações em segundo plano.",
+        canRequestPermission: false,
+        canOpenSettings: false,
+        canRetry: false,
+        serverRegistered: false,
+        consent: false,
+      };
+    }
+
+    const i = await installation();
+    const sameOwner = i.ownerId === ownerId;
+    const consent = sameOwner && i.consent;
+
+    if (nativeStatus.permission === "blocked") {
+      return {
+        status: "blocked",
+        title: "Permissão bloqueada pelo Android",
+        description:
+          "Ative as notificações nas configurações do aparelho para receber pedidos com a tela bloqueada.",
+        canRequestPermission: false,
+        canOpenSettings: true,
+        canRetry: false,
+        serverRegistered: false,
+        consent,
+      };
+    }
+    if (nativeStatus.permission === "denied") {
+      return {
+        status: "denied",
+        title: "Permissão negada",
+        description:
+          "Sem permissão do Android, novos pedidos só avisam quando o aplicativo está aberto.",
+        canRequestPermission: true,
+        canOpenSettings: true,
+        canRetry: false,
+        serverRegistered: false,
+        consent,
+      };
+    }
+    if (nativeStatus.permission === "prompt") {
+      return {
+        status: "prompt",
+        title: "Permissão ainda não concedida",
+        description:
+          "Permita notificações para ser avisado de novos pedidos mesmo com o app minimizado ou a tela bloqueada.",
+        canRequestPermission: true,
+        canOpenSettings: false,
+        canRetry: false,
+        serverRegistered: false,
+        consent,
+      };
+    }
+
+    // Permissão Android concedida — agora confirma configuração do servidor e registro real do aparelho.
+    if (!navigator.onLine) {
+      return {
+        status: "temporary_error",
+        title: "Sem conexão para confirmar o registro",
+        description:
+          "A permissão do Android está ativa, mas não foi possível confirmar o vínculo agora. Verifique sua internet.",
+        canRequestPermission: false,
+        canOpenSettings: false,
+        canRetry: true,
+        serverRegistered: false,
+        consent,
+      };
+    }
+
+    const config = await api<{ enabled: boolean; workerEnabled?: boolean }>(
+      "/notifications/native/config",
+    );
+    if (!config.enabled) {
+      return {
+        status: "unavailable",
+        title: "Funcionalidade indisponível",
+        description:
+          "As notificações em segundo plano estão temporariamente desativadas neste ambiente.",
+        canRequestPermission: false,
+        canOpenSettings: false,
+        canRetry: false,
+        serverRegistered: false,
+        consent,
+      };
+    }
+
+    const devices = await api<NativeDeviceSummary[]>(
+      "/notifications/native/devices",
+    );
+    const matching = devices.find(
+      (d) => d.installation_id === i.installationId && d.active,
+    );
+    if (consent && matching && Number(matching.generation) === i.expectedGeneration) {
+      return {
+        status: "active",
+        title: "Notificações ativas",
+        description:
+          "Este aparelho está pronto para receber alertas mesmo com o aplicativo minimizado ou a tela bloqueada.",
+        canRequestPermission: false,
+        canOpenSettings: true,
+        canRetry: false,
+        serverRegistered: true,
+        consent: true,
+      };
+    }
+    if (consent && !matching) {
+      return {
+        status: "pending",
+        title: "Registro pendente",
+        description:
+          "A permissão foi concedida, mas o vínculo deste aparelho com a loja ainda precisa ser concluído.",
+        canRequestPermission: false,
+        canOpenSettings: false,
+        canRetry: true,
+        serverRegistered: false,
+        consent: true,
+      };
+    }
+    return {
+      status: "pending",
+      title: "Registro pendente",
+      description:
+        "Finalize a ativação para vincular este aparelho aos alertas desta unidade.",
+      canRequestPermission: true,
+      canOpenSettings: false,
+      canRetry: true,
+      serverRegistered: Boolean(matching),
+      consent,
+    };
+  } catch {
+    return {
+      status: "temporary_error",
+      title: "Erro temporário de registro",
+      description:
+        "Não foi possível confirmar o vínculo deste aparelho agora. Tente novamente em instantes.",
+      canRequestPermission: false,
+      canOpenSettings: false,
+      canRetry: true,
+      serverRegistered: false,
+      consent: false,
+    };
+  }
+}
 export async function reconcilePush(scope: Scope) {
   const captured = epoch.generation;
   const raw = await secureStorage.getItem("installation");

@@ -681,8 +681,22 @@ legend {
 .review-line,.review-total { display: flex; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--border); font-size: 14px; }
 .review-line small { display: block; margin-top: 4px; color: var(--muted); }
 .review-total { border: 0; font-size: 16px; }
-.confirmation { text-align: center; padding: 28px 10px; }
-.confirmation-mark { display: grid; place-items: center; width: 52px; height: 52px; margin: 0 auto 14px; border-radius: 50%; background: #2e7d4f; color: #fff; font-size: 26px; }
+/* Confirmation: real layout boxes for anchors and buttons (width alone leaves anchors inline). */
+.checkout-sheet-confirmed { width: min(480px, calc(100% - 24px)); overflow-y: auto; overscroll-behavior: contain; }
+.checkout-sheet-confirmed .sheet-head .icon { flex-shrink: 0; }
+.confirmation { display: grid; gap: 12px; max-width: 432px; min-width: 0; text-align: center; margin: 0 auto; padding: 22px 0 4px; }
+.confirmation-mark { display: grid; place-items: center; width: 48px; height: 48px; margin: 0 auto; border-radius: 50%; background: #2e7d4f; color: #fff; font-size: 25px; }
+.checkout-form .confirmation h3 { display: block; margin: 0; font-size: 16px; line-height: 1.4; }
+.confirmation-order { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; margin: 0; padding: 12px 14px; border: 1px solid var(--border); background: var(--panel-bg); border-radius: 12px; font-size: 14px; line-height: 1.4; overflow-wrap: anywhere; }
+.confirmation-order strong { font-size: 16px; font-weight: 750; color: var(--text); }
+.confirmation-status { display: grid; gap: 3px; margin: 0; line-height: 1.45; }
+.confirmation-actions { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; min-width: 0; margin-top: 4px; }
+.confirmation-actions > a,
+.confirmation-actions > button,
+.tracking-whatsapp-link { display: flex; align-items: center; justify-content: center; width: 100%; min-width: 0; min-height: 48px; padding: 11px 14px; margin: 0; text-align: center; font-size: 14px; line-height: 1.35; white-space: normal; overflow-wrap: anywhere; text-decoration: none; }
+.confirmation-actions > .link { min-height: 44px; padding: 8px 12px; }
+.confirmation-actions > p { margin: 0; font-size: 12px; line-height: 1.45; color: var(--muted); }
+.tracking-whatsapp-link { margin: 0 0 16px; }
 
 /* Share & QR Modal */
 .share-modal-inner { display: grid; gap: 14px; }
@@ -889,6 +903,9 @@ legend {
   .product img, .placeholder { width: 88px; height: 88px; }
   .sheet { position: fixed; bottom: 0; margin: auto auto 0; width: 100%; max-height: 92vh; border-radius: 20px 20px 0 0; }
   .sheet-inner { padding: 18px; }
+  .checkout-sheet-confirmed { max-width: 480px; max-height: 92vh; max-height: min(92dvh, calc(100dvh - 12px)); }
+  .checkout-sheet-confirmed .sheet-inner { padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px)); }
+  .confirmation { padding-top: 18px; gap: 10px; }
   .tracking-card { padding: 18px 14px; }
   .tracking-actions button.primary { width: 100%; }
 }

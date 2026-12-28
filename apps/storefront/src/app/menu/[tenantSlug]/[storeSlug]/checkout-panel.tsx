@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { orderWhatsappUrl } from "@/lib/order-whatsapp";
+import { ConfirmedOrderWhatsapp } from "@/lib/confirmed-order-whatsapp";
 import Script from "next/script";
 import { DeliveryLocationPicker, type Point } from "./delivery-location-picker";
 import {
@@ -1031,7 +1031,7 @@ export function CheckoutPanel({
   }
 
   return (
-    <dialog ref={dialog} onClose={onClose} className="sheet checkout-sheet">
+    <dialog ref={dialog} onClose={onClose} className={`sheet checkout-sheet${confirmed ? " checkout-sheet-confirmed" : ""}`}>
       {open && config?.onlinePixEnabled && (
         <Script
           id="mercado-pago-security"
@@ -1064,10 +1064,11 @@ export function CheckoutPanel({
         </div>
         {confirmed ? (
           <section className="confirmation">
-            <p className="confirmation-mark">✓</p>
+            <p className="confirmation-mark" aria-hidden="true">✓</p>
             <h3>Seu pedido foi enviado para a loja.</h3>
-            <p>
-              Pedido #{confirmed.orderNumber} · {money(confirmed.totalCents)}
+            <p className="confirmation-order">
+              <span>Pedido #{confirmed.orderNumber}</span>
+              <strong>{money(confirmed.totalCents)}</strong>
             </p>
             {confirmed.onlinePix && generatingPix && <p role="status">Gerando QR Code Pix…</p>}
             {confirmed.onlinePix && pixError && (
@@ -1133,13 +1134,15 @@ export function CheckoutPanel({
                 )}
               </div>
             )}
-            <p className="hint">
-              Status: aguardando confirmação da loja. Pagamento:{" "}
-              {pixCharge?.status === "confirmed" ? "confirmado" : "pendente"}.
+            <p className="confirmation-status hint">
+              <span>Aguardando confirmação da loja.</span>
+              <span>Pagamento: {pixCharge?.status === "confirmed" ? "confirmado" : "pendente"}.</span>
             </p>
-            <Link className="primary full" href={`/order/${confirmed.publicToken}`}>Acompanhar pedido</Link>
-            {orderWhatsappUrl(storePhone,confirmed.orderNumber,confirmed.totalCents)&&<a className="secondary full" target="_blank" rel="noopener noreferrer" href={orderWhatsappUrl(storePhone,confirmed.orderNumber,confirmed.totalCents)!}>Enviar pedido pelo WhatsApp</a>}
-            <button type="button" className="link" onClick={onClose}>Voltar ao cardápio</button>
+            <div className="confirmation-actions" data-testid="checkout-confirmation-actions">
+              <Link className="primary full" href={`/order/${confirmed.publicToken}`}>Acompanhar pedido</Link>
+              {open && confirmed.publicToken && <ConfirmedOrderWhatsapp token={confirmed.publicToken} orderNumber={confirmed.orderNumber} storePhone={storePhone} />}
+              <button type="button" className="link" onClick={onClose}>Voltar ao cardápio</button>
+            </div>
           </section>
         ) : (
           <>

@@ -14,7 +14,11 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(PedeHubSecurePlugin.class);
         registerPlugin(PedeHubBluetoothPrintPlugin.class);
         super.onCreate(savedInstanceState);
-        getWindow().setFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE, android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        // Allow screenshots strictly in devDebug homologation builds (synthetic data).
+        // Enforce FLAG_SECURE in all release and production builds.
+        if (!BuildConfig.DEBUG || !"dev".equals(BuildConfig.FLAVOR)) {
+            getWindow().setFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE, android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        }
         EdgeToEdge.enable(this);
     }
 }

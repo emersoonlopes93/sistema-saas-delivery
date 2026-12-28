@@ -5,6 +5,7 @@ import { App } from "@capacitor/app";
 import {
   DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES,
   getOperationalVoiceAnnouncement,
+  resolveEventAlertBehavior,
   type OperationalNotificationsFeedResponse,
 } from "@saas/contracts";
 import { api, epoch } from "./client";
@@ -166,8 +167,15 @@ export function OperationalAlerts() {
             ? true
             : (await Native.claimEvent({ contextKey, eventId: n.id })).claimed;
           if (!claimed || captured !== epoch.generation) continue;
-          const sound = prefs.sound && serverPrefs.soundEnabled;
-          const phrase = serverPrefs.voiceEnabled ? getOperationalVoiceAnnouncement(n.eventType, n.origin) : null;
+          const behavior = resolveEventAlertBehavior(n.eventType, serverPrefs);
+          const hasExplicitEventMode = Boolean(serverPrefs.eventModes?.[n.eventType]);
+          // Explicit per-event modes decouple sound and voice completely (voice_only never blocked by sound=false).
+          const sound = hasExplicitEventMode
+            ? behavior.sound
+            : prefs.sound && behavior.sound;
+          const phrase = behavior.voice
+            ? getOperationalVoiceAnnouncement(n.eventType, n.origin)
+            : null;
           if (browserTest) {
             if (sound) testAlertSound(serverPrefs.soundVolume);
             if (phrase) testAlertVoice(phrase, serverPrefs.voiceVolume, n.eventType);

@@ -93,15 +93,30 @@
   --page-max: 1120px;
   --rail-width: 88px;
 
-  /* Legacy aliases for full compatibility with existing stylesheets */
+  /* Legacy aliases & Tailwind HSL semantic tokens for shared @saas/ui components (Light) */
   --paper: var(--surface);
   --line: var(--border);
   --radius: 14px;
   --card: var(--surface);
+  --card-hsl: 0 0% 100%;
+  --card-foreground: 215 35% 18%;
+  --popover: 0 0% 100%;
+  --popover-foreground: 215 35% 18%;
   --foreground: 215 35% 18%;
-  --background: 0 0% 100%;
+  --background: 216 25% 97%;
   --primary: 160 72% 30%;
   --primary-foreground: 0 0% 100%;
+  --secondary: 210 40% 94%;
+  --secondary-foreground: 215 35% 18%;
+  --muted-hsl: 210 33% 95%;
+  --muted-foreground: 215 16% 47%;
+  --accent-hsl: 155 46% 94%;
+  --accent-foreground: 160 72% 24%;
+  --destructive: 0 72% 51%;
+  --destructive-foreground: 0 0% 100%;
+  --border-hsl: 214 27% 91%;
+  --input: 214 27% 85%;
+  --ring: 160 72% 30%;
 
   color: var(--ink);
   background-color: var(--bg);
@@ -179,12 +194,29 @@
   --shadow-md: 0 10px 28px rgb(0 0 0 / 0.42);
   --shadow-hero: 0 8px 22px rgb(0 0 0 / 0.35);
 
-  /* Legacy aliases */
+  /* Legacy aliases & Tailwind HSL semantic tokens for shared @saas/ui components (Dark) */
   --paper: var(--surface);
   --line: var(--border);
   --card: var(--surface);
-  --foreground: 210 25% 92%;
-  --background: 214 30% 15%;
+  --card-hsl: 212 33% 14%;
+  --card-foreground: 210 40% 96%;
+  --popover: 212 33% 14%;
+  --popover-foreground: 210 40% 96%;
+  --foreground: 210 40% 96%;
+  --background: 214 39% 10%;
+  --primary: 160 72% 34%;
+  --primary-foreground: 0 0% 100%;
+  --secondary: 212 31% 20%;
+  --secondary-foreground: 210 40% 96%;
+  --muted-hsl: 212 31% 20%;
+  --muted-foreground: 215 20% 65%;
+  --accent-hsl: 162 48% 14%;
+  --accent-foreground: 158 64% 62%;
+  --destructive: 0 72% 55%;
+  --destructive-foreground: 0 0% 100%;
+  --border-hsl: 211 28% 23%;
+  --input: 211 27% 30%;
+  --ring: 158 64% 52%;
 
   color: var(--ink);
   background-color: var(--bg);

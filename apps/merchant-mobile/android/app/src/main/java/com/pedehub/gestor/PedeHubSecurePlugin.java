@@ -3,9 +3,13 @@ package com.pedehub.gestor;
 import android.Manifest;
 import android.app.NotificationManager;
 import android.content.Intent;
+import android.net.Uri;
 import android.os.Build;
+import android.provider.Settings;
 import android.media.MediaPlayer;
 import android.speech.tts.TextToSpeech;
+import androidx.core.app.ActivityCompat;
+import androidx.core.app.NotificationManagerCompat;
 import java.util.Locale;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
@@ -174,12 +178,89 @@ public class PedeHubSecurePlugin extends Plugin {
             }catch(Exception e){call.reject("Native binding failed");}
         }
     }
+    @PluginMethod public void getNotificationStatus(PluginCall call) {
+        try {
+            boolean fcmAvailable = !FirebaseApp.getApps(getContext()).isEmpty();
+            boolean osEnabled = NotificationManagerCompat.from(getContext()).areNotificationsEnabled();
+            String permission = "granted";
+            if (!fcmAvailable) {
+                permission = "unsupported";
+            } else if (Build.VERSION.SDK_INT >= 33) {
+                PermissionState state = getPermissionState("notifications");
+                if (state == PermissionState.GRANTED && osEnabled) {
+                    permission = "granted";
+                } else if (state == PermissionState.GRANTED && !osEnabled) {
+                    permission = "blocked";
+                } else {
+                    boolean requestedOnce = "1".equals(vault.get("notifications_requested_once"));
+                    boolean showRationale = getActivity() != null && ActivityCompat.shouldShowRequestPermissionRationale(getActivity(), Manifest.permission.POST_NOTIFICATIONS);
+                    if (!requestedOnce) {
+                        permission = "prompt";
+                    } else if (showRationale) {
+                        permission = "denied";
+                    } else {
+                        permission = "blocked";
+                    }
+                }
+            } else if (!osEnabled) {
+                permission = "blocked";
+            }
+            JSObject result = new JSObject();
+            result.put("supported", fcmAvailable);
+            result.put("permission", permission);
+            result.put("osEnabled", osEnabled);
+            result.put("fcmAvailable", fcmAvailable);
+            call.resolve(result);
+        } catch (Exception e) {
+            call.reject("Não foi possível verificar o status das notificações.");
+        }
+    }
+    @PluginMethod public void openNotificationSettings(PluginCall call) {
+        try {
+            Intent intent;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                intent = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, getContext().getPackageName());
+            } else {
+                intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                    .setData(Uri.fromParts("package", getContext().getPackageName(), null));
+            }
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(intent);
+            call.resolve();
+        } catch (Exception e) {
+            try {
+                Intent fallback = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                    .setData(Uri.fromParts("package", getContext().getPackageName(), null))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(fallback);
+                call.resolve();
+            } catch (Exception ex) {
+                call.reject("Não foi possível abrir as configurações do aparelho.");
+            }
+        }
+    }
     @PluginMethod public void pushEnable(PluginCall call) {
         if(FirebaseApp.getApps(getContext()).isEmpty()) {call.reject("FCM indisponível neste build; configure google-services.json após autorização.");return;}
-        if(Build.VERSION.SDK_INT>=33&&getPermissionState("notifications")!=PermissionState.GRANTED){requestPermissionForAlias("notifications",call,"permissionResult");return;}
+        if(Build.VERSION.SDK_INT>=33&&getPermissionState("notifications")!=PermissionState.GRANTED){
+            try { vault.put("notifications_requested_once", "1"); } catch (Exception ignored) {}
+            requestPermissionForAlias("notifications",call,"permissionResult");
+            return;
+        }
+        if(!NotificationManagerCompat.from(getContext()).areNotificationsEnabled()){
+            call.reject("Notificações bloqueadas nas configurações do Android.");
+            return;
+        }
         token(call);
     }
-    @PermissionCallback private void permissionResult(PluginCall call) { if(getPermissionState("notifications")==PermissionState.GRANTED)token(call);else call.reject("Permissão de notificações negada."); }
+    @PermissionCallback private void permissionResult(PluginCall call) {
+        if(getPermissionState("notifications")==PermissionState.GRANTED && NotificationManagerCompat.from(getContext()).areNotificationsEnabled()){
+            token(call);
+        } else {
+            boolean showRationale = getActivity() != null && ActivityCompat.shouldShowRequestPermissionRationale(getActivity(), Manifest.permission.POST_NOTIFICATIONS);
+            call.reject(showRationale ? "Permissão de notificações negada." : "Notificações bloqueadas nas configurações do Android.");
+        }
+    }
     @PluginMethod public void pushRefresh(PluginCall call) {
         if(FirebaseApp.getApps(getContext()).isEmpty() || Build.VERSION.SDK_INT>=33&&getPermissionState("notifications")!=PermissionState.GRANTED){call.reject("FCM unavailable or permission revoked");return;}
         token(call);
