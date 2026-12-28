@@ -1,6 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { evaluatePushDiagnostic, type PushDiagnosticInput } from "./push-diagnostic.ts";
+import {
+  evaluatePushDiagnostic,
+  executeBindingWithConsentPreserved,
+  shouldReconcileRegistration,
+  type PushDiagnosticInput,
+  type PushRegistrationState,
+} from "./push-diagnostic.ts";
 
 const base: PushDiagnosticInput = {
   isNative: true,
@@ -38,4 +44,68 @@ test("evaluatePushDiagnostic returns active only when permission, worker, server
   assert.equal(evaluatePushDiagnostic({ ...base, permission: "denied" }).status, "denied");
   assert.equal(evaluatePushDiagnostic({ ...base, permission: "prompt" }).status, "prompt");
   assert.equal(evaluatePushDiagnostic({ ...base, isNative: false }).status, "unavailable");
+});
+
+test("executeBindingWithConsentPreserved keeps consent=true on bind failure so automatic reconcile recovers", async () => {
+  let state: PushRegistrationState = { consent: true, bindState: "bound" };
+  let staleCalls = 0;
+
+  // 1. Bind fails: consent MUST remain true and bindState MUST be pending (never cleared to false).
+  await assert.rejects(
+    executeBindingWithConsentPreserved({
+      capturedEpoch: 1,
+      currentEpoch: () => 1,
+      saveState: async (next) => {
+        state = next;
+      },
+      nativeBind: async () => {
+        throw new Error("bind failed");
+      },
+      onStaleBind: async () => {
+        staleCalls++;
+      },
+    }),
+    /bind failed/,
+  );
+  assert.deepEqual(state, { consent: true, bindState: "pending" });
+  assert.equal(shouldReconcileRegistration(state), true);
+  assert.equal(staleCalls, 0);
+
+  // 2. Automatic retry succeeds without manual click -> bindState becomes bound.
+  const ok = await executeBindingWithConsentPreserved({
+    capturedEpoch: 1,
+    currentEpoch: () => 1,
+    saveState: async (next) => {
+      state = next;
+    },
+    nativeBind: async () => undefined,
+    onStaleBind: async () => {
+      staleCalls++;
+    },
+  });
+  assert.equal(ok, "bound");
+  assert.deepEqual(state, { consent: true, bindState: "bound" });
+  assert.equal(staleCalls, 0);
+
+  // 3. Explicit opt-out sets consent=false -> reconcile MUST NOT re-register.
+  assert.equal(shouldReconcileRegistration({ consent: false, bindState: "pending" }), false);
+
+  // 4. Context/logout rotation during Native.bind -> never marks bound, invokes revocation.
+  let epochNow = 2;
+  const stale = await executeBindingWithConsentPreserved({
+    capturedEpoch: 2,
+    currentEpoch: () => epochNow,
+    saveState: async (next) => {
+      state = next;
+    },
+    nativeBind: async () => {
+      epochNow = 3; // logout/store switch raced mid-bind
+    },
+    onStaleBind: async () => {
+      staleCalls++;
+    },
+  });
+  assert.equal(stale, "stale");
+  assert.deepEqual(state, { consent: true, bindState: "pending" });
+  assert.equal(staleCalls, 1);
 });

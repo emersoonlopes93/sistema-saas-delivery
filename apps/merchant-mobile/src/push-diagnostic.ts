@@ -18,6 +18,43 @@ export interface PushDiagnostic {
   consent: boolean;
 }
 
+export interface PushRegistrationState {
+  consent: boolean;
+  bindState: "pending" | "bound";
+}
+
+/**
+ * Executa a transição segura de vínculo nativo preservando consentimento já autorizado:
+ * - Antes de Native.bind: mantém `consent: true` com `bindState: "pending"` para recuperação automática.
+ * - Se Native.bind falhar: mantém `consent: true` e `bindState: "pending"` (reconcilePush retenta).
+ * - Se o epoch/contexto rotacionar durante o bind: NÃO marca como "bound" e sinaliza revogação.
+ * - Somente após bind + epoch íntegro confirma `bindState: "bound"`.
+ */
+export async function executeBindingWithConsentPreserved(params: {
+  capturedEpoch: number;
+  currentEpoch: () => number;
+  saveState: (state: PushRegistrationState) => Promise<void>;
+  nativeBind: () => Promise<void>;
+  onStaleBind: () => Promise<void>;
+}): Promise<"bound" | "stale"> {
+  await params.saveState({ consent: true, bindState: "pending" });
+  if (params.capturedEpoch !== params.currentEpoch()) {
+    await params.onStaleBind();
+    return "stale";
+  }
+  await params.nativeBind();
+  if (params.capturedEpoch !== params.currentEpoch()) {
+    await params.onStaleBind();
+    return "stale";
+  }
+  await params.saveState({ consent: true, bindState: "bound" });
+  return "bound";
+}
+
+export function shouldReconcileRegistration(state: PushRegistrationState): boolean {
+  return state.consent === true;
+}
+
 export interface PushDiagnosticInput {
   isNative: boolean;
   fcmAvailable: boolean;

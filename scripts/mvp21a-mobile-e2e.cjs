@@ -455,16 +455,15 @@ async function main() {
     await page
       .getByLabel("Alertas com o aplicativo aberto", { exact: true })
       .check();
-    await page.getByLabel("Som de novos pedidos", { exact: true }).check();
-    await page.getByLabel("Vibração", { exact: true }).uncheck();
     await page
-      .getByRole("button", { name: "Salvar alertas", exact: true })
-      .click();
+      .getByLabel("Modo de alerta para Novos pedidos", { exact: true })
+      .selectOption("sound_only");
     await page
-      .getByText("Preferências salvas neste aparelho.", { exact: true })
+      .getByText("Preferência atualizada.", { exact: true })
       .waitFor();
+    await page.getByLabel("Vibração", { exact: true }).uncheck();
     assert.equal(await soundStarts(), 0, "historical feed must not play sound when enabling");
-    await page.getByRole("button", { name: "Testar som", exact: true }).click();
+    await page.getByRole("button", { name: "Testar alerta", exact: true }).click();
     await page.waitForFunction(() => window.__testAlertSoundStarts === 1);
     assert.equal(await page.locator(".live-alert").count(), 0, "no redundant visual banner");
     await page
@@ -498,13 +497,16 @@ async function main() {
     assert.equal(await page.locator(".live-alert").count(), 0, "new order does not create a redundant visual banner");
     await page.locator('.bottom-nav a[href="#/more"]').click();
     await page.getByRole("link", { name: /Conta, tema e prefer/ }).click();
-    await page.getByLabel("Som de novos pedidos", { exact: true }).waitFor({ state: "visible" });
-    await page.waitForFunction(() => Array.from(document.querySelectorAll("label")).some((label) => label.textContent.includes("Som de novos pedidos") && label.querySelector("input")?.checked));
+    await page.getByLabel("Modo de alerta para Novos pedidos", { exact: true }).waitFor({ state: "visible" });
+    await page.waitForFunction(() => {
+      const sel = document.querySelector('select[aria-label="Modo de alerta para Novos pedidos"]');
+      return sel && sel.value === "sound_only";
+    });
     assert.equal(
       await page
-        .getByLabel("Som de novos pedidos", { exact: true })
-        .isChecked(),
-      true,
+        .getByLabel("Modo de alerta para Novos pedidos", { exact: true })
+        .inputValue(),
+      "sound_only",
     );
     assert.equal(
       await page.getByLabel("Vibração", { exact: true }).isChecked(),
@@ -652,12 +654,6 @@ async function main() {
         .isChecked(),
       false,
       "new account must not inherit consent",
-    );
-    assert.equal(
-      await page
-        .getByLabel("Som de novos pedidos", { exact: true })
-        .isChecked(),
-      false,
     );
     assert.equal(
       await page.getByLabel("Vibração", { exact: true }).isChecked(),

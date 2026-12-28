@@ -214,3 +214,30 @@ Após revisão independente sobre o SHA `82c714824f3417906893acc0ced7761d9f4c811
 - **Android DEV:** `cap sync android` + `testDevDebugUnitTest assembleDevDebug lintDevDebug` **BUILD SUCCESSFUL (0 erros, 28 avisos)**
 - **Novo APK DEV (Rodada 2):** `C:\Projetos\PedeHub-Artefatos\Android\Hotfix-20261228\pedehub-gestor-dev-hotfix-r2-20261228.apk` · `8.790.639` bytes · SHA-256 `7E862175B3AC3152FBB57CD719AA989910E99B20BECD3338A78273E2AF31953E` (`com.pedehub.gestor.dev` · `devDebug` · `versionCode=1` · `0.1.0-dev` · FCM compilado)
 
+---
+
+## 7. Rodada 3 — Correções da Segunda Revisão Independente e E2E da CI (PR #132)
+
+Após a segunda revisão independente sobre `b36fa53b5d095664ba0143d8f95ca775301fa9ed`:
+
+1. **P0 — Recuperação automática de push após falha de vínculo (`push.ts`, `push-diagnostic.ts`):**
+   - Separado `consent` autorizado de `bindState: "pending" | "bound"` via helper puro `executeBindingWithConsentPreserved()` e `shouldReconcileRegistration()`.
+   - `enablePush()` preserva `consent: true` com `bindState: "pending"` antes de `Native.bind()`. Se o vínculo falhar, `reconcilePush()` retenta automaticamente em resume/reconexão/rotação sem clique manual; opt-out explícito (`clearConsent: true`) grava `consent: false` e impede re-registro.
+   - Se `epoch` rotacionar durante `Native.bind()`, **não** marca `bindState: "bound"` e executa revogação do registro obsoleto.
+   - Testado em execução real em `push-diagnostic.test.ts` (falha de bind, recuperação automática, opt-out e corrida de logout/troca durante bind).
+2. **P1 — Voz em rajadas de eventos (`BackgroundVoiceQueue.java`, `PedeHubMessagingService.java`, `BackgroundVoiceQueueTest.java`):**
+   - Criada `BackgroundVoiceQueue` (fila FIFO limitada a `8` itens, deduplicada por `eventId`) separando cancelamento de contexto/segurança (`contextEpoch`) da serialização de rajadas.
+   - Dois eventos consecutivos em `voice_only`/`sound_and_voice` agora tocam **sequencialmente** sem que o segundo invalide o primeiro.
+   - `cancelPendingVoice()` (`VOICE_QUEUE.cancelAll()`) limpa toda a fila e libera áudio ativo imediatamente em logout, troca de loja, revogação de binding ou `onNewToken`.
+   - Validado via JUnit em `BackgroundVoiceQueueTest.java`.
+3. **Ajuste de E2E e estado inicial (`scripts/mvp21a-mobile-e2e.cjs`, `AlertsSettingsCard.tsx`):**
+   - Corrigida falha da CI (`build-and-test` step 32): seletores atualizados do layout antigo (`"Som de novos pedidos"`, `"Salvar alertas"`, `"Testar som"`) para o novo fluxo auto-save (`"Modo de alerta para Novos pedidos"`, `"Testar alerta"`).
+   - `alertsEnabled` em `AlertsSettingsCard.tsx` inicializado como `false` (sem flash indevido para novas contas).
+
+### Evidências da Rodada 3
+- **`@saas/merchant-mobile`:** **88/88 PASS** (incl. `executeBindingWithConsentPreserved` e `evaluatePushDiagnostic`) + `tsc --noEmit && vite build` PASS
+- **`scripts/mvp21a-mobile-e2e.cjs`:** **PASS** (`110` requests, `5` viewports, `roles: ["owner","kitchen"]`, `14` cenários de recovery incluindo `401-read-refresh`, `same-context-preferences`, `account-consent-isolation`, `session-invalid-after-new-login`, `offline-logout`)
+- **Android DEV:** `cap sync android` + `testDevDebugUnitTest` (incl. `BackgroundVoiceQueueTest`) + `assembleDevDebug` + `lintDevDebug` (**0 erros, 28 avisos**)
+- **APK DEV (Rodada 3):** `C:\Projetos\PedeHub-Artefatos\Android\Hotfix-20261228\pedehub-gestor-dev-hotfix-r3-20261228.apk` · `8.790.819` bytes · SHA-256 `A2F36C8CC9098C03DBA972476BCFA58E304E792EEE46E4EADF2D0E0AD559101C` (`com.pedehub.gestor.dev` · `devDebug` · `versionCode=1` · `0.1.0-dev` · FCM compilado)
+- **Nota de integração:** PR #131 (`MVP-27A.1`, migration `#95`) segue aberta/draft e preservada; após sua integração autorizada à `main`, sincronizar a #132 e validar a cadeia completa de `96` migrations (`#95` antes de `#96`).
+

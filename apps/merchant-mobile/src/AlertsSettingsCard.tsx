@@ -80,9 +80,9 @@ export function AlertsSettingsCard() {
   const storeScope = scope!;
   const contextKey = `${userId}:${storeScope.tenantId}:${storeScope.storeId}`;
 
-  const [alertsEnabled, setAlertsEnabled] = useState(true);
+  const [alertsEnabled, setAlertsEnabled] = useState(false);
   const [vibration, setVibration] = useState(true);
-  const [sound, setSound] = useState(true);
+  const [sound, setSound] = useState(false);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ text: string; error?: boolean } | null>(null);
   const [diagnostic, setDiagnostic] = useState<PushDiagnostic | null>(null);

@@ -26,13 +26,47 @@ import org.json.JSONObject;
 /** The sole alert owner. Data-only FCM avoids duplicate automatic OS notifications. */
 public class PedeHubMessagingService extends FirebaseMessagingService {
     private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
-    private static final java.util.concurrent.atomic.AtomicLong VOICE_EPOCH = new java.util.concurrent.atomic.AtomicLong(0);
+    private static final BackgroundVoiceQueue<VoiceRequest> VOICE_QUEUE = new BackgroundVoiceQueue<>();
     private static MediaPlayer activeVoicePlayer;
     private static TextToSpeech activeVoiceTts;
 
+    private static final class VoiceRequest {
+        final Context appContext;
+        final String eventType;
+        final String origin;
+        final boolean afterTone;
+        final float voiceVolume;
+        final String installation;
+        final String generation;
+        final String contextKey;
+        final String displayChannel;
+
+        VoiceRequest(
+            Context appContext,
+            String eventType,
+            String origin,
+            boolean afterTone,
+            float voiceVolume,
+            String installation,
+            String generation,
+            String contextKey,
+            String displayChannel
+        ) {
+            this.appContext = appContext;
+            this.eventType = eventType;
+            this.origin = origin;
+            this.afterTone = afterTone;
+            this.voiceVolume = voiceVolume;
+            this.installation = installation;
+            this.generation = generation;
+            this.contextKey = contextKey;
+            this.displayChannel = displayChannel;
+        }
+    }
+
     /** Cancela imediatamente qualquer voz em segundo plano pendente ou ativa (logout, troca de contexto, rotação). */
     static void cancelPendingVoice() {
-        VOICE_EPOCH.incrementAndGet();
+        VOICE_QUEUE.cancelAll();
         MAIN_HANDLER.post(() -> {
             synchronized (PedeHubSecurePlugin.DISPLAY_LOCK) {
                 if (activeVoicePlayer != null) {
@@ -111,7 +145,7 @@ public class PedeHubMessagingService extends FirebaseMessagingService {
         String displayChannel,
         long capturedEpoch
     ) {
-        if (VOICE_EPOCH.get() != capturedEpoch) return false;
+        if (!VOICE_QUEUE.isEpochValid(capturedEpoch)) return false;
         try {
             if (PedeHubSecurePlugin.displayBlocked) return false;
             if (!NotificationManagerCompat.from(appContext).areNotificationsEnabled()) return false;
@@ -149,26 +183,26 @@ public class PedeHubMessagingService extends FirebaseMessagingService {
         }
     }
 
-    private void playBackgroundVoice(
-        String eventType,
-        String origin,
-        boolean afterTone,
-        float voiceVolume,
-        String installation,
-        String generation,
-        String contextKey,
-        String displayChannel
-    ) {
-        final Context appContext = getApplicationContext();
-        final int rawRes = voiceRawResForEvent(eventType);
-        final String phrase = genericPhraseForEvent(eventType, origin);
-        final long capturedEpoch = VOICE_EPOCH.incrementAndGet();
-        final float clampedVolume = Math.max(0f, Math.min(1f, voiceVolume));
-        long delayMs = afterTone ? 600L : 0L;
+    private void finishVoiceEntry(BackgroundVoiceQueue.Entry<VoiceRequest> entry) {
+        BackgroundVoiceQueue.Entry<VoiceRequest> next =
+            VOICE_QUEUE.completeAndNext(entry.eventId, entry.contextEpoch);
+        if (next != null) {
+            startVoiceEntry(next);
+        }
+    }
+
+    private void startVoiceEntry(BackgroundVoiceQueue.Entry<VoiceRequest> entry) {
+        final VoiceRequest req = entry.payload;
+        final int rawRes = voiceRawResForEvent(req.eventType);
+        final String phrase = genericPhraseForEvent(req.eventType, req.origin);
+        final long capturedEpoch = entry.contextEpoch;
+        final float clampedVolume = Math.max(0f, Math.min(1f, req.voiceVolume));
+        long delayMs = req.afterTone ? 600L : 0L;
         MAIN_HANDLER.postDelayed(() -> {
             synchronized (PedeHubSecurePlugin.DISPLAY_LOCK) {
                 // Revalida binding, contexto, geração, permissão e canal IMEDIATAMENTE antes de reproduzir áudio.
-                if (!isVoiceStillAuthorized(appContext, installation, generation, contextKey, displayChannel, capturedEpoch)) {
+                if (!isVoiceStillAuthorized(req.appContext, req.installation, req.generation, req.contextKey, req.displayChannel, capturedEpoch)) {
+                    finishVoiceEntry(entry);
                     return;
                 }
                 if (activeVoicePlayer != null) {
@@ -181,7 +215,7 @@ public class PedeHubMessagingService extends FirebaseMessagingService {
                 }
                 if (rawRes != 0) {
                     try {
-                        MediaPlayer player = MediaPlayer.create(appContext, rawRes);
+                        MediaPlayer player = MediaPlayer.create(req.appContext, rawRes);
                         if (player != null) {
                             player.setAudioAttributes(new AudioAttributes.Builder()
                                 .setUsage(AudioAttributes.USAGE_NOTIFICATION)
@@ -194,12 +228,14 @@ public class PedeHubMessagingService extends FirebaseMessagingService {
                                     if (activeVoicePlayer == mp) activeVoicePlayer = null;
                                 }
                                 mp.release();
+                                finishVoiceEntry(entry);
                             });
                             player.setOnErrorListener((mp, what, extra) -> {
                                 synchronized (PedeHubSecurePlugin.DISPLAY_LOCK) {
                                     if (activeVoicePlayer == mp) activeVoicePlayer = null;
                                 }
                                 mp.release();
+                                finishVoiceEntry(entry);
                                 return true;
                             });
                             player.start();
@@ -209,20 +245,25 @@ public class PedeHubMessagingService extends FirebaseMessagingService {
                 }
                 try {
                     final AtomicReference<TextToSpeech> ttsRef = new AtomicReference<>();
-                    TextToSpeech tts = new TextToSpeech(appContext, status -> MAIN_HANDLER.post(() -> {
+                    TextToSpeech tts = new TextToSpeech(req.appContext, status -> MAIN_HANDLER.post(() -> {
                         synchronized (PedeHubSecurePlugin.DISPLAY_LOCK) {
                             TextToSpeech engine = ttsRef.get();
-                            if (engine == null) return;
+                            if (engine == null) {
+                                finishVoiceEntry(entry);
+                                return;
+                            }
                             if (status != TextToSpeech.SUCCESS
-                                || !isVoiceStillAuthorized(appContext, installation, generation, contextKey, displayChannel, capturedEpoch)) {
+                                || !isVoiceStillAuthorized(req.appContext, req.installation, req.generation, req.contextKey, req.displayChannel, capturedEpoch)) {
                                 if (activeVoiceTts == engine) activeVoiceTts = null;
                                 try { engine.shutdown(); } catch (Exception ignored) {}
+                                finishVoiceEntry(entry);
                                 return;
                             }
                             int lang = engine.setLanguage(new Locale("pt", "BR"));
                             if (lang < TextToSpeech.LANG_AVAILABLE) {
                                 if (activeVoiceTts == engine) activeVoiceTts = null;
                                 try { engine.shutdown(); } catch (Exception ignored) {}
+                                finishVoiceEntry(entry);
                                 return;
                             }
                             engine.setAudioAttributes(new AudioAttributes.Builder()
@@ -237,6 +278,7 @@ public class PedeHubMessagingService extends FirebaseMessagingService {
                                             if (activeVoiceTts == engine) activeVoiceTts = null;
                                         }
                                         try { engine.shutdown(); } catch (Exception ignored) {}
+                                        finishVoiceEntry(entry);
                                     });
                                 }
                                 @Override public void onError(String utteranceId) {
@@ -245,6 +287,7 @@ public class PedeHubMessagingService extends FirebaseMessagingService {
                                             if (activeVoiceTts == engine) activeVoiceTts = null;
                                         }
                                         try { engine.shutdown(); } catch (Exception ignored) {}
+                                        finishVoiceEntry(entry);
                                     });
                                 }
                             });
@@ -255,9 +298,39 @@ public class PedeHubMessagingService extends FirebaseMessagingService {
                     }));
                     ttsRef.set(tts);
                     activeVoiceTts = tts;
-                } catch (Exception ignored) { /* best-effort background voice */ }
+                } catch (Exception ignored) {
+                    finishVoiceEntry(entry);
+                }
             }
         }, delayMs);
+    }
+
+    private void playBackgroundVoice(
+        String eventId,
+        String eventType,
+        String origin,
+        boolean afterTone,
+        float voiceVolume,
+        String installation,
+        String generation,
+        String contextKey,
+        String displayChannel
+    ) {
+        VoiceRequest req = new VoiceRequest(
+            getApplicationContext(),
+            eventType,
+            origin,
+            afterTone,
+            voiceVolume,
+            installation,
+            generation,
+            contextKey,
+            displayChannel
+        );
+        BackgroundVoiceQueue.Entry<VoiceRequest> entry = VOICE_QUEUE.enqueue(eventId, req);
+        if (entry != null) {
+            startVoiceEntry(entry);
+        }
     }
 
     @Override public void onNewToken(String token) {
@@ -338,6 +411,7 @@ public class PedeHubMessagingService extends FirebaseMessagingService {
                 );
                 if(posted && voice){
                     playBackgroundVoice(
+                        event,
                         eventType,
                         origin,
                         sound,

@@ -9,6 +9,8 @@ import { randomId, requestSignal, SerialQueue } from "./runtime";
 
 import {
   evaluatePushDiagnostic,
+  executeBindingWithConsentPreserved,
+  shouldReconcileRegistration,
   type PushDiagnostic,
   type PushDiagnosticInput,
   type PushDiagnosticStatus,
@@ -27,10 +29,12 @@ export interface DevicePreferences {
   sound: boolean;
   vibration: boolean;
 }
+export type PushBindState = "pending" | "bound";
 interface Installation extends DevicePreferences {
   installationId: string;
   installationSecret: string;
   expectedGeneration: number;
+  bindState?: PushBindState;
 }
 interface Capability {
   installationId: string;
@@ -138,6 +142,7 @@ export const getDevicePreferences = (ownerId: string) => {
         alertsEnabled: false,
         sound: false,
         vibration: true,
+        bindState: "pending" as PushBindState,
       });
       await save(i);
     }
@@ -195,6 +200,7 @@ export const revokePush = (clearConsent = true, ownerId?: string) =>
     }
     await remember(i);
     if (clearConsent) i.consent = false;
+    i.bindState = "pending";
     await save(i);
     await retryPending();
   });
@@ -260,17 +266,27 @@ export const enablePush = (
         (await pending()).filter((c) => c.installationId !== i.installationId),
       ),
     );
-    // Persiste expectedGeneration primeiro sem marcar consentimento concluído antes do Native.bind!
-    await save({ ...i, consent: false, sound, vibration });
-    epoch.assert(captured);
-    await Native.bind({
-      installationId: i.installationId,
-      generation: i.expectedGeneration,
-      enabled: true,
-      revision: captured,
+    // Preserva consentimento autorizado e mantém bindState="pending" até o Native.bind confirmar sucesso.
+    // Se Native.bind falhar, resume/reconcile/rotação recuperam automaticamente sem clique manual.
+    // Se o epoch rotacionar durante o bind, não marca como "bound" e dispara revogação.
+    const result = await executeBindingWithConsentPreserved({
+      capturedEpoch: captured,
+      currentEpoch: () => epoch.generation,
+      saveState: (state) => save({ ...i, ...state, sound, vibration }),
+      nativeBind: () =>
+        Native.bind({
+          installationId: i.installationId,
+          generation: i.expectedGeneration,
+          enabled: true,
+          revision: captured,
+        }),
+      onStaleBind: async () => {
+        await remember(i);
+        await retryPending();
+      },
     });
-    Object.assign(i, { consent: true, sound, vibration });
-    await save(i);
+    if (result === "stale") return;
+    Object.assign(i, { consent: true, bindState: "bound", sound, vibration });
     window.dispatchEvent(new Event("device-preferences-changed"));
     return scope.storeName;
   });
@@ -388,7 +404,7 @@ export async function reconcilePush(scope: Scope) {
   epoch.assert(captured);
   if (raw) {
     const i: Installation = JSON.parse(raw);
-    if (i.consent)
+    if (shouldReconcileRegistration({ consent: i.consent, bindState: i.bindState ?? "pending" }))
       await enablePush(scope, i.sound, i.vibration, false, i.ownerId);
   }
 }
