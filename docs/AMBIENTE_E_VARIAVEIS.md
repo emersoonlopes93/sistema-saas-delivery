@@ -1,5 +1,7 @@
 # INVENTÁRIO DE VARIÁVEIS DE AMBIENTE — PEDEHUB
 
+> **28/12/2026 — Hotfix de Estabilização Operacional e UX (`fix/merchant-mobile-storefront-stability`):** revisados os arquivos `.env.example` do escopo (incluindo `VITE_DELIVERY_MAP_PROVIDER_APPROVED` e `VITE_DELIVERY_MAP_STYLE_URL` em `apps/merchant-mobile/.env.example`) e consolidada a matriz DEV vs PROD de notificações nativas, Firebase, API/Supabase, serviços postais/geográficos e compilação Android (ver seção 6). Nenhuma variável remota foi alterada e nenhuma nova variável de runtime foi criada.
+
 > **21/12/2026 — INFRA-PROD.2 (candidata):** `PEDEHUB_CANONICAL_DOMAINS_ENABLED` (server-only em `apps/merchant-web`, default `false`, atua apenas quando `VERCEL_ENV` é `production`, variável de sistema Vercel) permite ativação coordenada da separação `pedehub.com`/`app.pedehub.com`. [Matriz de Production/Preview, configuração e rollback](INFRA_PROD_2_DOMINIOS.md). Nenhuma variável remota foi alterada.
 
 > **MVP-16D.2 — evidência DEV:** o fechamento documental registra `STOREFRONT_BRANDING_STORAGE_ORIGIN` configurada para a origem HTTPS do Supabase Self-Hosted DEV no Storefront. A publicação e a homologação relatadas constam em [MVP16D2_PWA_WHITE_LABEL.md](MVP16D2_PWA_WHITE_LABEL.md); nenhuma configuração remota foi alterada nesta revisão.
@@ -158,6 +160,36 @@ As variáveis abaixo são consumidas pelo processo local do agente e **nunca** d
 | `PRINT_AGENT_BOOTSTRAP_URL` | Não | *(vazio em desenvolvimento; definido internamente no instalador)* | Endereço estável que fornece a URL central da API; não recebe o token do agente |
 | `PRINT_AGENT_TRUSTED_ORIGINS` | Não | `https://api2.kigula.dpdns.org` | Lista separada por vírgulas de origens HTTPS confiáveis autorizadas a receber o token |
 | `PRINT_AGENT_ALLOW_LOOPBACK_HTTP` | Não | `false` | Permite `http://localhost`/`127.0.0.1` somente em desenvolvimento local explícito |
+
+---
+
+## 6. Matriz de Referência Rápida — PedeHub Gestor Android, Push Nativo e Mapas (DEV vs PROD)
+
+| Componente | Variável / Arquivo | Obrigatória | DEV | PROD | Observações |
+| --- | --- | --- | --- | --- | --- |
+| `apps/merchant-mobile` | `VITE_APP_ENV` | Sim | `dev` | `production` | Validado contra o flavor Gradle em `build-info.json` |
+| `apps/merchant-mobile` | `VITE_API_URL` | Sim | `https://api2.pedehub.com/api` | `https://api.pedehub.com/api` | Exige HTTPS; origem nativa `https://localhost` deve constar em `CORS_ORIGINS` |
+| `apps/merchant-mobile` | `VITE_SUPABASE_URL` | Sim | `https://supabase-dev.pedehub.com` | `https://supabase.pedehub.com` | URL pública do Supabase do mesmo ambiente |
+| `apps/merchant-mobile` | `VITE_SUPABASE_PUBLISHABLE_KEY` | Sim | Chave publishable/anon DEV | Chave publishable/anon PROD | Nunca usar `service_role` |
+| `apps/merchant-mobile` | `VITE_STOREFRONT_URL` | Recomendada | `https://cardapio-pedehub.vercel.app` | `https://cardapio.pedehub.com` | Compartilhamento de links e QR Code |
+| `apps/merchant-mobile` | `VITE_MERCHANT_WEB_URL` | Recomendada | `https://pedehub.vercel.app` | `https://app.pedehub.com` | Atalhos administrativos complementares |
+| `apps/merchant-mobile` | `VITE_MOBILE_BROWSER_TEST` | Sim (`false` em APK) | `false` | `false` | Bloqueado pelo `build.gradle` se `true` em APK |
+| `apps/merchant-mobile` | `VITE_DELIVERY_MAP_PROVIDER_APPROVED` / `VITE_DELIVERY_MAP_STYLE_URL` | Opcional | `false` (ou URL pública restrita) | `false` (ou URL pública restrita) | Mapa-base MapLibre no radar e na montagem de rotas; nunca usar chave privada |
+| `apps/merchant-mobile` | `android/app/google-services.json` | Sim para FCM | Projeto Firebase com `com.pedehub.gestor.dev` | Projeto Firebase com `com.pedehub.gestor` | Fora do Git; nunca incluir conta de serviço privada no APK |
+| `apps/api` | `NATIVE_PUSH_ENABLED` | Sim para push nativo | `true` somente após gate DEV | `true` somente após gate PROD | Padrão `false` no código |
+| `apps/api` | `NATIVE_PUSH_WORKER_ENABLED` | Sim para entrega assíncrona | `true` somente após gate DEV | `true` somente após gate PROD | Executa lote a cada 5 s no processo da API |
+| `apps/api` | `NATIVE_PUSH_ENCRYPTION_KEY` | Sim se push ativo | Segredo 64 hex DEV | Segredo 64 hex PROD dedicado | AES-256-GCM para tokens FCM; exclusivo do backend |
+| `apps/api` | `NATIVE_PUSH_FCM_CREDENTIALS_FILE` | Sim se push ativo | Mount read-only fora do repositório | Docker Secret / mount read-only | JSON de conta de serviço Firebase (nunca em Git, logs ou frontends) |
+| `apps/api` | `OPERATIONAL_ALERTS_WORKER_ENABLED` | Opcional | `true` | `true` | Avalia atrasos/pendências sem chamadas externas |
+| `apps/api` | `GET /onboarding/cep/:cep` | Sem variável própria | ViaCEP + fallback BrasilAPI | ViaCEP + fallback BrasilAPI | Reutilizado no cadastro e em Dados da unidade no Gestor Android |
+| `apps/api` | `GEOAPIFY_API_KEY` / `GEOAPIFY_ROUTING_ENABLED` | Opcional | Chave servidor restrita por IP | Chave servidor restrita por IP | Geocodificação, autocomplete e roteamento; nunca expor no cliente |
+| Toolchain Android | `JAVA_HOME`, `ANDROID_HOME` | Sim para build APK | JDK 21 (JBR Android Studio) + Android SDK | JDK 21 + Android SDK | Node 24+ (CI usa Node 26 no job Android); Capacitor 9 |
+
+> **Infraestrutura dependente (não configurável via `.env`):**
+> - Allowlist de `Redirect URLs` no Supabase Auth / GoTrue incluindo o callback móvel de recuperação (`https://pedehub.vercel.app/mobile/auth/callback` no DEV e host oficial correspondente em PROD).
+> - Publicação de `.well-known/assetlinks.json` coerente com o SHA-256 do certificado que assina cada APK (`dev` e `prod`).
+> - `CORS_ORIGINS` da API incluindo a origem exata `https://localhost` (Capacitor Android), sem wildcard.
+
 | `PRINT_AGENT_REQUEST_TIMEOUT_MS` | Não | `15000` | Timeout explícito das requisições HTTP do agente (em ms) |
 | `PRINT_AGENT_TOKEN` | **Sim** | — | Token secreto `phpa_...` exibido uma única vez ao parear agente na loja |
 | `PRINT_AGENT_POLL_INTERVAL_MS` | Não | `3000` | Intervalo de consulta à fila (mínimo `1000` ms) |

@@ -20,12 +20,29 @@ export const Native = registerPlugin<{
   pushEnable(): Promise<{ token: string }>;
   pushRefresh(): Promise<{ token: string }>;
   pushDisable(): Promise<void>;
+  getNotificationStatus(): Promise<{
+    supported: boolean;
+    permission: "granted" | "prompt" | "denied" | "blocked" | "unsupported";
+    osEnabled: boolean;
+    fcmAvailable: boolean;
+    bound?: boolean;
+    boundInstallationId?: string;
+    boundGeneration?: number;
+    alertEnabled?: boolean;
+    alertContextKey?: string;
+  }>;
+  openNotificationSettings(): Promise<void>;
   bind(options: {
     installationId: string;
     generation: number;
     enabled: boolean;
     revision: number;
-  }): Promise<void>;
+  }): Promise<{
+    bound?: boolean;
+    installationId?: string;
+    generation?: number;
+    reason?: string;
+  }>;
   addListener(
     event: "pushEvent",
     callback: (event: {

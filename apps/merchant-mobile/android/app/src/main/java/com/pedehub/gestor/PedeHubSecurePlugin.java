@@ -3,9 +3,13 @@ package com.pedehub.gestor;
 import android.Manifest;
 import android.app.NotificationManager;
 import android.content.Intent;
+import android.net.Uri;
 import android.os.Build;
+import android.provider.Settings;
 import android.media.MediaPlayer;
 import android.speech.tts.TextToSpeech;
+import androidx.core.app.ActivityCompat;
+import androidx.core.app.NotificationManagerCompat;
 import java.util.Locale;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
@@ -120,7 +124,7 @@ public class PedeHubSecurePlugin extends Plugin {
                 JSONObject next=new JSONObject().put("contextKey",context).put("enabled",enabled).put("foregroundEnabled",foregroundEnabled);
                 vault.put("alert_binding",next.toString());
                 if(previous==null || !new JSONObject(previous).optString("contextKey").equals(context) || !enabled)
-                    { cancelOrderNotificationsOnly(); getActivity().runOnUiThread(this::stopOperationalAudio); }
+                    { PedeHubMessagingService.cancelPendingVoice(); cancelOrderNotificationsOnly(); getActivity().runOnUiThread(this::stopOperationalAudio); }
                 foregroundAlertsReady=foregroundEnabled;displayBlocked=!enabled;call.resolve();
             }catch(Exception e){displayBlocked=true;foregroundAlertsReady=false;call.reject("Alert binding unavailable");}
         }
@@ -163,23 +167,145 @@ public class PedeHubSecurePlugin extends Plugin {
     @PluginMethod public void bind(PluginCall call) {
         synchronized(DISPLAY_LOCK) {
             try {
-                int revision=call.getInt("revision",0);if(revision<bindingRevision){call.resolve();return;}bindingRevision=revision;
-                JSONObject binding=new JSONObject();binding.put("installationId",call.getString("installationId"));binding.put("generation",call.getInt("generation",0));binding.put("enabled",call.getBoolean("enabled",false));
+                int revision=call.getInt("revision",0);
+                if(revision<bindingRevision){
+                    JSObject skipped=new JSObject();
+                    skipped.put("bound",false);
+                    skipped.put("reason","stale_revision");
+                    call.resolve(skipped);
+                    return;
+                }
+                bindingRevision=revision;
+                String installationId=call.getString("installationId","");
+                int generation=call.getInt("generation",0);
+                boolean enabled=call.getBoolean("enabled",false);
+                JSONObject binding=new JSONObject();
+                binding.put("installationId",installationId);
+                binding.put("generation",generation);
+                binding.put("enabled",enabled);
                 String previous=vault.get("native_binding");
                 vault.put("native_binding",binding.toString());
                 JSONObject old=previous==null?new JSONObject():new JSONObject(previous);
                 if(!old.optString("installationId").equals(binding.optString("installationId")) || old.optLong("generation")!=binding.optLong("generation") || old.optBoolean("enabled")!=binding.optBoolean("enabled"))
-                    cancelOrderNotificationsOnly();
-                call.resolve();
+                    { PedeHubMessagingService.cancelPendingVoice(); cancelOrderNotificationsOnly(); }
+                JSObject ok=new JSObject();
+                ok.put("bound",enabled);
+                ok.put("installationId",installationId);
+                ok.put("generation",generation);
+                call.resolve(ok);
             }catch(Exception e){call.reject("Native binding failed");}
+        }
+    }
+    @PluginMethod public void getNotificationStatus(PluginCall call) {
+        try {
+            boolean fcmAvailable = !FirebaseApp.getApps(getContext()).isEmpty();
+            boolean osEnabled = NotificationManagerCompat.from(getContext()).areNotificationsEnabled();
+            String permission = "granted";
+            if (!fcmAvailable) {
+                permission = "unsupported";
+            } else if (Build.VERSION.SDK_INT >= 33) {
+                PermissionState state = getPermissionState("notifications");
+                if (state == PermissionState.GRANTED && osEnabled) {
+                    permission = "granted";
+                } else if (state == PermissionState.GRANTED && !osEnabled) {
+                    permission = "blocked";
+                } else {
+                    boolean requestedOnce = "1".equals(vault.get("notifications_requested_once"));
+                    boolean showRationale = getActivity() != null && ActivityCompat.shouldShowRequestPermissionRationale(getActivity(), Manifest.permission.POST_NOTIFICATIONS);
+                    if (!requestedOnce) {
+                        permission = "prompt";
+                    } else if (showRationale) {
+                        permission = "denied";
+                    } else {
+                        permission = "blocked";
+                    }
+                }
+            } else if (!osEnabled) {
+                permission = "blocked";
+            }
+            JSObject result = new JSObject();
+            result.put("supported", fcmAvailable);
+            result.put("permission", permission);
+            result.put("osEnabled", osEnabled);
+            result.put("fcmAvailable", fcmAvailable);
+            synchronized (DISPLAY_LOCK) {
+                boolean bound = false;
+                String boundInstallationId = "";
+                long boundGeneration = 0;
+                boolean alertEnabled = false;
+                String alertContextKey = "";
+                try {
+                    String bRaw = vault.get("native_binding");
+                    if (bRaw != null) {
+                        JSONObject b = new JSONObject(bRaw);
+                        bound = b.optBoolean("enabled");
+                        boundInstallationId = b.optString("installationId", "");
+                        boundGeneration = b.optLong("generation", 0);
+                    }
+                    String aRaw = vault.get("alert_binding");
+                    if (aRaw != null) {
+                        JSONObject a = new JSONObject(aRaw);
+                        alertEnabled = a.optBoolean("enabled");
+                        alertContextKey = a.optString("contextKey", "");
+                    }
+                } catch (Exception ignored) { /* fail closed */ }
+                result.put("bound", bound);
+                result.put("boundInstallationId", boundInstallationId);
+                result.put("boundGeneration", boundGeneration);
+                result.put("alertEnabled", alertEnabled);
+                result.put("alertContextKey", alertContextKey);
+            }
+            call.resolve(result);
+        } catch (Exception e) {
+            call.reject("Não foi possível verificar o status das notificações.");
+        }
+    }
+    @PluginMethod public void openNotificationSettings(PluginCall call) {
+        try {
+            Intent intent;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                intent = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, getContext().getPackageName());
+            } else {
+                intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                    .setData(Uri.fromParts("package", getContext().getPackageName(), null));
+            }
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(intent);
+            call.resolve();
+        } catch (Exception e) {
+            try {
+                Intent fallback = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                    .setData(Uri.fromParts("package", getContext().getPackageName(), null))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(fallback);
+                call.resolve();
+            } catch (Exception ex) {
+                call.reject("Não foi possível abrir as configurações do aparelho.");
+            }
         }
     }
     @PluginMethod public void pushEnable(PluginCall call) {
         if(FirebaseApp.getApps(getContext()).isEmpty()) {call.reject("FCM indisponível neste build; configure google-services.json após autorização.");return;}
-        if(Build.VERSION.SDK_INT>=33&&getPermissionState("notifications")!=PermissionState.GRANTED){requestPermissionForAlias("notifications",call,"permissionResult");return;}
+        if(Build.VERSION.SDK_INT>=33&&getPermissionState("notifications")!=PermissionState.GRANTED){
+            try { vault.put("notifications_requested_once", "1"); } catch (Exception ignored) {}
+            requestPermissionForAlias("notifications",call,"permissionResult");
+            return;
+        }
+        if(!NotificationManagerCompat.from(getContext()).areNotificationsEnabled()){
+            call.reject("Notificações bloqueadas nas configurações do Android.");
+            return;
+        }
         token(call);
     }
-    @PermissionCallback private void permissionResult(PluginCall call) { if(getPermissionState("notifications")==PermissionState.GRANTED)token(call);else call.reject("Permissão de notificações negada."); }
+    @PermissionCallback private void permissionResult(PluginCall call) {
+        if(getPermissionState("notifications")==PermissionState.GRANTED && NotificationManagerCompat.from(getContext()).areNotificationsEnabled()){
+            token(call);
+        } else {
+            boolean showRationale = getActivity() != null && ActivityCompat.shouldShowRequestPermissionRationale(getActivity(), Manifest.permission.POST_NOTIFICATIONS);
+            call.reject(showRationale ? "Permissão de notificações negada." : "Notificações bloqueadas nas configurações do Android.");
+        }
+    }
     @PluginMethod public void pushRefresh(PluginCall call) {
         if(FirebaseApp.getApps(getContext()).isEmpty() || Build.VERSION.SDK_INT>=33&&getPermissionState("notifications")!=PermissionState.GRANTED){call.reject("FCM unavailable or permission revoked");return;}
         token(call);

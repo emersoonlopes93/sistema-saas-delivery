@@ -1,0 +1,20 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="288dp"
+    android:height="288dp"
+    android:viewportWidth="288"
+    android:viewportHeight="288">
+    <!-- Android 12+ SplashScreen API keeps content safe inside the centered 160dp circle. -->
+    <!-- Official PedeHub emerald rounded badge + white P mark matching brand.tsx and AnimatedSplash. -->
+    <group
+        android:translateX="84"
+        android:translateY="84"
+        android:scaleX="1.1111"
+        android:scaleY="1.1111">
+        <path
+            android:fillColor="#16815E"
+            android:pathData="M24,0h60a24,24 0,0 1,24 24v60a24,24 0,0 1,-24 24h-60a24,24 0,0 1,-24 -24v-60a24,24 0,0 1,24 -24z" />
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M33,27h23a19,19 0,0 1,0 38H46v18H33zM46,40v12h10a6,6 0,0 0,0 -12z" />
+    </group>
+</vector>

@@ -28,10 +28,90 @@ export class SingleFlight<T> {
 export const retryDelay = (attempt: number) =>
   Math.min(30_000, 1000 * 2 ** attempt);
 
+export type AuthErrorKind = "invalid_session" | "transient" | "other";
+
+export function classifyAuthError(error: unknown): AuthErrorKind {
+  if (!error || typeof error !== "object") return "other";
+  const err = error as {
+    name?: string;
+    code?: string;
+    status?: number;
+    message?: string;
+    isTransient?: boolean;
+  };
+  const status = typeof err.status === "number" ? err.status : 0;
+  const name = typeof err.name === "string" ? err.name : "";
+  const code = typeof err.code === "string" ? err.code.toLowerCase() : "";
+  const message = typeof err.message === "string" ? err.message : "";
+
+  if (
+    err.isTransient === true ||
+    name === "AuthRetryableFetchError" ||
+    name === "AbortError" ||
+    name === "TypeError" ||
+    status === 0 ||
+    status === 408 ||
+    status === 425 ||
+    status === 429 ||
+    status >= 500
+  ) {
+    if (
+      /invalid_grant|refresh_token_not_found|refresh_token_already_used|session_not_found|user_banned|user_not_found/.test(
+        code,
+      )
+    ) {
+      return "invalid_session";
+    }
+    if (
+      status >= 500 ||
+      status === 408 ||
+      status === 425 ||
+      status === 429 ||
+      name === "AuthRetryableFetchError" ||
+      name === "AbortError" ||
+      name === "TypeError" ||
+      err.isTransient === true ||
+      /failed to fetch|network|timeout|aborted|econn|offline|load failed|temporary|unavailable/i.test(
+        message,
+      )
+    ) {
+      return "transient";
+    }
+  }
+
+  if (
+    /invalid_grant|refresh_token_not_found|refresh_token_already_used|session_not_found|session_expired|user_banned|user_not_found|bad_jwt/.test(
+      code,
+    ) ||
+    /invalid refresh token|refresh token not found|refresh token already used|session.*(not found|expired|revoked)|user.*(banned|disabled|not found)|jwt.*(invalid|revoked)/i.test(
+      message,
+    )
+  ) {
+    return "invalid_session";
+  }
+
+  if ([400, 401, 403].includes(status)) {
+    return "invalid_session";
+  }
+
+  return "other";
+}
+
 export function isInvalidSessionError(
-  error: { status?: number } | null,
+  error: { status?: number; name?: string; code?: string; message?: string } | null,
 ): boolean {
-  return Boolean(error && [400, 401, 403].includes(error.status ?? 0));
+  return classifyAuthError(error) === "invalid_session";
+}
+
+export function isSessionExpiringSoon(
+  session: { expires_at?: number | null } | null | undefined,
+  skewMs = 90_000,
+): boolean {
+  if (!session) return false;
+  if (typeof session.expires_at !== "number" || !Number.isFinite(session.expires_at)) {
+    return true;
+  }
+  return session.expires_at * 1000 < Date.now() + skewMs;
 }
 
 export function sessionIdentity(

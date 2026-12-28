@@ -2872,23 +2872,42 @@ export class Nine9FoodAdapter {
         dsNum === 500 ||
         dsNum === 600 ||
         /ARRIVED_AT_CUSTOMER|DELIVERED|COMPLETED|CANCEL/.test(dsStr);
-      // Só sinaliza chegada de entregador parceiro quando houver evidência de entrega da plataforma e status 130/ARRIVED_AT_SHOP explícito
+
+      const osNum = this.numberValue(data.order_status ?? data.orderStatus ?? extractedOrder?.order_status);
+      // Precedência canônica:
+      // - Cancelamento oficial do PEDIDO (order_status 170/180) vence qualquer status logístico.
+      //   Cancelamento apenas da perna logística (delivery_status) NÃO cancela automaticamente o pedido se order_status segue ativo.
+      // - Concluído (order_status 160 ou delivery_status 600/DELIVERED) vence em rota.
+      // - Em rota (order_status 150, delivery_status 400/PICKED_UP/DELIVERING ou 500/ARRIVED_AT_CUSTOMER caso o evento 400 tenha sido perdido/fora de ordem) vence pronto na loja (130/140).
+      // - Chegada do entregador na loja (130/ARRIVED_AT_SHOP) permanece em Em andamento (ORDER_READY) com courierArrivedAtStore=true.
+      const isCanceled = osNum === 170 || osNum === 180;
+      const isDelivered =
+        osNum === 160 || dsNum === 600 || /DELIVERED|CONCLUDED|COMPLETED|FINISH/.test(dsStr);
+      const isDispatched =
+        osNum === 150 ||
+        dsNum === 400 ||
+        dsNum === 500 ||
+        /DISPATCH|DELIVERING|PICKED|ON_THE_WAY|IN_TRANSIT|ARRIVED_AT_CUSTOMER/.test(dsStr);
+
+      // Só sinaliza chegada de entregador parceiro quando houver evidência de entrega da plataforma, status 130/ARRIVED_AT_SHOP explícito e pedido ainda não retirado/finalizado.
       courierArrivedAtStore =
         !isCustomerArrivalOrDelivered &&
+        !isCanceled &&
+        !isDelivered &&
+        !isDispatched &&
         (dsNum === 130 || dsStr === '130' || /ARRIVED_AT_SHOP|COURIER_ARRIVED/.test(dsStr)) &&
         nativeDeliveryOwnership === 'marketplace';
 
-      const osNum = this.numberValue(data.order_status ?? data.orderStatus ?? extractedOrder?.order_status);
-      if (osNum === 120) {
-        mappedType = 'ORDER_CONFIRMED';
+      if (isCanceled) {
+        mappedType = 'ORDER_CANCELLED';
+      } else if (isDelivered) {
+        mappedType = 'ORDER_DELIVERED';
+      } else if (isDispatched) {
+        mappedType = 'ORDER_DISPATCHED';
       } else if (osNum === 130 || osNum === 140) {
         mappedType = 'ORDER_READY';
-      } else if (osNum === 150 || dsNum === 400 || /DISPATCH|DELIVERING|PICKED|ON_THE_WAY|IN_TRANSIT/.test(dsStr)) {
-        mappedType = 'ORDER_DISPATCHED';
-      } else if (osNum === 160 || dsNum === 600 || /DELIVERED|CONCLUDED|COMPLETED|FINISH/.test(dsStr)) {
-        mappedType = 'ORDER_DELIVERED';
-      } else if (osNum === 170 || osNum === 180) {
-        mappedType = 'ORDER_CANCELLED';
+      } else if (osNum === 120) {
+        mappedType = 'ORDER_CONFIRMED';
       } else {
         mappedType = 'STORE_AVAILABILITY_CHECK';
         kind = 'informational_event';

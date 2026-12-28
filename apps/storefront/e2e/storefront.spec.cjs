@@ -310,6 +310,17 @@ test("cardápio público, personalização e carrinho isolado por loja", async (
   expect(persistedDetail.order_items[0].order_item_modifiers).toEqual(expect.arrayContaining([
     expect.objectContaining({ option_name: "Banana", quantity: 1, total_cents: 200 }),
   ]));
+  // Use the persisted order snapshot in the WhatsApp link, not the now-cleared cart.
+  const checkoutWhatsapp = page.getByRole("link", { name: "Enviar pedido pelo WhatsApp" });
+  await expect(checkoutWhatsapp).toBeVisible({ timeout: 15000 });
+  const checkoutWhatsappUrl = new URL(await checkoutWhatsapp.getAttribute("href"));
+  const checkoutWhatsappMessage = checkoutWhatsappUrl.searchParams.get("text");
+  expect(checkoutWhatsappUrl.origin).toBe("https://wa.me");
+  expect(checkoutWhatsappMessage).toContain(`#${orderNumber}`);
+  expect(checkoutWhatsappMessage).toContain("Banana");
+  expect(checkoutWhatsappMessage).toContain("23,00");
+  expect(checkoutWhatsappMessage).not.toContain("Cliente E2E");
+  expect(checkoutWhatsappMessage).not.toContain("11999999999");
   const trackingResponse = page.waitForResponse((response) =>
     response.url().includes("/api/public/orders/") &&
     response.request().method() === "GET",
@@ -319,6 +330,10 @@ test("cardápio público, personalização e carrinho isolado por loja", async (
   await expect(page.getByText(/ACOMPANHAMENTO DO PEDIDO/)).toBeVisible({ timeout: 30000 });
   await expect(page.getByText(new RegExp(`#${orderNumber}`))).toBeVisible();
   await expect(page.getByText(/Status operacional/)).toBeVisible();
+  const trackingWhatsapp = page.getByRole("link", { name: "Enviar pedido pelo WhatsApp" });
+  await expect(trackingWhatsapp).toBeVisible();
+  const trackingWhatsappMessage = new URL(await trackingWhatsapp.getAttribute("href")).searchParams.get("text");
+  expect(trackingWhatsappMessage).toBe(checkoutWhatsappMessage);
   await page.reload();
   await expect(page.getByText(/Status operacional/)).toBeVisible();
   const adminContext = await browser.newContext({ viewport: { width: 1280, height: 900 } });

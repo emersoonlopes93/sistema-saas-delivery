@@ -3,6 +3,7 @@
 import {
   DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES,
   getOperationalVoiceAnnouncement,
+  resolveEventAlertBehavior,
   type AlertSoundProfile,
   type OperationalNotificationEventType,
   type OperationalNotificationRecord,
@@ -1601,10 +1602,19 @@ export class OrderAlertController {
       return { played: false, state: this.getAudioState(), deduplicated: true };
     }
 
+    const behavior = resolveEventAlertBehavior('order.created', this.operationalPrefs);
+    const hasExplicit = Boolean(this.operationalPrefs.eventModes?.['order.created']);
+    const soundAllowed = hasExplicit
+      ? behavior.sound
+      : this.enabled && behavior.sound;
+    const voiceAllowed = hasExplicit
+      ? behavior.voice
+      : this.operationalPrefs.voiceEnabled && behavior.voice;
+
     let played = false;
     let currentState = this.getAudioState();
 
-    if (this.enabled && this.operationalPrefs.newOrderSoundEnabled) {
+    if (soundAllowed) {
       const toneResult = await this.playEventTone('order.created', this.operationalPrefs.soundProfile);
       played = toneResult.played;
       currentState = toneResult.state;
@@ -1615,12 +1625,12 @@ export class OrderAlertController {
       }
     }
 
-    if (this.operationalPrefs.voiceEnabled) {
+    if (voiceAllowed) {
       const phrase = getOperationalVoiceAnnouncement('order.created');
       if (phrase) {
         await this.enqueueVoiceAnnouncement(phrase, {
           eventType: 'order.created',
-          fallbackEventType: played ? undefined : 'order.created',
+          fallbackEventType: !played && soundAllowed ? 'order.created' : undefined,
         });
       }
     }
@@ -1636,9 +1646,16 @@ export class OrderAlertController {
       return { played: false, spoke: false, state: this.getAudioState(), deduplicated: false };
     }
 
-    const soundAllowed =
-      this.enabled && isEventSoundEnabled(this.operationalPrefs, notification.eventType);
-    const voicePhrase = this.operationalPrefs.voiceEnabled
+    const behavior = resolveEventAlertBehavior(notification.eventType, this.operationalPrefs);
+    if (!behavior.enabled) {
+      return { played: false, spoke: false, state: this.getAudioState(), deduplicated: false };
+    }
+    const hasExplicit = Boolean(this.operationalPrefs.eventModes?.[notification.eventType]);
+    // Explicit per-event modes decouple sound and voice so voice_only works even when soundEnabled=false.
+    const soundAllowed = hasExplicit
+      ? behavior.sound
+      : this.enabled && isEventSoundEnabled(this.operationalPrefs, notification.eventType);
+    const voicePhrase = (hasExplicit ? behavior.voice : this.operationalPrefs.voiceEnabled)
       ? getOperationalVoiceAnnouncement(notification.eventType, notification.origin)
       : null;
 

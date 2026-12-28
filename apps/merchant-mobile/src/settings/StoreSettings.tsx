@@ -1,5 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { Permissions } from "@saas/permissions";
+import { api } from "../client";
 import { useSession } from "../session";
 import {
   DataState,
@@ -14,6 +16,7 @@ import {
 import {
   BR_UFS,
   buildStorePatch,
+  formatCep,
   mergeServerDraft,
   normalizeBrPhone,
   normalizeCep,
@@ -106,6 +109,13 @@ export function StoreSettings() {
     staleInBackground: false,
   });
   const [feedback, setFeedback] = useState<{ error?: string; ok?: string }>({});
+  const [cepState, setCepState] = useState<{ loading: boolean; error?: string; info?: string }>({
+    loading: false,
+  });
+  const cepRequestRef = useRef(0);
+  const cepAbortRef = useRef<AbortController | null>(null);
+  const lastLookedUpCepRef = useRef<string>("");
+  const manuallyEditedDuringLookupRef = useRef<Set<keyof StoreDraft["address"]>>(new Set());
 
   const [createOpen, setCreateOpen] = useState(false);
   const [newStore, setNewStore] = useState({
@@ -119,10 +129,107 @@ export function StoreSettings() {
   const [createError, setCreateError] = useState("");
 
   useEffect(() => {
+    // Cancela consultas pendentes e limpa marcações ao trocar de unidade.
+    cepAbortRef.current?.abort();
+    cepRequestRef.current++;
+    lastLookedUpCepRef.current = "";
+    manuallyEditedDuringLookupRef.current.clear();
+    setCepState({ loading: false });
+    return () => {
+      cepAbortRef.current?.abort();
+    };
+  }, [storeId]);
+
+  useEffect(() => {
     if (!storeQuery.data) return;
     const version = storeQuery.data.updated_at ?? storeQuery.data.updatedAt ?? "";
     setSync((prev) => mergeServerDraft(prev, toStoreDraft(storeQuery.data!), version));
+    const existingCep = onlyDigits(storeQuery.data.address?.zipCode ?? "");
+    if (existingCep.length === 8 && !lastLookedUpCepRef.current) {
+      lastLookedUpCepRef.current = existingCep;
+    }
   }, [storeQuery.data]);
+
+  async function lookupCepAddress(rawValue: string) {
+    const digits = onlyDigits(rawValue);
+    if (digits.length !== 8) {
+      cepAbortRef.current?.abort();
+      setCepState({ loading: false });
+      return;
+    }
+    if (!online) {
+      setCepState({
+        loading: false,
+        error: "Sem conexão para consultar o CEP. Preencha o endereço manualmente.",
+      });
+      return;
+    }
+    cepAbortRef.current?.abort();
+    const controller = new AbortController();
+    cepAbortRef.current = controller;
+    const reqId = ++cepRequestRef.current;
+    lastLookedUpCepRef.current = digits;
+    manuallyEditedDuringLookupRef.current.clear();
+    setCepState({ loading: true });
+    try {
+      const data = await api<{
+        cep: string;
+        street?: string;
+        neighborhood?: string;
+        city?: string;
+        state?: string;
+      }>(`/onboarding/cep/${digits}`, {
+        signal: controller.signal,
+        unscoped: true,
+      });
+      // Protege contra respostas antigas sobrescrevendo edições mais recentes ou manuais.
+      if (controller.signal.aborted || reqId !== cepRequestRef.current) return;
+      const edited = manuallyEditedDuringLookupRef.current;
+      setSync((prev) => {
+        if (onlyDigits(prev.draft.address.zipCode) !== digits) return prev;
+        return {
+          ...prev,
+          dirty: true,
+          draft: {
+            ...prev.draft,
+            address: {
+              ...prev.draft.address,
+              zipCode: formatCep(digits),
+              street:
+                !edited.has("street") && data.street?.trim()
+                  ? data.street.trim()
+                  : prev.draft.address.street,
+              neighborhood:
+                !edited.has("neighborhood") && data.neighborhood?.trim()
+                  ? data.neighborhood.trim()
+                  : prev.draft.address.neighborhood,
+              city:
+                !edited.has("city") && data.city?.trim()
+                  ? data.city.trim()
+                  : prev.draft.address.city,
+              state:
+                !edited.has("state") && data.state?.trim()
+                  ? data.state.trim().toUpperCase().slice(0, 2)
+                  : prev.draft.address.state,
+            },
+          },
+        };
+      });
+      setCepState({
+        loading: false,
+        info: "Endereço preenchido. Confira o número e salve a unidade.",
+      });
+    } catch (err) {
+      if (controller.signal.aborted || reqId !== cepRequestRef.current) return;
+      setCepState({
+        loading: false,
+        error:
+          err instanceof Error && /não encontrado|inválido/i.test(err.message)
+            ? "CEP não encontrado. Preencha o endereço manualmente."
+            : "Não foi possível consultar o CEP agora. Preencha o endereço manualmente.",
+      });
+    }
+  }
 
   if (!canView) return <NoPermission title="Dados da unidade" />;
 
@@ -135,6 +242,9 @@ export function StoreSettings() {
   }
 
   function updateAddr<K extends keyof StoreDraft["address"]>(key: K, value: string) {
+    if (key !== "zipCode") {
+      manuallyEditedDuringLookupRef.current.add(key);
+    }
     setSync((p) => ({
       ...p,
       dirty: true,
@@ -258,13 +368,28 @@ export function StoreSettings() {
 
             <Section title="Endereço e localização">
               <div className="two-col">
-                <Field label="CEP">
+                <Field
+                  label="CEP"
+                  hint={cepState.loading ? "Buscando endereço..." : "Digite 8 dígitos para preencher automaticamente"}
+                >
                   <input
-                    value={sync.draft.address.zipCode}
+                    value={formatCep(sync.draft.address.zipCode)}
                     disabled={!canEdit || updateMutation.isPending}
                     inputMode="numeric"
+                    placeholder="00000-000"
                     maxLength={9}
-                    onChange={(e) => updateAddr("zipCode", e.target.value)}
+                    onChange={(e) => {
+                      const masked = formatCep(e.target.value);
+                      const digits = onlyDigits(masked);
+                      updateAddr("zipCode", masked);
+                      if (digits.length === 8 && digits !== lastLookedUpCepRef.current) {
+                        void lookupCepAddress(digits);
+                      } else if (digits.length < 8) {
+                        cepAbortRef.current?.abort();
+                        lastLookedUpCepRef.current = "";
+                        setCepState({ loading: false });
+                      }
+                    }}
                   />
                 </Field>
                 <Field label="UF">
@@ -282,6 +407,8 @@ export function StoreSettings() {
                   </select>
                 </Field>
               </div>
+              {cepState.error && <Message error>{cepState.error}</Message>}
+              {cepState.info && <Message>{cepState.info}</Message>}
               <Field label="Cidade">
                 <input
                   value={sync.draft.address.city}
@@ -324,6 +451,14 @@ export function StoreSettings() {
                   onChange={(e) => updateAddr("complement", e.target.value)}
                 />
               </Field>
+              <div style={{ display: "grid", gap: 6, paddingTop: 4 }}>
+                <p className="muted" style={{ fontSize: 12.5, margin: 0 }}>
+                  Confirme o pino geográfico da loja para usar esta origem no radar e nas áreas de entrega.
+                </p>
+                <Link to="/settings/delivery-areas" className="compact-btn ghost" style={{ justifySelf: "start" }}>
+                  Confirmar localização no mapa
+                </Link>
+              </div>
             </Section>
 
             {feedback.error && <Message error>{feedback.error}</Message>}

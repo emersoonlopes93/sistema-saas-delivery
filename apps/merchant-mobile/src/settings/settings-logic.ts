@@ -102,6 +102,12 @@ export function normalizeCep(raw: string): string | null {
   return d.length === 8 ? d : null;
 }
 
+export function formatCep(raw: string): string {
+  const d = onlyDigits(raw).slice(0, 8);
+  if (d.length <= 5) return d;
+  return `${d.slice(0, 5)}-${d.slice(5)}`;
+}
+
 export interface TenantDraft {
   name: string;
   document: string;

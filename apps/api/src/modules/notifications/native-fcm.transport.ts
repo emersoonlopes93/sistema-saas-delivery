@@ -6,6 +6,13 @@ export type NativeMessage = {
   generation: string;
   installationId: string;
   channel: string;
+  eventType?: string;
+  origin?: string;
+  alertMode?: string;
+  sound?: string;
+  voice?: string;
+  voiceVolume?: string;
+  vibrate?: string;
 };
 export type NativeSendResult = "sent" | "retry" | "invalid" | "failed";
 /** Fixed Google endpoints, strict TLS, no redirects, bounded requests, no provider body in logs. */

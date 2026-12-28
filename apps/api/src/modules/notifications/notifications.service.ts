@@ -299,9 +299,16 @@ export class NotificationsService {
     }
 
     const current = await this.getPreferences(tenantId, storeId, userId);
+    const mergedEventModes = parsed.data.eventModes
+      ? {
+          ...(current.eventModes ?? {}),
+          ...parsed.data.eventModes,
+        }
+      : current.eventModes;
     const merged = this.normalizePreferences({
       ...current,
       ...parsed.data,
+      ...(mergedEventModes ? { eventModes: mergedEventModes } : {}),
     });
 
     const { data: existing } = await this.db

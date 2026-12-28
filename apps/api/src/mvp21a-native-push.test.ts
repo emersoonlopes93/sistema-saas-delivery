@@ -248,10 +248,17 @@ test("native worker simulated provider: PII-free payload, final revocation gate,
     assert.equal(token, "private-fcm-token");
     assert.equal(bearer, "oauth-token-in-memory");
     assert.deepEqual(Object.keys(payload).sort(), [
+      "alertMode",
       "channel",
       "eventId",
+      "eventType",
       "generation",
       "installationId",
+      "origin",
+      "sound",
+      "vibrate",
+      "voice",
+      "voiceVolume",
     ]);
     assert.ok(!JSON.stringify(payload).includes("PRIVATE"));
     return result as any;

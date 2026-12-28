@@ -104,6 +104,201 @@ export const OPERATIONAL_NOTIFICATION_EVENT_LABELS: Record<
   'delivery.unassigned': 'Corrida atualizada',
 };
 
+export const ALERT_DELIVERY_MODES = [
+  'sound_and_voice',
+  'sound_only',
+  'voice_only',
+  'silent',
+  'off',
+] as const;
+
+export const alertDeliveryModeSchema = z.enum(ALERT_DELIVERY_MODES);
+export type AlertDeliveryMode = z.infer<typeof alertDeliveryModeSchema>;
+
+export const ALERT_DELIVERY_MODE_LABELS: Record<AlertDeliveryMode, string> = {
+  sound_and_voice: 'Som + voz',
+  sound_only: 'Somente som',
+  voice_only: 'Somente voz',
+  silent: 'Notificação silenciosa',
+  off: 'Desativado',
+};
+
+export interface AlertEventBehavior {
+  mode: AlertDeliveryMode;
+  enabled: boolean;
+  visual: boolean;
+  sound: boolean;
+  voice: boolean;
+}
+
+export interface AlertEventGroup {
+  id: string;
+  label: string;
+  description: string;
+  events: readonly OperationalNotificationEventType[];
+  moduleKey: OperationalNotificationModule | 'deliveries';
+  recommendedDefault?: AlertDeliveryMode;
+}
+
+export const ALERT_EVENT_GROUPS: readonly AlertEventGroup[] = [
+  {
+    id: 'new_orders',
+    label: 'Novos pedidos',
+    description: 'Quando um pedido chega na loja.',
+    events: ['order.created'],
+    moduleKey: 'orders',
+    recommendedDefault: 'sound_and_voice',
+  },
+  {
+    id: 'acceptance_pending',
+    label: 'Aguardando aceite',
+    description: 'Pedidos que passaram do limite sem confirmação.',
+    events: ['order.acceptance_delayed'],
+    moduleKey: 'orders',
+  },
+  {
+    id: 'prep_delays',
+    label: 'Atrasos no preparo e retirada',
+    description: 'Preparo atrasado ou entregador aguardando retirada.',
+    events: ['order.preparation_delayed', 'courier.waiting_pickup_delayed'],
+    moduleKey: 'orders',
+  },
+  {
+    id: 'order_ready',
+    label: 'Pedidos prontos',
+    description: 'Quando o pedido fica pronto para retirada ou entrega.',
+    events: ['order.ready'],
+    moduleKey: 'orders',
+  },
+  {
+    id: 'courier_arrived',
+    label: 'Chegada do entregador',
+    description: 'Aviso quando o entregador chega à loja.',
+    events: ['courier.arrived_at_store'],
+    moduleKey: 'orders',
+  },
+  {
+    id: 'order_canceled',
+    label: 'Cancelamentos',
+    description: 'Pedidos cancelados pela loja, cliente ou plataforma.',
+    events: ['order.canceled'],
+    moduleKey: 'orders',
+  },
+  {
+    id: 'deliveries',
+    label: 'Entregas',
+    description: 'Atualizações e atribuições de corridas.',
+    events: ['delivery.assigned', 'delivery.unassigned'],
+    moduleKey: 'deliveries',
+  },
+  {
+    id: 'integrations',
+    label: 'Problemas de integração',
+    description: 'Instabilidade ou recuperação de canais externos.',
+    events: ['integration.degraded', 'integration.recovered'],
+    moduleKey: 'integrations',
+  },
+  {
+    id: 'printing',
+    label: 'Impressão',
+    description: 'Falhas no envio de comandas para impressoras.',
+    events: ['printing.job_failed'],
+    moduleKey: 'printing',
+  },
+  {
+    id: 'inventory',
+    label: 'Estoque e produção',
+    description: 'Insumos baixos, zerados ou necessidade de produção.',
+    events: [
+      'inventory.low_stock',
+      'inventory.out_of_stock',
+      'inventory.negative_stock',
+      'inventory.production_needed',
+    ],
+    moduleKey: 'inventory',
+  },
+  {
+    id: 'pricing',
+    label: 'Margem e precificação',
+    description: 'Alertas de margem abaixo da meta ou contribuição negativa.',
+    events: ['pricing.margin_below_target', 'pricing.negative_contribution'],
+    moduleKey: 'pricing',
+  },
+];
+
+export const MERCHANT_NATIVE_PUSH_CATEGORIES: readonly OperationalNotificationEventType[] = [
+  'order.created',
+  'order.canceled',
+  'order.ready',
+  'courier.arrived_at_store',
+  'integration.degraded',
+  'integration.recovered',
+  'order.acceptance_delayed',
+  'order.preparation_delayed',
+  'courier.waiting_pickup_delayed',
+  'printing.job_failed',
+  'inventory.low_stock',
+  'inventory.out_of_stock',
+  'inventory.negative_stock',
+  'inventory.production_needed',
+  'pricing.margin_below_target',
+  'pricing.negative_contribution',
+];
+
+export const LEGACY_NATIVE_PUSH_CORE_CATEGORIES: readonly OperationalNotificationEventType[] = [
+  'order.created',
+  'order.canceled',
+  'order.ready',
+  'courier.arrived_at_store',
+  'integration.degraded',
+  'integration.recovered',
+];
+
+export const alertEventModesSchema = z
+  .object({
+    'order.created': alertDeliveryModeSchema.optional(),
+    'order.canceled': alertDeliveryModeSchema.optional(),
+    'order.ready': alertDeliveryModeSchema.optional(),
+    'courier.arrived_at_store': alertDeliveryModeSchema.optional(),
+    'integration.degraded': alertDeliveryModeSchema.optional(),
+    'integration.recovered': alertDeliveryModeSchema.optional(),
+    'inventory.low_stock': alertDeliveryModeSchema.optional(),
+    'inventory.out_of_stock': alertDeliveryModeSchema.optional(),
+    'inventory.negative_stock': alertDeliveryModeSchema.optional(),
+    'inventory.production_needed': alertDeliveryModeSchema.optional(),
+    'order.acceptance_delayed': alertDeliveryModeSchema.optional(),
+    'order.preparation_delayed': alertDeliveryModeSchema.optional(),
+    'courier.waiting_pickup_delayed': alertDeliveryModeSchema.optional(),
+    'printing.job_failed': alertDeliveryModeSchema.optional(),
+    'pricing.margin_below_target': alertDeliveryModeSchema.optional(),
+    'pricing.negative_contribution': alertDeliveryModeSchema.optional(),
+    'delivery.assigned': alertDeliveryModeSchema.optional(),
+    'delivery.unassigned': alertDeliveryModeSchema.optional(),
+  })
+  .strict();
+export type AlertEventModes = z.infer<typeof alertEventModesSchema>;
+
+const LEGACY_CATEGORY_PREF_KEY: Partial<
+  Record<OperationalNotificationEventType, keyof Omit<UserOperationalAlertPreferences, 'eventModes'>>
+> = {
+  'order.created': 'newOrderSoundEnabled',
+  'order.canceled': 'orderCanceledSoundEnabled',
+  'order.ready': 'orderReadySoundEnabled',
+  'order.acceptance_delayed': 'orderDelaySoundEnabled',
+  'order.preparation_delayed': 'orderDelaySoundEnabled',
+  'courier.arrived_at_store': 'courierArrivedSoundEnabled',
+  'courier.waiting_pickup_delayed': 'orderDelaySoundEnabled',
+  'integration.degraded': 'integrationDegradedSoundEnabled',
+  'integration.recovered': 'integrationDegradedSoundEnabled',
+  'inventory.low_stock': 'inventorySoundEnabled',
+  'inventory.out_of_stock': 'inventorySoundEnabled',
+  'inventory.negative_stock': 'inventorySoundEnabled',
+  'inventory.production_needed': 'inventorySoundEnabled',
+  'printing.job_failed': 'printingFailedSoundEnabled',
+  'pricing.margin_below_target': 'pricingSoundEnabled',
+  'pricing.negative_contribution': 'pricingSoundEnabled',
+};
+
 export const userOperationalAlertPreferencesSchema = z
   .object({
     soundEnabled: z.boolean().default(false),
@@ -125,6 +320,7 @@ export const userOperationalAlertPreferencesSchema = z
     voiceVolume: z.number().min(0).max(1).default(0.9),
     browserNotificationsEnabled: z.boolean().default(false),
     snoozedUntil: z.string().datetime().nullable().default(null),
+    eventModes: alertEventModesSchema.optional(),
   })
   .strict();
 
@@ -153,6 +349,7 @@ export const updateUserOperationalAlertPreferencesSchema = z
     voiceVolume: z.number().min(0).max(1).optional(),
     browserNotificationsEnabled: z.boolean().optional(),
     snoozedUntil: z.string().datetime().nullable().optional(),
+    eventModes: alertEventModesSchema.optional(),
   })
   .strict();
 
@@ -181,6 +378,50 @@ export const DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES: UserOperationalAlertPre
   browserNotificationsEnabled: false,
   snoozedUntil: null,
 };
+
+/**
+ * Resolve comportamento independente por evento (som, voz, visual, elegibilidade).
+ * - Se `eventModes[eventType]` existir, tem precedência total (ex.: `voice_only` NÃO é bloqueado por `soundEnabled=false`).
+ * - Caso contrário, deriva retrocompatibilidade fiel das flags legadas sem sobrescrever preferências salvas.
+ */
+export function resolveEventAlertBehavior(
+  eventType: OperationalNotificationEventType,
+  prefs: UserOperationalAlertPreferences,
+): AlertEventBehavior {
+  const explicit = prefs.eventModes?.[eventType];
+  if (explicit) {
+    switch (explicit) {
+      case 'sound_and_voice':
+        return { mode: explicit, enabled: true, visual: true, sound: true, voice: true };
+      case 'sound_only':
+        return { mode: explicit, enabled: true, visual: true, sound: true, voice: false };
+      case 'voice_only':
+        return { mode: explicit, enabled: true, visual: true, sound: false, voice: true };
+      case 'silent':
+        return { mode: explicit, enabled: true, visual: true, sound: false, voice: false };
+      case 'off':
+        return { mode: explicit, enabled: false, visual: false, sound: false, voice: false };
+    }
+  }
+
+  const legacyKey = LEGACY_CATEGORY_PREF_KEY[eventType];
+  const categoryAllowed = legacyKey ? prefs[legacyKey] !== false : true;
+  if (!categoryAllowed) {
+    return { mode: 'off', enabled: false, visual: false, sound: false, voice: false };
+  }
+  const sound = Boolean(prefs.soundEnabled);
+  const voice = Boolean(prefs.voiceEnabled);
+  const mode: AlertDeliveryMode =
+    sound && voice ? 'sound_and_voice' : sound ? 'sound_only' : voice ? 'voice_only' : 'silent';
+  return { mode, enabled: true, visual: true, sound, voice };
+}
+
+export function getEffectiveEventAlertMode(
+  eventType: OperationalNotificationEventType,
+  prefs: UserOperationalAlertPreferences,
+): AlertDeliveryMode {
+  return resolveEventAlertBehavior(eventType, prefs).mode;
+}
 
 export function getOperationalVoiceAnnouncement(
   eventType: OperationalNotificationEventType,

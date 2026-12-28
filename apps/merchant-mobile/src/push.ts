@@ -1,10 +1,26 @@
+import { Capacitor } from "@capacitor/core";
 import { Native, secureStorage, browserTest } from "./native";
 import { api, epoch, type Scope } from "./client";
 import {
-  OPERATIONAL_NOTIFICATION_EVENT_TYPES,
+  MERCHANT_NATIVE_PUSH_CATEGORIES,
   type NativeDeviceSummary,
 } from "@saas/contracts";
 import { randomId, requestSignal, SerialQueue } from "./runtime";
+
+import {
+  evaluatePushDiagnostic,
+  executeBindingWithConsentPreserved,
+  shouldReconcileRegistration,
+  type PushDiagnostic,
+  type PushDiagnosticInput,
+  type PushDiagnosticStatus,
+} from "./push-diagnostic";
+export {
+  evaluatePushDiagnostic,
+  type PushDiagnostic,
+  type PushDiagnosticInput,
+  type PushDiagnosticStatus,
+};
 
 export interface DevicePreferences {
   ownerId: string;
@@ -13,10 +29,12 @@ export interface DevicePreferences {
   sound: boolean;
   vibration: boolean;
 }
+export type PushBindState = "pending" | "bound";
 interface Installation extends DevicePreferences {
   installationId: string;
   installationSecret: string;
   expectedGeneration: number;
+  bindState?: PushBindState;
 }
 interface Capability {
   installationId: string;
@@ -124,6 +142,7 @@ export const getDevicePreferences = (ownerId: string) => {
         alertsEnabled: false,
         sound: false,
         vibration: true,
+        bindState: "pending" as PushBindState,
       });
       await save(i);
     }
@@ -181,6 +200,7 @@ export const revokePush = (clearConsent = true, ownerId?: string) =>
     }
     await remember(i);
     if (clearConsent) i.consent = false;
+    i.bindState = "pending";
     await save(i);
     await retryPending();
   });
@@ -194,18 +214,18 @@ export const enablePush = (
   const captured = epoch.generation;
   return queue.run(async () => {
     epoch.assert(captured);
-    if (browserTest)
-      throw new Error("Push exige Android com Google Play Services.");
+    if (browserTest || !Capacitor.isNativePlatform())
+      throw new Error("Alertas em segundo plano funcionam no aplicativo Android instalado.");
     await retryPending();
     epoch.assert(captured);
     const i = await installation();
     epoch.assert(captured);
     if ((ownerId && i.ownerId !== ownerId) || (!explicit && !i.consent)) return;
-    const config = await api<{ enabled: boolean }>(
+    const config = await api<{ enabled: boolean; workerEnabled?: boolean }>(
       "/notifications/native/config",
     );
-    if (!config.enabled)
-      throw new Error("Push nativo está desativado no servidor.");
+    if (!config.enabled || config.workerEnabled !== true)
+      throw new Error("Notificações em segundo plano ainda não estão disponíveis neste ambiente.");
     const existing = await api<{ generation: number }>(
       "/notifications/native/devices/reconcile",
       { method: "POST", body: capability(i) },
@@ -229,7 +249,7 @@ export const enablePush = (
         consent: true,
         sound,
         vibration,
-        categories: OPERATIONAL_NOTIFICATION_EVENT_TYPES,
+        categories: [...MERCHANT_NATIVE_PUSH_CATEGORIES],
       },
     });
     i.expectedGeneration = Number(r.generation);
@@ -246,26 +266,152 @@ export const enablePush = (
         (await pending()).filter((c) => c.installationId !== i.installationId),
       ),
     );
-    Object.assign(i, { consent: true, sound, vibration });
-    await save(i);
-    epoch.assert(captured);
-    await Native.bind({
-      installationId: i.installationId,
-      generation: i.expectedGeneration,
-      enabled: true,
-      revision: captured,
+    // Preserva consentimento autorizado e mantém bindState="pending" até o Native.bind confirmar sucesso.
+    // Se Native.bind falhar, resume/reconcile/rotação recuperam automaticamente sem clique manual.
+    // Se o epoch rotacionar durante o bind, não marca como "bound" e dispara revogação.
+    const result = await executeBindingWithConsentPreserved({
+      capturedEpoch: captured,
+      currentEpoch: () => epoch.generation,
+      expectedInstallationId: i.installationId,
+      expectedGeneration: i.expectedGeneration,
+      saveState: (state) => save({ ...i, ...state, sound, vibration }),
+      nativeBind: () =>
+        Native.bind({
+          installationId: i.installationId,
+          generation: i.expectedGeneration,
+          enabled: true,
+          revision: captured,
+        }),
+      verifyNativeBound: () => Native.getNotificationStatus(),
+      onStaleBind: async () => {
+        await remember(i);
+        await retryPending();
+      },
     });
+    if (result === "stale") return;
+    if (result === "pending") {
+      window.dispatchEvent(new Event("device-preferences-changed"));
+      throw new Error("O vínculo local deste aparelho ainda está pendente. Tente novamente em instantes.");
+    }
+    Object.assign(i, { consent: true, bindState: "bound", sound, vibration });
     window.dispatchEvent(new Event("device-preferences-changed"));
     return scope.storeName;
   });
 };
+
+export async function getPushDiagnostic(
+  ownerId: string,
+  scope?: Scope,
+): Promise<PushDiagnostic> {
+  if (browserTest || !Capacitor.isNativePlatform()) {
+    return evaluatePushDiagnostic({
+      isNative: false,
+      fcmAvailable: false,
+      supported: false,
+      permission: "unsupported",
+      osEnabled: false,
+      online: navigator.onLine,
+      configEnabled: false,
+      workerEnabled: false,
+      consent: false,
+      installationId: "",
+      expectedGeneration: 0,
+      serverActiveGeneration: null,
+      nativeBound: false,
+      nativeBoundInstallationId: "",
+      nativeBoundGeneration: 0,
+      alertEnabled: false,
+      alertContextKey: "",
+      expectedContextKey: "",
+    });
+  }
+  try {
+    const nativeStatus = await Native.getNotificationStatus();
+    const i = await installation();
+    const sameOwner = i.ownerId === ownerId;
+    const consent = sameOwner && i.consent;
+    const expectedContextKey = scope ? `${ownerId}:${scope.tenantId}:${scope.storeId}` : "";
+
+    if (
+      !nativeStatus.fcmAvailable ||
+      !nativeStatus.supported ||
+      nativeStatus.permission !== "granted" ||
+      !navigator.onLine
+    ) {
+      return evaluatePushDiagnostic({
+        isNative: true,
+        fcmAvailable: nativeStatus.fcmAvailable,
+        supported: nativeStatus.supported,
+        permission: nativeStatus.permission,
+        osEnabled: nativeStatus.osEnabled,
+        online: navigator.onLine,
+        configEnabled: false,
+        workerEnabled: false,
+        consent,
+        installationId: i.installationId,
+        expectedGeneration: i.expectedGeneration,
+        serverActiveGeneration: null,
+        nativeBound: Boolean(nativeStatus.bound),
+        nativeBoundInstallationId: nativeStatus.boundInstallationId ?? "",
+        nativeBoundGeneration: Number(nativeStatus.boundGeneration ?? 0),
+        alertEnabled: Boolean(nativeStatus.alertEnabled),
+        alertContextKey: nativeStatus.alertContextKey ?? "",
+        expectedContextKey,
+      });
+    }
+
+    const config = await api<{ enabled: boolean; workerEnabled?: boolean }>(
+      "/notifications/native/config",
+    );
+    const devices =
+      config.enabled && config.workerEnabled === true
+        ? await api<NativeDeviceSummary[]>("/notifications/native/devices")
+        : [];
+    const matching = devices.find(
+      (d) => d.installation_id === i.installationId && d.active,
+    );
+
+    return evaluatePushDiagnostic({
+      isNative: true,
+      fcmAvailable: nativeStatus.fcmAvailable,
+      supported: nativeStatus.supported,
+      permission: nativeStatus.permission,
+      osEnabled: nativeStatus.osEnabled,
+      online: true,
+      configEnabled: Boolean(config.enabled),
+      workerEnabled: config.workerEnabled === true,
+      consent,
+      installationId: i.installationId,
+      expectedGeneration: i.expectedGeneration,
+      serverActiveGeneration: matching ? Number(matching.generation) : null,
+      nativeBound: Boolean(nativeStatus.bound),
+      nativeBoundInstallationId: nativeStatus.boundInstallationId ?? "",
+      nativeBoundGeneration: Number(nativeStatus.boundGeneration ?? 0),
+      alertEnabled: Boolean(nativeStatus.alertEnabled),
+      alertContextKey: nativeStatus.alertContextKey ?? "",
+      expectedContextKey,
+    });
+  } catch {
+    return {
+      status: "temporary_error",
+      title: "Erro temporário de registro",
+      description:
+        "Não foi possível confirmar o vínculo deste aparelho agora. Tente novamente em instantes.",
+      canRequestPermission: false,
+      canOpenSettings: false,
+      canRetry: true,
+      serverRegistered: false,
+      consent: false,
+    };
+  }
+}
 export async function reconcilePush(scope: Scope) {
   const captured = epoch.generation;
   const raw = await secureStorage.getItem("installation");
   epoch.assert(captured);
   if (raw) {
     const i: Installation = JSON.parse(raw);
-    if (i.consent)
+    if (shouldReconcileRegistration({ consent: i.consent, bindState: i.bindState ?? "pending" }))
       await enablePush(scope, i.sound, i.vibration, false, i.ownerId);
   }
 }

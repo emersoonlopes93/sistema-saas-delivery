@@ -52,7 +52,11 @@ function applyRepositoryMigrations(name, db, { limit, files: explicitFiles, boot
   if (new Set(files).size !== files.length || files.some((file) => !repositoryFiles.includes(file))) {
     throw new Error(`Migration list for ${db} must contain unique files from the repository`);
   }
-  for (const f of files) psql(name, db, fs.readFileSync(path.join(dir, f), 'utf8'));
+  for (const f of files) {
+    // Normalize CRLF -> LF so PL/pgSQL replace() patches match pg_get_functiondef() consistently on Windows and Linux.
+    const sql = fs.readFileSync(path.join(dir, f), 'utf8').replace(/\r\n/g, '\n');
+    psql(name, db, sql);
+  }
   return files.length;
 }
 
