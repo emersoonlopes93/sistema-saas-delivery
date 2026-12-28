@@ -22,6 +22,7 @@ import { PlatformFood99FinancialSection } from '@/components/platform-food99-fin
 import { usePlatformAdmin } from '@/components/platform-shell';
 import { platformApiClient } from '@/lib/api-client';
 import { isEffectiveVersion, moduleChanges } from '@/lib/plan-management';
+import { auditReasonError, friendlyAdminError } from '@/lib/admin-form-validation';
 import { OwnerInspectionWorkspace } from './owner-inspection-workspace';
 
 export default function PlatformTenantDetailPage() {
@@ -47,6 +48,8 @@ export default function PlatformTenantDetailPage() {
   const [subReason, setSubReason] = React.useState('');
   const [subBusy, setSubBusy] = React.useState(false);
   const [subError, setSubError] = React.useState('');
+  const [subReasonError, setSubReasonError] = React.useState('');
+  const subReasonRef = React.useRef<HTMLTextAreaElement>(null);
 
   // Support access request modal
   const [grantModalOpen, setGrantModalOpen] = React.useState(false);
@@ -112,14 +115,21 @@ export default function PlatformTenantDetailPage() {
     setSubDays('');
     setSubReason('');
     setSubError('');
+    setSubReasonError('');
     setSubModalOpen(true);
   }
 
   async function handleSubAction(e: React.FormEvent) {
     e.preventDefault();
     if (!tenantId || subBusy || !can(PlatformPermissions.SUBSCRIPTIONS_MANAGE)) return;
-    setSubBusy(true);
     setSubError('');
+    const invalidReason = auditReasonError(subReason, 5, 500);
+    setSubReasonError(invalidReason);
+    if (invalidReason) {
+      subReasonRef.current?.focus();
+      return;
+    }
+    setSubBusy(true);
     setError('');
     setNotice('');
     try {
@@ -158,7 +168,7 @@ export default function PlatformTenantDetailPage() {
       );
       await load();
     } catch (err: any) {
-      setSubError(err?.message || 'Falha ao atualizar assinatura.');
+      setSubError(friendlyAdminError(err, 'Não foi possível atualizar a assinatura.'));
     } finally {
       setSubBusy(false);
     }
@@ -752,17 +762,25 @@ export default function PlatformTenantDetailPage() {
           {subscription?.scheduledChangeEffectiveAt && <p className="text-sm">Troca de plano agendada para {new Date(subscription.scheduledChangeEffectiveAt).toLocaleString('pt-BR')}.</p>}
           {subscription?.scheduledAddOnsEffectiveAt && <p className="text-sm">Adicionais agendados para {new Date(subscription.scheduledAddOnsEffectiveAt).toLocaleString('pt-BR')}.</p>}
           <div>
-            <Label htmlFor="sub-reason" required>
-              Motivo / Auditoria
-            </Label>
-            <Input
+            <Label htmlFor="sub-reason" required>Motivo da alteração</Label>
+            <textarea
               id="sub-reason"
-              required
-              minLength={5}
+              ref={subReasonRef}
+              aria-required="true"
+              aria-invalid={!!subReasonError}
+              aria-describedby="sub-reason-help"
+              maxLength={500}
               value={subReason}
-              onChange={(e) => setSubReason(e.target.value)}
-              placeholder="Descreva o motivo operacional ou comercial..."
+              onChange={(e) => { setSubReason(e.target.value); setSubReasonError(''); }}
+              placeholder="Ex.: Liberar o módulo de funcionários para este cliente."
+              className={'mt-1 min-h-20 w-full rounded-md border bg-background p-3 text-sm ' + (subReasonError ? 'border-destructive' : 'border-input')}
             />
+            <div className="mt-1 flex flex-wrap justify-between gap-1 text-xs">
+              <p id="sub-reason-help" role={subReasonError ? 'alert' : undefined} className={subReasonError ? 'text-destructive' : 'text-muted-foreground'}>
+                {subReasonError || 'Obrigatório: mínimo de 5 caracteres. Registrado na auditoria.'}
+              </p>
+              <span className="text-muted-foreground">{subReason.length}/500</span>
+            </div>
           </div>
         </div>
       </ModalForm>
