@@ -64,6 +64,7 @@ public class PedeHubBluetoothPrintPlugin extends Plugin {
             if (url.getUserInfo() != null || url.getQuery() != null || url.getRef() != null) return false;
             String host = url.getHost() != null ? url.getHost().toLowerCase() : "";
             return "api.pedehub.com".equals(host)
+                || "api2.pedehub.com".equals(host)
                 || "api2.kigula.dpdns.org".equals(host)
                 || host.endsWith(".kigula.dpdns.org");
         } catch (Exception e) {

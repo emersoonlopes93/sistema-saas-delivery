@@ -168,8 +168,8 @@ As variáveis abaixo são consumidas pelo processo local do agente e **nunca** d
 | Componente | Variável / Arquivo | Obrigatória | DEV | PROD | Observações |
 | --- | --- | --- | --- | --- | --- |
 | `apps/merchant-mobile` | `VITE_APP_ENV` | Sim | `dev` | `production` | Validado contra o flavor Gradle em `build-info.json` |
-| `apps/merchant-mobile` | `VITE_API_URL` | Sim | `https://api2.kigula.dpdns.org/api` | `https://api.pedehub.com/api` | Exige HTTPS; origem nativa `https://localhost` deve constar em `CORS_ORIGINS` |
-| `apps/merchant-mobile` | `VITE_SUPABASE_URL` | Sim | `https://supabase-dev.kigula.dpdns.org` | `https://supabase.pedehub.com` | URL pública do Supabase do mesmo ambiente |
+| `apps/merchant-mobile` | `VITE_API_URL` | Sim | `https://api2.pedehub.com/api` | `https://api.pedehub.com/api` | Exige HTTPS; origem nativa `https://localhost` deve constar em `CORS_ORIGINS` |
+| `apps/merchant-mobile` | `VITE_SUPABASE_URL` | Sim | `https://supabase-dev.pedehub.com` | `https://supabase.pedehub.com` | URL pública do Supabase do mesmo ambiente |
 | `apps/merchant-mobile` | `VITE_SUPABASE_PUBLISHABLE_KEY` | Sim | Chave publishable/anon DEV | Chave publishable/anon PROD | Nunca usar `service_role` |
 | `apps/merchant-mobile` | `VITE_STOREFRONT_URL` | Recomendada | `https://cardapio-pedehub.vercel.app` | `https://cardapio.pedehub.com` | Compartilhamento de links e QR Code |
 | `apps/merchant-mobile` | `VITE_MERCHANT_WEB_URL` | Recomendada | `https://pedehub.vercel.app` | `https://app.pedehub.com` | Atalhos administrativos complementares |
