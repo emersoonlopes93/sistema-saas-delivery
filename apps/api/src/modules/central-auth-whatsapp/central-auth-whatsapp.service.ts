@@ -1,30 +1,94 @@
-import { Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import type { WhatsappChannelRoutingMode } from '@saas/contracts';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { decryptIntegrationSecret } from '../integrations/integration-secrets.crypto.js';
+import { EvolutionGoAdapter } from '../transactional-whatsapp/evolution-go.adapter.js';
+import type { TransportResult } from '../transactional-whatsapp/transport.js';
+import {
+  assertNeverStoreSenderForAuth,
+  parseWhatsappRoutingMode,
+  resolveAllowedSenderForPurpose,
+} from './channel-routing.policy.js';
 
-export type CentralAuthProviderKind = 'disabled' | 'evolution_go' | 'meta_cloud';
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export interface CentralAuthWhatsappRuntimeConfig {
-  enabled: boolean;
-  provider: CentralAuthProviderKind;
-  senderPhone: string | null;
-  senderLabel: string;
-  baseUrl: string | null;
-  instanceId: string | null;
-  token: string | null;
-  pilotStoreIds: string[];
+export type CentralAuthUnavailableReason =
+  | 'invalid_store'
+  | 'unsupported_env'
+  | 'maintenance_mode'
+  | 'disabled'
+  | 'store_not_in_pilot'
+  | 'invalid_routing_mode'
+  | 'routing_store_only'
+  | 'db_error'
+  | 'db_disabled'
+  | 'invalid_credentials'
+  | 'global_key_forbidden'
+  | 'incomplete_config'
+  | 'invalid_provider_url';
+
+export type CentralAuthResolution =
+  | {
+      available: true;
+      environment: 'dev' | 'production';
+      routingMode: WhatsappChannelRoutingMode;
+      provider: 'evolution_go';
+      senderPhone: string | null;
+      senderLabel: string;
+      baseUrl: string;
+      instanceId: string | null;
+      token: string;
+      source: 'db' | 'env';
+    }
+  | {
+      available: false;
+      reason: CentralAuthUnavailableReason;
+      routingMode: WhatsappChannelRoutingMode | null;
+    };
+
+/**
+ * Resolves the environment-specific allowlist for central auth WhatsApp pilot stores.
+ * DEV never reads PROD and PROD never reads DEV. Empty or unknown environment => [].
+ */
+export function centralPilotStoreIdsFor(
+  getEnv: (key: string) => string | undefined,
+): string[] {
+  const appEnv = getEnv('APP_ENV')?.trim();
+  const key =
+    appEnv === 'dev'
+      ? 'CENTRAL_AUTH_WHATSAPP_DEV_PILOT_STORE_IDS'
+      : appEnv === 'production'
+        ? 'CENTRAL_AUTH_WHATSAPP_PROD_PILOT_STORE_IDS'
+        : null;
+  if (!key) return [];
+  const raw = getEnv(key) ?? '';
+  return [
+    ...new Set(
+      raw
+        .split(',')
+        .map((x) => x.trim().toLowerCase())
+        .filter((x) => UUID_RE.test(x)),
+    ),
+  ];
 }
 
-function normalizeOriginUrl(raw?: string | null): string | null {
+function validateStrictHttpsOrigin(raw?: string | null): string | null {
   if (!raw || !raw.trim()) return null;
   try {
     const parsed = new URL(raw.trim());
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
-    if (parsed.username || parsed.password || parsed.search || parsed.hash) return null;
-    if (parsed.pathname !== '/' && parsed.pathname !== '') return null;
-    return parsed.origin;
+    if (
+      parsed.protocol !== 'https:' ||
+      parsed.username ||
+      parsed.password ||
+      parsed.search ||
+      parsed.hash ||
+      parsed.pathname !== '/'
+    ) {
+      return null;
+    }
+    return parsed.origin + '/';
   } catch {
     return null;
   }
@@ -39,94 +103,194 @@ export class CentralAuthWhatsappService {
     private readonly config: ConfigService,
   ) {}
 
-  /**
-   * Resolve a configuração ativa do canal central de autenticação do PedeHub.
-   * Prioriza a tabela centralizada (`platform_central_auth_whatsapp_config`) para permitir
-   * troca de número/provedor sem alterar código ou recompilar, com fallback para env vars.
-   * Completamente independente das instâncias transacionais dos lojistas.
-   */
-  async resolveConfig(): Promise<CentralAuthWhatsappRuntimeConfig> {
-    const envEnabled = this.config.get<string>('CENTRAL_AUTH_WHATSAPP_ENABLED') === 'true';
-    const envPilotRaw = this.config.get<string>('CENTRAL_AUTH_WHATSAPP_PILOT_STORE_IDS') ?? '';
-    const envPilotIds = [...new Set(envPilotRaw.split(',').map((s) => s.trim()).filter(Boolean))];
-    const envProvider = (this.config.get<string>('CENTRAL_AUTH_WHATSAPP_PROVIDER') ?? 'evolution_go').trim() as CentralAuthProviderKind;
-    const envBaseUrl = normalizeOriginUrl(this.config.get<string>('CENTRAL_AUTH_WHATSAPP_EVOLUTION_URL'));
-    const envInstanceId = this.config.get<string>('CENTRAL_AUTH_WHATSAPP_INSTANCE_ID')?.trim() || null;
-    const envToken = this.config.get<string>('CENTRAL_AUTH_WHATSAPP_TOKEN')?.trim() || null;
-    const envSenderPhone = this.config.get<string>('CENTRAL_AUTH_WHATSAPP_SENDER_PHONE')?.trim() || null;
-    const envSenderLabel = this.config.get<string>('CENTRAL_AUTH_WHATSAPP_SENDER_LABEL')?.trim() || 'PedeHub';
+  private getEnv = (key: string): string | undefined => {
+    const fromConfig = this.config?.get<string>(key);
+    return fromConfig !== undefined ? fromConfig : process.env[key];
+  };
 
+  /**
+   * Resolves central auth configuration with strict fail-closed precedence:
+   *  1. Global kill-switch (`CENTRAL_AUTH_WHATSAPP_ENABLED=true`), `APP_ENV` in {dev, production},
+   *     and `MAINTENANCE_MODE !== 'true'`.
+   *  2. Non-empty environment-specific pilot allowlist (`CENTRAL_AUTH_WHATSAPP_DEV_PILOT_STORE_IDS`
+   *     or `CENTRAL_AUTH_WHATSAPP_PROD_PILOT_STORE_IDS`).
+   *  3. Routing mode policy (`automatic`, `store_only`, `central_only`): OTP NEVER routes to a store.
+   *  4. DB table `platform_central_auth_whatsapp_config` (for the active `environment`).
+   *     - DB query error => FAIL CLOSED (never falls back to env).
+   *     - Existing DB row explicitly disabled / invalid => FAIL CLOSED (never falls back to env).
+   *     - Only when NO DB row exists (`data === null && error === null`) does it fall back to env.
+   *  5. Never accepts `WHATSAPP_EVOLUTION_GO_GLOBAL_KEY` and never reads `store_whatsapp_connections`.
+   */
+  async resolveConfigForStore(storeId?: string | null): Promise<CentralAuthResolution> {
+    const envRoutingMode = parseWhatsappRoutingMode(this.getEnv('CENTRAL_AUTH_WHATSAPP_ROUTING_MODE'));
+
+    if (!storeId || !UUID_RE.test(storeId.trim())) {
+      return { available: false, reason: 'invalid_store', routingMode: envRoutingMode };
+    }
+    const normalizedStoreId = storeId.trim().toLowerCase();
+
+    const appEnv = this.getEnv('APP_ENV')?.trim();
+    if (appEnv !== 'dev' && appEnv !== 'production') {
+      return { available: false, reason: 'unsupported_env', routingMode: envRoutingMode };
+    }
+
+    if (this.getEnv('MAINTENANCE_MODE') === 'true') {
+      return { available: false, reason: 'maintenance_mode', routingMode: envRoutingMode };
+    }
+
+    if (this.getEnv('CENTRAL_AUTH_WHATSAPP_ENABLED') !== 'true') {
+      return { available: false, reason: 'disabled', routingMode: envRoutingMode };
+    }
+
+    if (!envRoutingMode) {
+      return { available: false, reason: 'invalid_routing_mode', routingMode: null };
+    }
+
+    const envSender = resolveAllowedSenderForPurpose(envRoutingMode, 'consumer_auth_otp');
+    assertNeverStoreSenderForAuth(envSender);
+    if (envSender !== 'central') {
+      return { available: false, reason: 'routing_store_only', routingMode: envRoutingMode };
+    }
+
+    const pilotIds = centralPilotStoreIdsFor(this.getEnv);
+    if (pilotIds.length === 0 || !pilotIds.includes(normalizedStoreId)) {
+      return { available: false, reason: 'store_not_in_pilot', routingMode: envRoutingMode };
+    }
+
+    const globalKey = this.getEnv('WHATSAPP_EVOLUTION_GO_GLOBAL_KEY')?.trim() || '';
+
+    let dbRow: Record<string, any> | null = null;
     try {
       const db = this.supabase.getAdminClient();
       const { data, error } = await db
         .from('platform_central_auth_whatsapp_config')
-        .select('enabled, provider, sender_phone, sender_label, provider_base_url, instance_id, credentials_enc, pilot_store_ids')
-        .eq('id', 'default')
+        .select(
+          'enabled, provider, routing_mode, sender_phone, sender_label, provider_base_url, instance_id, credentials_enc',
+        )
+        .eq('environment', appEnv)
         .maybeSingle();
 
-      if (!error && data && data.provider && data.provider !== 'disabled') {
-        const dbToken = data.credentials_enc
-          ? decryptIntegrationSecret(String(data.credentials_enc), {
-              tenantId: 'platform',
-              storeId: 'central-auth',
-              provider: `central-auth:${String(data.instance_id ?? 'default')}`,
-              field: 'central_auth_whatsapp_token_enc',
-            })
-          : null;
-
-        const dbPilotIds = Array.isArray(data.pilot_store_ids)
-          ? data.pilot_store_ids.map((x: unknown) => String(x).trim()).filter(Boolean)
-          : [];
-
-        return {
-          enabled: envEnabled && Boolean(data.enabled),
-          provider: data.provider as CentralAuthProviderKind,
-          senderPhone: data.sender_phone ? String(data.sender_phone) : envSenderPhone,
-          senderLabel: data.sender_label ? String(data.sender_label) : envSenderLabel,
-          baseUrl: normalizeOriginUrl(data.provider_base_url ? String(data.provider_base_url) : null) ?? envBaseUrl,
-          instanceId: data.instance_id ? String(data.instance_id) : envInstanceId,
-          token: dbToken ?? envToken,
-          pilotStoreIds: dbPilotIds.length > 0 ? dbPilotIds : envPilotIds,
-        };
+      if (error) {
+        this.logger.warn('Central auth WhatsApp DB config query failed; failing closed.');
+        return { available: false, reason: 'db_error', routingMode: envRoutingMode };
       }
+      dbRow = data ?? null;
     } catch {
-      // Fail-closed para DB opcional durante bootstrap/testes; usa configuração de ambiente.
+      this.logger.warn('Central auth WhatsApp DB client unavailable; failing closed.');
+      return { available: false, reason: 'db_error', routingMode: envRoutingMode };
+    }
+
+    let effectiveRoutingMode: WhatsappChannelRoutingMode = envRoutingMode;
+    let baseUrl: string | null = null;
+    let instanceId: string | null = null;
+    let token: string | null = null;
+    let senderPhone: string | null = null;
+    let senderLabel = 'PedeHub';
+    let source: 'db' | 'env' = 'env';
+
+    if (dbRow !== null) {
+      source = 'db';
+      const dbRoutingMode = parseWhatsappRoutingMode(
+        typeof dbRow.routing_mode === 'string' ? dbRow.routing_mode : 'automatic',
+      );
+      if (!dbRoutingMode) {
+        return { available: false, reason: 'invalid_routing_mode', routingMode: null };
+      }
+      effectiveRoutingMode = dbRoutingMode;
+      const dbSender = resolveAllowedSenderForPurpose(dbRoutingMode, 'consumer_auth_otp');
+      assertNeverStoreSenderForAuth(dbSender);
+      if (dbSender !== 'central') {
+        return { available: false, reason: 'routing_store_only', routingMode: dbRoutingMode };
+      }
+
+      if (dbRow.enabled !== true || dbRow.provider !== 'evolution_go') {
+        return { available: false, reason: 'db_disabled', routingMode: dbRoutingMode };
+      }
+
+      baseUrl = validateStrictHttpsOrigin(
+        typeof dbRow.provider_base_url === 'string' ? dbRow.provider_base_url : null,
+      );
+      instanceId = typeof dbRow.instance_id === 'string' && dbRow.instance_id.trim() ? dbRow.instance_id.trim() : null;
+      senderPhone = typeof dbRow.sender_phone === 'string' && dbRow.sender_phone.trim() ? dbRow.sender_phone.trim() : null;
+      senderLabel = typeof dbRow.sender_label === 'string' && dbRow.sender_label.trim() ? dbRow.sender_label.trim() : 'PedeHub';
+
+      if (typeof dbRow.credentials_enc !== 'string' || !dbRow.credentials_enc.trim()) {
+        return { available: false, reason: 'invalid_credentials', routingMode: dbRoutingMode };
+      }
+      try {
+        token = decryptIntegrationSecret(dbRow.credentials_enc, {
+          tenantId: 'platform',
+          storeId: `central-auth:${appEnv}`,
+          provider: `central-auth:${instanceId ?? 'default'}`,
+          field: 'central_auth_whatsapp_token_enc',
+        });
+      } catch {
+        this.logger.warn('Central auth WhatsApp credential decryption failed; failing closed.');
+        return { available: false, reason: 'invalid_credentials', routingMode: dbRoutingMode };
+      }
+      if (!token || !token.trim()) {
+        return { available: false, reason: 'invalid_credentials', routingMode: dbRoutingMode };
+      }
+    } else {
+      const envProvider = (this.getEnv('CENTRAL_AUTH_WHATSAPP_PROVIDER') ?? 'disabled').trim();
+      if (envProvider !== 'evolution_go') {
+        return { available: false, reason: 'disabled', routingMode: envRoutingMode };
+      }
+      baseUrl = validateStrictHttpsOrigin(this.getEnv('CENTRAL_AUTH_WHATSAPP_EVOLUTION_URL'));
+      instanceId = this.getEnv('CENTRAL_AUTH_WHATSAPP_INSTANCE_ID')?.trim() || null;
+      token = this.getEnv('CENTRAL_AUTH_WHATSAPP_TOKEN')?.trim() || null;
+      senderPhone = this.getEnv('CENTRAL_AUTH_WHATSAPP_SENDER_PHONE')?.trim() || null;
+      senderLabel = this.getEnv('CENTRAL_AUTH_WHATSAPP_SENDER_LABEL')?.trim() || 'PedeHub';
+    }
+
+    if (!baseUrl) {
+      return { available: false, reason: 'invalid_provider_url', routingMode: effectiveRoutingMode };
+    }
+    if (!token || !token.trim()) {
+      return { available: false, reason: 'incomplete_config', routingMode: effectiveRoutingMode };
+    }
+    if (globalKey && token.trim() === globalKey) {
+      this.logger.warn('Central auth WhatsApp rejected global Evolution Go key.');
+      return { available: false, reason: 'global_key_forbidden', routingMode: effectiveRoutingMode };
+    }
+
+    try {
+      // Validates HTTPS origin constraint without contacting the provider.
+      new EvolutionGoAdapter(baseUrl, async () => null);
+    } catch {
+      return { available: false, reason: 'invalid_provider_url', routingMode: effectiveRoutingMode };
     }
 
     return {
-      enabled: envEnabled,
-      provider: envEnabled ? envProvider : 'disabled',
-      senderPhone: envSenderPhone,
-      senderLabel: envSenderLabel,
-      baseUrl: envBaseUrl,
-      instanceId: envInstanceId,
-      token: envToken,
-      pilotStoreIds: envPilotIds,
+      available: true,
+      environment: appEnv,
+      routingMode: effectiveRoutingMode,
+      provider: 'evolution_go',
+      senderPhone,
+      senderLabel,
+      baseUrl,
+      instanceId,
+      token: token.trim(),
+      source,
     };
   }
 
   async isAvailableForStore(storeId?: string | null): Promise<boolean> {
-    if (this.config.get<string>('MAINTENANCE_MODE') === 'true') return false;
-    const cfg = await this.resolveConfig();
-    if (!cfg.enabled || cfg.provider === 'disabled') return false;
-    if (!cfg.baseUrl || !cfg.token) return false;
-    if (cfg.pilotStoreIds.length > 0) {
-      if (!storeId || !cfg.pilotStoreIds.includes(storeId)) return false;
-    }
-    return true;
+    const resolved = await this.resolveConfigForStore(storeId);
+    return resolved.available;
   }
 
   /**
-   * Verifica assinatura Standard Webhooks enviada pelo Supabase GoTrue (v2.189+)
-   * no Send SMS Hook (`GOTRUE_HOOK_SEND_SMS_SECRETS`, formato `v1,whsec_<base64>`).
+   * Verifies Standard Webhooks HMAC-SHA256 signature sent by GoTrue v2.189+.
+   * Expects the EXACT raw request body bytes as UTF-8.
    */
   verifyGotrueHookSignature(
     headers: Record<string, string | string[] | undefined>,
     rawBody: string,
     nowMs = Date.now(),
   ): boolean {
-    const rawSecrets = this.config.get<string>('GOTRUE_HOOK_SEND_SMS_SECRETS')?.trim();
-    if (!rawSecrets) return false;
+    const rawSecrets = this.getEnv('GOTRUE_HOOK_SEND_SMS_SECRETS')?.trim();
+    if (!rawSecrets || !rawBody) return false;
 
     const getHeader = (name: string): string | null => {
       const val = headers[name] ?? headers[name.toLowerCase()];
@@ -134,10 +298,11 @@ export class CentralAuthWhatsappService {
       return typeof val === 'string' ? val : null;
     };
 
-    const webhookId = getHeader('webhook-id');
-    const webhookTimestamp = getHeader('webhook-timestamp');
-    const webhookSignature = getHeader('webhook-signature');
+    const webhookId = getHeader('webhook-id')?.trim();
+    const webhookTimestamp = getHeader('webhook-timestamp')?.trim();
+    const webhookSignature = getHeader('webhook-signature')?.trim();
     if (!webhookId || !webhookTimestamp || !webhookSignature) return false;
+    if (!/^\d+$/.test(webhookTimestamp)) return false;
 
     const tsSec = Number(webhookTimestamp);
     if (!Number.isFinite(tsSec) || Math.abs(nowMs / 1000 - tsSec) > 300) {
@@ -181,104 +346,48 @@ export class CentralAuthWhatsappService {
   }
 
   /**
-   * Envia o código OTP de verificação pelo canal central do PedeHub.
-   * Nunca registra o número, OTP ou token em logs.
+   * Dispatches an OTP via the homologated EvolutionGoAdapter using ONLY the central PedeHub sender.
+   * Re-validates pilot allowlist, environment, maintenance mode, routing mode, and DB/env config
+   * immediately before contacting the provider. Never logs phone, OTP, or token; never auto-retries
+   * ambiguous outcomes.
    */
-  async sendOtp(phoneDigitsOrE164: string, otpCode: string, fetchImpl: typeof fetch = fetch): Promise<void> {
-    const cfg = await this.resolveConfig();
-    if (!cfg.enabled || cfg.provider === 'disabled' || !cfg.baseUrl || !cfg.token) {
-      throw new ServiceUnavailableException('Canal central de verificação por WhatsApp indisponível no momento.');
+  async dispatchOtp(
+    input: { storeId: string; phone: string; otpCode: string },
+    requestImpl: typeof fetch = fetch,
+  ): Promise<TransportResult> {
+    const cfg = await this.resolveConfigForStore(input.storeId);
+    if (!cfg.available) {
+      return { state: 'suppressed' };
+    }
+    const sender = resolveAllowedSenderForPurpose(cfg.routingMode, 'consumer_auth_otp');
+    assertNeverStoreSenderForAuth(sender);
+    if (sender !== 'central') {
+      return { state: 'suppressed' };
     }
 
-    const digits = phoneDigitsOrE164.replace(/\D/g, '');
-    if (!/^[0-9]{10,15}$/.test(digits) || !/^\d{4,10}$/.test(otpCode.trim())) {
-      throw new ServiceUnavailableException('Parâmetros inválidos para envio do código de verificação.');
+    if (!/^\d{6}$/.test(input.otpCode.trim())) {
+      return { state: 'failed', reason: 'rejected' };
     }
 
-    const message = `${cfg.senderLabel}: seu código de verificação é *${otpCode.trim()}*. Ele expira em poucos minutos. Nunca compartilhe este código com terceiros.`;
+    const message = `${cfg.senderLabel}: seu código de verificação é ${input.otpCode.trim()}. Ele expira em poucos minutos. Nunca compartilhe este código.`;
+    const adapter = new EvolutionGoAdapter(
+      cfg.baseUrl,
+      async (id) => (id === 'central-auth' ? cfg.token : null),
+      requestImpl,
+    );
 
-    if (cfg.provider === 'evolution_go') {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 6000);
-      try {
-        const res = await fetchImpl(`${cfg.baseUrl}/send/text`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            apikey: cfg.token,
-          },
-          body: JSON.stringify({
-            number: digits,
-            text: message,
-          }),
-          redirect: 'error',
-          signal: controller.signal,
-        });
-        if (!res.ok) {
-          this.logger.warn(`Central auth WhatsApp dispatch failed with status ${res.status}`);
-          throw new ServiceUnavailableException('Não foi possível enviar o código no WhatsApp no momento.');
-        }
-      } catch (err) {
-        if (err instanceof ServiceUnavailableException) throw err;
-        this.logger.warn('Central auth WhatsApp provider unreachable');
-        throw new ServiceUnavailableException('Serviço de verificação por WhatsApp temporariamente indisponível.');
-      } finally {
-        clearTimeout(timeout);
-      }
-      return;
+    const result = await adapter.sendText({
+      storeId: 'central-auth',
+      phone: input.phone,
+      text: message,
+    });
+
+    if (result.state === 'uncertain') {
+      this.logger.warn('Central auth WhatsApp OTP dispatch returned uncertain state; no auto-retry.');
+    } else if (result.state === 'failed') {
+      this.logger.warn(`Central auth WhatsApp OTP dispatch failed (${result.reason}).`);
     }
 
-    if (cfg.provider === 'meta_cloud') {
-      if (!cfg.instanceId) {
-        throw new ServiceUnavailableException('Configuração do remetente Meta Cloud incompleta.');
-      }
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 6000);
-      try {
-        const res = await fetchImpl(`${cfg.baseUrl}/v21.0/${encodeURIComponent(cfg.instanceId)}/messages`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${cfg.token}`,
-          },
-          body: JSON.stringify({
-            messaging_product: 'whatsapp',
-            to: digits,
-            type: 'template',
-            template: {
-              name: this.config.get<string>('CENTRAL_AUTH_META_TEMPLATE_NAME')?.trim() || 'pedehub_auth_otp',
-              language: { code: 'pt_BR' },
-              components: [
-                {
-                  type: 'body',
-                  parameters: [{ type: 'text', text: otpCode.trim() }],
-                },
-                {
-                  type: 'button',
-                  sub_type: 'url',
-                  index: '0',
-                  parameters: [{ type: 'text', text: otpCode.trim() }],
-                },
-              ],
-            },
-          }),
-          redirect: 'error',
-          signal: controller.signal,
-        });
-        if (!res.ok) {
-          this.logger.warn(`Central auth Meta Cloud dispatch failed with status ${res.status}`);
-          throw new ServiceUnavailableException('Não foi possível enviar o código no WhatsApp no momento.');
-        }
-      } catch (err) {
-        if (err instanceof ServiceUnavailableException) throw err;
-        this.logger.warn('Central auth Meta Cloud provider unreachable');
-        throw new ServiceUnavailableException('Serviço de verificação por WhatsApp temporariamente indisponível.');
-      } finally {
-        clearTimeout(timeout);
-      }
-      return;
-    }
-
-    throw new ServiceUnavailableException('Provedor de verificação por WhatsApp não configurado.');
+    return result;
   }
 }

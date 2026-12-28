@@ -3,6 +3,7 @@ import { EntitlementsService } from '../../core/guards/entitlements.service.js';
 import { connectionConfig } from './connection.js';
 
 export function sendConfig(storeId:string) {
+  if (process.env.CENTRAL_AUTH_WHATSAPP_ROUTING_MODE?.trim()==='central_only') return null;
   if (process.env.WHATSAPP_SEND_ENABLED!=='true'||process.env.WHATSAPP_WORKER_ENABLED!=='true') return null;
   const connection=connectionConfig(storeId);
   if(!connection)return null;

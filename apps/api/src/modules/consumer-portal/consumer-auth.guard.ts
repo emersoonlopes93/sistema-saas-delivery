@@ -46,22 +46,35 @@ export class ConsumerAuthRateGuard implements CanActivate {
       return true;
     }
     const request = context.switchToHttp().getRequest();
+    const path = String(request.originalUrl || request.url || '').split('?')[0];
+    // GoTrue Send SMS Hook is authenticated by Standard Webhooks HMAC + DB replay protection
+    // + atomic per-phone/IP/store authorization, not by caller IP (GoTrue uses a single internal IP).
+    // Read-only phone/status is called by the storefront BFF for every visitor behind a shared server IP.
+    if (
+      path.endsWith('/public/customer-auth/hooks/send-sms') ||
+      path.endsWith('/public/customer-auth/phone/status')
+    ) {
+      return true;
+    }
     const now = Date.now();
     const ip = String(request.ip || request.socket?.remoteAddress || 'unknown');
-    let bucket = this.buckets.get(ip);
+    const isJarCheck = path.endsWith('/public/customer-auth/jar-check');
+    const bucketKey = isJarCheck ? `jar:${ip}` : ip;
+    const maxPerMinute = isJarCheck ? 600 : 25;
+    let bucket = this.buckets.get(bucketKey);
     if (!bucket || bucket.until <= now) {
       if (this.buckets.size >= 10000) {
         for (const [key, value] of this.buckets) {
           if (value.until <= now) this.buckets.delete(key);
         }
       }
-      if (this.buckets.size >= 10000 && !this.buckets.has(ip)) {
+      if (this.buckets.size >= 10000 && !this.buckets.has(bucketKey)) {
         throw new HttpException('Muitas tentativas. Aguarde um minuto.', 429);
       }
       bucket = { until: now + 60_000, count: 0 };
-      this.buckets.set(ip, bucket);
+      this.buckets.set(bucketKey, bucket);
     }
-    if (++bucket.count > 25) {
+    if (++bucket.count > maxPerMinute) {
       throw new HttpException('Muitas tentativas. Aguarde um minuto.', 429);
     }
     return true;

@@ -1,6 +1,6 @@
 import { whatsappCheckoutAvailable } from '../transactional-whatsapp/activation.js';
 import { normalizeBrazilianWhatsappPhone } from '../transactional-whatsapp/policy.js';
-import { pizzaHistoricalDescription } from '@saas/contracts';
+import { normalizeBrazilianMobileDigits, pizzaHistoricalDescription } from '@saas/contracts';
 import {
   BadRequestException,
   ConflictException,
@@ -899,20 +899,24 @@ export class OrdersService {
       }
     }
     const orderId = (data as any)?.id ? String((data as any).id) : null;
-    const publicToken = (data as any)?.public_token ? String((data as any).public_token) : null;
+    const publicToken = (data as any)?.publicToken
+      ? String((data as any).publicToken)
+      : (data as any)?.public_token
+        ? String((data as any).public_token)
+        : null;
     let claimProof: string | undefined;
-    if (orderId && publicToken && input.customer?.phone) {
+    if (!authenticatedConsumer && orderId && publicToken && input.customer?.phone) {
+      const mobileDigits = normalizeBrazilianMobileDigits(String(input.customer.phone));
       const rawKey =
         process.env.CONSUMER_CLAIM_PROOF_SECRET?.trim() ||
         process.env.SUPABASE_SECRET_KEY?.trim() ||
         process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ||
         '';
-      if (rawKey) {
+      if (mobileDigits && rawKey) {
         const key = createHash('sha256').update(`pedehub-guest-claim-v1:${rawKey}`, 'utf8').digest();
-        const phoneDigits = String(input.customer.phone).replace(/\D/g, '');
-        const exp = Math.floor(Date.now() / 1000) + 86400;
+        const exp = Math.floor(Date.now() / 1000) + 7200;
         const payload = Buffer.from(
-          JSON.stringify({ o: orderId, t: publicToken, tn: tenant.id, s: store.id, p: phoneDigits, exp }),
+          JSON.stringify({ v: 1, o: orderId, t: publicToken, tn: tenant.id, s: store.id, p: mobileDigits, exp }),
           'utf8',
         ).toString('base64url');
         const sig = createHmac('sha256', key).update(payload, 'utf8').digest('base64url');

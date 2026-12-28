@@ -224,7 +224,10 @@ export async function consumerBffAuth<T = any>(
       headers: {
         'Content-Type': 'application/json',
         ...(csrf ? { 'x-consumer-csrf': csrf } : {}),
-        ...(endpoint === 'update-password' && inMemorySession?.consumer?.id
+        ...((endpoint === 'update-password' ||
+          endpoint === 'phone/link/send-otp' ||
+          endpoint === 'phone/link/verify-otp') &&
+        inMemorySession?.consumer?.id
           ? { 'x-consumer-id': inMemorySession.consumer.id }
           : {}),
       },

@@ -1,4 +1,16 @@
-import { BadRequestException, Body, Controller, Get, Header, Post, Query, Req, UseGuards } from '@nestjs/common';
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Get,
+  Header,
+  HttpCode,
+  Post,
+  Query,
+  Req,
+  UnauthorizedException,
+  UseGuards,
+} from '@nestjs/common';
 import {
   consumerForgotPasswordSchema,
   consumerJarCheckSchema,
@@ -150,21 +162,26 @@ export class ConsumerAuthController {
   @UseGuards(ConsumerAuthGuard)
   @Header('Cache-Control', 'no-store')
   verifyLinkPhoneOtp(@Req() req: any, @Body() body: unknown) {
-    const parsed = consumerLinkPhoneVerifySchema.safeParse(body);
+    const rawBody = body && typeof body === 'object' ? (body as Record<string, unknown>) : {};
+    const jarId = typeof rawBody.jarId === 'string' ? rawBody.jarId : null;
+    const { jarId: _ignored, ...rest } = rawBody;
+    const parsed = consumerLinkPhoneVerifySchema.safeParse(rest);
     if (!parsed.success) {
       throw new BadRequestException(parsed.error.issues[0]?.message || 'Código de verificação inválido');
     }
-    return this.consumerAuth.verifyLinkPhoneOtp(req.consumer, parsed.data);
+    return this.consumerAuth.verifyLinkPhoneOtp(req.consumer, parsed.data, jarId);
   }
 
   @Post('hooks/send-sms')
+  @HttpCode(200)
   @Header('Cache-Control', 'no-store')
-  sendSmsHook(@Req() req: any, @Body() body: any) {
-    const rawBody = Buffer.isBuffer(req.rawBody)
-      ? req.rawBody.toString('utf8')
-      : typeof req.rawBody === 'string'
-        ? req.rawBody
-        : JSON.stringify(body ?? {});
-    return this.consumerAuth.handleGotrueSendSmsHook(req.headers ?? {}, rawBody, body);
+  sendSmsHook(@Req() req: any) {
+    if (!Buffer.isBuffer(req.rawBody) || req.rawBody.length === 0 || req.rawBody.length > 32768) {
+      throw new UnauthorizedException('Payload bruto do webhook ausente ou inválido.');
+    }
+    return this.consumerAuth.handleGotrueSendSmsHook(
+      req.headers ?? {},
+      req.rawBody.toString('utf8'),
+    );
   }
 }

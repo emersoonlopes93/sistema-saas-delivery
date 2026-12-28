@@ -97,17 +97,18 @@ export function ConsumerPortalDrawer({
   const storePrefix = `/customer-portal/menu/${encodeURIComponent(tenantSlug)}/${encodeURIComponent(storeSlug)}`;
 
   const [tab, setTab] = useState<PortalTab>(initialTab);
-  const [authMode, setAuthMode] = useState<AuthMode>('phone');
-  const [phoneAuthAvailable, setPhoneAuthAvailable] = useState<boolean>(true);
+  const [authMode, setAuthMode] = useState<AuthMode>('login');
+  const [phoneAuthAvailable, setPhoneAuthAvailable] = useState<boolean | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState('');
   const [authMessage, setAuthMessage] = useState('');
 
-  // Link phone for existing email+password accounts
+  // Link phone for existing email+password accounts (or changing verified phone)
   const [linkPhone, setLinkPhone] = useState('');
   const [linkCode, setLinkCode] = useState('');
   const [linkStep, setLinkStep] = useState<'idle' | 'code'>('idle');
   const [linkBusy, setLinkBusy] = useState(false);
+  const [showChangeVerifiedPhone, setShowChangeVerifiedPhone] = useState(false);
   const [pendingGuestClaim, setPendingGuestClaim] = useState<{
     publicToken: string;
     claimProof: string;
@@ -295,7 +296,9 @@ export function ConsumerPortalDrawer({
     void consumerPhoneAuthAvailable(tenantSlug, storeSlug).then((available) => {
       if (!cancelled) {
         setPhoneAuthAvailable(available);
-        if (!available && !session) {
+        if (available && !session) {
+          setAuthMode((prev) => (prev === 'login' ? 'phone' : prev));
+        } else if (!available && !session) {
           setAuthMode((prev) => (prev === 'phone' ? 'login' : prev));
         }
       }
@@ -587,11 +590,12 @@ export function ConsumerPortalDrawer({
     setPortalError('');
     setPortalNotice('');
     try {
+      const isVerifiedPhone = Boolean(profile?.phoneVerified || session?.consumer.phoneVerified);
       const updated = await consumerApiFetch<ConsumerProfile>('/customer-portal/me', {
         method: 'PATCH',
         body: JSON.stringify({
-          fullName: profName,
-          phone: profPhone.trim() || null,
+          ...(profName.trim().length >= 2 ? { fullName: profName.trim() } : {}),
+          ...(!isVerifiedPhone ? { phone: profPhone.trim() || null } : {}),
           marketingOptIn: profMarketing,
           whatsappOptIn: profWhatsapp,
           pushOptIn: profPush,
@@ -632,15 +636,17 @@ export function ConsumerPortalDrawer({
         {!session ? (
           <div className="portal-auth-box">
             <div className="portal-auth-tabs" role="tablist">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={authMode === 'phone'}
-                className={authMode === 'phone' ? 'portal-tab active' : 'portal-tab'}
-                onClick={() => { setAuthMode('phone'); setAuthError(''); setAuthMessage(''); }}
-              >
-                Celular (WhatsApp)
-              </button>
+              {phoneAuthAvailable === true && (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={authMode === 'phone'}
+                  className={authMode === 'phone' ? 'portal-tab active' : 'portal-tab'}
+                  onClick={() => { setAuthMode('phone'); setAuthError(''); setAuthMessage(''); }}
+                >
+                  Celular (WhatsApp)
+                </button>
+              )}
               <button
                 type="button"
                 role="tab"
@@ -648,7 +654,7 @@ export function ConsumerPortalDrawer({
                 className={authMode === 'login' ? 'portal-tab active' : 'portal-tab'}
                 onClick={() => { setAuthMode('login'); setAuthError(''); setAuthMessage(''); }}
               >
-                E-mail e senha
+                {phoneAuthAvailable === true ? 'E-mail e senha' : 'Entrar'}
               </button>
               <button
                 type="button"
@@ -670,22 +676,15 @@ export function ConsumerPortalDrawer({
               </button>
             </div>
 
-            {authMode === 'phone' ? (
-              <>
-                {!phoneAuthAvailable && (
-                  <p className="hint" style={{ marginBottom: 8 }}>
-                    Verificação por WhatsApp indisponível no momento. Você pode finalizar seu pedido como visitante ou entrar com e-mail e senha.
-                  </p>
-                )}
-                <PhoneOtpAuthBox
-                  tenantSlug={tenantSlug}
-                  storeSlug={storeSlug}
-                  onAuthenticated={(consumer) => {
-                    onSessionChange({ authenticated: true, consumer });
-                  }}
-                  onFallbackEmail={() => setAuthMode('login')}
-                />
-              </>
+            {authMode === 'phone' && phoneAuthAvailable === true ? (
+              <PhoneOtpAuthBox
+                tenantSlug={tenantSlug}
+                storeSlug={storeSlug}
+                onAuthenticated={(consumer) => {
+                  onSessionChange({ authenticated: true, consumer });
+                }}
+                onFallbackEmail={() => setAuthMode('login')}
+              />
             ) : (
             <>
             {authError && <p role="alert" className="state">{authError}</p>}
@@ -1229,15 +1228,47 @@ export function ConsumerPortalDrawer({
               <div className="portal-section">
                 <form className="portal-subform" onSubmit={(e) => void handleSaveProfile(e)}>
                   <h3>Perfil e privacidade</h3>
-                  <p className="hint">E-mail: {profile?.email || session.consumer.email}</p>
+                  {(profile?.email || session.consumer.email) && (
+                    <p className="hint">E-mail: {profile?.email || session.consumer.email}</p>
+                  )}
                   <label>
                     Nome completo
-                    <input value={profName} onChange={(e) => setProfName(e.target.value)} required minLength={2} />
+                    <input value={profName} onChange={(e) => setProfName(e.target.value)} minLength={2} />
                   </label>
-                  <label>
-                    Telefone
-                    <input value={profPhone} onChange={(e) => setProfPhone(e.target.value)} placeholder="11999999999" />
-                  </label>
+                  {profile?.phoneVerified || session.consumer.phoneVerified ? (
+                    <div className="portal-card" data-testid="verified-phone-readonly">
+                      <div className="portal-card-head">
+                        <strong>Celular verificado</strong>
+                        <span className="pill">Confirmado</span>
+                      </div>
+                      <p className="hint">
+                        {formatBrazilianPhoneMask(profile?.phone || session.consumer.phone || '')}
+                      </p>
+                      {phoneAuthAvailable === true && !showChangeVerifiedPhone && (
+                        <button
+                          type="button"
+                          className="link"
+                          onClick={() => {
+                            setShowChangeVerifiedPhone(true);
+                            setLinkStep('idle');
+                            setLinkPhone('');
+                            setLinkCode('');
+                          }}
+                        >
+                          Trocar celular verificado
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <label>
+                      Telefone de contato (não verificado)
+                      <input
+                        value={profPhone}
+                        onChange={(e) => setProfPhone(formatBrazilianPhoneMask(e.target.value))}
+                        placeholder="(11) 99999-9999"
+                      />
+                    </label>
+                  )}
                   <label className="checkbox-row">
                     <input type="checkbox" checked={profMarketing} onChange={(e) => setProfMarketing(e.target.checked)} />
                     <span>Receber ofertas e cupons por e-mail</span>
@@ -1289,9 +1320,14 @@ export function ConsumerPortalDrawer({
                   </div>
                 )}
 
-                {!session.consumer.phoneVerified && (
+                {phoneAuthAvailable === true &&
+                  (!(profile?.phoneVerified || session.consumer.phoneVerified) || showChangeVerifiedPhone) && (
                   <div className="portal-subform" data-testid="link-phone-section">
-                    <h4>Vincular celular pelo WhatsApp</h4>
+                    <h4>
+                      {profile?.phoneVerified || session.consumer.phoneVerified
+                        ? 'Trocar celular verificado'
+                        : 'Vincular celular pelo WhatsApp'}
+                    </h4>
                     <p className="hint">
                       Associe um número verificado para entrar sem senha nas próximas compras.
                     </p>
@@ -1307,14 +1343,18 @@ export function ConsumerPortalDrawer({
                         <button
                           type="button"
                           className="secondary"
-                          disabled={linkBusy || linkPhone.replace(/\D/g, '').length < 10}
+                          disabled={linkBusy || linkPhone.replace(/\D/g, '').length < 11}
                           onClick={() => {
                             void (async () => {
                               setLinkBusy(true);
                               setPortalError('');
                               setPortalNotice('');
                               try {
-                                await consumerBffAuth('phone/link/send-otp', { phone: linkPhone });
+                                await consumerBffAuth('phone/link/send-otp', {
+                                  phone: linkPhone,
+                                  tenantSlug,
+                                  storeSlug,
+                                });
                                 setLinkStep('code');
                                 setPortalNotice('Código enviado no seu WhatsApp!');
                               } catch (err) {
@@ -1350,13 +1390,22 @@ export function ConsumerPortalDrawer({
                               try {
                                 const res = await consumerBffAuth<{ linked: boolean; consumer: ConsumerProfile }>(
                                   'phone/link/verify-otp',
-                                  { phone: linkPhone, code: linkCode },
+                                  {
+                                    phone: linkPhone,
+                                    code: linkCode,
+                                    tenantSlug,
+                                    storeSlug,
+                                  },
                                 );
                                 if (res?.consumer) {
-                                  onSessionChange({ authenticated: true, consumer: res.consumer });
+                                  setProfile(res.consumer);
+                                  const nextSession: ConsumerSession = { authenticated: true, consumer: res.consumer };
+                                  saveConsumerSession(nextSession, { bumpEpoch: false });
+                                  onSessionChange(nextSession);
                                 }
                                 setLinkStep('idle');
                                 setLinkCode('');
+                                setShowChangeVerifiedPhone(false);
                                 setPortalNotice('Celular verificado e vinculado à sua conta!');
                               } catch (err) {
                                 setPortalError(err instanceof Error ? err.message : 'Código inválido ou expirado.');

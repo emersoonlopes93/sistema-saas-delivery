@@ -48,6 +48,7 @@ export async function POST(req: Request) {
     consumer: payload.consumer,
     csrfToken,
     ...(payload.claimedOrder ? { claimedOrder: payload.claimedOrder } : {}),
+    ...(payload.claimOrderError ? { claimOrderError: payload.claimOrderError } : {}),
   });
   attachConsumerCookies(res, req, {
     accessToken: payload.accessToken,

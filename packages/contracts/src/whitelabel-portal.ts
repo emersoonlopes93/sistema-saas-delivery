@@ -322,11 +322,19 @@ const requiredBrazilianMobileDigits = z
   .transform((value) => normalizeBrazilianMobileDigits(value) ?? '')
   .refine((value) => /^55[1-9][0-9]9[0-9]{8}$/.test(value), 'Informe um número de celular válido com DDD');
 
+export const whatsappChannelRoutingModeSchema = z.enum(['automatic', 'store_only', 'central_only']);
+export type WhatsappChannelRoutingMode = z.infer<typeof whatsappChannelRoutingModeSchema>;
+
 export const consumerPhoneOtpSendSchema = z
   .object({
     phone: requiredBrazilianMobileDigits,
-    tenantSlug: z.string().trim().min(1).max(80).optional(),
-    storeSlug: z.string().trim().min(1).max(80).optional(),
+    tenantSlug: z.string().trim().min(1, 'Loja inválida').max(80),
+    storeSlug: z.string().trim().min(1, 'Loja inválida').max(80),
+    acceptPrivacy: z.literal(true, {
+      errorMap: () => ({
+        message: 'Confirme ciência da política de privacidade para receber o código de acesso',
+      }),
+    }),
   })
   .strict();
 export type ConsumerPhoneOtpSendInput = z.infer<typeof consumerPhoneOtpSendSchema>;
@@ -338,13 +346,14 @@ export const consumerPhoneOtpVerifySchema = z
       .string()
       .trim()
       .regex(/^\d{6}$/, 'Informe o código de 6 dígitos enviado no WhatsApp'),
+    tenantSlug: z.string().trim().min(1, 'Loja inválida').max(80),
+    storeSlug: z.string().trim().min(1, 'Loja inválida').max(80),
     fullName: z
       .string()
       .trim()
       .min(2, 'Nome deve ter pelo menos 2 caracteres')
       .max(160)
       .optional(),
-    acceptPrivacy: z.boolean().optional(),
     marketingOptIn: z.boolean().optional().default(false),
     whatsappOptIn: z.boolean().optional().default(false),
     pushOptIn: z.boolean().optional().default(false),
@@ -363,6 +372,8 @@ export type ConsumerPhoneOtpVerifyInput = z.infer<typeof consumerPhoneOtpVerifyS
 export const consumerLinkPhoneSendSchema = z
   .object({
     phone: requiredBrazilianMobileDigits,
+    tenantSlug: z.string().trim().min(1, 'Loja inválida').max(80),
+    storeSlug: z.string().trim().min(1, 'Loja inválida').max(80),
   })
   .strict();
 export type ConsumerLinkPhoneSendInput = z.infer<typeof consumerLinkPhoneSendSchema>;
@@ -374,6 +385,8 @@ export const consumerLinkPhoneVerifySchema = z
       .string()
       .trim()
       .regex(/^\d{6}$/, 'Informe o código de 6 dígitos enviado no WhatsApp'),
+    tenantSlug: z.string().trim().min(1, 'Loja inválida').max(80),
+    storeSlug: z.string().trim().min(1, 'Loja inválida').max(80),
   })
   .strict();
 export type ConsumerLinkPhoneVerifyInput = z.infer<typeof consumerLinkPhoneVerifySchema>;

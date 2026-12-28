@@ -135,6 +135,7 @@ export function CheckoutPanel({
   const [pixPayerEmail, setPixPayerEmail] = useState("");
   const [phoneAuthAvailable, setPhoneAuthAvailable] = useState(false);
   const [guestClaimLinked, setGuestClaimLinked] = useState(false);
+  const [guestClaimError, setGuestClaimError] = useState("");
   const [confirmedPhone, setConfirmedPhone] = useState("");
   const [confirmedName, setConfirmedName] = useState("");
 
@@ -1030,6 +1031,7 @@ export function CheckoutPanel({
       }
       setConfirmed({ ...data, onlinePix });
       setGuestClaimLinked(false);
+      setGuestClaimError("");
       setConfirmedPhone(String(payload?.customer?.phone ?? ""));
       setConfirmedName(String(payload?.customer?.name ?? ""));
       if (!consumerSession && data?.publicToken && data?.claimProof) {
@@ -1075,29 +1077,22 @@ export function CheckoutPanel({
           {...{ view: "checkout" }}
         />
       )}
-      <form
-        ref={formRef}
-        className="sheet-inner checkout-form"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void submit(event.currentTarget);
-        }}
-      >
-        <div className="sheet-head">
-          <div>
-            <small>FINALIZAR PEDIDO</small>
-            <h2>{confirmed ? "Pedido enviado" : "Revise e confirme"}</h2>
+      {confirmed ? (
+        <div className="sheet-inner checkout-form">
+          <div className="sheet-head">
+            <div>
+              <small>FINALIZAR PEDIDO</small>
+              <h2>Pedido enviado</h2>
+            </div>
+            <button
+              type="button"
+              className="icon"
+              onClick={onClose}
+              aria-label="Fechar checkout"
+            >
+              ×
+            </button>
           </div>
-          <button
-            type="button"
-            className="icon"
-            onClick={onClose}
-            aria-label="Fechar checkout"
-          >
-            ×
-          </button>
-        </div>
-        {confirmed ? (
           <section className="confirmation">
             <p className="confirmation-mark" aria-hidden="true">✓</p>
             <h3>Seu pedido foi enviado para a loja.</h3>
@@ -1173,7 +1168,7 @@ export function CheckoutPanel({
               <span>Aguardando confirmação da loja.</span>
               <span>Pagamento: {pixCharge?.status === "confirmed" ? "confirmado" : "pendente"}.</span>
             </p>
-            {!consumerSession && confirmed.claimProof && phoneAuthAvailable && !guestClaimLinked && (
+            {!consumerSession && tenantSlug && storeSlug && confirmed.claimProof && phoneAuthAvailable && !guestClaimLinked && !guestClaimError && (
               <div
                 className="portal-card"
                 data-testid="guest-post-checkout-verify"
@@ -1195,13 +1190,20 @@ export function CheckoutPanel({
                     claimProof: confirmed.claimProof,
                   }}
                   submitLabel="Confirmar celular e salvar pedido"
-                  onAuthenticated={(consumer) => {
+                  onAuthenticated={(consumer, result) => {
                     saveConsumerSession({ authenticated: true, consumer });
-                    setGuestClaimLinked(true);
-                    try {
-                      sessionStorage.removeItem(`pedehub_last_guest_claim_${tenantSlug}_${storeSlug}`);
-                    } catch {
-                      // Ignore
+                    if (result?.claimedOrder && (result.claimedOrder as any).claimed === true) {
+                      setGuestClaimLinked(true);
+                      try {
+                        sessionStorage.removeItem(`pedehub_last_guest_claim_${tenantSlug}_${storeSlug}`);
+                      } catch {
+                        // Ignore
+                      }
+                    } else {
+                      setGuestClaimError(
+                        result?.claimOrderError ||
+                          "Conta acessada, mas não foi possível vincular este pedido automaticamente.",
+                      );
                     }
                   }}
                 />
@@ -1212,13 +1214,41 @@ export function CheckoutPanel({
                 Celular confirmado! Pedido #{confirmed.orderNumber} salvo na sua conta.
               </p>
             )}
+            {guestClaimError && (
+              <p role="alert" className="state" data-testid="guest-post-checkout-claim-error">
+                {guestClaimError}
+              </p>
+            )}
             <div className="confirmation-actions" data-testid="checkout-confirmation-actions">
               <Link className="primary full" href={`/order/${confirmed.publicToken}`}>Acompanhar pedido</Link>
               {open && confirmed.publicToken && <ConfirmedOrderWhatsapp token={confirmed.publicToken} orderNumber={confirmed.orderNumber} storePhone={storePhone} />}
               <button type="button" className="link" onClick={onClose}>Voltar ao cardápio</button>
             </div>
           </section>
-        ) : (
+        </div>
+      ) : (
+        <form
+          ref={formRef}
+          className="sheet-inner checkout-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void submit(event.currentTarget);
+          }}
+        >
+          <div className="sheet-head">
+            <div>
+              <small>FINALIZAR PEDIDO</small>
+              <h2>Revise e confirme</h2>
+            </div>
+            <button
+              type="button"
+              className="icon"
+              onClick={onClose}
+              aria-label="Fechar checkout"
+            >
+              ×
+            </button>
+          </div>
           <>
             {error && (
               <p role="alert" className="state">
@@ -1903,8 +1933,8 @@ export function CheckoutPanel({
               })()
             )}
           </>
-        )}
-      </form>
+        </form>
+      )}
     </dialog>
   );
 }

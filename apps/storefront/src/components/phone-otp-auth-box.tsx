@@ -7,6 +7,11 @@ import {
   type ConsumerProfile,
 } from '@/lib/consumer-session';
 
+export interface PhoneOtpAuthResult {
+  claimedOrder?: Record<string, unknown> | null;
+  claimOrderError?: string | null;
+}
+
 export function PhoneOtpAuthBox({
   tenantSlug,
   storeSlug,
@@ -17,18 +22,19 @@ export function PhoneOtpAuthBox({
   onAuthenticated,
   onFallbackEmail,
 }: {
-  tenantSlug?: string;
-  storeSlug?: string;
+  tenantSlug: string;
+  storeSlug: string;
   initialPhone?: string;
   initialName?: string;
   claimOrder?: { publicToken: string; claimProof: string } | null;
   submitLabel?: string;
-  onAuthenticated: (consumer: ConsumerProfile, claimedOrder?: Record<string, unknown> | null) => void;
+  onAuthenticated: (consumer: ConsumerProfile, result?: PhoneOtpAuthResult) => void;
   onFallbackEmail?: () => void;
 }) {
   const [phone, setPhone] = useState(() => (initialPhone ? formatBrazilianPhoneMask(initialPhone) : ''));
   const [code, setCode] = useState('');
   const [fullName, setFullName] = useState(initialName);
+  const [acceptPrivacy, setAcceptPrivacy] = useState(false);
   const [step, setStep] = useState<'phone' | 'code'>('phone');
   const [cooldown, setCooldown] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -49,8 +55,15 @@ export function PhoneOtpAuthBox({
     return () => clearInterval(timer);
   }, [cooldown]);
 
+  const phoneDigitsLen = phone.replace(/\D/g, '').length;
+
   const handleSendCode = async (e?: React.FormEvent) => {
     e?.preventDefault();
+    e?.stopPropagation();
+    if (!acceptPrivacy) {
+      setError('Confirme ciência da política de privacidade para receber o código.');
+      return;
+    }
     setBusy(true);
     setError('');
     setInfo('');
@@ -59,13 +72,18 @@ export function PhoneOtpAuthBox({
         'phone/send-otp',
         {
           phone,
-          ...(tenantSlug ? { tenantSlug } : {}),
-          ...(storeSlug ? { storeSlug } : {}),
+          tenantSlug,
+          storeSlug,
+          acceptPrivacy: true,
         },
       );
+      if (!res?.sent) {
+        setError('Não foi possível confirmar o envio do código agora. Você pode continuar como visitante.');
+        return;
+      }
       setStep('code');
-      setCooldown(res?.retryAfterSeconds ?? 60);
-      setInfo(res?.message || 'Enviamos um código de 6 dígitos no seu WhatsApp.');
+      setCooldown(res.retryAfterSeconds ?? 60);
+      setInfo(res.message || 'Código de 6 dígitos enviado para o seu WhatsApp.');
     } catch (err) {
       setError(
         err instanceof Error
@@ -79,6 +97,7 @@ export function PhoneOtpAuthBox({
 
   const handleVerifyCode = async (e: React.FormEvent) => {
     e.preventDefault();
+    e.stopPropagation();
     setBusy(true);
     setError('');
     try {
@@ -86,15 +105,20 @@ export function PhoneOtpAuthBox({
         authenticated: boolean;
         consumer: ConsumerProfile;
         claimedOrder?: Record<string, unknown> | null;
+        claimOrderError?: string | null;
       }>('phone/verify-otp', {
         phone,
+        tenantSlug,
+        storeSlug,
         code: code.replace(/\D/g, '').slice(0, 6),
         ...(fullName.trim().length >= 2 ? { fullName: fullName.trim() } : {}),
-        acceptPrivacy: true,
         ...(claimOrder ? { claimOrder } : {}),
       });
       if (res?.authenticated && res?.consumer) {
-        onAuthenticated(res.consumer, res.claimedOrder ?? null);
+        onAuthenticated(res.consumer, {
+          claimedOrder: res.claimedOrder ?? null,
+          claimOrderError: res.claimOrderError ?? null,
+        });
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Código inválido ou expirado.');
@@ -130,7 +154,22 @@ export function PhoneOtpAuthBox({
               required
             />
           </label>
-          <button type="submit" className="primary full" disabled={busy}>
+          <label className="checkbox-row">
+            <input
+              type="checkbox"
+              checked={acceptPrivacy}
+              onChange={(e) => setAcceptPrivacy(e.target.checked)}
+              required
+            />
+            <span>
+              Concordo com a Política de Privacidade para criar ou acessar minha conta. O código no WhatsApp é exclusivo para verificação de acesso (sem mensagens promocionais).
+            </span>
+          </label>
+          <button
+            type="submit"
+            className="primary full"
+            disabled={busy || !acceptPrivacy || phoneDigitsLen < 11}
+          >
             {busy ? 'Enviando código…' : 'Receber código no WhatsApp'}
           </button>
           <p className="hint">
