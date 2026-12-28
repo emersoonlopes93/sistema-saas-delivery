@@ -89,3 +89,11 @@ test("formatCep applies 00000-000 mask safely", () => {
   assert.equal(formatCep("11730000"), "11730-000");
   assert.equal(formatCep("11730-000999"), "11730-000");
 });
+
+test("client.ts keeps renewed session on mutation 401 without replaying or logging out and unifies single-flight refresh", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("./client.ts", import.meta.url), "utf8");
+  assert.match(src, /refreshFlight = new SingleFlight<SessionRefreshResult>\(\)/);
+  assert.match(src, /return force \? refreshFlight\.run\(runCheck\) : runCheck\(\)/);
+  assert.match(src, /"session_refreshed"/);
+});

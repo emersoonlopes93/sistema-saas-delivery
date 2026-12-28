@@ -25,6 +25,11 @@ export const Native = registerPlugin<{
     permission: "granted" | "prompt" | "denied" | "blocked" | "unsupported";
     osEnabled: boolean;
     fcmAvailable: boolean;
+    bound?: boolean;
+    boundInstallationId?: string;
+    boundGeneration?: number;
+    alertEnabled?: boolean;
+    alertContextKey?: string;
   }>;
   openNotificationSettings(): Promise<void>;
   bind(options: {

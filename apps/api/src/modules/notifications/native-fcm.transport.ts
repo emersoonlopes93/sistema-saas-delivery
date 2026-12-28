@@ -11,6 +11,7 @@ export type NativeMessage = {
   alertMode?: string;
   sound?: string;
   voice?: string;
+  voiceVolume?: string;
   vibrate?: string;
 };
 export type NativeSendResult = "sent" | "retry" | "invalid" | "failed";

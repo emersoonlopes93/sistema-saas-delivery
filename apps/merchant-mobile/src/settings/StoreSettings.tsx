@@ -115,6 +115,7 @@ export function StoreSettings() {
   const cepRequestRef = useRef(0);
   const cepAbortRef = useRef<AbortController | null>(null);
   const lastLookedUpCepRef = useRef<string>("");
+  const manuallyEditedDuringLookupRef = useRef<Set<keyof StoreDraft["address"]>>(new Set());
 
   const [createOpen, setCreateOpen] = useState(false);
   const [newStore, setNewStore] = useState({
@@ -128,10 +129,16 @@ export function StoreSettings() {
   const [createError, setCreateError] = useState("");
 
   useEffect(() => {
+    // Cancela consultas pendentes e limpa marcações ao trocar de unidade.
+    cepAbortRef.current?.abort();
+    cepRequestRef.current++;
+    lastLookedUpCepRef.current = "";
+    manuallyEditedDuringLookupRef.current.clear();
+    setCepState({ loading: false });
     return () => {
       cepAbortRef.current?.abort();
     };
-  }, []);
+  }, [storeId]);
 
   useEffect(() => {
     if (!storeQuery.data) return;
@@ -162,6 +169,7 @@ export function StoreSettings() {
     cepAbortRef.current = controller;
     const reqId = ++cepRequestRef.current;
     lastLookedUpCepRef.current = digits;
+    manuallyEditedDuringLookupRef.current.clear();
     setCepState({ loading: true });
     try {
       const data = await api<{
@@ -174,8 +182,9 @@ export function StoreSettings() {
         signal: controller.signal,
         unscoped: true,
       });
-      // Protege contra respostas antigas sobrescrevendo edições mais recentes.
+      // Protege contra respostas antigas sobrescrevendo edições mais recentes ou manuais.
       if (controller.signal.aborted || reqId !== cepRequestRef.current) return;
+      const edited = manuallyEditedDuringLookupRef.current;
       setSync((prev) => {
         if (onlyDigits(prev.draft.address.zipCode) !== digits) return prev;
         return {
@@ -186,14 +195,22 @@ export function StoreSettings() {
             address: {
               ...prev.draft.address,
               zipCode: formatCep(digits),
-              street: data.street?.trim() ? data.street.trim() : prev.draft.address.street,
-              neighborhood: data.neighborhood?.trim()
-                ? data.neighborhood.trim()
-                : prev.draft.address.neighborhood,
-              city: data.city?.trim() ? data.city.trim() : prev.draft.address.city,
-              state: data.state?.trim()
-                ? data.state.trim().toUpperCase().slice(0, 2)
-                : prev.draft.address.state,
+              street:
+                !edited.has("street") && data.street?.trim()
+                  ? data.street.trim()
+                  : prev.draft.address.street,
+              neighborhood:
+                !edited.has("neighborhood") && data.neighborhood?.trim()
+                  ? data.neighborhood.trim()
+                  : prev.draft.address.neighborhood,
+              city:
+                !edited.has("city") && data.city?.trim()
+                  ? data.city.trim()
+                  : prev.draft.address.city,
+              state:
+                !edited.has("state") && data.state?.trim()
+                  ? data.state.trim().toUpperCase().slice(0, 2)
+                  : prev.draft.address.state,
             },
           },
         };
@@ -225,6 +242,9 @@ export function StoreSettings() {
   }
 
   function updateAddr<K extends keyof StoreDraft["address"]>(key: K, value: string) {
+    if (key !== "zipCode") {
+      manuallyEditedDuringLookupRef.current.add(key);
+    }
     setSync((p) => ({
       ...p,
       dirty: true,

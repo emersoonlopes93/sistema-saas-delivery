@@ -103,7 +103,7 @@ export function AlertsSettingsCard() {
     setChecking(true);
     try {
       const [diag, devicePrefs] = await Promise.all([
-        getPushDiagnostic(userId),
+        getPushDiagnostic(userId, storeScope),
         getDevicePreferences(userId),
       ]);
       setDiagnostic(diag);
@@ -229,43 +229,24 @@ export function AlertsSettingsCard() {
     events: readonly string[],
     mode: AlertDeliveryMode,
   ) => {
-    const nextModes: Record<string, AlertDeliveryMode> = {
-      ...(prefs.eventModes ?? {}),
-    };
+    // Salva EXCLUSIVAMENTE o modo dos eventos alterados — nunca liga soundEnabled/voiceEnabled globais
+    // nem altera preferências de outros eventos legados.
+    const patchModes: Record<string, AlertDeliveryMode> = {};
     for (const ev of events) {
-      nextModes[ev] = mode;
+      patchModes[ev] = mode;
     }
-    const anySound =
-      mode === "sound_and_voice" ||
-      mode === "sound_only" ||
-      Object.values(nextModes).some((m) => m === "sound_and_voice" || m === "sound_only");
-    const anyVoice =
-      mode === "sound_and_voice" ||
-      mode === "voice_only" ||
-      Object.values(nextModes).some((m) => m === "sound_and_voice" || m === "voice_only");
 
     setBusy(true);
     setFeedback(null);
     try {
       await api("/notifications/preferences", {
         method: "PUT",
-        body: {
-          eventModes: nextModes,
-          soundEnabled: anySound ? true : prefs.soundEnabled,
-          voiceEnabled: anyVoice ? true : prefs.voiceEnabled,
-        },
+        body: { eventModes: patchModes },
       });
-      if (anySound && !sound) {
-        await updateDevicePreferences(userId, { sound: true });
-        setSound(true);
-      }
       await prefsQuery.refetch();
       await queries.invalidateQueries({
         queryKey: [storeScope.tenantId, storeScope.storeId, "operational-alert-feed"],
       });
-      if (diagnostic?.serverRegistered) {
-        await reconcilePush(storeScope).catch(() => undefined);
-      }
       setFeedback({ text: "Preferência atualizada." });
     } catch (e) {
       setFeedback({ text: friendlyAlertError(e), error: true });

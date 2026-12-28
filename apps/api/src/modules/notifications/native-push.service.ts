@@ -336,6 +336,9 @@ export class NativePushService implements OnModuleInit, OnModuleDestroy {
       if (ready.error) throw new Error("native_final_gate_failed");
       if (!ready.data || !this.config().enabled || !this.config().workerEnabled)
         return this.finish(q, "skipped", "lease_or_context");
+      const voiceVolume = Number.isFinite(Number(prefs.voiceVolume))
+        ? Math.max(0, Math.min(1, Number(prefs.voiceVolume)))
+        : 0.9;
       const result = await this.transport.send(
         token,
         {
@@ -348,6 +351,7 @@ export class NativePushService implements OnModuleInit, OnModuleDestroy {
           alertMode: behavior.mode,
           sound: sound ? "1" : "0",
           voice: voice ? "1" : "0",
+          voiceVolume: voiceVolume.toFixed(2),
           vibrate: d.vibration ? "1" : "0",
         },
         bearer,

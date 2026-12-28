@@ -173,3 +173,44 @@
 ### Estratégia de rollback
 - **Frontend / API / APK:** reverter deployment na Vercel/Dokploy para o release anterior e redistribuir o APK anterior (`C:\Projetos\PedeHub-Artefatos\Android\Builds\...`).
 - **Migration `#96`:** é estritamente expansiva (`CHECK 1..18` em vez de `1..8`); é retrocompatível com código antigo da API e não exige rollback destrutivo imediato. Caso necessário, remover apenas dispositivos com categorias fora da lista antiga antes de restaurar a constraint `1..8`.
+
+---
+
+## 6. Rodada 2 — Correções da Revisão Independente (PR #132)
+
+Após revisão independente sobre o SHA `82c714824f3417906893acc0ced7761d9f4c811c`, todos os apontamentos P0 e P1 foram corrigidos na mesma branch (`fix/merchant-mobile-storefront-stability`), mantendo a PR #132 em draft:
+
+1. **P0 — Autenticação (`client.ts` e `session.tsx`):**
+   - Mutação `401`: após `accessToken(true)` bem-sucedido, **não** dispara mais `session-invalid` nem reenvia a mutação; lança `ApiError(409, ..., "session_refreshed")` preservando a sessão renovada.
+   - `ensureFreshSession()` e `accessToken()` agora compartilham o mesmo `refreshFlight = new SingleFlight<SessionRefreshResult>()` dentro de `authActions.run(...)` com fencing por `epoch`, preservando classificação `ok` / `transient` / `invalid_session` sem reler sessão fora da fila.
+   - Callbacks `onOnline` e `appStateChange` em `session.tsx` agora possuem `.catch(() => undefined)`.
+2. **P0 — Diagnóstico real de push (`push-diagnostic.ts`, `push.ts`, `native.ts`, `PedeHubSecurePlugin.java`):**
+   - `evaluatePushDiagnostic()` exige **simultaneamente**: `configEnabled && workerEnabled`, permissão Android concedida + `osEnabled`, consentimento local, registro ativo no servidor na mesma geração **e** vínculo nativo local (`native_binding` + `alert_binding` com `contextKey` da unidade ativa).
+   - `enablePush()` persiste `consent: false` junto a `expectedGeneration` antes de `Native.bind()` e somente confirma `consent: true` após o vínculo nativo concluir com sucesso.
+   - Extraído `evaluatePushDiagnostic()` para módulo puro com **14 asserções comportamentais reais** (`push-diagnostic.test.ts`).
+3. **P0 — Status logístico 99Food (`nine9food.adapter.ts`):**
+   - `delivery_status=500` / `ARRIVED_AT_CUSTOMER` agora avança `order_status` obsoleto (`130`/`140`) para `ORDER_DISPATCHED` (sem marcar `delivered` e sem disparar `courierArrivedAtStore`), cobrindo perda ou atraso do evento `400`.
+   - Cancelamento oficial do **pedido** (`order_status` `170`/`180`) continua vencendo qualquer status logístico; cancelamento apenas da perna logística (`delivery_status=CANCELED`) não cancela automaticamente pedido ativo.
+   - Coberto também `delivery_type=2` (entrega própria) sem falso alerta de chegada de entregador parceiro.
+4. **P1 — Modos independentes sem efeitos colaterais (`AlertsSettingsCard.tsx`, `notifications.service.ts`, `web-push.service.ts`):**
+   - `AlertsSettingsCard.tsx` salva **apenas** `{ eventModes: patchModes }` do grupo alterado — nunca liga `soundEnabled`, `voiceEnabled` ou `devicePreferences.sound` globalmente.
+   - `NotificationsService.updatePreferences()` faz **deep-merge** de `eventModes` preservando preferências de outros eventos e atualizações concorrentes.
+   - `WebPushService.checkRecipientAuthorization()` agora respeita `snoozedUntil` e `eventModes[eventType] === 'off'`.
+5. **P1 — Voz em segundo plano com fencing (`PedeHubMessagingService.java`, `PedeHubSecurePlugin.java`, `native-push.service.ts`, `native-fcm.transport.ts`):**
+   - Reprodução agendada (600 ms / callback TTS) é cercada por `VOICE_EPOCH` e revalida `DISPLAY_LOCK`, `native_binding`, `alert_binding`, `areNotificationsEnabled()` e importância do canal imediatamente antes de `start()`/`speak()`.
+   - `cancelPendingVoice()` é chamado em `configureAlerts(disabled/troca de contexto)`, `bind(disabled/troca de geração)` e `onNewToken`.
+   - `voiceVolume` (`0..1`) propagado do backend e aplicado tanto ao `MediaPlayer` quanto ao `TextToSpeech`.
+   - `courier.arrived_at_store` passou a usar TTS pt-BR fiel à origem (removendo o uso genérico do MP3 estático que assume pagamento online).
+6. **P1 — CEP em `StoreSettings.tsx`:**
+   - Adicionado `manuallyEditedDuringLookupRef` para impedir que respostas atrasadas sobrescrevam campos editados manualmente após o início da consulta, com abort/reset completo ao trocar de unidade (`storeId`).
+7. **Migration `#96` e diagnóstico de `mvp27a_dre_patch_failed`:**
+   - [20270102120000_native_push_all_operational_categories.sql](file:///C:/Projetos/Sistema-SaaS-Hotfix/supabase/migrations/20270102120000_native_push_all_operational_categories.sql) restrita a `DROP CONSTRAINT IF EXISTS native_push_devices_categories_check` (sem loop curinga).
+   - **Causa confirmada de `mvp27a_dre_patch_failed`:** no checkout Windows (CRLF `\r\n`), o literal `old_block` em `20261227120000_mvp27a_employee_management.sql` não casava com `pg_get_functiondef()` (LF `\n`). Corrigido em `scripts/lib/disposable-db.cjs` normalizando `\r\n` → `\n` ao aplicar migrations em contêiner descartável.
+
+### Evidências da Rodada 2
+- **PostgreSQL 17.11 descartável integral (`scripts/mvp21a-native-push-pg-test.cjs`):** `{"result":"PASS","postgres":"17.11","migrations":95,"checks":81}`
+- **`@saas/api`:** `nest build` + **66/66 PASS** (`hotfix-review-regressions`, `nine9food-delivery-precedence`, `mvp21a-native-push`, `mvp16b-web-push`, `notifications.service`, `integrations.service`)
+- **`@saas/merchant-mobile`:** **87/87 PASS** (incluindo `push-diagnostic.test.ts` com 14 casos comportamentais) + `tsc --noEmit && vite build` PASS
+- **Android DEV:** `cap sync android` + `testDevDebugUnitTest assembleDevDebug lintDevDebug` **BUILD SUCCESSFUL (0 erros, 28 avisos)**
+- **Novo APK DEV (Rodada 2):** `C:\Projetos\PedeHub-Artefatos\Android\Hotfix-20261228\pedehub-gestor-dev-hotfix-r2-20261228.apk` · `8.790.639` bytes · SHA-256 `7E862175B3AC3152FBB57CD719AA989910E99B20BECD3338A78273E2AF31953E` (`com.pedehub.gestor.dev` · `devDebug` · `versionCode=1` · `0.1.0-dev` · FCM compilado)
+

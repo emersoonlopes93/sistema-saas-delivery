@@ -7,25 +7,18 @@ import {
 } from "@saas/contracts";
 import { randomId, requestSignal, SerialQueue } from "./runtime";
 
-export type PushDiagnosticStatus =
-  | "active"
-  | "prompt"
-  | "denied"
-  | "blocked"
-  | "pending"
-  | "temporary_error"
-  | "unavailable";
-
-export interface PushDiagnostic {
-  status: PushDiagnosticStatus;
-  title: string;
-  description: string;
-  canRequestPermission: boolean;
-  canOpenSettings: boolean;
-  canRetry: boolean;
-  serverRegistered: boolean;
-  consent: boolean;
-}
+import {
+  evaluatePushDiagnostic,
+  type PushDiagnostic,
+  type PushDiagnosticInput,
+  type PushDiagnosticStatus,
+} from "./push-diagnostic";
+export {
+  evaluatePushDiagnostic,
+  type PushDiagnostic,
+  type PushDiagnosticInput,
+  type PushDiagnosticStatus,
+};
 
 export interface DevicePreferences {
   ownerId: string;
@@ -225,7 +218,7 @@ export const enablePush = (
     const config = await api<{ enabled: boolean; workerEnabled?: boolean }>(
       "/notifications/native/config",
     );
-    if (!config.enabled)
+    if (!config.enabled || config.workerEnabled !== true)
       throw new Error("Notificações em segundo plano ainda não estão disponíveis neste ambiente.");
     const existing = await api<{ generation: number }>(
       "/notifications/native/devices/reconcile",
@@ -267,8 +260,8 @@ export const enablePush = (
         (await pending()).filter((c) => c.installationId !== i.installationId),
       ),
     );
-    Object.assign(i, { consent: true, sound, vibration });
-    await save(i);
+    // Persiste expectedGeneration primeiro sem marcar consentimento concluído antes do Native.bind!
+    await save({ ...i, consent: false, sound, vibration });
     epoch.assert(captured);
     await Native.bind({
       installationId: i.installationId,
@@ -276,6 +269,8 @@ export const enablePush = (
       enabled: true,
       revision: captured,
     });
+    Object.assign(i, { consent: true, sound, vibration });
+    await save(i);
     window.dispatchEvent(new Event("device-preferences-changed"));
     return scope.storeName;
   });
@@ -283,155 +278,96 @@ export const enablePush = (
 
 export async function getPushDiagnostic(
   ownerId: string,
+  scope?: Scope,
 ): Promise<PushDiagnostic> {
   if (browserTest || !Capacitor.isNativePlatform()) {
-    return {
-      status: "unavailable",
-      title: "Indisponível no navegador",
-      description:
-        "Alertas em segundo plano funcionam no aplicativo Android instalado. No navegador, mantenha esta tela aberta.",
-      canRequestPermission: false,
-      canOpenSettings: false,
-      canRetry: false,
-      serverRegistered: false,
+    return evaluatePushDiagnostic({
+      isNative: false,
+      fcmAvailable: false,
+      supported: false,
+      permission: "unsupported",
+      osEnabled: false,
+      online: navigator.onLine,
+      configEnabled: false,
+      workerEnabled: false,
       consent: false,
-    };
+      installationId: "",
+      expectedGeneration: 0,
+      serverActiveGeneration: null,
+      nativeBound: false,
+      nativeBoundInstallationId: "",
+      nativeBoundGeneration: 0,
+      alertEnabled: false,
+      alertContextKey: "",
+      expectedContextKey: "",
+    });
   }
   try {
     const nativeStatus = await Native.getNotificationStatus();
-    if (!nativeStatus.fcmAvailable || !nativeStatus.supported) {
-      return {
-        status: "unavailable",
-        title: "Funcionalidade indisponível",
-        description:
-          "Esta versão do aplicativo ainda não possui suporte completo a notificações em segundo plano.",
-        canRequestPermission: false,
-        canOpenSettings: false,
-        canRetry: false,
-        serverRegistered: false,
-        consent: false,
-      };
-    }
-
     const i = await installation();
     const sameOwner = i.ownerId === ownerId;
     const consent = sameOwner && i.consent;
+    const expectedContextKey = scope ? `${ownerId}:${scope.tenantId}:${scope.storeId}` : "";
 
-    if (nativeStatus.permission === "blocked") {
-      return {
-        status: "blocked",
-        title: "Permissão bloqueada pelo Android",
-        description:
-          "Ative as notificações nas configurações do aparelho para receber pedidos com a tela bloqueada.",
-        canRequestPermission: false,
-        canOpenSettings: true,
-        canRetry: false,
-        serverRegistered: false,
+    if (
+      !nativeStatus.fcmAvailable ||
+      !nativeStatus.supported ||
+      nativeStatus.permission !== "granted" ||
+      !navigator.onLine
+    ) {
+      return evaluatePushDiagnostic({
+        isNative: true,
+        fcmAvailable: nativeStatus.fcmAvailable,
+        supported: nativeStatus.supported,
+        permission: nativeStatus.permission,
+        osEnabled: nativeStatus.osEnabled,
+        online: navigator.onLine,
+        configEnabled: false,
+        workerEnabled: false,
         consent,
-      };
-    }
-    if (nativeStatus.permission === "denied") {
-      return {
-        status: "denied",
-        title: "Permissão negada",
-        description:
-          "Sem permissão do Android, novos pedidos só avisam quando o aplicativo está aberto.",
-        canRequestPermission: true,
-        canOpenSettings: true,
-        canRetry: false,
-        serverRegistered: false,
-        consent,
-      };
-    }
-    if (nativeStatus.permission === "prompt") {
-      return {
-        status: "prompt",
-        title: "Permissão ainda não concedida",
-        description:
-          "Permita notificações para ser avisado de novos pedidos mesmo com o app minimizado ou a tela bloqueada.",
-        canRequestPermission: true,
-        canOpenSettings: false,
-        canRetry: false,
-        serverRegistered: false,
-        consent,
-      };
-    }
-
-    // Permissão Android concedida — agora confirma configuração do servidor e registro real do aparelho.
-    if (!navigator.onLine) {
-      return {
-        status: "temporary_error",
-        title: "Sem conexão para confirmar o registro",
-        description:
-          "A permissão do Android está ativa, mas não foi possível confirmar o vínculo agora. Verifique sua internet.",
-        canRequestPermission: false,
-        canOpenSettings: false,
-        canRetry: true,
-        serverRegistered: false,
-        consent,
-      };
+        installationId: i.installationId,
+        expectedGeneration: i.expectedGeneration,
+        serverActiveGeneration: null,
+        nativeBound: Boolean(nativeStatus.bound),
+        nativeBoundInstallationId: nativeStatus.boundInstallationId ?? "",
+        nativeBoundGeneration: Number(nativeStatus.boundGeneration ?? 0),
+        alertEnabled: Boolean(nativeStatus.alertEnabled),
+        alertContextKey: nativeStatus.alertContextKey ?? "",
+        expectedContextKey,
+      });
     }
 
     const config = await api<{ enabled: boolean; workerEnabled?: boolean }>(
       "/notifications/native/config",
     );
-    if (!config.enabled) {
-      return {
-        status: "unavailable",
-        title: "Funcionalidade indisponível",
-        description:
-          "As notificações em segundo plano estão temporariamente desativadas neste ambiente.",
-        canRequestPermission: false,
-        canOpenSettings: false,
-        canRetry: false,
-        serverRegistered: false,
-        consent,
-      };
-    }
-
-    const devices = await api<NativeDeviceSummary[]>(
-      "/notifications/native/devices",
-    );
+    const devices =
+      config.enabled && config.workerEnabled === true
+        ? await api<NativeDeviceSummary[]>("/notifications/native/devices")
+        : [];
     const matching = devices.find(
       (d) => d.installation_id === i.installationId && d.active,
     );
-    if (consent && matching && Number(matching.generation) === i.expectedGeneration) {
-      return {
-        status: "active",
-        title: "Notificações ativas",
-        description:
-          "Este aparelho está pronto para receber alertas mesmo com o aplicativo minimizado ou a tela bloqueada.",
-        canRequestPermission: false,
-        canOpenSettings: true,
-        canRetry: false,
-        serverRegistered: true,
-        consent: true,
-      };
-    }
-    if (consent && !matching) {
-      return {
-        status: "pending",
-        title: "Registro pendente",
-        description:
-          "A permissão foi concedida, mas o vínculo deste aparelho com a loja ainda precisa ser concluído.",
-        canRequestPermission: false,
-        canOpenSettings: false,
-        canRetry: true,
-        serverRegistered: false,
-        consent: true,
-      };
-    }
-    return {
-      status: "pending",
-      title: "Registro pendente",
-      description:
-        "Finalize a ativação para vincular este aparelho aos alertas desta unidade.",
-      canRequestPermission: true,
-      canOpenSettings: false,
-      canRetry: true,
-      serverRegistered: Boolean(matching),
+
+    return evaluatePushDiagnostic({
+      isNative: true,
+      fcmAvailable: nativeStatus.fcmAvailable,
+      supported: nativeStatus.supported,
+      permission: nativeStatus.permission,
+      osEnabled: nativeStatus.osEnabled,
+      online: true,
+      configEnabled: Boolean(config.enabled),
+      workerEnabled: config.workerEnabled === true,
       consent,
-    };
+      installationId: i.installationId,
+      expectedGeneration: i.expectedGeneration,
+      serverActiveGeneration: matching ? Number(matching.generation) : null,
+      nativeBound: Boolean(nativeStatus.bound),
+      nativeBoundInstallationId: nativeStatus.boundInstallationId ?? "",
+      nativeBoundGeneration: Number(nativeStatus.boundGeneration ?? 0),
+      alertEnabled: Boolean(nativeStatus.alertEnabled),
+      alertContextKey: nativeStatus.alertContextKey ?? "",
+      expectedContextKey,
+    });
   } catch {
     return {
       status: "temporary_error",

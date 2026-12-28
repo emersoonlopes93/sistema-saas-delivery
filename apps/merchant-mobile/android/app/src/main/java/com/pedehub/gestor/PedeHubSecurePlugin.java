@@ -124,7 +124,7 @@ public class PedeHubSecurePlugin extends Plugin {
                 JSONObject next=new JSONObject().put("contextKey",context).put("enabled",enabled).put("foregroundEnabled",foregroundEnabled);
                 vault.put("alert_binding",next.toString());
                 if(previous==null || !new JSONObject(previous).optString("contextKey").equals(context) || !enabled)
-                    { cancelOrderNotificationsOnly(); getActivity().runOnUiThread(this::stopOperationalAudio); }
+                    { PedeHubMessagingService.cancelPendingVoice(); cancelOrderNotificationsOnly(); getActivity().runOnUiThread(this::stopOperationalAudio); }
                 foregroundAlertsReady=foregroundEnabled;displayBlocked=!enabled;call.resolve();
             }catch(Exception e){displayBlocked=true;foregroundAlertsReady=false;call.reject("Alert binding unavailable");}
         }
@@ -173,7 +173,7 @@ public class PedeHubSecurePlugin extends Plugin {
                 vault.put("native_binding",binding.toString());
                 JSONObject old=previous==null?new JSONObject():new JSONObject(previous);
                 if(!old.optString("installationId").equals(binding.optString("installationId")) || old.optLong("generation")!=binding.optLong("generation") || old.optBoolean("enabled")!=binding.optBoolean("enabled"))
-                    cancelOrderNotificationsOnly();
+                    { PedeHubMessagingService.cancelPendingVoice(); cancelOrderNotificationsOnly(); }
                 call.resolve();
             }catch(Exception e){call.reject("Native binding failed");}
         }
@@ -210,6 +210,33 @@ public class PedeHubSecurePlugin extends Plugin {
             result.put("permission", permission);
             result.put("osEnabled", osEnabled);
             result.put("fcmAvailable", fcmAvailable);
+            synchronized (DISPLAY_LOCK) {
+                boolean bound = false;
+                String boundInstallationId = "";
+                long boundGeneration = 0;
+                boolean alertEnabled = false;
+                String alertContextKey = "";
+                try {
+                    String bRaw = vault.get("native_binding");
+                    if (bRaw != null) {
+                        JSONObject b = new JSONObject(bRaw);
+                        bound = b.optBoolean("enabled");
+                        boundInstallationId = b.optString("installationId", "");
+                        boundGeneration = b.optLong("generation", 0);
+                    }
+                    String aRaw = vault.get("alert_binding");
+                    if (aRaw != null) {
+                        JSONObject a = new JSONObject(aRaw);
+                        alertEnabled = a.optBoolean("enabled");
+                        alertContextKey = a.optString("contextKey", "");
+                    }
+                } catch (Exception ignored) { /* fail closed */ }
+                result.put("bound", bound);
+                result.put("boundInstallationId", boundInstallationId);
+                result.put("boundGeneration", boundGeneration);
+                result.put("alertEnabled", alertEnabled);
+                result.put("alertContextKey", alertContextKey);
+            }
             call.resolve(result);
         } catch (Exception e) {
             call.reject("Não foi possível verificar o status das notificações.");

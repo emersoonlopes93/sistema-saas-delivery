@@ -289,12 +289,14 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     };
     const onOnline = () => {
       if (!active || !current.current.session) return;
-      void validateStoredSession(false).then(() => {
-        if (active && current.current.session) {
-          void queries.invalidateQueries();
-          void recoverPendingRevocations().catch(() => undefined);
-        }
-      });
+      void validateStoredSession(false)
+        .then(() => {
+          if (active && current.current.session) {
+            void queries.invalidateQueries();
+            void recoverPendingRevocations().catch(() => undefined);
+          }
+        })
+        .catch(() => undefined);
     };
     const contextInvalid = () => {
       const owner = current.current.session?.user.id;
@@ -339,11 +341,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
             return;
           }
           if (!current.current.session) return;
-          void validateStoredSession(false).then(() => {
-            if (active && current.current.session) {
-              void queries.invalidateQueries();
-            }
-          });
+          void validateStoredSession(false)
+            .then(() => {
+              if (active && current.current.session) {
+                void queries.invalidateQueries();
+              }
+            })
+            .catch(() => undefined);
           void recoverPendingRevocations().catch(() => undefined);
         });
     const callback = browserTest

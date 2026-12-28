@@ -10,6 +10,7 @@ import {
 } from '@nestjs/common';
 import {
   DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES,
+  resolveEventAlertBehavior,
   WEB_PUSH_DEFAULT_CATEGORIES,
   registerWebPushSubscriptionSchema,
   revokeCurrentWebPushSubscriptionSchema,
@@ -895,8 +896,20 @@ export class WebPushService implements OnModuleInit, OnModuleDestroy {
       .eq('user_id', params.userId)
       .maybeSingle();
     if (pErr) return 'transient_error';
-    const prefs = prefsRow?.preferences as Partial<typeof DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES> | undefined;
-    if (prefs?.browserNotificationsEnabled !== true) {
+    const prefs = {
+      ...DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES,
+      ...(prefsRow?.preferences as Partial<typeof DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES> | undefined),
+    };
+    if (prefs.browserNotificationsEnabled !== true) {
+      return 'skip_notification';
+    }
+    if (prefs.snoozedUntil && Date.parse(prefs.snoozedUntil) > Date.now()) {
+      return 'skip_notification';
+    }
+    if (
+      prefs.eventModes?.[eventType] &&
+      !resolveEventAlertBehavior(eventType, prefs).enabled
+    ) {
       return 'skip_notification';
     }
 

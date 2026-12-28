@@ -26,11 +26,31 @@ import org.json.JSONObject;
 /** The sole alert owner. Data-only FCM avoids duplicate automatic OS notifications. */
 public class PedeHubMessagingService extends FirebaseMessagingService {
     private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
+    private static final java.util.concurrent.atomic.AtomicLong VOICE_EPOCH = new java.util.concurrent.atomic.AtomicLong(0);
+    private static MediaPlayer activeVoicePlayer;
+    private static TextToSpeech activeVoiceTts;
+
+    /** Cancela imediatamente qualquer voz em segundo plano pendente ou ativa (logout, troca de contexto, rotação). */
+    static void cancelPendingVoice() {
+        VOICE_EPOCH.incrementAndGet();
+        MAIN_HANDLER.post(() -> {
+            synchronized (PedeHubSecurePlugin.DISPLAY_LOCK) {
+                if (activeVoicePlayer != null) {
+                    try { activeVoicePlayer.release(); } catch (Exception ignored) {}
+                    activeVoicePlayer = null;
+                }
+                if (activeVoiceTts != null) {
+                    try { activeVoiceTts.stop(); activeVoiceTts.shutdown(); } catch (Exception ignored) {}
+                    activeVoiceTts = null;
+                }
+            }
+        });
+    }
 
     static int voiceRawResForEvent(String eventType) {
         if ("order.created".equals(eventType)) return R.raw.merchant_audio_new_order;
         if ("order.acceptance_delayed".equals(eventType)) return R.raw.merchant_audio_new_order_need_confirm;
-        if ("courier.arrived_at_store".equals(eventType)) return R.raw.merchant_audio_courier_arrived_online_payment;
+        // Para courier.arrived_at_store usa TTS pt-BR fiel à origem (evita áudio estático que assume pagamento online).
         return 0;
     }
 
@@ -83,68 +103,166 @@ public class PedeHubMessagingService extends FirebaseMessagingService {
         }
     }
 
-    private void playBackgroundVoice(String eventType, String origin, boolean afterTone) {
+    private boolean isVoiceStillAuthorized(
+        Context appContext,
+        String expectedInstallation,
+        String expectedGeneration,
+        String expectedContext,
+        String displayChannel,
+        long capturedEpoch
+    ) {
+        if (VOICE_EPOCH.get() != capturedEpoch) return false;
+        try {
+            if (PedeHubSecurePlugin.displayBlocked) return false;
+            if (!NotificationManagerCompat.from(appContext).areNotificationsEnabled()) return false;
+            NotificationManager manager = (NotificationManager) appContext.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager == null) return false;
+            NotificationChannel ch = manager.getNotificationChannel(displayChannel);
+            if (ch == null || ch.getImportance() == NotificationManager.IMPORTANCE_NONE) return false;
+            SecureVault vault = new SecureVault(appContext);
+            String raw = vault.get("native_binding");
+            if (raw == null) return false;
+            JSONObject binding = new JSONObject(raw);
+            if (!binding.optBoolean("enabled")
+                || !expectedInstallation.equals(binding.optString("installationId"))
+                || !expectedGeneration.equals(String.valueOf(binding.getLong("generation")))) {
+                return false;
+            }
+            String alertRaw = vault.get("alert_binding");
+            if (alertRaw == null) return false;
+            JSONObject alertBinding = new JSONObject(alertRaw);
+            return alertBinding.optBoolean("enabled")
+                && expectedContext.equals(alertBinding.optString("contextKey"));
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private static float clampVolume(String raw) {
+        if (raw == null) return 0.9f;
+        try {
+            float v = Float.parseFloat(raw);
+            if (!Float.isFinite(v)) return 0.9f;
+            return Math.max(0f, Math.min(1f, v));
+        } catch (Exception ignored) {
+            return 0.9f;
+        }
+    }
+
+    private void playBackgroundVoice(
+        String eventType,
+        String origin,
+        boolean afterTone,
+        float voiceVolume,
+        String installation,
+        String generation,
+        String contextKey,
+        String displayChannel
+    ) {
         final Context appContext = getApplicationContext();
         final int rawRes = voiceRawResForEvent(eventType);
         final String phrase = genericPhraseForEvent(eventType, origin);
+        final long capturedEpoch = VOICE_EPOCH.incrementAndGet();
+        final float clampedVolume = Math.max(0f, Math.min(1f, voiceVolume));
         long delayMs = afterTone ? 600L : 0L;
         MAIN_HANDLER.postDelayed(() -> {
-            if (rawRes != 0) {
+            synchronized (PedeHubSecurePlugin.DISPLAY_LOCK) {
+                // Revalida binding, contexto, geração, permissão e canal IMEDIATAMENTE antes de reproduzir áudio.
+                if (!isVoiceStillAuthorized(appContext, installation, generation, contextKey, displayChannel, capturedEpoch)) {
+                    return;
+                }
+                if (activeVoicePlayer != null) {
+                    try { activeVoicePlayer.release(); } catch (Exception ignored) {}
+                    activeVoicePlayer = null;
+                }
+                if (activeVoiceTts != null) {
+                    try { activeVoiceTts.stop(); activeVoiceTts.shutdown(); } catch (Exception ignored) {}
+                    activeVoiceTts = null;
+                }
+                if (rawRes != 0) {
+                    try {
+                        MediaPlayer player = MediaPlayer.create(appContext, rawRes);
+                        if (player != null) {
+                            player.setAudioAttributes(new AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                .build());
+                            player.setVolume(clampedVolume, clampedVolume);
+                            activeVoicePlayer = player;
+                            player.setOnCompletionListener(mp -> {
+                                synchronized (PedeHubSecurePlugin.DISPLAY_LOCK) {
+                                    if (activeVoicePlayer == mp) activeVoicePlayer = null;
+                                }
+                                mp.release();
+                            });
+                            player.setOnErrorListener((mp, what, extra) -> {
+                                synchronized (PedeHubSecurePlugin.DISPLAY_LOCK) {
+                                    if (activeVoicePlayer == mp) activeVoicePlayer = null;
+                                }
+                                mp.release();
+                                return true;
+                            });
+                            player.start();
+                            return;
+                        }
+                    } catch (Exception ignored) { /* fallback to TTS */ }
+                }
                 try {
-                    MediaPlayer player = MediaPlayer.create(appContext, rawRes);
-                    if (player != null) {
-                        player.setAudioAttributes(new AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_NOTIFICATION)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                            .build());
-                        player.setOnCompletionListener(MediaPlayer::release);
-                        player.setOnErrorListener((mp, what, extra) -> {
-                            mp.release();
-                            return true;
-                        });
-                        player.start();
-                        return;
-                    }
-                } catch (Exception ignored) { /* fallback to TTS */ }
+                    final AtomicReference<TextToSpeech> ttsRef = new AtomicReference<>();
+                    TextToSpeech tts = new TextToSpeech(appContext, status -> MAIN_HANDLER.post(() -> {
+                        synchronized (PedeHubSecurePlugin.DISPLAY_LOCK) {
+                            TextToSpeech engine = ttsRef.get();
+                            if (engine == null) return;
+                            if (status != TextToSpeech.SUCCESS
+                                || !isVoiceStillAuthorized(appContext, installation, generation, contextKey, displayChannel, capturedEpoch)) {
+                                if (activeVoiceTts == engine) activeVoiceTts = null;
+                                try { engine.shutdown(); } catch (Exception ignored) {}
+                                return;
+                            }
+                            int lang = engine.setLanguage(new Locale("pt", "BR"));
+                            if (lang < TextToSpeech.LANG_AVAILABLE) {
+                                if (activeVoiceTts == engine) activeVoiceTts = null;
+                                try { engine.shutdown(); } catch (Exception ignored) {}
+                                return;
+                            }
+                            engine.setAudioAttributes(new AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                .build());
+                            engine.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                                @Override public void onStart(String utteranceId) {}
+                                @Override public void onDone(String utteranceId) {
+                                    MAIN_HANDLER.post(() -> {
+                                        synchronized (PedeHubSecurePlugin.DISPLAY_LOCK) {
+                                            if (activeVoiceTts == engine) activeVoiceTts = null;
+                                        }
+                                        try { engine.shutdown(); } catch (Exception ignored) {}
+                                    });
+                                }
+                                @Override public void onError(String utteranceId) {
+                                    MAIN_HANDLER.post(() -> {
+                                        synchronized (PedeHubSecurePlugin.DISPLAY_LOCK) {
+                                            if (activeVoiceTts == engine) activeVoiceTts = null;
+                                        }
+                                        try { engine.shutdown(); } catch (Exception ignored) {}
+                                    });
+                                }
+                            });
+                            Bundle params = new Bundle();
+                            params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, clampedVolume);
+                            engine.speak(phrase, TextToSpeech.QUEUE_FLUSH, params, UUID.randomUUID().toString());
+                        }
+                    }));
+                    ttsRef.set(tts);
+                    activeVoiceTts = tts;
+                } catch (Exception ignored) { /* best-effort background voice */ }
             }
-            try {
-                final AtomicReference<TextToSpeech> ttsRef = new AtomicReference<>();
-                TextToSpeech tts = new TextToSpeech(appContext, status -> {
-                    TextToSpeech engine = ttsRef.get();
-                    if (engine == null) return;
-                    if (status != TextToSpeech.SUCCESS) {
-                        engine.shutdown();
-                        return;
-                    }
-                    int lang = engine.setLanguage(new Locale("pt", "BR"));
-                    if (lang < TextToSpeech.LANG_AVAILABLE) {
-                        engine.shutdown();
-                        return;
-                    }
-                    engine.setAudioAttributes(new AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_NOTIFICATION)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build());
-                    engine.setOnUtteranceProgressListener(new UtteranceProgressListener() {
-                        @Override public void onStart(String utteranceId) {}
-                        @Override public void onDone(String utteranceId) {
-                            MAIN_HANDLER.post(engine::shutdown);
-                        }
-                        @Override public void onError(String utteranceId) {
-                            MAIN_HANDLER.post(engine::shutdown);
-                        }
-                    });
-                    Bundle params = new Bundle();
-                    params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 0.9f);
-                    engine.speak(phrase, TextToSpeech.QUEUE_FLUSH, params, UUID.randomUUID().toString());
-                });
-                ttsRef.set(tts);
-            } catch (Exception ignored) { /* best-effort background voice */ }
         }, delayMs);
     }
 
     @Override public void onNewToken(String token) {
         // Never persist/log token in plain text. Disable stale binding until authenticated reconciliation.
+        cancelPendingVoice();
         synchronized(PedeHubSecurePlugin.DISPLAY_LOCK){try{new SecureVault(this).remove("native_binding");}catch(Exception ignored){}}
         if(PedeHubSecurePlugin.instance!=null)PedeHubSecurePlugin.instance.notifyTokenRotated();
     }
@@ -219,7 +337,16 @@ public class PedeHubMessagingService extends FirebaseMessagingService {
                         .build())
                 );
                 if(posted && voice){
-                    playBackgroundVoice(eventType, origin, sound);
+                    playBackgroundVoice(
+                        eventType,
+                        origin,
+                        sound,
+                        clampVolume(data.get("voiceVolume")),
+                        installation,
+                        generation,
+                        context,
+                        displayChannel
+                    );
                 }
                 if(PedeHubSecurePlugin.instance!=null)PedeHubSecurePlugin.instance.emit(event,generation,installation,false);
             }catch(Exception ignored){ /* fail closed: no payload/log or display after vault failure */ }

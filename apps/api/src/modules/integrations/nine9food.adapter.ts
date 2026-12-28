@@ -2874,15 +2874,20 @@ export class Nine9FoodAdapter {
         /ARRIVED_AT_CUSTOMER|DELIVERED|COMPLETED|CANCEL/.test(dsStr);
 
       const osNum = this.numberValue(data.order_status ?? data.orderStatus ?? extractedOrder?.order_status);
-      // Precedência canônica: cancelamento > concluído > em rota (delivery_status ou order_status 150) > pronto na loja > confirmado.
-      // Em entregas da própria 99Food (delivery_type=1), order_status pode permanecer 130/140 enquanto delivery_status avança para 400 (em rota) ou 600 (entregue).
-      const isCanceled = osNum === 170 || osNum === 180 || /CANCEL/.test(dsStr);
+      // Precedência canônica:
+      // - Cancelamento oficial do PEDIDO (order_status 170/180) vence qualquer status logístico.
+      //   Cancelamento apenas da perna logística (delivery_status) NÃO cancela automaticamente o pedido se order_status segue ativo.
+      // - Concluído (order_status 160 ou delivery_status 600/DELIVERED) vence em rota.
+      // - Em rota (order_status 150, delivery_status 400/PICKED_UP/DELIVERING ou 500/ARRIVED_AT_CUSTOMER caso o evento 400 tenha sido perdido/fora de ordem) vence pronto na loja (130/140).
+      // - Chegada do entregador na loja (130/ARRIVED_AT_SHOP) permanece em Em andamento (ORDER_READY) com courierArrivedAtStore=true.
+      const isCanceled = osNum === 170 || osNum === 180;
       const isDelivered =
         osNum === 160 || dsNum === 600 || /DELIVERED|CONCLUDED|COMPLETED|FINISH/.test(dsStr);
       const isDispatched =
         osNum === 150 ||
         dsNum === 400 ||
-        /DISPATCH|DELIVERING|PICKED|ON_THE_WAY|IN_TRANSIT/.test(dsStr);
+        dsNum === 500 ||
+        /DISPATCH|DELIVERING|PICKED|ON_THE_WAY|IN_TRANSIT|ARRIVED_AT_CUSTOMER/.test(dsStr);
 
       // Só sinaliza chegada de entregador parceiro quando houver evidência de entrega da plataforma, status 130/ARRIVED_AT_SHOP explícito e pedido ainda não retirado/finalizado.
       courierArrivedAtStore =
