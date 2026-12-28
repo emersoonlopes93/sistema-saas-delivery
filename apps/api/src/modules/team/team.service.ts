@@ -13,14 +13,20 @@ import * as crypto from 'node:crypto';
 import type { z } from 'zod';
 import {
   acceptTeamInvitationSchema,
+  createEmployeeFromTeamMemberSchema,
   createTeamInvitationSchema,
+  linkTeamEmployeeSchema,
   maskSensitive,
   TEAM_ASSIGNABLE_ROLES,
   TEAM_ROLE_LABELS,
   updateTeamMemberSchema,
   type RoleCode,
   type TeamInvitationStatus,
+  type TeamLinkedEmployeeRef,
+  type TeamSuggestedEmployeeRef,
+  type TeamUnlinkedEmployeeRef,
 } from '@saas/contracts';
+import { hasPermission, Permissions } from '@saas/permissions';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { TeamMailerService } from './team-mailer.js';
 import { EntitlementsService } from '../entitlements/entitlements.service.js';
@@ -106,10 +112,62 @@ export class TeamService {
     return true;
   }
 
+  private async isEmployeesModuleEnabled(tenantId: string): Promise<boolean> {
+    if (!this.entitlementsService) return false;
+    try {
+      const status = await this.entitlementsService.getEntitlements(tenantId);
+      return status.activeModules.includes('employees');
+    } catch {
+      return false;
+    }
+  }
+
+  private async assertEmployeesModuleEnabled(tenantId: string): Promise<void> {
+    const enabled = await this.isEmployeesModuleEnabled(tenantId);
+    if (!enabled) {
+      throw new ForbiddenException('O módulo de Funcionários não está habilitado para esta empresa.');
+    }
+  }
+
+  private mapEmployeeLinkError(error: { message?: string; code?: string }): never {
+    const msg = error.message ?? '';
+    if (msg.includes('employee_not_found')) {
+      throw new NotFoundException('Funcionário não encontrado nesta empresa.');
+    }
+    if (msg.includes('employee_already_linked_to_user')) {
+      throw new ConflictException('Este funcionário já possui uma conta de usuário vinculada.');
+    }
+    if (msg.includes('employee_linked_user_already_assigned') || msg.includes('employees_tenant_linked_user_uidx')) {
+      throw new ConflictException('Este usuário já está vinculado a outro funcionário desta empresa.');
+    }
+    if (msg.includes('employee_linked_invitation_already_assigned') || msg.includes('employees_tenant_linked_invitation_uidx')) {
+      throw new ConflictException('Este convite já está vinculado a outro funcionário desta empresa.');
+    }
+    if (msg.includes('linked_user_not_tenant_member')) {
+      throw new BadRequestException('O usuário selecionado precisa ser um membro ativo desta empresa.');
+    }
+    if (msg.includes('linked_user_identity_isolated')) {
+      throw new ForbiddenException('Esta conta não pode ser vinculada como funcionário operacional.');
+    }
+    if (msg.includes('invitation_not_found')) {
+      throw new NotFoundException('Convite não encontrado.');
+    }
+    if (msg.includes('invitation_not_pending')) {
+      throw new ConflictException('Este convite não está mais pendente ou já expirou.');
+    }
+    throw new InternalServerErrorException('Não foi possível vincular o funcionário.');
+  }
+
   async listTeam(tenantId: string) {
     const admin = this.supabaseService.getAdminClient();
 
-    const [{ data: memberships, error: memErr }, { data: stores, error: storeErr }, { data: roles, error: roleErr }, { data: invitations, error: invErr }] =
+    const [
+      { data: memberships, error: memErr },
+      { data: stores, error: storeErr },
+      { data: roles, error: roleErr },
+      { data: invitations, error: invErr },
+      employeesModuleEnabled,
+    ] =
       await Promise.all([
         admin
           .from('tenant_memberships')
@@ -131,6 +189,7 @@ export class TeamService {
           .select('id, email, store_ids, status, expires_at, accepted_at, revoked_at, created_at, roles!inner(code, name)')
           .eq('tenant_id', tenantId)
           .order('created_at', { ascending: false }),
+        this.isEmployeesModuleEnabled(tenantId),
       ]);
 
     if (memErr || storeErr || roleErr || invErr) {
@@ -160,28 +219,123 @@ export class TeamService {
       storesByUser.set(row.user_id, existing);
     }
 
+    // Enriquecimento opcional quando o módulo employees está habilitado (zero dados salariais!)
+    const empByUserId = new Map<string, TeamLinkedEmployeeRef>();
+    const empByInvId = new Map<string, TeamLinkedEmployeeRef>();
+    const unlinkedEmployees: TeamUnlinkedEmployeeRef[] = [];
+    const unlinkedByEmail = new Map<string, TeamSuggestedEmployeeRef[]>();
+
+    if (employeesModuleEnabled) {
+      const { data: emps } = await admin
+        .from('employees')
+        .select('id, full_name, role_title, status, email, linked_user_id, linked_invitation_id')
+        .eq('tenant_id', tenantId)
+        .order('full_name', { ascending: true });
+
+      const empIds = (emps || []).map((e: any) => e.id as string);
+      const empStoresById = new Map<string, { id: string; name: string; isPrimary: boolean }[]>();
+      if (empIds.length > 0) {
+        const { data: empStoreRows } = await admin
+          .from('employee_stores')
+          .select('employee_id, store_id, is_primary, active')
+          .eq('tenant_id', tenantId)
+          .eq('active', true)
+          .in('employee_id', empIds);
+        for (const es of empStoreRows || []) {
+          const list = empStoresById.get(es.employee_id) || [];
+          list.push({
+            id: es.store_id,
+            name: storeMap.get(es.store_id) || '',
+            isPrimary: Boolean(es.is_primary),
+          });
+          empStoresById.set(es.employee_id, list);
+        }
+      }
+
+      for (const e of emps || []) {
+        const storeRefs = empStoresById.get(e.id) || [];
+        const primaryStoreId =
+          storeRefs.find((s) => s.isPrimary)?.id || storeRefs[0]?.id || null;
+        const linkedRef: TeamLinkedEmployeeRef = {
+          id: e.id,
+          fullName: e.full_name,
+          roleTitle: e.role_title,
+          status: e.status,
+          email: e.email ?? null,
+          primaryStoreId,
+          stores: storeRefs,
+        };
+        if (e.linked_user_id) {
+          empByUserId.set(e.linked_user_id, linkedRef);
+        } else {
+          if (e.linked_invitation_id) {
+            empByInvId.set(e.linked_invitation_id, linkedRef);
+          } else {
+            const normEmail = String(e.email || '').trim().toLowerCase();
+            if (normEmail) {
+              const sugList = unlinkedByEmail.get(normEmail) || [];
+              sugList.push({
+                id: e.id,
+                fullName: e.full_name,
+                roleTitle: e.role_title,
+                status: e.status,
+                email: e.email ?? null,
+                primaryStoreId,
+              });
+              unlinkedByEmail.set(normEmail, sugList);
+            }
+          }
+          unlinkedEmployees.push({
+            id: e.id,
+            fullName: e.full_name,
+            roleTitle: e.role_title,
+            status: e.status,
+            email: e.email ?? null,
+            primaryStoreId,
+            storeIds: storeRefs.map((s) => s.id),
+          });
+        }
+      }
+    }
+
     const nowMs = Date.now();
     return {
+      employeesModuleEnabled,
       members: (memberships || []).map((m: any) => {
         const authorizedIds =
           m.status === 'active'
             ? (storesByUser.get(m.user_id) || []).filter((id) => storeMap.has(id))
             : [];
+        const email = m.profiles?.email || '';
+        const normEmail = String(email).trim().toLowerCase();
+        const linkedEmployee = employeesModuleEnabled ? (empByUserId.get(m.user_id) ?? null) : undefined;
+        const suggestedEmployees =
+          employeesModuleEnabled && !linkedEmployee && normEmail
+            ? (unlinkedByEmail.get(normEmail) || [])
+            : undefined;
         return {
           membershipId: m.id,
           userId: m.user_id,
           fullName: m.profiles?.full_name || '',
-          email: m.profiles?.email || '',
+          email,
           roleCode: m.roles.code as RoleCode,
           roleName: m.roles.name as string,
           status: m.status,
           storeIds: authorizedIds,
           stores: authorizedIds.map((id) => ({ id, name: storeMap.get(id) || '' })),
           createdAt: m.created_at,
+          ...(employeesModuleEnabled ? { linkedEmployee, suggestedEmployees: suggestedEmployees || [] } : {}),
         };
       }),
       invitations: (invitations || []).map((inv: any) => {
         const storeIds: string[] = Array.isArray(inv.store_ids) ? inv.store_ids : [];
+        const effStatus = computeInvitationStatus(inv.status, inv.expires_at, nowMs);
+        const normEmail = String(inv.email || '').trim().toLowerCase();
+        const linkedEmployee = employeesModuleEnabled ? (empByInvId.get(inv.id) ?? null) : undefined;
+        const suggestedEmployees =
+          employeesModuleEnabled && !linkedEmployee && effStatus === 'pending' && normEmail
+            ? (unlinkedByEmail.get(normEmail) || [])
+            : undefined;
         return {
           id: inv.id,
           email: inv.email,
@@ -191,11 +345,12 @@ export class TeamService {
           stores: storeIds
             .filter((id) => storeMap.has(id))
             .map((id) => ({ id, name: storeMap.get(id) || '' })),
-          status: computeInvitationStatus(inv.status, inv.expires_at, nowMs),
+          status: effStatus,
           expiresAt: inv.expires_at,
           acceptedAt: inv.accepted_at,
           revokedAt: inv.revoked_at,
           createdAt: inv.created_at,
+          ...(employeesModuleEnabled ? { linkedEmployee, suggestedEmployees: suggestedEmployees || [] } : {}),
         };
       }),
       stores: activeStoreList.map((s: any) => ({ id: s.id, name: s.name, slug: s.slug })),
@@ -203,6 +358,202 @@ export class TeamService {
         code: r.code as RoleCode,
         name: r.name || TEAM_ROLE_LABELS[r.code as RoleCode] || r.code,
       })),
+      ...(employeesModuleEnabled ? { unlinkedEmployees } : {}),
+    };
+  }
+
+  async linkMemberToEmployee(
+    tenantId: string,
+    actorUserId: string,
+    targetUserId: string,
+    rawInput: unknown,
+  ) {
+    await this.assertEmployeesModuleEnabled(tenantId);
+    const input = this.parseOrThrow(linkTeamEmployeeSchema, rawInput, 'Selecione um funcionário válido.');
+    const admin = this.supabaseService.getAdminClient();
+
+    const { data, error } = await admin.rpc('link_employee_access_atomic', {
+      p_tenant_id: tenantId,
+      p_store_id: null,
+      p_employee_id: input.employeeId,
+      p_mode: 'user',
+      p_target_id: targetUserId,
+      p_actor_id: actorUserId,
+    });
+    if (error) {
+      this.mapEmployeeLinkError(error);
+    }
+
+    await this.recordAudit(
+      tenantId,
+      actorUserId,
+      'TEAM_MEMBER_EMPLOYEE_LINKED',
+      'employees',
+      input.employeeId,
+      null,
+      { userId: targetUserId },
+    );
+
+    return data;
+  }
+
+  async linkInvitationToEmployee(
+    tenantId: string,
+    actorUserId: string,
+    invitationId: string,
+    rawInput: unknown,
+  ) {
+    await this.assertEmployeesModuleEnabled(tenantId);
+    const input = this.parseOrThrow(linkTeamEmployeeSchema, rawInput, 'Selecione um funcionário válido.');
+    const admin = this.supabaseService.getAdminClient();
+
+    const { data, error } = await admin.rpc('link_employee_access_atomic', {
+      p_tenant_id: tenantId,
+      p_store_id: null,
+      p_employee_id: input.employeeId,
+      p_mode: 'invitation',
+      p_target_id: invitationId,
+      p_actor_id: actorUserId,
+    });
+    if (error) {
+      this.mapEmployeeLinkError(error);
+    }
+
+    await this.recordAudit(
+      tenantId,
+      actorUserId,
+      'TEAM_INVITATION_EMPLOYEE_LINKED',
+      'employees',
+      input.employeeId,
+      null,
+      { invitationId },
+    );
+
+    return data;
+  }
+
+  async createEmployeeFromMember(
+    tenantId: string,
+    actorUserId: string,
+    actorRole: RoleCode,
+    targetUserId: string,
+    rawInput: unknown,
+  ) {
+    await this.assertEmployeesModuleEnabled(tenantId);
+    if (!hasPermission(actorRole, Permissions.EMPLOYEES_MANAGE)) {
+      throw new ForbiddenException('Você não tem permissão para cadastrar funcionários.');
+    }
+    const input = this.parseOrThrow(
+      createEmployeeFromTeamMemberSchema,
+      rawInput,
+      'Dados do funcionário inválidos.',
+    );
+    const admin = this.supabaseService.getAdminClient();
+
+    const { data: membership, error: memErr } = await admin
+      .from('tenant_memberships')
+      .select('id, user_id, status, profiles!inner(full_name, email), roles!inner(code)')
+      .eq('tenant_id', tenantId)
+      .eq('user_id', targetUserId)
+      .maybeSingle();
+
+    if (memErr) {
+      throw new InternalServerErrorException('Não foi possível consultar o integrante da equipe.');
+    }
+    if (!membership || membership.status !== 'active') {
+      throw new BadRequestException('O integrante selecionado não está ativo nesta empresa.');
+    }
+
+    const { data: existingEmp } = await admin
+      .from('employees')
+      .select('id')
+      .eq('tenant_id', tenantId)
+      .eq('linked_user_id', targetUserId)
+      .maybeSingle();
+    if (existingEmp) {
+      throw new ConflictException('Este integrante já está vinculado a um cadastro de funcionário.');
+    }
+
+    const { data: activeStores } = await admin
+      .from('stores')
+      .select('id, name')
+      .eq('tenant_id', tenantId)
+      .eq('status', 'active')
+      .order('name', { ascending: true });
+
+    const activeStoreIds = (activeStores || []).map((s: any) => s.id as string);
+    let resolvedStoreIds = input.storeIds ? Array.from(new Set(input.storeIds)) : [];
+
+    if (resolvedStoreIds.length === 0 && activeStoreIds.length > 0) {
+      const { data: smRows } = await admin
+        .from('store_memberships')
+        .select('store_id')
+        .in('store_id', activeStoreIds)
+        .eq('user_id', targetUserId)
+        .eq('status', 'active');
+      resolvedStoreIds = (smRows || []).map((r: any) => r.store_id as string);
+      if (resolvedStoreIds.length === 0) {
+        resolvedStoreIds = activeStoreIds;
+      }
+    }
+
+    if (resolvedStoreIds.length === 0) {
+      throw new BadRequestException('Selecione pelo menos uma loja ativa para vincular o funcionário.');
+    }
+
+    const primaryStoreId =
+      input.primaryStoreId && resolvedStoreIds.includes(input.primaryStoreId)
+        ? input.primaryStoreId
+        : resolvedStoreIds[0];
+
+    const profile = (membership as any).profiles;
+    const fullName = String(profile?.full_name || profile?.email || 'Colaborador').trim();
+    const email = profile?.email ? String(profile.email).trim().toLowerCase() : null;
+    const canManageComp = hasPermission(actorRole, Permissions.EMPLOYEES_COMPENSATION_VIEW);
+
+    const { data, error } = await admin.rpc('create_employee_atomic', {
+      p_tenant_id: tenantId,
+      p_store_id: primaryStoreId,
+      p_full_name: fullName.length >= 2 ? fullName : 'Colaborador',
+      p_role_title: input.roleTitle.trim(),
+      p_employment_type: input.employmentType,
+      p_phone: input.phone?.trim() || null,
+      p_email: email,
+      p_cpf_last4: input.cpfLast4?.trim() || null,
+      p_hired_at: input.hiredAt,
+      p_linked_user_id: targetUserId,
+      p_store_ids: resolvedStoreIds,
+      p_primary_store_id: primaryStoreId,
+      p_notes: input.notes?.trim() || null,
+      p_initial_rule: input.initialRule && canManageComp ? input.initialRule : null,
+      p_actor_id: actorUserId,
+    });
+
+    if (error) {
+      this.mapEmployeeLinkError(error);
+    }
+
+    const createdEmp = (data as any).employee;
+    await this.recordAudit(
+      tenantId,
+      actorUserId,
+      'TEAM_MEMBER_EMPLOYEE_CREATED',
+      'employees',
+      createdEmp.id,
+      null,
+      { userId: targetUserId, roleTitle: input.roleTitle.trim(), storeCount: resolvedStoreIds.length },
+    );
+
+    return {
+      employee: {
+        id: createdEmp.id,
+        fullName: createdEmp.full_name,
+        roleTitle: createdEmp.role_title,
+        status: createdEmp.status,
+        primaryStoreId,
+        storeIds: resolvedStoreIds,
+        linkedUserId: targetUserId,
+      },
     };
   }
 

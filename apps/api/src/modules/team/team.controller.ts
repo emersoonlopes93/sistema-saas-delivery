@@ -62,6 +62,42 @@ export class TeamController {
     return this.teamService.updateMember(tenant.id, user.id, tenant.role, userId, body);
   }
 
+  @Post('members/:userId/link-employee')
+  @UseGuards(AuthGuard, TenantGuard, PermissionsGuard)
+  @RequirePermissions(Permissions.TENANT_MEMBERS_MANAGE)
+  linkMemberToEmployee(
+    @CurrentTenant() tenant: any,
+    @CurrentUser() user: any,
+    @Param('userId', ParseUUIDPipe) userId: string,
+    @Body() body: unknown,
+  ) {
+    return this.teamService.linkMemberToEmployee(tenant.id, user.id, userId, body);
+  }
+
+  @Post('invitations/:id/link-employee')
+  @UseGuards(AuthGuard, TenantGuard, PermissionsGuard)
+  @RequirePermissions(Permissions.TENANT_MEMBERS_MANAGE)
+  linkInvitationToEmployee(
+    @CurrentTenant() tenant: any,
+    @CurrentUser() user: any,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() body: unknown,
+  ) {
+    return this.teamService.linkInvitationToEmployee(tenant.id, user.id, id, body);
+  }
+
+  @Post('members/:userId/create-employee')
+  @UseGuards(AuthGuard, TenantGuard, PermissionsGuard)
+  @RequirePermissions(Permissions.EMPLOYEES_MANAGE)
+  createEmployeeFromMember(
+    @CurrentTenant() tenant: any,
+    @CurrentUser() user: any,
+    @Param('userId', ParseUUIDPipe) userId: string,
+    @Body() body: unknown,
+  ) {
+    return this.teamService.createEmployeeFromMember(tenant.id, user.id, tenant.role, userId, body);
+  }
+
   @Get('invitations/preview')
   preview(@Query('token') token = '') {
     return this.teamService.previewInvitation(token);

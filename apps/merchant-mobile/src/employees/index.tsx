@@ -1,14 +1,29 @@
 import { useState } from "react";
 import { Route, Routes, useNavigate, useParams } from "react-router-dom";
-import { Banknote, CalendarDays, CheckCircle2, Edit3, Plus, UserCheck, Wallet } from "lucide-react";
+import {
+  Banknote,
+  CalendarDays,
+  CheckCircle2,
+  Edit3,
+  KeyRound,
+  Plus,
+  ShieldOff,
+  UserCheck,
+  UserMinus,
+  Wallet,
+} from "lucide-react";
 import type {
+  EmployeeAccessOptions,
+  EmployeeAccessResult,
   EmployeeAdvance,
   EmployeeEntry,
   EmployeeOverviewStats,
   EmployeeSettlement,
   EmployeeSettlementPeriodType,
   EmployeeSummary,
+  RoleCode,
 } from "@saas/contracts";
+import { isTenantWideRole, TEAM_ROLE_LABELS } from "@saas/contracts";
 import { Permissions } from "@saas/permissions";
 import { api } from "../client";
 import { useSession } from "../session";
@@ -26,7 +41,14 @@ import {
 const STATUS_LABELS: Record<string, string> = {
   active: "Ativo",
   on_leave: "Afastado",
-  inactive: "Inativo",
+  inactive: "Desligado",
+};
+
+const ACCESS_LABELS: Record<string, string> = {
+  none: "Sem acesso",
+  invite_pending: "Convite pendente",
+  active: "Acesso ativo",
+  blocked: "Acesso bloqueado",
 };
 
 const TYPE_LABELS: Record<string, string> = {
@@ -78,14 +100,23 @@ function EmployeesHome() {
   const can = useCan();
   const canView = can(Permissions.EMPLOYEES_VIEW);
   const canManage = can(Permissions.EMPLOYEES_MANAGE);
+  const canManageAccess = can(Permissions.TENANT_MEMBERS_MANAGE);
   const canViewComp = can(Permissions.EMPLOYEES_COMPENSATION_VIEW);
   const canEntries = can(Permissions.EMPLOYEES_ENTRIES_MANAGE);
 
   const [createOpen, setCreateOpen] = useState(false);
   const [fullName, setFullName] = useState("");
+  const [phone, setPhone] = useState("");
+  const [email, setEmail] = useState("");
   const [roleTitle, setRoleTitle] = useState("");
   const [employmentType, setEmploymentType] = useState("daily");
   const [amountStr, setAmountStr] = useState("");
+  const [allowAccess, setAllowAccess] = useState(false);
+  const [accessMode, setAccessMode] = useState<"invite" | "link_user">("invite");
+  const [accessEmail, setAccessEmail] = useState("");
+  const [accessRole, setAccessRole] = useState<RoleCode>("attendant");
+  const [selectedUserId, setSelectedUserId] = useState("");
+  const [accessOpts, setAccessOpts] = useState<EmployeeAccessOptions | null>(null);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState("");
 
@@ -100,18 +131,60 @@ function EmployeesHome() {
     canView,
   );
 
+  const toggleAllowAccess = async (checked: boolean) => {
+    setAllowAccess(checked);
+    if (checked && !accessEmail && email.trim()) {
+      setAccessEmail(email.trim());
+    }
+    if (checked && canManageAccess && !accessOpts) {
+      try {
+        const qs = email.trim() ? `?email=${encodeURIComponent(email.trim())}` : "";
+        const opts = await api<EmployeeAccessOptions>(`/employees/access-options${qs}`);
+        setAccessOpts(opts);
+      } catch {
+        setAccessOpts(null);
+      }
+    }
+  };
+
   const handleCreate = async () => {
     if (!scope || !fullName.trim() || !roleTitle.trim()) return;
     setBusy(true);
     setFeedback("");
     try {
       const amountCents = parseCents(amountStr);
-      await api("/employees", {
+      let accessPayload: Record<string, unknown> | undefined;
+      if (allowAccess && canManageAccess) {
+        if (accessMode === "invite") {
+          const targetEmail = (accessEmail || email).trim().toLowerCase();
+          if (!targetEmail || !targetEmail.includes("@")) {
+            setFeedback("Informe um e-mail válido para enviar o convite.");
+            setBusy(false);
+            return;
+          }
+          accessPayload = {
+            mode: "invite",
+            email: targetEmail,
+            roleCode: accessRole,
+            storeIds: isTenantWideRole(accessRole) ? [] : [scope.storeId],
+          };
+        } else if (selectedUserId) {
+          accessPayload = { mode: "link_user", userId: selectedUserId };
+        } else {
+          setFeedback("Selecione um integrante da equipe para vincular.");
+          setBusy(false);
+          return;
+        }
+      }
+
+      const created = await api<EmployeeSummary & { accessResult?: EmployeeAccessResult }>("/employees", {
         method: "POST",
         body: JSON.stringify({
           fullName: fullName.trim(),
           roleTitle: roleTitle.trim(),
           employmentType,
+          phone: phone.trim() || undefined,
+          email: email.trim() || undefined,
           hiredAt: todayISO(),
           storeIds: [scope.storeId],
           primaryStoreId: scope.storeId,
@@ -129,13 +202,29 @@ function EmployeesHome() {
                 },
               }
             : {}),
+          ...(accessPayload ? { access: accessPayload } : {}),
         }),
       });
       setCreateOpen(false);
       setFullName("");
+      setPhone("");
+      setEmail("");
       setRoleTitle("");
       setAmountStr("");
-      setFeedback("Funcionário cadastrado.");
+      setAllowAccess(false);
+      setAccessEmail("");
+      setSelectedUserId("");
+
+      const ar = created?.accessResult;
+      if (ar?.status === "invite_failed" || ar?.status === "link_failed") {
+        setFeedback(ar.message ?? "Funcionário cadastrado, mas o acesso não pôde ser concluído agora.");
+      } else if (ar?.status === "invite_sent") {
+        setFeedback(ar.message ?? "Funcionário cadastrado e convite enviado.");
+      } else if (ar?.status === "linked") {
+        setFeedback("Funcionário cadastrado e vinculado à conta de acesso.");
+      } else {
+        setFeedback("Funcionário cadastrado (sem acesso ao sistema).");
+      }
       await Promise.all([overview.refetch(), list.refetch()]);
     } catch (err: any) {
       setFeedback(err?.message ?? "Não foi possível cadastrar.");
@@ -237,7 +326,7 @@ function EmployeesHome() {
               onClick={() => navigate(`/employees/${emp.id}`)}
               style={{ textAlign: "left", padding: 14, width: "100%" }}
             >
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
                 <div>
                   <div style={{ fontWeight: 600 }}>{emp.fullName}</div>
                   <div className="muted" style={{ fontSize: 12 }}>
@@ -246,6 +335,17 @@ function EmployeesHome() {
                 </div>
                 <span className="chip">{STATUS_LABELS[emp.status] ?? emp.status}</span>
               </div>
+              <div style={{ marginTop: 8, display: "flex", flexWrap: "wrap", gap: 6 }}>
+                <span className="chip" style={{ fontSize: 11, display: "inline-flex", alignItems: "center", gap: 4 }}>
+                  <KeyRound size={11} />
+                  {ACCESS_LABELS[emp.access?.status ?? "none"] ?? "Sem acesso"}
+                </span>
+              </div>
+              {emp.status === "inactive" && emp.access?.status === "active" && (
+                <div style={{ marginTop: 6, fontSize: 11, fontWeight: 600, color: "var(--danger, #dc2626)" }}>
+                  Atenção: desligado com acesso ativo
+                </div>
+              )}
               {canViewComp && (emp.pendingAmountCents ?? 0) > 0 && (
                 <div style={{ marginTop: 8, fontSize: 12, fontWeight: 600, color: "var(--accent)" }}>
                   Pendente para acerto: {money(emp.pendingAmountCents ?? 0)}
@@ -273,7 +373,16 @@ function EmployeesHome() {
               <option value="monthly">Mensalista</option>
               <option value="hourly">Horista</option>
               <option value="commission">Comissionado</option>
+              <option value="mixed">Fixo + variável</option>
             </select>
+          </label>
+          <label className="field">
+            <span>Telefone (opcional)</span>
+            <input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="(11) 99999-9999" inputMode="tel" />
+          </label>
+          <label className="field">
+            <span>E-mail de contato (opcional)</span>
+            <input value={email} onChange={(e) => setEmail(e.target.value)} placeholder="nome@exemplo.com" inputMode="email" />
           </label>
           {canViewComp && (
             <label className="field">
@@ -281,13 +390,91 @@ function EmployeesHome() {
               <input value={amountStr} onChange={(e) => setAmountStr(e.target.value)} placeholder="Ex.: 100,00" inputMode="decimal" />
             </label>
           )}
+          {canManageAccess && (
+            <div className="card" style={{ padding: 12, display: "grid", gap: 10 }}>
+              <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, fontWeight: 600 }}>
+                <input
+                  type="checkbox"
+                  checked={allowAccess}
+                  onChange={(e) => void toggleAllowAccess(e.target.checked)}
+                />
+                Permitir acesso ao sistema
+              </label>
+              {!allowAccess ? (
+                <div className="muted" style={{ fontSize: 12 }}>
+                  Sem acesso ao sistema. Não exige e-mail nem senha.
+                </div>
+              ) : (
+                <div style={{ display: "grid", gap: 10 }}>
+                  <div style={{ display: "flex", gap: 8 }}>
+                    <button
+                      type="button"
+                      className={`btn ${accessMode === "invite" ? "btn-primary" : "btn-secondary"}`}
+                      style={{ flex: 1, fontSize: 12 }}
+                      onClick={() => setAccessMode("invite")}
+                    >
+                      Enviar convite
+                    </button>
+                    <button
+                      type="button"
+                      className={`btn ${accessMode === "link_user" ? "btn-primary" : "btn-secondary"}`}
+                      style={{ flex: 1, fontSize: 12 }}
+                      onClick={() => setAccessMode("link_user")}
+                    >
+                      Vincular conta
+                    </button>
+                  </div>
+                  {accessMode === "invite" ? (
+                    <>
+                      <label className="field">
+                        <span>E-mail de acesso</span>
+                        <input
+                          value={accessEmail}
+                          onChange={(e) => setAccessEmail(e.target.value)}
+                          placeholder="colaborador@empresa.com"
+                          inputMode="email"
+                        />
+                      </label>
+                      <label className="field">
+                        <span>Perfil</span>
+                        <select value={accessRole} onChange={(e) => setAccessRole(e.target.value as RoleCode)}>
+                          {(accessOpts?.roles ?? [
+                            { code: "attendant" as RoleCode, name: TEAM_ROLE_LABELS.attendant },
+                            { code: "cashier" as RoleCode, name: TEAM_ROLE_LABELS.cashier },
+                            { code: "kitchen" as RoleCode, name: TEAM_ROLE_LABELS.kitchen },
+                            { code: "manager" as RoleCode, name: TEAM_ROLE_LABELS.manager },
+                            { code: "admin" as RoleCode, name: TEAM_ROLE_LABELS.admin },
+                            { code: "driver" as RoleCode, name: TEAM_ROLE_LABELS.driver },
+                          ]).map((r) => (
+                            <option key={r.code} value={r.code}>{r.name}</option>
+                          ))}
+                        </select>
+                      </label>
+                    </>
+                  ) : (
+                    <label className="field">
+                      <span>Integrante da equipe</span>
+                      <select value={selectedUserId} onChange={(e) => setSelectedUserId(e.target.value)}>
+                        <option value="">Selecione...</option>
+                        {(accessOpts?.members ?? []).map((m) => (
+                          <option key={m.userId} value={m.userId}>
+                            {m.emailMatch ? "★ " : ""}{m.fullName} — {m.email}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
           <button
             type="button"
             className="btn btn-primary"
             disabled={busy || !fullName.trim() || !roleTitle.trim()}
             onClick={() => void handleCreate()}
           >
-            {busy ? "Salvando..." : "Salvar funcionário"}
+            {busy ? "Salvando..." : allowAccess && accessMode === "invite" ? "Cadastrar e convidar" : "Salvar funcionário"}
           </button>
         </div>
       </Sheet>
@@ -300,6 +487,7 @@ function EmployeeDetailMobile() {
   const navigate = useNavigate();
   const can = useCan();
   const canManage = can(Permissions.EMPLOYEES_MANAGE);
+  const canManageAccess = can(Permissions.TENANT_MEMBERS_MANAGE);
   const canEntries = can(Permissions.EMPLOYEES_ENTRIES_MANAGE);
 
   const detail = useResource<{
@@ -314,6 +502,8 @@ function EmployeeDetailMobile() {
   const [editName, setEditName] = useState("");
   const [editRole, setEditRole] = useState("");
   const [editStatus, setEditStatus] = useState("active");
+  const [offboardOpen, setOffboardOpen] = useState(false);
+  const [revokeAccessOnOffboard, setRevokeAccessOnOffboard] = useState(true);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
 
@@ -348,6 +538,52 @@ function EmployeeDetailMobile() {
     }
   };
 
+  const handleRevokeAccess = async () => {
+    if (!id) return;
+    setBusy(true);
+    setMsg("");
+    try {
+      await api(`/employees/${id}/access/revoke`, { method: "POST" });
+      setMsg("Acesso ao sistema revogado. Histórico preservado.");
+      await detail.refetch();
+    } catch (err: any) {
+      setMsg(err?.message ?? "Não foi possível revogar o acesso.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleOffboard = async () => {
+    if (!id) return;
+    setBusy(true);
+    setMsg("");
+    try {
+      const res = await api<{ accessRevoked?: boolean; invitationCanceled?: boolean }>(
+        `/employees/${id}/offboard`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            terminatedAt: todayISO(),
+            revokeAccess: Boolean(canManageAccess && revokeAccessOnOffboard),
+          }),
+        },
+      );
+      setOffboardOpen(false);
+      setMsg(
+        res?.accessRevoked
+          ? "Funcionário desligado e acesso revogado."
+          : res?.invitationCanceled
+            ? "Funcionário desligado e convite cancelado."
+            : "Funcionário desligado. Histórico preservado.",
+      );
+      await detail.refetch();
+    } catch (err: any) {
+      setMsg(err?.message ?? "Não foi possível desligar o funcionário.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleCancelAdvance = async (advId: string) => {
     setBusy(true);
     setMsg("");
@@ -364,6 +600,9 @@ function EmployeeDetailMobile() {
       setBusy(false);
     }
   };
+
+  const empAccess = detail.data?.employee.access;
+  const empAccessStatus = empAccess?.status ?? "none";
 
   return (
     <div className="screen" style={{ paddingBottom: 92 }}>
@@ -382,48 +621,96 @@ function EmployeeDetailMobile() {
       />
       {msg && <Message>{msg}</Message>}
       <DataState query={detail} empty={!detail.data}>
-        {detail.data && !detail.data.canViewCompensation ? (
-          <Message>Valores salariais e extrato são restritos a quem possui permissão financeira de funcionários.</Message>
-        ) : detail.data ? (
+        {detail.data && (
           <div style={{ display: "grid", gap: 12 }}>
-            <div className="card" style={{ padding: 14 }}>
-              <div style={{ fontWeight: 600, marginBottom: 8 }}>Últimos lançamentos</div>
-              {detail.data.entries.length === 0 ? (
-                <div className="muted" style={{ fontSize: 13 }}>Sem lançamentos ainda.</div>
-              ) : (
-                detail.data.entries.slice(0, 15).map((e) => (
-                  <div key={e.id} style={{ display: "flex", justifyContent: "space-between", padding: "6px 0", fontSize: 13 }}>
-                    <span>{e.description}</span>
-                    <strong>{e.direction === "debit" ? "-" : ""}{money(e.totalAmountCents)}</strong>
-                  </div>
-                ))
+            <div className="card" style={{ padding: 14, display: "grid", gap: 8 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 6, fontWeight: 600 }}>
+                  <KeyRound size={15} /> Acesso ao sistema
+                </div>
+                <span className="chip">{ACCESS_LABELS[empAccessStatus] ?? "Sem acesso"}</span>
+              </div>
+              {empAccessStatus === "none" && (
+                <div className="muted" style={{ fontSize: 12 }}>
+                  Sem conta de login vinculada. Para convidar ou vincular uma conta existente, acesse pelo painel ou no cadastro.
+                </div>
+              )}
+              {empAccessStatus === "invite_pending" && (
+                <div className="muted" style={{ fontSize: 12 }}>
+                  Convite pendente para <strong>{empAccess?.email}</strong> ({empAccess?.roleName}).
+                </div>
+              )}
+              {(empAccessStatus === "active" || empAccessStatus === "blocked") && (
+                <div className="muted" style={{ fontSize: 12 }}>
+                  <strong>{empAccess?.email}</strong> · {empAccess?.roleName}
+                </div>
+              )}
+              {canManageAccess && empAccessStatus === "active" && !empAccess?.isOwner && (
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={busy}
+                  onClick={() => void handleRevokeAccess()}
+                >
+                  <ShieldOff size={14} /> Revogar acesso
+                </button>
+              )}
+              {canManage && detail.data.employee.status !== "inactive" && (
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={busy}
+                  onClick={() => setOffboardOpen(true)}
+                >
+                  <UserMinus size={14} /> Desligar funcionário
+                </button>
               )}
             </div>
-            <div className="card" style={{ padding: 14 }}>
-              <div style={{ fontWeight: 600, marginBottom: 8 }}>Vales</div>
-              {detail.data.advances.length === 0 ? (
-                <div className="muted" style={{ fontSize: 13 }}>Nenhum vale registrado.</div>
-              ) : (
-                detail.data.advances.slice(0, 15).map((a) => (
-                  <div key={a.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "6px 0", fontSize: 13 }}>
-                    <div>
-                      <div>{a.description}</div>
-                      <div className="muted" style={{ fontSize: 11 }}>{a.status}</div>
-                    </div>
-                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                      <strong>{money(a.amountCents)}</strong>
-                      {canEntries && a.status === "pending_payment" && (
-                        <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => void handleCancelAdvance(a.id)} style={{ fontSize: 11, padding: "4px 8px" }}>
-                          Cancelar
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
+
+            {!detail.data.canViewCompensation ? (
+              <Message>Valores salariais e extrato são restritos a quem possui permissão financeira de funcionários.</Message>
+            ) : (
+              <>
+                <div className="card" style={{ padding: 14 }}>
+                  <div style={{ fontWeight: 600, marginBottom: 8 }}>Últimos lançamentos</div>
+                  {detail.data.entries.length === 0 ? (
+                    <div className="muted" style={{ fontSize: 13 }}>Sem lançamentos ainda.</div>
+                  ) : (
+                    detail.data.entries.slice(0, 15).map((e) => (
+                      <div key={e.id} style={{ display: "flex", justifyContent: "space-between", padding: "6px 0", fontSize: 13 }}>
+                        <span>{e.description}</span>
+                        <strong>{e.direction === "debit" ? "-" : ""}{money(e.totalAmountCents)}</strong>
+                      </div>
+                    ))
+                  )}
+                </div>
+                <div className="card" style={{ padding: 14 }}>
+                  <div style={{ fontWeight: 600, marginBottom: 8 }}>Vales</div>
+                  {detail.data.advances.length === 0 ? (
+                    <div className="muted" style={{ fontSize: 13 }}>Nenhum vale registrado.</div>
+                  ) : (
+                    detail.data.advances.slice(0, 15).map((a) => (
+                      <div key={a.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "6px 0", fontSize: 13 }}>
+                        <div>
+                          <div>{a.description}</div>
+                          <div className="muted" style={{ fontSize: 11 }}>{a.status}</div>
+                        </div>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                          <strong>{money(a.amountCents)}</strong>
+                          {canEntries && a.status === "pending_payment" && (
+                            <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => void handleCancelAdvance(a.id)} style={{ fontSize: 11, padding: "4px 8px" }}>
+                              Cancelar
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </>
+            )}
           </div>
-        ) : null}
+        )}
       </DataState>
 
       <Sheet open={editOpen} onClose={() => setEditOpen(false)} title="Editar funcionário">
@@ -441,11 +728,32 @@ function EmployeeDetailMobile() {
             <select value={editStatus} onChange={(e) => setEditStatus(e.target.value)}>
               <option value="active">Ativo</option>
               <option value="on_leave">Afastado</option>
-              <option value="inactive">Inativo (não revoga login)</option>
+              <option value="inactive">Desligado</option>
             </select>
           </label>
           <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void handleSaveEdit()}>
             {busy ? "Salvando..." : "Salvar"}
+          </button>
+        </div>
+      </Sheet>
+
+      <Sheet open={offboardOpen} onClose={() => setOffboardOpen(false)} title="Desligar funcionário">
+        <div style={{ display: "grid", gap: 12 }}>
+          <div style={{ fontSize: 13 }}>
+            O cadastro administrativo e todo o histórico financeiro serão preservados.
+          </div>
+          {canManageAccess && (empAccessStatus === "active" || empAccessStatus === "invite_pending") && (
+            <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
+              <input
+                type="checkbox"
+                checked={revokeAccessOnOffboard}
+                onChange={(e) => setRevokeAccessOnOffboard(e.target.checked)}
+              />
+              {empAccessStatus === "invite_pending" ? "Cancelar convite pendente" : "Revogar acesso ao sistema agora"}
+            </label>
+          )}
+          <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void handleOffboard()}>
+            {busy ? "Processando..." : "Confirmar desligamento"}
           </button>
         </div>
       </Sheet>

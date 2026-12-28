@@ -324,6 +324,10 @@ jobs:
         if: needs.classify.outputs.run_pg == 'true' || needs.classify.outputs.full_ci == 'true'
         run: node scripts/short-menu-links-pg-test.cjs
 
+      - name: Verify MVP-27A.1 employee and team access integration on PostgreSQL 17.11
+        if: needs.classify.outputs.run_pg == 'true' || needs.classify.outputs.full_ci == 'true'
+        run: node scripts/mvp27a1-employee-team-pg-test.cjs
+
       - name: Verify MVP-16F signup, onboarding and SaaS Admin leads in browser
         if: needs.classify.outputs.run_merchant_web == 'true' || needs.classify.outputs.run_platform_admin == 'true' || needs.classify.outputs.full_ci == 'true'
         run: node scripts/mvp16f-browser-e2e.cjs
