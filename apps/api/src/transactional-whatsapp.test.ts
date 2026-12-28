@@ -216,7 +216,16 @@ test('gate de conexão exige DEV, configuração e allowlist; sem consulta exter
   const env={WHATSAPP_CONNECTIONS_ENABLED:'true',APP_ENV:'dev',WHATSAPP_DEV_PILOT_STORE_IDS:'store-a',WHATSAPP_EVOLUTION_GO_URL:'https://evo.example.test/',WHATSAPP_EVOLUTION_GO_GLOBAL_KEY:'fake-global',INTEGRATIONS_ENCRYPTION_KEY:'cd'.repeat(32)};
   assert.ok(connectionConfig('store-a',env));
   assert.equal(connectionConfig('store-b',env),null);
-  assert.equal(connectionConfig('store-a',{...env,APP_ENV:'production'}),null);
+  // DEV and PROD pilots use independent allowlists.
+  assert.equal(connectionConfig('store-a',{...env,APP_ENV:'production'}),null,'PROD must not reuse the DEV allowlist');
+  const prod={...env,APP_ENV:'production',WHATSAPP_DEV_PILOT_STORE_IDS:'store-a',WHATSAPP_PROD_PILOT_STORE_IDS:'store-p'};
+  assert.ok(connectionConfig('store-p',prod));
+  assert.equal(connectionConfig('store-a',prod),null);
+  assert.equal(connectionConfig('store-b',prod),null);
+  assert.equal(connectionConfig('store-p',{...env,WHATSAPP_PROD_PILOT_STORE_IDS:'store-p'}),null,'DEV must not read the PROD allowlist');
+  assert.equal(connectionConfig('store-p',{...prod,APP_ENV:'staging'}),null);
+  assert.equal(connectionConfig('store-p',{...prod,WHATSAPP_CONNECTIONS_ENABLED:'false'}),null);
+  assert.equal(connectionConfig('store-p',{...prod,WHATSAPP_PROD_PILOT_STORE_IDS:''}),null);
   assert.equal(connectionConfig('store-a',{...env,MAINTENANCE_MODE:'true'}),null);
   const {repository}=fakeConnectionRepository();
   const coordinator=new WhatsappConnectionCoordinator(repository,()=>null,async()=>{throw new Error('must not reach provider');});

@@ -13,10 +13,17 @@ export interface ConnectionRepository {
   finish(scope:ConnectionScope,lease:string,state:'ready'|'uncertain'):Promise<boolean>;
 }
 export type ConnectionConfig = {baseUrl:string;globalKey:string};
+/** Maps the runtime environment to its own, independent pilot allowlist.
+ * DEV never reads the PROD list and PROD never reads the DEV list. Any other APP_ENV is closed. */
+export function pilotStoreIdsFor(env:NodeJS.ProcessEnv=process.env):string[] {
+  const key=env.APP_ENV==='dev'?'WHATSAPP_DEV_PILOT_STORE_IDS':env.APP_ENV==='production'?'WHATSAPP_PROD_PILOT_STORE_IDS':null;
+  if(!key)return [];
+  return [...new Set((env[key]??'').split(',').map(x=>x.trim()).filter(Boolean))];
+}
 export function connectionConfig(storeId:string,env:NodeJS.ProcessEnv=process.env):ConnectionConfig|null {
   // Explicit pilot gate, not a tenant-entered setting and not yet a commercial entitlement.
-  if (env.WHATSAPP_CONNECTIONS_ENABLED !== 'true' || env.APP_ENV !== 'dev' || env.MAINTENANCE_MODE === 'true') return null;
-  if (!(env.WHATSAPP_DEV_PILOT_STORE_IDS??'').split(',').map(x=>x.trim()).includes(storeId)) return null;
+  if (env.WHATSAPP_CONNECTIONS_ENABLED !== 'true' || (env.APP_ENV !== 'dev' && env.APP_ENV !== 'production') || env.MAINTENANCE_MODE === 'true') return null;
+  if (!storeId || !pilotStoreIdsFor(env).includes(storeId)) return null;
   if (!env.WHATSAPP_EVOLUTION_GO_URL || !env.WHATSAPP_EVOLUTION_GO_GLOBAL_KEY || !env.INTEGRATIONS_ENCRYPTION_KEY) return null;
   try {
     // Validate URL and existing encryption material without contacting any service.

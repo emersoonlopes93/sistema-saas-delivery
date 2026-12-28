@@ -242,3 +242,9 @@ Migrations 62+63 ensaiadas em PostgreSQL 17.11 e na restauração 17.6, com retr
 **P0 checkout — localização:** busca de rua em índice postal, cotação direta sem autocomplete obrigatório e recuperação explícita por mapa/GPS com validação postal e reversa; localização confirmada tem proveniência própria e nunca altera faixas/taxas. Implementação em validação; migration #77 não aplicada.
 
 > **MVP-16F / MVP-16F.1 (mergeados em `main@a3221c96`, PRs #117 e #118 — migrations #81 e #82 aplicadas 82/82 em Self-Hosted DEV e PROD) + Fix Migration #83 (candidata):** cadastro profissional, assistente em três etapas com CEP no topo, autocomplete de endereço, mapa com pino arrastável, múltiplos turnos e entrega por bairro ou faixa de distância (`distance_band`), rascunho com revisão/conflito e visão de cadastros pendentes no SaaS Admin (AAL2). Migration candidata #83 (`20261223013000_onboarding_resolve_active_plan.sql`) corrige a resolução do plano inicial no onboarding quando o plano legado `starter` foi aposentado (cenário de PROD com `plano_faturamento` ativo); ainda não aplicada em DEV/PROD. [Escopo e limites](MVP16F_EM_ANDAMENTO.md).
+
+
+## MVP-24A.1 - WhatsApp transacional em producao (codigo implementado; NAO publicado)
+- Branch feat/mvp24a1-whatsapp-production. O gate de conexao/envio/worker passou a aceitar APP_ENV=dev ou production, cada um com allowlist propria (WHATSAPP_DEV_PILOT_STORE_IDS / WHATSAPP_PROD_PILOT_STORE_IDS). Outros APP_ENV e listas vazias bloqueiam. Flags de conexao, envio e worker seguem independentes e desligadas.
+- Pendente de autorizacao: merge, deploy, definicao das variaveis PROD, conexao de numero real e homologacao ponta a ponta com Evolution Go.
+
