@@ -6,7 +6,12 @@ import {
   createEmployeeAdvanceSchema,
   createEmployeeEntrySchema,
   createEmployeeSchema,
+  inviteEmployeeAccessSchema,
+  linkEmployeeAccessSchema,
+  listEmployeesQuerySchema,
+  offboardEmployeeSchema,
   paySettlementSchema,
+  updateEmployeeAccessSchema,
 } from './employees.js';
 
 const STORE_ID = '11111111-1111-4111-8111-111111111111';
@@ -82,6 +87,55 @@ test('createCompensationRuleSchema validates amount or commission rate and date 
     validFrom: '2026-12-01',
   });
   assert.equal(ok.rateBps, 500);
+});
+
+test('MVP-27A.1 employee access schemas validate invite, link, update, filter and offboard', () => {
+  const withInvite = createEmployeeSchema.parse({
+    fullName: 'Beatriz Lima',
+    roleTitle: 'Caixa',
+    employmentType: 'monthly',
+    hiredAt: '2026-12-28',
+    storeIds: [STORE_ID],
+    access: {
+      mode: 'invite',
+      email: 'beatriz@exemplo.com',
+      roleCode: 'cashier',
+      storeIds: [STORE_ID],
+    },
+  });
+  assert.equal(withInvite.access?.mode, 'invite');
+
+  assert.throws(() =>
+    inviteEmployeeAccessSchema.parse({
+      email: 'sem-loja@exemplo.com',
+      roleCode: 'attendant',
+      storeIds: [],
+    }),
+  );
+
+  const userLink = linkEmployeeAccessSchema.parse({ userId: EMP_ID });
+  assert.equal('userId' in userLink && userLink.userId, EMP_ID);
+  const invLink = linkEmployeeAccessSchema.parse({ invitationId: ADV_ID });
+  assert.equal('invitationId' in invLink && invLink.invitationId, ADV_ID);
+
+  assert.equal(
+    updateEmployeeAccessSchema.parse({
+      roleCode: 'attendant',
+      storeIds: [],
+      status: 'revoked',
+    }).status,
+    'revoked',
+  );
+
+  assert.equal(
+    offboardEmployeeSchema.parse({ terminatedAt: '2026-12-28' }).revokeAccess,
+    true,
+  );
+
+  assert.equal(
+    listEmployeesQuerySchema.parse({ accessStatus: 'invite_pending' }).accessStatus,
+    'invite_pending',
+  );
 });
 
 test('createEmployeeEntrySchema rejects inverted reference dates and zero amounts', () => {

@@ -28,8 +28,37 @@ export const EMPLOYMENT_TYPE_LABELS: Record<string, string> = {
 export const EMPLOYEE_STATUS_LABELS: Record<string, string> = {
   active: 'Ativo',
   on_leave: 'Afastado',
-  inactive: 'Inativo',
+  inactive: 'Desligado',
 };
+
+export const EMPLOYEE_STATUS_STYLES: Record<string, string> = {
+  active: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300',
+  on_leave: 'bg-amber-500/15 text-amber-700 dark:text-amber-300',
+  inactive: 'bg-muted text-muted-foreground',
+};
+
+export const EMPLOYEE_ACCESS_STATUS_LABELS: Record<string, string> = {
+  none: 'Sem acesso',
+  invite_pending: 'Convite pendente',
+  active: 'Acesso ativo',
+  blocked: 'Acesso bloqueado',
+};
+
+export const EMPLOYEE_ACCESS_STATUS_STYLES: Record<string, string> = {
+  none: 'bg-muted text-muted-foreground',
+  invite_pending: 'bg-sky-500/15 text-sky-700 dark:text-sky-300',
+  active: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300',
+  blocked: 'bg-destructive/15 text-destructive',
+};
+
+export function formatDateTimeBR(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  try {
+    return new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short' }).format(new Date(iso));
+  } catch {
+    return iso;
+  }
+}
 
 export const RULE_TYPE_LABELS: Record<string, string> = {
   monthly_salary: 'Salário mensal',

@@ -7,6 +7,7 @@ import {
   Banknote,
   CalendarDays,
   ChevronRight,
+  KeyRound,
   Plus,
   Search,
   UserCheck,
@@ -15,12 +16,17 @@ import {
   X,
 } from 'lucide-react';
 import { Permissions } from '@saas/permissions';
-import type {
-  EmployeeAdvance,
-  EmployeeEntry,
-  EmployeeOverviewStats,
-  EmployeeSummary,
-  EmploymentType,
+import {
+  isTenantWideRole,
+  TEAM_ROLE_LABELS,
+  type EmployeeAccessOptions,
+  type EmployeeAccessResult,
+  type EmployeeAdvance,
+  type EmployeeEntry,
+  type EmployeeOverviewStats,
+  type EmployeeSummary,
+  type EmploymentType,
+  type RoleCode,
 } from '@saas/contracts';
 import { apiClient } from '@/lib/api-client';
 import { useMerchantAdmin } from '@/components/merchant-admin-shell';
@@ -29,7 +35,10 @@ import {
   ADVANCE_STATUS_LABELS,
   ADVANCE_TYPE_LABELS,
   clearIntentIdempotencyKey,
+  EMPLOYEE_ACCESS_STATUS_LABELS,
+  EMPLOYEE_ACCESS_STATUS_STYLES,
   EMPLOYEE_STATUS_LABELS,
+  EMPLOYEE_STATUS_STYLES,
   EMPLOYMENT_TYPE_LABELS,
   ENTRY_TYPE_LABELS,
   formatBRL,
@@ -46,12 +55,14 @@ export default function EmployeesPage() {
   const { storeId, stores, employeesEnabled, can } = useMerchantAdmin();
   const canViewComp = can(Permissions.EMPLOYEES_COMPENSATION_VIEW);
   const canManage = can(Permissions.EMPLOYEES_MANAGE);
+  const canManageAccess = can(Permissions.TENANT_MEMBERS_MANAGE);
   const canEntries = can(Permissions.EMPLOYEES_ENTRIES_MANAGE);
   const canPay = can(Permissions.EMPLOYEES_PAYMENTS_MANAGE);
 
   const [tab, setTab] = React.useState<TabKey>('employees');
   const [search, setSearch] = React.useState('');
   const [statusFilter, setStatusFilter] = React.useState('active');
+  const [accessFilter, setAccessFilter] = React.useState('all');
   const [overview, setOverview] = React.useState<EmployeeOverviewStats | null>(null);
   const [employees, setEmployees] = React.useState<EmployeeSummary[]>([]);
   const [entries, setEntries] = React.useState<EmployeeEntry[]>([]);
@@ -59,12 +70,14 @@ export default function EmployeesPage() {
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState('');
   const [notice, setNotice] = React.useState('');
+  const [partialWarning, setPartialWarning] = React.useState<{ employeeId: string; message: string } | null>(null);
 
   // Modais
   const [createOpen, setCreateOpen] = React.useState(false);
   const [entryModalOpen, setEntryModalOpen] = React.useState(false);
   const [advanceModalOpen, setAdvanceModalOpen] = React.useState(false);
   const [payAdvanceTarget, setPayAdvanceTarget] = React.useState<EmployeeAdvance | null>(null);
+  const [cancelAdvanceTarget, setCancelAdvanceTarget] = React.useState<EmployeeAdvance | null>(null);
 
   const loadData = React.useCallback(async () => {
     if (!storeId || !employeesEnabled || !can(Permissions.EMPLOYEES_VIEW)) {
@@ -75,6 +88,7 @@ export default function EmployeesPage() {
     setError('');
     try {
       const qs = new URLSearchParams({ status: statusFilter });
+      if (accessFilter !== 'all') qs.set('accessStatus', accessFilter);
       if (search.trim()) qs.set('search', search.trim());
 
       const tasks: Promise<any>[] = [
@@ -97,7 +111,7 @@ export default function EmployeesPage() {
     } finally {
       setLoading(false);
     }
-  }, [storeId, employeesEnabled, can, canViewComp, statusFilter, search]);
+  }, [storeId, employeesEnabled, can, canViewComp, statusFilter, accessFilter, search]);
 
   React.useEffect(() => {
     void loadData();
@@ -178,6 +192,29 @@ export default function EmployeesPage() {
           )}
         </div>
       </div>
+
+      {partialWarning && (
+        <div
+          role="alert"
+          className="flex flex-col gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-800 dark:text-amber-200 sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>{partialWarning.message}</span>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <Link
+              href={`/employees/${partialWarning.employeeId}`}
+              className="rounded-md bg-amber-600 px-3 py-1 text-xs font-medium text-white hover:opacity-90"
+            >
+              Abrir ficha
+            </Link>
+            <button type="button" onClick={() => setPartialWarning(null)} aria-label="Fechar alerta">
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {notice && (
         <div className="flex items-center justify-between rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-2.5 text-sm text-emerald-700 dark:text-emerald-300">
@@ -273,12 +310,25 @@ export default function EmployeesPage() {
             <select
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value)}
+              aria-label="Filtrar por situação do funcionário"
               className="rounded-lg border border-border bg-card px-3 py-2 text-sm"
             >
               <option value="active">Ativos</option>
               <option value="on_leave">Afastados</option>
-              <option value="inactive">Inativos</option>
-              <option value="all">Todos</option>
+              <option value="inactive">Desligados</option>
+              <option value="all">Todas as situações</option>
+            </select>
+            <select
+              value={accessFilter}
+              onChange={(e) => setAccessFilter(e.target.value)}
+              aria-label="Filtrar por acesso ao sistema"
+              className="rounded-lg border border-border bg-card px-3 py-2 text-sm"
+            >
+              <option value="all">Todos os acessos</option>
+              <option value="active">Acesso ativo</option>
+              <option value="invite_pending">Convite pendente</option>
+              <option value="blocked">Acesso bloqueado</option>
+              <option value="none">Sem acesso</option>
             </select>
           </div>
 
@@ -308,12 +358,8 @@ export default function EmployeesPage() {
                         <p className="text-xs text-muted-foreground">{emp.roleTitle}</p>
                       </div>
                       <span
-                        className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                          emp.status === 'active'
-                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                            : emp.status === 'on_leave'
-                              ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                              : 'bg-muted text-muted-foreground'
+                        className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                          EMPLOYEE_STATUS_STYLES[emp.status] ?? 'bg-muted text-muted-foreground'
                         }`}
                       >
                         {EMPLOYEE_STATUS_LABELS[emp.status] ?? emp.status}
@@ -321,6 +367,14 @@ export default function EmployeesPage() {
                     </div>
 
                     <div className="mt-3 flex flex-wrap gap-1.5 text-[11px]">
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium ${
+                          EMPLOYEE_ACCESS_STATUS_STYLES[emp.access?.status ?? 'none'] ?? 'bg-muted text-muted-foreground'
+                        }`}
+                      >
+                        <KeyRound className="h-3 w-3" />
+                        {EMPLOYEE_ACCESS_STATUS_LABELS[emp.access?.status ?? 'none'] ?? 'Sem acesso'}
+                      </span>
                       <span className="rounded-md bg-muted px-2 py-0.5">
                         {EMPLOYMENT_TYPE_LABELS[emp.employmentType] ?? emp.employmentType}
                       </span>
@@ -330,6 +384,13 @@ export default function EmployeesPage() {
                         </span>
                       ))}
                     </div>
+
+                    {emp.status === 'inactive' && emp.access?.status === 'active' && (
+                      <div className="mt-2 flex items-center gap-1.5 rounded-md bg-destructive/10 px-2 py-1 text-[11px] text-destructive">
+                        <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                        <span>Funcionário desligado ainda possui acesso ativo ao sistema.</span>
+                      </div>
+                    )}
 
                     {emp.hasDriverProfileWarning && (
                       <div className="mt-2 flex items-center gap-1.5 rounded-md bg-amber-500/10 px-2 py-1 text-[11px] text-amber-700 dark:text-amber-300">
@@ -467,20 +528,7 @@ export default function EmployeesPage() {
                         {canEntries && adv.status === 'pending_payment' && (
                           <button
                             type="button"
-                            onClick={async () => {
-                              const reason = window.prompt('Motivo do cancelamento deste vale:');
-                              if (!reason || reason.trim().length < 3) return;
-                              try {
-                                await apiClient(`/employees/advances/${adv.id}/cancel`, {
-                                  method: 'POST',
-                                  body: JSON.stringify({ reason: reason.trim() }),
-                                });
-                                setNotice('Vale cancelado com sucesso.');
-                                await loadData();
-                              } catch (err: any) {
-                                setError(err?.message ?? 'Erro ao cancelar vale.');
-                              }
-                            }}
+                            onClick={() => setCancelAdvanceTarget(adv)}
                             className="rounded-lg border border-border px-2.5 py-1 text-xs font-medium text-muted-foreground hover:text-destructive"
                           >
                             Cancelar
@@ -502,10 +550,40 @@ export default function EmployeesPage() {
           stores={stores}
           currentStoreId={storeId}
           canViewComp={canViewComp}
+          canManageAccess={canManageAccess}
           onClose={() => setCreateOpen(false)}
-          onSaved={() => {
+          onSaved={(created) => {
             setCreateOpen(false);
-            setNotice('Funcionário cadastrado com sucesso.');
+            const ar = created.accessResult;
+            if (ar?.status === 'invite_failed' || ar?.status === 'link_failed') {
+              setNotice('');
+              setPartialWarning({
+                employeeId: created.id,
+                message: ar.message ?? 'Funcionário cadastrado, mas não foi possível concluir o acesso ao sistema agora.',
+              });
+            } else if (ar?.status === 'invite_sent') {
+              setPartialWarning(null);
+              setNotice(ar.message ?? 'Funcionário cadastrado e convite enviado por e-mail.');
+            } else if (ar?.status === 'linked') {
+              setPartialWarning(null);
+              setNotice('Funcionário cadastrado e vinculado à conta de acesso.');
+            } else {
+              setPartialWarning(null);
+              setNotice('Funcionário cadastrado com sucesso (sem acesso ao sistema).');
+            }
+            void loadData();
+          }}
+        />
+      )}
+
+      {/* Modal: Cancelar vale */}
+      {cancelAdvanceTarget && (
+        <CancelAdvanceModal
+          advance={cancelAdvanceTarget}
+          onClose={() => setCancelAdvanceTarget(null)}
+          onDone={() => {
+            setCancelAdvanceTarget(null);
+            setNotice('Vale cancelado com sucesso.');
             void loadData();
           }}
         />
@@ -573,61 +651,150 @@ function CreateEmployeeModal({
   stores,
   currentStoreId,
   canViewComp,
+  canManageAccess,
   onClose,
   onSaved,
 }: {
   stores: { id: string; name: string }[];
   currentStoreId: string;
   canViewComp: boolean;
+  canManageAccess: boolean;
   onClose: () => void;
-  onSaved: () => void;
+  onSaved: (created: EmployeeSummary & { accessResult?: EmployeeAccessResult }) => void;
 }) {
   const [fullName, setFullName] = React.useState('');
+  const [phone, setPhone] = React.useState('');
+  const [email, setEmail] = React.useState('');
+  const [cpfLast4, setCpfLast4] = React.useState('');
   const [roleTitle, setRoleTitle] = React.useState('');
   const [employmentType, setEmploymentType] = React.useState<EmploymentType>('daily');
-  const [phone, setPhone] = React.useState('');
   const [hiredAt, setHiredAt] = React.useState(todayISO());
+  const [notes, setNotes] = React.useState('');
   const [amountStr, setAmountStr] = React.useState('');
   const [selectedStores, setSelectedStores] = React.useState<string[]>(currentStoreId ? [currentStoreId] : []);
+
+  // Acesso ao sistema
+  const [allowAccess, setAllowAccess] = React.useState(false);
+  const [accessMode, setAccessMode] = React.useState<'invite' | 'link_user' | 'link_invitation'>('invite');
+  const [accessEmail, setAccessEmail] = React.useState('');
+  const [accessRole, setAccessRole] = React.useState<RoleCode>('attendant');
+  const [accessStoreIds, setAccessStoreIds] = React.useState<string[]>(currentStoreId ? [currentStoreId] : []);
+  const [selectedUserId, setSelectedUserId] = React.useState('');
+  const [selectedInvitationId, setSelectedInvitationId] = React.useState('');
+  const [accessOptions, setAccessOptions] = React.useState<EmployeeAccessOptions | null>(null);
+  const [loadingOptions, setLoadingOptions] = React.useState(false);
+
   const [busy, setBusy] = React.useState(false);
   const [err, setErr] = React.useState('');
 
+  React.useEffect(() => {
+    if (!allowAccess || !canManageAccess) return;
+    let active = true;
+    setLoadingOptions(true);
+    const qs = email.trim() ? `?email=${encodeURIComponent(email.trim())}` : '';
+    apiClient<EmployeeAccessOptions>(`/employees/access-options${qs}`)
+      .then((opts) => {
+        if (!active) return;
+        setAccessOptions(opts);
+        if (!accessEmail && email.trim()) {
+          setAccessEmail(email.trim());
+        }
+      })
+      .catch(() => {
+        if (!active) return;
+        setAccessOptions(null);
+      })
+      .finally(() => {
+        if (active) setLoadingOptions(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [allowAccess, canManageAccess, email, accessEmail]);
+
   const toggleStore = (id: string) => {
     setSelectedStores((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const toggleAccessStore = (id: string) => {
+    setAccessStoreIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErr('');
     if (selectedStores.length === 0) {
-      setErr('Selecione pelo menos uma loja.');
+      setErr('Selecione pelo menos uma loja vinculada.');
       return;
     }
+
+    let accessPayload: Record<string, unknown> | undefined;
+    if (allowAccess && canManageAccess) {
+      if (accessMode === 'invite') {
+        const targetEmail = (accessEmail || email).trim().toLowerCase();
+        if (!targetEmail || !targetEmail.includes('@')) {
+          setErr('Informe um e-mail válido para enviar o convite de acesso.');
+          return;
+        }
+        if (!isTenantWideRole(accessRole) && accessStoreIds.length === 0) {
+          setErr('Selecione ao menos uma loja autorizada para o acesso ao sistema.');
+          return;
+        }
+        accessPayload = {
+          mode: 'invite',
+          email: targetEmail,
+          roleCode: accessRole,
+          storeIds: accessStoreIds,
+        };
+      } else if (accessMode === 'link_user') {
+        if (!selectedUserId) {
+          setErr('Selecione um integrante da equipe para vincular.');
+          return;
+        }
+        accessPayload = { mode: 'link_user', userId: selectedUserId };
+      } else if (accessMode === 'link_invitation') {
+        if (!selectedInvitationId) {
+          setErr('Selecione um convite pendente para vincular.');
+          return;
+        }
+        accessPayload = { mode: 'link_invitation', invitationId: selectedInvitationId };
+      }
+    }
+
     setBusy(true);
     try {
       const amountCents = parseMoneyToCents(amountStr);
-      await apiClient('/employees', {
+      const created = await apiClient<EmployeeSummary & { accessResult?: EmployeeAccessResult }>('/employees', {
         method: 'POST',
         body: JSON.stringify({
-          fullName,
-          roleTitle,
+          fullName: fullName.trim(),
+          roleTitle: roleTitle.trim(),
           employmentType,
-          phone: phone || undefined,
+          phone: phone.trim() || undefined,
+          email: email.trim() || undefined,
+          cpfLast4: cpfLast4.trim() || undefined,
           hiredAt,
+          notes: notes.trim() || undefined,
           storeIds: selectedStores,
           primaryStoreId: selectedStores[0],
           ...(canViewComp && amountCents > 0
             ? {
                 initialRule: {
-                  ruleType: employmentType === 'monthly' ? 'monthly_salary' : employmentType === 'hourly' ? 'hourly_rate' : 'daily_rate',
+                  ruleType:
+                    employmentType === 'monthly'
+                      ? 'monthly_salary'
+                      : employmentType === 'hourly'
+                        ? 'hourly_rate'
+                        : 'daily_rate',
                   amountCents,
                   validFrom: hiredAt,
                 },
               }
             : {}),
+          ...(accessPayload ? { access: accessPayload } : {}),
         }),
       });
-      onSaved();
+      onSaved(created);
     } catch (error: any) {
       setErr(error?.message ?? 'Erro ao cadastrar funcionário.');
     } finally {
@@ -635,85 +802,124 @@ function CreateEmployeeModal({
     }
   };
 
+  const suggestedMembers = (accessOptions?.members ?? []).filter((m) => m.emailMatch);
+  const suggestedInvites = (accessOptions?.invitations ?? []).filter((i) => i.emailMatch);
+  const availableRoles = accessOptions?.roles ?? [
+    { code: 'attendant' as RoleCode, name: TEAM_ROLE_LABELS.attendant },
+    { code: 'cashier' as RoleCode, name: TEAM_ROLE_LABELS.cashier },
+    { code: 'kitchen' as RoleCode, name: TEAM_ROLE_LABELS.kitchen },
+    { code: 'manager' as RoleCode, name: TEAM_ROLE_LABELS.manager },
+    { code: 'admin' as RoleCode, name: TEAM_ROLE_LABELS.admin },
+    { code: 'driver' as RoleCode, name: TEAM_ROLE_LABELS.driver },
+  ];
+
   return (
     <ModalShell title="Novo funcionário" onClose={onClose}>
-      <form onSubmit={handleSubmit} className="space-y-4">
-        <p className="text-xs text-muted-foreground">
-          Não é necessário criar e-mail nem senha de acesso ao sistema para cadastrar funcionários.
-        </p>
-        {err && <p className="rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">{err}</p>}
-        <div>
-          <label className="mb-1 block text-xs font-medium">Nome completo</label>
-          <input
-            required
-            value={fullName}
-            onChange={(e) => setFullName(e.target.value)}
-            className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
-            placeholder="Ex.: Maria Oliveira"
-          />
-        </div>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      <form onSubmit={handleSubmit} className="space-y-5">
+        {err && <p role="alert" className="rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">{err}</p>}
+
+        {/* 1. Dados pessoais */}
+        <section className="space-y-3 rounded-xl border border-border/80 p-3.5">
+          <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Dados pessoais</h3>
           <div>
-            <label className="mb-1 block text-xs font-medium">Cargo / função</label>
+            <label className="mb-1 block text-xs font-medium">Nome completo *</label>
             <input
               required
-              value={roleTitle}
-              onChange={(e) => setRoleTitle(e.target.value)}
+              value={fullName}
+              onChange={(e) => setFullName(e.target.value)}
               className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
-              placeholder="Ex.: Cozinheira"
+              placeholder="Ex.: Maria Oliveira"
             />
           </div>
-          <div>
-            <label className="mb-1 block text-xs font-medium">Formato</label>
-            <select
-              value={employmentType}
-              onChange={(e) => setEmploymentType(e.target.value as EmploymentType)}
-              className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
-            >
-              <option value="daily">Diarista</option>
-              <option value="monthly">Mensalista</option>
-              <option value="hourly">Horista</option>
-              <option value="commission">Comissionado</option>
-              <option value="mixed">Fixo + variável</option>
-            </select>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-xs font-medium">Telefone (opcional)</label>
+              <input
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
+                placeholder="(11) 99999-9999"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium">E-mail de contato (opcional)</label>
+              <input
+                type="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
+                placeholder="nome@exemplo.com"
+              />
+            </div>
           </div>
-        </div>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
-            <label className="mb-1 block text-xs font-medium">Telefone (opcional)</label>
+            <label className="mb-1 block text-xs font-medium">Últimos 4 dígitos do CPF (opcional)</label>
             <input
-              value={phone}
-              onChange={(e) => setPhone(e.target.value)}
-              className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
-              placeholder="(11) 99999-9999"
+              maxLength={4}
+              inputMode="numeric"
+              value={cpfLast4}
+              onChange={(e) => setCpfLast4(e.target.value.replace(/\D/g, '').slice(0, 4))}
+              className="w-full max-w-[140px] rounded-lg border border-border bg-background px-3 py-2 text-sm"
+              placeholder="0000"
             />
           </div>
-          <div>
-            <label className="mb-1 block text-xs font-medium">Data de início</label>
-            <input
-              type="date"
-              required
-              value={hiredAt}
-              onChange={(e) => setHiredAt(e.target.value)}
-              className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
-            />
+        </section>
+
+        {/* 2. Dados profissionais */}
+        <section className="space-y-3 rounded-xl border border-border/80 p-3.5">
+          <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Dados profissionais</h3>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-xs font-medium">Cargo / função *</label>
+              <input
+                required
+                value={roleTitle}
+                onChange={(e) => setRoleTitle(e.target.value)}
+                className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
+                placeholder="Ex.: Cozinheira"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium">Formato</label>
+              <select
+                value={employmentType}
+                onChange={(e) => setEmploymentType(e.target.value as EmploymentType)}
+                className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
+              >
+                <option value="daily">Diarista</option>
+                <option value="monthly">Mensalista</option>
+                <option value="hourly">Horista</option>
+                <option value="commission">Comissionado</option>
+                <option value="mixed">Fixo + variável</option>
+              </select>
+            </div>
           </div>
-        </div>
-        {canViewComp && (
-          <div>
-            <label className="mb-1 block text-xs font-medium">
-              Valor combinado inicial ({employmentType === 'monthly' ? 'salário mensal' : employmentType === 'hourly' ? 'valor/hora' : 'valor/diária'})
-            </label>
-            <input
-              value={amountStr}
-              onChange={(e) => setAmountStr(e.target.value)}
-              className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
-              placeholder="Ex.: 100,00"
-            />
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-xs font-medium">Data de início *</label>
+              <input
+                type="date"
+                required
+                value={hiredAt}
+                onChange={(e) => setHiredAt(e.target.value)}
+                className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium">Observações (opcional)</label>
+              <input
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
+                placeholder="Ex.: Turno da noite"
+              />
+            </div>
           </div>
-        )}
-        <div>
-          <label className="mb-1.5 block text-xs font-medium">Lojas vinculadas</label>
+        </section>
+
+        {/* 3. Lojas vinculadas */}
+        <section className="space-y-2 rounded-xl border border-border/80 p-3.5">
+          <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Lojas vinculadas *</h3>
           <div className="flex flex-wrap gap-2">
             {stores.map((s) => (
               <button
@@ -730,7 +936,214 @@ function CreateEmployeeModal({
               </button>
             ))}
           </div>
-        </div>
+        </section>
+
+        {/* 4. Remuneração */}
+        {canViewComp && (
+          <section className="space-y-2 rounded-xl border border-border/80 p-3.5">
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Remuneração</h3>
+            <div>
+              <label className="mb-1 block text-xs font-medium">
+                Valor combinado inicial ({employmentType === 'monthly' ? 'salário mensal' : employmentType === 'hourly' ? 'valor/hora' : 'valor/diária'})
+              </label>
+              <input
+                value={amountStr}
+                onChange={(e) => setAmountStr(e.target.value)}
+                className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
+                placeholder="Ex.: 100,00 (opcional)"
+              />
+            </div>
+          </section>
+        )}
+
+        {/* 5. Acesso ao sistema */}
+        <section className="space-y-3 rounded-xl border border-border/80 p-3.5">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Acesso ao sistema</h3>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                {allowAccess
+                  ? 'Escolha enviar um convite ou vincular uma conta da equipe já existente.'
+                  : 'Opcional. Funcionários sem acesso não precisam de e-mail nem senha.'}
+              </p>
+            </div>
+            {canManageAccess && (
+              <label className="inline-flex shrink-0 cursor-pointer items-center gap-2 text-xs font-medium">
+                <input
+                  type="checkbox"
+                  checked={allowAccess}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setAllowAccess(checked);
+                    if (checked && !accessEmail && email.trim()) {
+                      setAccessEmail(email.trim());
+                    }
+                    if (checked && accessStoreIds.length === 0) {
+                      setAccessStoreIds(selectedStores.length > 0 ? selectedStores : currentStoreId ? [currentStoreId] : []);
+                    }
+                  }}
+                />
+                Permitir acesso ao sistema
+              </label>
+            )}
+          </div>
+
+          {!canManageAccess && (
+            <p className="text-xs text-muted-foreground">
+              Apenas proprietários e administradores podem conceder ou vincular acesso ao sistema.
+            </p>
+          )}
+
+          {allowAccess && canManageAccess && (
+            <div className="space-y-3 border-t border-border/60 pt-3">
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => setAccessMode('invite')}
+                  className={`rounded-lg border px-3 py-1.5 text-xs font-medium ${
+                    accessMode === 'invite' ? 'border-primary bg-primary/10 text-primary' : 'border-border text-muted-foreground'
+                  }`}
+                >
+                  Enviar convite por e-mail
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAccessMode('link_user')}
+                  className={`rounded-lg border px-3 py-1.5 text-xs font-medium ${
+                    accessMode === 'link_user' ? 'border-primary bg-primary/10 text-primary' : 'border-border text-muted-foreground'
+                  }`}
+                >
+                  Vincular conta existente
+                </button>
+                {(accessOptions?.invitations?.length ?? 0) > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setAccessMode('link_invitation')}
+                    className={`rounded-lg border px-3 py-1.5 text-xs font-medium ${
+                      accessMode === 'link_invitation' ? 'border-primary bg-primary/10 text-primary' : 'border-border text-muted-foreground'
+                    }`}
+                  >
+                    Vincular convite pendente
+                  </button>
+                )}
+              </div>
+
+              {loadingOptions && (
+                <p className="text-xs text-muted-foreground">Carregando opções de equipe...</p>
+              )}
+
+              {accessMode === 'invite' && (
+                <div className="space-y-3">
+                  <div>
+                    <label className="mb-1 block text-xs font-medium">E-mail de acesso *</label>
+                    <input
+                      type="email"
+                      required
+                      value={accessEmail}
+                      onChange={(e) => setAccessEmail(e.target.value)}
+                      className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
+                      placeholder="colaborador@empresa.com.br"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-medium">Perfil e permissões *</label>
+                    <select
+                      value={accessRole}
+                      onChange={(e) => setAccessRole(e.target.value as RoleCode)}
+                      className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
+                    >
+                      {availableRoles.map((r) => (
+                        <option key={r.code} value={r.code}>{r.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1.5 block text-xs font-medium">
+                      Lojas autorizadas {!isTenantWideRole(accessRole) ? '*' : ''}
+                    </label>
+                    <div className="flex flex-wrap gap-2">
+                      {stores.map((s) => (
+                        <button
+                          key={s.id}
+                          type="button"
+                          onClick={() => toggleAccessStore(s.id)}
+                          className={`rounded-lg border px-3 py-1.5 text-xs font-medium ${
+                            accessStoreIds.includes(s.id)
+                              ? 'border-primary bg-primary/10 text-primary'
+                              : 'border-border text-muted-foreground'
+                          }`}
+                        >
+                          {s.name}
+                        </button>
+                      ))}
+                    </div>
+                    {isTenantWideRole(accessRole) && (
+                      <p className="mt-1 text-[11px] text-muted-foreground">
+                        Proprietários e administradores possuem acesso administrativo a todas as unidades.
+                      </p>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {accessMode === 'link_user' && (
+                <div className="space-y-2">
+                  {suggestedMembers[0] && (
+                    <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 p-2.5 text-xs text-sky-800 dark:text-sky-200">
+                      Sugestão encontrada pelo mesmo e-mail (confirme manualmente abaixo):{' '}
+                      <strong>{suggestedMembers[0].fullName}</strong> ({suggestedMembers[0].email})
+                    </div>
+                  )}
+                  <label className="mb-1 block text-xs font-medium">Integrante da equipe</label>
+                  {(accessOptions?.members?.length ?? 0) === 0 ? (
+                    <p className="text-xs text-muted-foreground">
+                      Não há contas disponíveis sem vínculo nesta empresa. Você pode enviar um convite por e-mail.
+                    </p>
+                  ) : (
+                    <select
+                      value={selectedUserId}
+                      onChange={(e) => setSelectedUserId(e.target.value)}
+                      className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
+                    >
+                      <option value="">Selecione um integrante...</option>
+                      {(accessOptions?.members ?? []).map((m) => (
+                        <option key={m.userId} value={m.userId}>
+                          {m.emailMatch ? '★ Sugestão: ' : ''}
+                          {m.fullName} — {m.email} ({m.roleName})
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+              )}
+
+              {accessMode === 'link_invitation' && (
+                <div className="space-y-2">
+                  {suggestedInvites[0] && (
+                    <div className="rounded-lg border border-sky-500/30 bg-sky-500/10 p-2.5 text-xs text-sky-800 dark:text-sky-200">
+                      Convite pendente encontrado com o mesmo e-mail: <strong>{suggestedInvites[0].email}</strong>
+                    </div>
+                  )}
+                  <label className="mb-1 block text-xs font-medium">Convite pendente</label>
+                  <select
+                    value={selectedInvitationId}
+                    onChange={(e) => setSelectedInvitationId(e.target.value)}
+                    className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
+                  >
+                    <option value="">Selecione um convite...</option>
+                    {(accessOptions?.invitations ?? []).map((inv) => (
+                      <option key={inv.invitationId} value={inv.invitationId}>
+                        {inv.emailMatch ? '★ Sugestão: ' : ''}
+                        {inv.email} ({inv.roleName})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+
         <div className="flex justify-end gap-2 pt-2">
           <button type="button" onClick={onClose} className="rounded-lg border border-border px-4 py-2 text-sm">
             Cancelar
@@ -741,7 +1154,69 @@ function CreateEmployeeModal({
             className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:opacity-60"
           >
             <Plus className="h-4 w-4" />
-            {busy ? 'Salvando...' : 'Salvar'}
+            {busy ? 'Salvando...' : allowAccess && accessMode === 'invite' ? 'Cadastrar e convidar' : 'Salvar'}
+          </button>
+        </div>
+      </form>
+    </ModalShell>
+  );
+}
+
+function CancelAdvanceModal({
+  advance,
+  onClose,
+  onDone,
+}: {
+  advance: EmployeeAdvance;
+  onClose: () => void;
+  onDone: () => void;
+}) {
+  const [reason, setReason] = React.useState('');
+  const [busy, setBusy] = React.useState(false);
+  const [err, setErr] = React.useState('');
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (reason.trim().length < 3) {
+      setErr('Informe o motivo com pelo menos 3 caracteres.');
+      return;
+    }
+    setBusy(true);
+    setErr('');
+    try {
+      await apiClient(`/employees/advances/${advance.id}/cancel`, {
+        method: 'POST',
+        body: JSON.stringify({ reason: reason.trim() }),
+      });
+      onDone();
+    } catch (error: any) {
+      setErr(error?.message ?? 'Erro ao cancelar vale.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <ModalShell title="Cancelar vale" onClose={onClose}>
+      <form onSubmit={handleSubmit} className="space-y-4">
+        <p className="text-sm text-muted-foreground">
+          Confirmar cancelamento do vale de <strong>{formatBRL(advance.amountCents)}</strong> ({advance.employeeName ?? 'Funcionário'}).
+        </p>
+        {err && <p role="alert" className="rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">{err}</p>}
+        <div>
+          <label className="mb-1 block text-xs font-medium">Motivo do cancelamento *</label>
+          <input
+            required
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            placeholder="Ex.: Lançado em duplicidade"
+            className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
+          />
+        </div>
+        <div className="flex justify-end gap-2 pt-2">
+          <button type="button" onClick={onClose} className="rounded-lg border border-border px-4 py-2 text-sm">Voltar</button>
+          <button type="submit" disabled={busy} className="rounded-lg bg-destructive px-4 py-2 text-sm font-medium text-destructive-foreground disabled:opacity-60">
+            {busy ? 'Cancelando...' : 'Confirmar cancelamento'}
           </button>
         </div>
       </form>

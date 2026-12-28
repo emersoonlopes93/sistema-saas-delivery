@@ -83,6 +83,76 @@ export const acceptTeamInvitationSchema = z
 
 export type AcceptTeamInvitationInput = z.infer<typeof acceptTeamInvitationSchema>;
 
+export const linkTeamEmployeeSchema = z
+  .object({
+    employeeId: z.string().uuid('Selecione um funcionário válido'),
+  })
+  .strict();
+
+export type LinkTeamEmployeeInput = z.infer<typeof linkTeamEmployeeSchema>;
+
+export const createEmployeeFromTeamMemberSchema = z
+  .object({
+    roleTitle: z.string().trim().min(2, 'Informe o cargo ou função').max(100),
+    employmentType: z.enum(['monthly', 'daily', 'hourly', 'commission', 'mixed']).default('monthly'),
+    hiredAt: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Data deve estar no formato YYYY-MM-DD'),
+    phone: z.string().trim().max(30).nullable().optional(),
+    cpfLast4: z
+      .string()
+      .trim()
+      .regex(/^\d{4}$/, 'Informe apenas os 4 últimos dígitos do CPF')
+      .nullable()
+      .optional()
+      .or(z.literal('')),
+    storeIds: z.array(z.string().uuid()).min(1, 'Selecione pelo menos uma loja').optional(),
+    primaryStoreId: z.string().uuid().optional(),
+    notes: z.string().trim().max(1000).nullable().optional(),
+    initialRule: z
+      .object({
+        ruleType: z.enum(['monthly_salary', 'daily_rate', 'hourly_rate', 'commission_pct', 'fixed_bonus']),
+        amountCents: z.number().int().min(0).max(1000000000).default(0),
+        rateBps: z.number().int().min(0).max(10000).default(0),
+        validFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Data deve estar no formato YYYY-MM-DD'),
+        notes: z.string().trim().max(300).nullable().optional(),
+      })
+      .refine((d) => (d.ruleType === 'commission_pct' ? d.rateBps > 0 : d.amountCents > 0), {
+        message: 'Informe um valor maior que zero (ou percentual maior que 0% para comissão)',
+      })
+      .optional(),
+  })
+  .strict();
+
+export type CreateEmployeeFromTeamMemberInput = z.infer<typeof createEmployeeFromTeamMemberSchema>;
+
+export interface TeamLinkedEmployeeRef {
+  id: string;
+  fullName: string;
+  roleTitle: string;
+  status: 'active' | 'inactive' | 'on_leave';
+  email: string | null;
+  primaryStoreId: string | null;
+  stores: { id: string; name: string; isPrimary: boolean }[];
+}
+
+export interface TeamSuggestedEmployeeRef {
+  id: string;
+  fullName: string;
+  roleTitle: string;
+  status: 'active' | 'inactive' | 'on_leave';
+  email: string | null;
+  primaryStoreId: string | null;
+}
+
+export interface TeamUnlinkedEmployeeRef {
+  id: string;
+  fullName: string;
+  roleTitle: string;
+  status: 'active' | 'inactive' | 'on_leave';
+  email: string | null;
+  primaryStoreId: string | null;
+  storeIds: string[];
+}
+
 export function isTenantWideRole(roleCode: RoleCode): boolean {
   return roleCode === 'owner' || roleCode === 'admin';
 }

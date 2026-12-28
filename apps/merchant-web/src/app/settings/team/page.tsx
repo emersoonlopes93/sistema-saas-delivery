@@ -5,11 +5,15 @@ import Link from 'next/link';
 import {
   ArrowLeft,
   CheckCircle2,
+  ExternalLink,
+  Link2,
   MailPlus,
   Pencil,
   ShieldAlert,
   Store,
+  UserCheck,
   UserMinus,
+  UserPlus,
   Users,
   XCircle,
 } from 'lucide-react';
@@ -26,11 +30,16 @@ import {
   ModalForm,
 } from '@saas/ui';
 import { Permissions } from '@saas/permissions';
+import { useRouter } from 'next/navigation';
 import {
   isTenantWideRole,
   TEAM_ROLE_LABELS,
+  type EmploymentType,
   type RoleCode,
   type TeamInvitationStatus,
+  type TeamLinkedEmployeeRef,
+  type TeamSuggestedEmployeeRef,
+  type TeamUnlinkedEmployeeRef,
 } from '@saas/contracts';
 import { PageHeader } from '@/components/page-header';
 import { useMerchantAdmin } from '@/components/merchant-admin-shell';
@@ -53,6 +62,8 @@ interface TeamMember {
   storeIds: string[];
   stores: TeamStoreRef[];
   createdAt: string;
+  linkedEmployee?: TeamLinkedEmployeeRef | null;
+  suggestedEmployees?: TeamSuggestedEmployeeRef[];
 }
 
 interface TeamInvitation {
@@ -67,6 +78,8 @@ interface TeamInvitation {
   acceptedAt: string | null;
   revokedAt: string | null;
   createdAt: string;
+  linkedEmployee?: TeamLinkedEmployeeRef | null;
+  suggestedEmployees?: TeamSuggestedEmployeeRef[];
 }
 
 interface TeamRoleOption {
@@ -75,10 +88,12 @@ interface TeamRoleOption {
 }
 
 interface TeamResponse {
+  employeesModuleEnabled?: boolean;
   members: TeamMember[];
   invitations: TeamInvitation[];
   stores: TeamStoreRef[];
   roles: TeamRoleOption[];
+  unlinkedEmployees?: TeamUnlinkedEmployeeRef[];
 }
 
 const INVITE_STATUS_META: Record<
@@ -103,9 +118,20 @@ function formatDateBr(iso: string): string {
 }
 
 export default function TeamSettingsPage() {
-  const { tenantId, role: actorRole, userId: actorUserId, loading: shellLoading, can } =
-    useMerchantAdmin();
+  const router = useRouter();
+  const {
+    tenantId,
+    storeId: activeStoreId,
+    changeStore,
+    employeesEnabled: shellEmployeesEnabled,
+    role: actorRole,
+    userId: actorUserId,
+    loading: shellLoading,
+    can,
+  } = useMerchantAdmin();
   const canManageTeam = can(Permissions.TENANT_MEMBERS_MANAGE);
+  const canManageEmployees = can(Permissions.EMPLOYEES_MANAGE);
+  const canViewEmployees = can(Permissions.EMPLOYEES_VIEW);
 
   const [team, setTeam] = React.useState<TeamResponse | null>(null);
   const [loading, setLoading] = React.useState(true);
@@ -129,6 +155,25 @@ export default function TeamSettingsPage() {
   const [editError, setEditError] = React.useState('');
 
   const [revokingInviteId, setRevokingInviteId] = React.useState<string | null>(null);
+
+  // Integração opcional com Funcionários (apenas quando employees habilitado)
+  const [linkTarget, setLinkTarget] = React.useState<
+    | { kind: 'member'; userId: string; label: string; email: string; suggestedIds: string[] }
+    | { kind: 'invitation'; invitationId: string; label: string; email: string; suggestedIds: string[] }
+    | null
+  >(null);
+  const [selectedLinkEmployeeId, setSelectedLinkEmployeeId] = React.useState('');
+  const [linkBusy, setLinkBusy] = React.useState(false);
+  const [linkError, setLinkError] = React.useState('');
+
+  const [createEmpTarget, setCreateEmpTarget] = React.useState<TeamMember | null>(null);
+  const [createEmpRoleTitle, setCreateEmpRoleTitle] = React.useState('');
+  const [createEmpType, setCreateEmpType] = React.useState<EmploymentType>('monthly');
+  const [createEmpHiredAt, setCreateEmpHiredAt] = React.useState(() => new Date().toISOString().slice(0, 10));
+  const [createEmpPhone, setCreateEmpPhone] = React.useState('');
+  const [createEmpStoreIds, setCreateEmpStoreIds] = React.useState<string[]>([]);
+  const [createEmpBusy, setCreateEmpBusy] = React.useState(false);
+  const [createEmpError, setCreateEmpError] = React.useState('');
 
   const loadTeam = React.useCallback(async () => {
     if (!tenantId || !canManageTeam) {
@@ -297,9 +342,97 @@ export default function TeamSettingsPage() {
     );
   }
 
+  const employeesEnabled = Boolean(team?.employeesModuleEnabled ?? shellEmployeesEnabled);
   const members = team?.members || [];
   const invitations = team?.invitations || [];
   const stores = team?.stores || [];
+  const unlinkedEmployees = team?.unlinkedEmployees || [];
+
+  const openEmployeeRecord = (emp: TeamLinkedEmployeeRef) => {
+    if (emp.primaryStoreId && activeStoreId && !emp.stores.some((s) => s.id === activeStoreId)) {
+      changeStore(emp.primaryStoreId);
+    }
+    router.push(`/employees/${emp.id}`);
+  };
+
+  const openLinkModal = (
+    target:
+      | { kind: 'member'; userId: string; label: string; email: string; suggestedIds: string[] }
+      | { kind: 'invitation'; invitationId: string; label: string; email: string; suggestedIds: string[] },
+  ) => {
+    setLinkTarget(target);
+    setSelectedLinkEmployeeId(target.suggestedIds[0] || '');
+    setLinkError('');
+  };
+
+  const handleLinkSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!tenantId || !linkTarget || !selectedLinkEmployeeId || linkBusy) return;
+    setLinkBusy(true);
+    setLinkError('');
+    try {
+      const path =
+        linkTarget.kind === 'member'
+          ? `/team/members/${linkTarget.userId}/link-employee`
+          : `/team/invitations/${linkTarget.invitationId}/link-employee`;
+      await apiClient(path, {
+        method: 'POST',
+        tenantId,
+        body: JSON.stringify({ employeeId: selectedLinkEmployeeId }),
+      });
+      setLinkTarget(null);
+      setNotice('Vínculo com o cadastro de funcionário confirmado.');
+      await loadTeam();
+    } catch (caught) {
+      setLinkError(caught instanceof Error ? caught.message : 'Não foi possível vincular o funcionário.');
+    } finally {
+      setLinkBusy(false);
+    }
+  };
+
+  const openCreateEmployeeModal = (member: TeamMember) => {
+    setCreateEmpTarget(member);
+    setCreateEmpRoleTitle(member.roleName || TEAM_ROLE_LABELS[member.roleCode] || '');
+    setCreateEmpType('monthly');
+    setCreateEmpHiredAt(new Date().toISOString().slice(0, 10));
+    setCreateEmpPhone('');
+    setCreateEmpStoreIds(
+      member.storeIds.length > 0 ? member.storeIds : stores[0] ? [stores[0].id] : [],
+    );
+    setCreateEmpError('');
+  };
+
+  const handleCreateEmployeeSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!tenantId || !createEmpTarget || createEmpBusy) return;
+    if (createEmpStoreIds.length === 0) {
+      setCreateEmpError('Selecione ao menos uma loja vinculada.');
+      return;
+    }
+    setCreateEmpBusy(true);
+    setCreateEmpError('');
+    try {
+      await apiClient(`/team/members/${createEmpTarget.userId}/create-employee`, {
+        method: 'POST',
+        tenantId,
+        body: JSON.stringify({
+          roleTitle: createEmpRoleTitle.trim(),
+          employmentType: createEmpType,
+          hiredAt: createEmpHiredAt,
+          phone: createEmpPhone.trim() || undefined,
+          storeIds: createEmpStoreIds,
+          primaryStoreId: createEmpStoreIds[0],
+        }),
+      });
+      setCreateEmpTarget(null);
+      setNotice(`Cadastro de funcionário criado e vinculado a ${createEmpTarget.fullName || createEmpTarget.email}.`);
+      await loadTeam();
+    } catch (caught) {
+      setCreateEmpError(caught instanceof Error ? caught.message : 'Não foi possível criar o cadastro de funcionário.');
+    } finally {
+      setCreateEmpBusy(false);
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -387,6 +520,12 @@ export default function TeamSettingsPage() {
                             <Badge variant={isActive ? 'success' : 'destructive'}>
                               {isActive ? 'Ativo' : 'Revogado'}
                             </Badge>
+                            {employeesEnabled && member.linkedEmployee && (
+                              <Badge variant="secondary" className="gap-1">
+                                <UserCheck className="h-3 w-3" />
+                                Funcionário: {member.linkedEmployee.fullName}
+                              </Badge>
+                            )}
                           </div>
                           <p className="text-xs text-muted-foreground">{member.email}</p>
                           <div className="flex flex-wrap items-center gap-1.5 pt-1">
@@ -405,9 +544,81 @@ export default function TeamSettingsPage() {
                               ))
                             )}
                           </div>
+                          {employeesEnabled &&
+                            !member.linkedEmployee &&
+                            isActive &&
+                            member.suggestedEmployees?.[0] && (
+                              <div className="mt-2 flex flex-wrap items-center gap-2 rounded-md border border-sky-500/30 bg-sky-500/10 px-2.5 py-1.5 text-xs text-sky-800 dark:text-sky-200">
+                                <span>
+                                  Possível vínculo pelo e-mail: <strong>{member.suggestedEmployees[0].fullName}</strong> ({member.suggestedEmployees[0].roleTitle})
+                                </span>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  className="h-6 px-2 text-xs"
+                                  onClick={() =>
+                                    openLinkModal({
+                                      kind: 'member',
+                                      userId: member.userId,
+                                      label: member.fullName || member.email,
+                                      email: member.email,
+                                      suggestedIds: (member.suggestedEmployees ?? []).map((s) => s.id),
+                                    })
+                                  }
+                                >
+                                  Confirmar vínculo
+                                </Button>
+                              </div>
+                            )}
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2">
+                          {employeesEnabled && member.linkedEmployee && canViewEmployees && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => openEmployeeRecord(member.linkedEmployee!)}
+                            >
+                              <ExternalLink className="mr-1.5 h-3.5 w-3.5" />
+                              Abrir cadastro
+                            </Button>
+                          )}
+                          {employeesEnabled && !member.linkedEmployee && isActive && (
+                            <>
+                              {unlinkedEmployees.length > 0 && (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() =>
+                                    openLinkModal({
+                                      kind: 'member',
+                                      userId: member.userId,
+                                      label: member.fullName || member.email,
+                                      email: member.email,
+                                      suggestedIds: (member.suggestedEmployees || []).map((s) => s.id),
+                                    })
+                                  }
+                                >
+                                  <Link2 className="mr-1.5 h-3.5 w-3.5" />
+                                  Vincular funcionário
+                                </Button>
+                              )}
+                              {canManageEmployees && (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => openCreateEmployeeModal(member)}
+                                >
+                                  <UserPlus className="mr-1.5 h-3.5 w-3.5" />
+                                  Criar funcionário
+                                </Button>
+                              )}
+                            </>
+                          )}
                           <Button
                             type="button"
                             size="sm"
@@ -469,6 +680,12 @@ export default function TeamSettingsPage() {
                               {inv.roleName || TEAM_ROLE_LABELS[inv.roleCode]}
                             </Badge>
                             <Badge variant={meta.variant}>{meta.label}</Badge>
+                            {employeesEnabled && inv.linkedEmployee && (
+                              <Badge variant="secondary" className="gap-1">
+                                <UserCheck className="h-3 w-3" />
+                                Funcionário: {inv.linkedEmployee.fullName}
+                              </Badge>
+                            )}
                           </div>
                           <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                             <span>Expira em {formatDateBr(inv.expiresAt)}</span>
@@ -478,20 +695,63 @@ export default function TeamSettingsPage() {
                               </span>
                             )}
                           </div>
+                          {employeesEnabled &&
+                            !inv.linkedEmployee &&
+                            inv.status === 'pending' &&
+                            inv.suggestedEmployees?.[0] && (
+                              <p className="text-xs text-sky-700 dark:text-sky-300">
+                                Sugestão pelo e-mail: <strong>{inv.suggestedEmployees[0].fullName}</strong> (não vinculado automaticamente).
+                              </p>
+                            )}
                         </div>
 
-                        {canRevokeInvite && (
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            disabled={revokingInviteId === inv.id}
-                            onClick={() => void handleRevokeInvitation(inv)}
-                          >
-                            <XCircle className="mr-1.5 h-3.5 w-3.5" />
-                            Cancelar convite
-                          </Button>
-                        )}
+                        <div className="flex flex-wrap items-center gap-2">
+                          {employeesEnabled && inv.linkedEmployee && canViewEmployees && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => openEmployeeRecord(inv.linkedEmployee!)}
+                            >
+                              <ExternalLink className="mr-1.5 h-3.5 w-3.5" />
+                              Abrir cadastro
+                            </Button>
+                          )}
+                          {employeesEnabled &&
+                            !inv.linkedEmployee &&
+                            inv.status === 'pending' &&
+                            unlinkedEmployees.length > 0 && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                onClick={() =>
+                                  openLinkModal({
+                                    kind: 'invitation',
+                                    invitationId: inv.id,
+                                    label: inv.email,
+                                    email: inv.email,
+                                    suggestedIds: (inv.suggestedEmployees || []).map((s) => s.id),
+                                  })
+                                }
+                              >
+                                <Link2 className="mr-1.5 h-3.5 w-3.5" />
+                                Vincular funcionário
+                              </Button>
+                            )}
+                          {canRevokeInvite && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              disabled={revokingInviteId === inv.id}
+                              onClick={() => void handleRevokeInvitation(inv)}
+                            >
+                              <XCircle className="mr-1.5 h-3.5 w-3.5" />
+                              Cancelar convite
+                            </Button>
+                          )}
+                        </div>
                       </div>
                     );
                   })}
@@ -657,6 +917,165 @@ export default function TeamSettingsPage() {
           </div>
         )}
       </ModalForm>
+
+      {employeesEnabled && (
+        <ModalForm
+          open={linkTarget !== null}
+          onOpenChange={(next) => {
+            if (!next) {
+              setLinkTarget(null);
+              setLinkError('');
+            }
+          }}
+          title="Vincular a funcionário existente"
+          description={
+            linkTarget
+              ? `Selecione manualmente o cadastro administrativo correspondente a ${linkTarget.label}.`
+              : undefined
+          }
+          submitLabel="Confirmar vínculo"
+          isLoading={linkBusy}
+          onSubmit={handleLinkSubmit}
+        >
+          {linkError && (
+            <p role="alert" className="rounded-lg border border-destructive/20 bg-destructive/10 p-3 text-sm text-destructive">
+              {linkError}
+            </p>
+          )}
+          <div>
+            <Label htmlFor="link-employee-select" required>
+              Funcionário
+            </Label>
+            <select
+              id="link-employee-select"
+              required
+              value={selectedLinkEmployeeId}
+              onChange={(e) => setSelectedLinkEmployeeId(e.target.value)}
+              disabled={linkBusy}
+              className="mt-1 flex h-10 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground"
+            >
+              <option value="">Selecione um funcionário sem vínculo...</option>
+              {unlinkedEmployees.map((emp) => {
+                const isSuggested = linkTarget?.suggestedIds.includes(emp.id);
+                return (
+                  <option key={emp.id} value={emp.id}>
+                    {isSuggested ? '★ Sugestão: ' : ''}
+                    {emp.fullName} — {emp.roleTitle}
+                    {emp.email ? ` (${emp.email})` : ''}
+                  </option>
+                );
+              })}
+            </select>
+            <p className="mt-1.5 text-xs text-muted-foreground">
+              Nenhum registro é vinculado automaticamente. Cada conta pode estar vinculada a apenas um funcionário nesta empresa.
+            </p>
+          </div>
+        </ModalForm>
+      )}
+
+      {employeesEnabled && (
+        <ModalForm
+          open={createEmpTarget !== null}
+          onOpenChange={(next) => {
+            if (!next) {
+              setCreateEmpTarget(null);
+              setCreateEmpError('');
+            }
+          }}
+          title="Criar cadastro de funcionário"
+          description={
+            createEmpTarget
+              ? `Reaproveita os dados de ${createEmpTarget.fullName || createEmpTarget.email} sem duplicar o acesso.`
+              : undefined
+          }
+          submitLabel="Criar e vincular"
+          isLoading={createEmpBusy}
+          onSubmit={handleCreateEmployeeSubmit}
+        >
+          {createEmpError && (
+            <p role="alert" className="rounded-lg border border-destructive/20 bg-destructive/10 p-3 text-sm text-destructive">
+              {createEmpError}
+            </p>
+          )}
+          <div className="rounded-lg border border-border bg-muted/30 p-3 text-xs text-muted-foreground">
+            <strong className="text-foreground">{createEmpTarget?.fullName || createEmpTarget?.email}</strong> · {createEmpTarget?.email}
+          </div>
+          <div>
+            <Label htmlFor="create-emp-role" required>
+              Cargo / função
+            </Label>
+            <Input
+              id="create-emp-role"
+              required
+              value={createEmpRoleTitle}
+              onChange={(e) => setCreateEmpRoleTitle(e.target.value)}
+              disabled={createEmpBusy}
+              placeholder="Ex.: Atendente"
+            />
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <Label htmlFor="create-emp-type" required>
+                Formato
+              </Label>
+              <select
+                id="create-emp-type"
+                value={createEmpType}
+                onChange={(e) => setCreateEmpType(e.target.value as EmploymentType)}
+                disabled={createEmpBusy}
+                className="mt-1 flex h-10 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground"
+              >
+                <option value="monthly">Mensalista</option>
+                <option value="daily">Diarista</option>
+                <option value="hourly">Horista</option>
+                <option value="commission">Comissionado</option>
+                <option value="mixed">Fixo + variável</option>
+              </select>
+            </div>
+            <div>
+              <Label htmlFor="create-emp-hired" required>
+                Data de início
+              </Label>
+              <Input
+                id="create-emp-hired"
+                type="date"
+                required
+                value={createEmpHiredAt}
+                onChange={(e) => setCreateEmpHiredAt(e.target.value)}
+                disabled={createEmpBusy}
+              />
+            </div>
+          </div>
+          <div>
+            <Label htmlFor="create-emp-phone">Telefone (opcional)</Label>
+            <Input
+              id="create-emp-phone"
+              value={createEmpPhone}
+              onChange={(e) => setCreateEmpPhone(e.target.value)}
+              disabled={createEmpBusy}
+              placeholder="(11) 99999-9999"
+            />
+          </div>
+          <div className="space-y-2">
+            <Label required>Lojas vinculadas</Label>
+            <div className="max-h-40 space-y-2 overflow-y-auto rounded-lg border border-border p-3">
+              {stores.map((store) => (
+                <label key={store.id} className="flex items-center gap-2 text-sm text-foreground">
+                  <input
+                    type="checkbox"
+                    checked={createEmpStoreIds.includes(store.id)}
+                    onChange={() =>
+                      toggleStoreId(createEmpStoreIds, setCreateEmpStoreIds, store.id)
+                    }
+                    disabled={createEmpBusy}
+                  />
+                  <span>{store.name}</span>
+                </label>
+              ))}
+            </div>
+          </div>
+        </ModalForm>
+      )}
     </div>
   );
 }

@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   acceptTeamInvitationSchema,
+  createEmployeeFromTeamMemberSchema,
   createTeamInvitationSchema,
+  linkTeamEmployeeSchema,
   updateTeamMemberSchema,
 } from './index.js';
 
@@ -64,6 +66,34 @@ test('team update and accept schemas enforce strict shapes and token format', ()
   assert.equal(
     acceptTeamInvitationSchema.safeParse({ token: 'AbCdEfGhIjKlMnOpQrStUvWxYz012345' }).success,
     true,
+  );
+});
+
+test('MVP-27A.1 team linking and create-employee schemas enforce strict validation', () => {
+  assert.equal(
+    linkTeamEmployeeSchema.safeParse({ employeeId: STORE_ID }).success,
+    true,
+  );
+  assert.equal(
+    linkTeamEmployeeSchema.safeParse({ employeeId: 'not-a-uuid' }).success,
+    false,
+  );
+  assert.equal(
+    createEmployeeFromTeamMemberSchema.safeParse({
+      roleTitle: 'Atendente',
+      employmentType: 'monthly',
+      hiredAt: '2026-12-28',
+      storeIds: [STORE_ID],
+    }).success,
+    true,
+  );
+  assert.equal(
+    createEmployeeFromTeamMemberSchema.safeParse({
+      roleTitle: 'A',
+      employmentType: 'monthly',
+      hiredAt: '2026-12-28',
+    }).success,
+    false,
   );
 });
 

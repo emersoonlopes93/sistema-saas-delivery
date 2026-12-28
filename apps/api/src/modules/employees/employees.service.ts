@@ -1,9 +1,12 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
+  Inject,
   Injectable,
   InternalServerErrorException,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import {
   ApproveSettlementInput,
@@ -12,23 +15,40 @@ import {
   CreateEmployeeAdvanceInput,
   CreateEmployeeEntryInput,
   CreateEmployeeInput,
+  EmployeeAccessCandidateInvitation,
+  EmployeeAccessCandidateUser,
+  EmployeeAccessInfo,
+  EmployeeAccessOptions,
+  EmployeeAccessResult,
+  EmployeeAccessStatus,
   EmployeeAdvance,
   EmployeeCompensationRule,
   EmployeeEntry,
   EmployeeOverviewStats,
   EmployeeSettlement,
   EmployeeSummary,
+  InviteEmployeeAccessInput,
+  LinkEmployeeAccessInput,
   ListEmployeeAdvancesQuery,
   ListEmployeeEntriesQuery,
   ListEmployeesQuery,
   ListSettlementsQuery,
+  OffboardEmployeeInput,
   PayEmployeeAdvanceInput,
   PaySettlementInput,
   PreviewSettlementInput,
+  RoleCode,
+  TEAM_ASSIGNABLE_ROLES,
+  TEAM_ROLE_LABELS,
+  TeamInvitationStatus,
+  UpdateEmployeeAccessInput,
   UpdateEmployeeInput,
 } from '@saas/contracts';
+import { hasPermission, Permissions } from '@saas/permissions';
 import { createHash } from 'node:crypto';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
+import { EntitlementsService } from '../entitlements/entitlements.service.js';
+import { TeamService } from '../team/team.service.js';
 
 function hashPayload(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -52,7 +72,56 @@ function mapEmployeeRpcError(error: { message?: string; code?: string }): never 
     throw new BadRequestException('Uma ou mais lojas selecionadas são inválidas para esta empresa');
   }
   if (msg.includes('linked_user_not_tenant_member')) {
-    throw new BadRequestException('O usuário vinculado precisa ser um membro desta empresa');
+    throw new BadRequestException('O usuário vinculado precisa ser um membro ativo desta empresa');
+  }
+  if (msg.includes('employee_linked_user_already_assigned') || msg.includes('employees_tenant_linked_user_uidx')) {
+    throw new ConflictException('Este usuário já está vinculado a outro funcionário desta empresa');
+  }
+  if (msg.includes('employee_linked_invitation_already_assigned') || msg.includes('employees_tenant_linked_invitation_uidx')) {
+    throw new ConflictException('Este convite já está vinculado a outro funcionário desta empresa');
+  }
+  if (msg.includes('employee_already_linked_to_user')) {
+    throw new ConflictException('Este funcionário já possui uma conta de acesso vinculada');
+  }
+  if (msg.includes('employee_has_pending_invitation')) {
+    throw new ConflictException(
+      'Este funcionário já possui um convite pendente. Cancele ou desvincule o convite atual antes de criar outro ou vincular uma conta.',
+    );
+  }
+  if (msg.includes('employee_has_accepted_invitation')) {
+    throw new ConflictException(
+      'O convite vinculado a este funcionário já foi aceito com conflito de vínculo. Revise e desvincule antes de vincular outra conta.',
+    );
+  }
+  if (msg.includes('forbidden_owner')) {
+    throw new ForbiddenException('Apenas proprietários podem alterar, cancelar ou revogar o acesso de outro proprietário');
+  }
+  if (msg.includes('last_owner')) {
+    throw new BadRequestException('Não é possível rebaixar ou revogar o último proprietário ativo da empresa');
+  }
+  if (msg.includes('forbidden_manage_access')) {
+    throw new ForbiddenException('Você não tem permissão para gerenciar acessos ao sistema');
+  }
+  if (msg.includes('concurrent_access_change') || error.code === '40001') {
+    throw new ConflictException('O vínculo de acesso foi alterado por outra operação simultânea. Atualize a página e tente novamente.');
+  }
+  if (msg.includes('terminated_at_required')) {
+    throw new BadRequestException('Informe a data de desligamento');
+  }
+  if (msg.includes('linked_user_identity_isolated')) {
+    throw new ForbiddenException('Esta conta não pode ser vinculada como funcionário operacional');
+  }
+  if (msg.includes('employee_invitation_tenant_mismatch')) {
+    throw new BadRequestException('O convite informado não pertence a esta empresa');
+  }
+  if (msg.includes('invitation_not_found')) {
+    throw new NotFoundException('Convite não encontrado');
+  }
+  if (msg.includes('invitation_not_pending')) {
+    throw new ConflictException('Este convite não está mais pendente ou já expirou');
+  }
+  if (msg.includes('terminated_before_hired')) {
+    throw new BadRequestException('A data de desligamento não pode ser anterior à data de admissão');
   }
   if (msg.includes('entry_not_found')) {
     throw new NotFoundException('Lançamento não encontrado');
@@ -122,7 +191,15 @@ function mapEmployeeRpcError(error: { message?: string; code?: string }): never 
 
 @Injectable()
 export class EmployeesService {
-  constructor(private readonly supabase: SupabaseService) {}
+  constructor(
+    private readonly supabase: SupabaseService,
+    @Optional()
+    @Inject(TeamService)
+    private readonly teamService?: TeamService,
+    @Optional()
+    @Inject(EntitlementsService)
+    private readonly entitlementsService?: EntitlementsService,
+  ) {}
 
   private get db() {
     return this.supabase.getAdminClient();
@@ -131,7 +208,7 @@ export class EmployeesService {
   private async ensureEmployeeInStore(tenantId: string, storeId: string, employeeId: string): Promise<any> {
     const { data: emp, error } = await this.db
       .from('employees')
-      .select('id, full_name, role_title, employment_type, status, phone, email, cpf_last4, hired_at, terminated_at, linked_user_id, notes, created_at, updated_at')
+      .select('id, full_name, role_title, employment_type, status, phone, email, cpf_last4, hired_at, terminated_at, linked_user_id, linked_invitation_id, notes, created_at, updated_at')
       .eq('tenant_id', tenantId)
       .eq('id', employeeId)
       .maybeSingle();
@@ -366,6 +443,227 @@ export class EmployeesService {
     return stats;
   }
 
+  private computeInvitationEffectiveStatus(rawStatus: string, expiresAt: string, nowMs = Date.now()): TeamInvitationStatus {
+    if (rawStatus === 'pending' && new Date(expiresAt).getTime() <= nowMs) {
+      return 'expired';
+    }
+    return rawStatus as TeamInvitationStatus;
+  }
+
+  private async buildAccessInfoMap(
+    tenantId: string,
+    rows: Array<{ id: string; linked_user_id?: string | null; linked_invitation_id?: string | null }>,
+  ): Promise<Map<string, EmployeeAccessInfo>> {
+    const userIds = new Set<string>(rows.map((r) => r.linked_user_id).filter((id): id is string => Boolean(id)));
+    const invIds = Array.from(new Set(rows.map((r) => r.linked_invitation_id).filter((id): id is string => Boolean(id))));
+
+    const membershipByUser = new Map<string, any>();
+    const storeIdsByUser = new Map<string, string[]>();
+    const invitationById = new Map<string, any>();
+    const storeMap = new Map<string, string>();
+
+    if (userIds.size > 0 || invIds.length > 0) {
+      const { data: stores, error: storesErr } = await this.db
+        .from('stores')
+        .select('id, name')
+        .eq('tenant_id', tenantId)
+        .eq('status', 'active');
+      if (storesErr) {
+        throw new InternalServerErrorException('Não foi possível consultar as lojas para verificar o acesso ao sistema.');
+      }
+      for (const s of stores ?? []) {
+        storeMap.set(s.id, s.name);
+      }
+      const activeStoreIds = Array.from(storeMap.keys());
+
+      if (invIds.length > 0) {
+        const { data: invs, error: invsErr } = await this.db
+          .from('team_invitations')
+          .select('id, email, store_ids, status, expires_at, accepted_by, roles!inner(code, name)')
+          .eq('tenant_id', tenantId)
+          .in('id', invIds);
+        if (invsErr) {
+          throw new InternalServerErrorException('Não foi possível consultar os convites vinculados aos funcionários.');
+        }
+        for (const inv of invs ?? []) {
+          invitationById.set(inv.id, inv);
+          // Caso o convite tenha sido aceito com conflito de vínculo, também buscamos o membership real de accepted_by
+          if (inv.status === 'accepted' && inv.accepted_by) {
+            userIds.add(inv.accepted_by);
+          }
+        }
+      }
+
+      const allUserIds = Array.from(userIds);
+      if (allUserIds.length > 0) {
+        const [{ data: mems, error: memsErr }, storeMemsRes] = await Promise.all([
+          this.db
+            .from('tenant_memberships')
+            .select('user_id, status, profiles(full_name, email), roles!inner(code, name)')
+            .eq('tenant_id', tenantId)
+            .in('user_id', allUserIds),
+          activeStoreIds.length > 0
+            ? this.db
+                .from('store_memberships')
+                .select('user_id, store_id, status')
+                .in('store_id', activeStoreIds)
+                .in('user_id', allUserIds)
+                .eq('status', 'active')
+            : Promise.resolve({ data: [], error: null }),
+        ]);
+        if (memsErr) {
+          throw new InternalServerErrorException('Não foi possível consultar os vínculos de acesso ao sistema.');
+        }
+        if (storeMemsRes.error) {
+          throw new InternalServerErrorException('Não foi possível consultar as lojas autorizadas dos usuários.');
+        }
+        for (const m of mems ?? []) {
+          membershipByUser.set(m.user_id, m);
+        }
+        for (const sm of storeMemsRes.data ?? []) {
+          const list = storeIdsByUser.get(sm.user_id) ?? [];
+          if (!list.includes(sm.store_id)) list.push(sm.store_id);
+          storeIdsByUser.set(sm.user_id, list);
+        }
+      }
+    }
+
+    const nowMs = Date.now();
+    const map = new Map<string, EmployeeAccessInfo>();
+    for (const row of rows) {
+      const mem = row.linked_user_id ? membershipByUser.get(row.linked_user_id) : null;
+      const inv = row.linked_invitation_id ? invitationById.get(row.linked_invitation_id) : null;
+
+      if (mem) {
+        const roleCode = (mem.roles?.code ?? null) as RoleCode | null;
+        const roleName = (mem.roles?.name ?? (roleCode ? TEAM_ROLE_LABELS[roleCode] : null)) as string | null;
+        const membershipStatus = mem.status as 'active' | 'invited' | 'revoked';
+        const authStoreIds = membershipStatus === 'active'
+          ? (storeIdsByUser.get(row.linked_user_id!) ?? []).filter((id) => storeMap.has(id))
+          : [];
+        const status: EmployeeAccessStatus =
+          membershipStatus === 'active'
+            ? 'active'
+            : membershipStatus === 'revoked'
+              ? 'blocked'
+              : 'none';
+
+        map.set(row.id, {
+          status,
+          linkedUserId: row.linked_user_id ?? null,
+          email: mem.profiles?.email ?? null,
+          fullName: mem.profiles?.full_name ?? null,
+          roleCode,
+          roleName,
+          membershipStatus,
+          storeIds: authStoreIds,
+          stores: authStoreIds.map((id) => ({ id, name: storeMap.get(id) ?? '' })),
+          invitationId: null,
+          invitationStatus: null,
+          invitationExpiresAt: null,
+          isOwner: roleCode === 'owner',
+          hasDriverProfile: roleCode === 'driver' && membershipStatus === 'active',
+          hasLinkConflict: false,
+          linkConflictMessage: null,
+        });
+        continue;
+      }
+
+      if (inv) {
+        const invStatus = this.computeInvitationEffectiveStatus(inv.status, inv.expires_at, nowMs);
+        const roleCode = (inv.roles?.code ?? null) as RoleCode | null;
+        const roleName = (inv.roles?.name ?? (roleCode ? TEAM_ROLE_LABELS[roleCode] : null)) as string | null;
+        const invStoreIds: string[] = Array.isArray(inv.store_ids)
+          ? inv.store_ids.filter((id: string) => storeMap.has(id))
+          : [];
+
+        // Convite foi aceito, mas não promoveu linked_user_id por conflito: nunca exibir "Sem acesso"!
+        if (invStatus === 'accepted' && inv.accepted_by) {
+          const accMem = membershipByUser.get(inv.accepted_by);
+          const accMemStatus = (accMem?.status ?? null) as 'active' | 'invited' | 'revoked' | null;
+          const accRoleCode = (accMem?.roles?.code ?? roleCode) as RoleCode | null;
+          const accRoleName = (accMem?.roles?.name ?? roleName) as string | null;
+          const accStoreIds = accMemStatus === 'active'
+            ? (storeIdsByUser.get(inv.accepted_by) ?? []).filter((id) => storeMap.has(id))
+            : [];
+          map.set(row.id, {
+            status: accMemStatus === 'active' ? 'active' : accMemStatus === 'revoked' ? 'blocked' : 'none',
+            linkedUserId: null,
+            email: accMem?.profiles?.email ?? inv.email ?? null,
+            fullName: accMem?.profiles?.full_name ?? null,
+            roleCode: accRoleCode,
+            roleName: accRoleName,
+            membershipStatus: accMemStatus,
+            storeIds: accStoreIds,
+            stores: accStoreIds.map((id) => ({ id, name: storeMap.get(id) ?? '' })),
+            invitationId: inv.id,
+            invitationStatus: invStatus,
+            invitationExpiresAt: inv.expires_at ?? null,
+            isOwner: accRoleCode === 'owner',
+            hasDriverProfile: accRoleCode === 'driver' && accMemStatus === 'active',
+            hasLinkConflict: true,
+            linkConflictMessage:
+              'O convite foi aceito e concedeu acesso ao sistema, mas o vínculo automático entrou em conflito com outro cadastro. Revise manualmente em Equipe e acessos.',
+          });
+          continue;
+        }
+
+        map.set(row.id, {
+          status: invStatus === 'pending' ? 'invite_pending' : 'none',
+          linkedUserId: null,
+          email: inv.email ?? null,
+          fullName: null,
+          roleCode,
+          roleName,
+          membershipStatus: null,
+          storeIds: invStoreIds,
+          stores: invStoreIds.map((id) => ({ id, name: storeMap.get(id) ?? '' })),
+          invitationId: inv.id,
+          invitationStatus: invStatus,
+          invitationExpiresAt: inv.expires_at ?? null,
+          isOwner: roleCode === 'owner',
+          hasDriverProfile: roleCode === 'driver' && invStatus === 'pending',
+          hasLinkConflict: false,
+          linkConflictMessage: null,
+        });
+        continue;
+      }
+
+      map.set(row.id, {
+        status: 'none',
+        linkedUserId: row.linked_user_id ?? null,
+        email: null,
+        fullName: null,
+        roleCode: null,
+        roleName: null,
+        membershipStatus: null,
+        storeIds: [],
+        stores: [],
+        invitationId: null,
+        invitationStatus: null,
+        invitationExpiresAt: null,
+        isOwner: false,
+        hasDriverProfile: false,
+        hasLinkConflict: false,
+        linkConflictMessage: null,
+      });
+    }
+    return map;
+  }
+
+  private assertCanManageAccess(actorRole: RoleCode | undefined): void {
+    if (!actorRole || !hasPermission(actorRole, Permissions.TENANT_MEMBERS_MANAGE)) {
+      throw new ForbiddenException('Você não tem permissão para gerenciar acessos ao sistema.');
+    }
+  }
+
+  private requireTeamService(): TeamService {
+    if (!this.teamService) {
+      throw new InternalServerErrorException('Serviço de equipe e convites indisponível.');
+    }
+    return this.teamService;
+  }
+
   // ===========================================================================
   // CADASTRO DE FUNCIONÁRIOS
   // ===========================================================================
@@ -376,52 +674,91 @@ export class EmployeesService {
     query: ListEmployeesQuery,
     canViewCompensation: boolean,
   ): Promise<{ items: EmployeeSummary[]; total: number }> {
-    const { data: storeLinks, error: linkErr } = await this.db
-      .from('employee_stores')
-      .select('employee_id')
-      .eq('tenant_id', tenantId)
-      .eq('store_id', storeId)
-      .eq('active', true);
+    let rows: any[] = [];
+    let totalCount = 0;
 
-    if (linkErr) {
-      throw new InternalServerErrorException('Não foi possível listar funcionários');
+    if (query.accessStatus && query.accessStatus !== 'all') {
+      // Paginação e total server-side no PostgreSQL considerando accessStatus sobre TODO o conjunto filtrado (P1)
+      const { data: pageData, error: pageErr } = await this.db.rpc('list_employee_ids_filtered', {
+        p_tenant_id: tenantId,
+        p_store_id: storeId,
+        p_status: query.status,
+        p_employment_type: query.employmentType,
+        p_access_status: query.accessStatus,
+        p_search: query.search ?? null,
+        p_limit: query.limit,
+        p_offset: query.offset,
+      });
+      if (pageErr) {
+        throw new InternalServerErrorException('Não foi possível listar funcionários por status de acesso');
+      }
+      const pageIds: string[] = Array.isArray((pageData as any)?.ids) ? (pageData as any).ids : [];
+      totalCount = Number((pageData as any)?.total ?? 0);
+      if (pageIds.length === 0) {
+        return { items: [], total: totalCount };
+      }
+      const { data: fetchedRows, error: fetchErr } = await this.db
+        .from('employees')
+        .select('id, full_name, role_title, employment_type, status, phone, email, cpf_last4, hired_at, terminated_at, linked_user_id, linked_invitation_id, notes, created_at, updated_at')
+        .eq('tenant_id', tenantId)
+        .in('id', pageIds)
+        .order('full_name', { ascending: true })
+        .order('id', { ascending: true });
+      if (fetchErr) {
+        throw new InternalServerErrorException('Não foi possível carregar os funcionários filtrados');
+      }
+      rows = fetchedRows ?? [];
+    } else {
+      const { data: storeLinks, error: linkErr } = await this.db
+        .from('employee_stores')
+        .select('employee_id')
+        .eq('tenant_id', tenantId)
+        .eq('store_id', storeId)
+        .eq('active', true);
+
+      if (linkErr) {
+        throw new InternalServerErrorException('Não foi possível listar funcionários');
+      }
+
+      const empIds = (storeLinks ?? []).map((r: any) => r.employee_id as string);
+      if (empIds.length === 0) {
+        return { items: [], total: 0 };
+      }
+
+      let req = this.db
+        .from('employees')
+        .select('id, full_name, role_title, employment_type, status, phone, email, cpf_last4, hired_at, terminated_at, linked_user_id, linked_invitation_id, notes, created_at, updated_at', { count: 'exact' })
+        .eq('tenant_id', tenantId)
+        .in('id', empIds)
+        .order('full_name', { ascending: true })
+        .order('id', { ascending: true })
+        .range(query.offset, query.offset + query.limit - 1);
+
+      if (query.status !== 'all') {
+        req = req.eq('status', query.status);
+      }
+      if (query.employmentType !== 'all') {
+        req = req.eq('employment_type', query.employmentType);
+      }
+      if (query.search) {
+        const safe = query.search.replace(/[%_,]/g, '');
+        req = req.or(`full_name.ilike.%${safe}%,role_title.ilike.%${safe}%`);
+      }
+
+      const { data: fetchedRows, count, error } = await req;
+      if (error) {
+        throw new InternalServerErrorException('Não foi possível listar funcionários');
+      }
+      rows = fetchedRows ?? [];
+      totalCount = count ?? rows.length;
     }
 
-    const empIds = (storeLinks ?? []).map((r: any) => r.employee_id as string);
-    if (empIds.length === 0) {
-      return { items: [], total: 0 };
-    }
-
-    let req = this.db
-      .from('employees')
-      .select('id, full_name, role_title, employment_type, status, phone, email, cpf_last4, hired_at, terminated_at, linked_user_id, notes, created_at, updated_at', { count: 'exact' })
-      .eq('tenant_id', tenantId)
-      .in('id', empIds)
-      .order('full_name', { ascending: true })
-      .range(query.offset, query.offset + query.limit - 1);
-
-    if (query.status !== 'all') {
-      req = req.eq('status', query.status);
-    }
-    if (query.employmentType !== 'all') {
-      req = req.eq('employment_type', query.employmentType);
-    }
-    if (query.search) {
-      const safe = query.search.replace(/[%_,]/g, '');
-      req = req.or(`full_name.ilike.%${safe}%,role_title.ilike.%${safe}%`);
-    }
-
-    const { data: rows, count, error } = await req;
-    if (error) {
-      throw new InternalServerErrorException('Não foi possível listar funcionários');
-    }
-
-    const ids = (rows ?? []).map((r: any) => r.id as string);
+    const ids = rows.map((r: any) => r.id as string);
     if (ids.length === 0) {
-      return { items: [], total: count ?? 0 };
+      return { items: [], total: totalCount };
     }
 
-    const [{ data: allLinks }, { data: driverMemberships }] = await Promise.all([
+    const [linksRes, driverRes, accessMap] = await Promise.all([
       this.db
         .from('employee_stores')
         .select('employee_id, store_id, is_primary, active, stores!inner(name)')
@@ -434,7 +771,13 @@ export class EmployeesService {
         .eq('tenant_id', tenantId)
         .eq('status', 'active')
         .eq('roles.code', 'driver'),
+      this.buildAccessInfoMap(tenantId, rows),
     ]);
+    if (linksRes.error || driverRes.error) {
+      throw new InternalServerErrorException('Não foi possível carregar os vínculos dos funcionários');
+    }
+    const allLinks = linksRes.data;
+    const driverMemberships = driverRes.data;
 
     const driverUserIds = new Set((driverMemberships ?? []).map((m: any) => m.user_id as string));
 
@@ -502,6 +845,7 @@ export class EmployeesService {
     }
 
     const items: EmployeeSummary[] = (rows ?? []).map((row: any) => {
+      const access = accessMap.get(row.id);
       const base: EmployeeSummary = {
         id: row.id,
         fullName: row.full_name,
@@ -514,6 +858,8 @@ export class EmployeesService {
         hiredAt: row.hired_at,
         terminatedAt: row.terminated_at ?? null,
         linkedUserId: row.linked_user_id ?? null,
+        linkedInvitationId: row.linked_invitation_id ?? null,
+        access,
         stores: linksByEmp.get(row.id) ?? [],
         notes: row.notes ?? null,
         hasDriverProfileWarning: Boolean(row.linked_user_id && driverUserIds.has(row.linked_user_id)),
@@ -530,7 +876,10 @@ export class EmployeesService {
       return base;
     });
 
-    return { items, total: count ?? items.length };
+    return {
+      items,
+      total: totalCount,
+    };
   }
 
   async createEmployee(
@@ -539,7 +888,62 @@ export class EmployeesService {
     actorId: string,
     input: CreateEmployeeInput,
     canManageCompensation: boolean,
-  ): Promise<EmployeeSummary> {
+    actorRole?: RoleCode,
+  ): Promise<EmployeeSummary & { accessResult: EmployeeAccessResult }> {
+    const requestedAccess = input.access;
+    if (requestedAccess || (input.linkedUserId !== undefined && input.linkedUserId !== null)) {
+      this.assertCanManageAccess(actorRole);
+    }
+
+    // Pré-validações antes de inserir o funcionário para evitar criação parcial previsível
+    if (requestedAccess?.mode === 'invite') {
+      if (actorRole !== 'owner' && requestedAccess.roleCode === 'owner') {
+        throw new ForbiddenException('Apenas proprietários podem convidar outro proprietário.');
+      }
+      if (this.entitlementsService) {
+        await this.entitlementsService.assertWithinLimit(tenantId, 'users');
+      }
+      const normalizedEmail = requestedAccess.email.trim().toLowerCase();
+      const [{ data: existingMembers }, { data: pendingInvites }] = await Promise.all([
+        this.db
+          .from('tenant_memberships')
+          .select('id, status, profiles!inner(email)')
+          .eq('tenant_id', tenantId),
+        this.db
+          .from('team_invitations')
+          .select('id, expires_at')
+          .eq('tenant_id', tenantId)
+          .eq('email', normalizedEmail)
+          .eq('status', 'pending'),
+      ]);
+      const alreadyActive = (existingMembers ?? []).some(
+        (m: any) =>
+          m.status === 'active' &&
+          String(m.profiles?.email ?? '').trim().toLowerCase() === normalizedEmail,
+      );
+      if (alreadyActive) {
+        throw new ConflictException(
+          'Este e-mail já pertence a um usuário ativo da equipe. Use a opção "Vincular a uma conta existente".',
+        );
+      }
+      const hasActiveInvite = (pendingInvites ?? []).some(
+        (inv: any) => new Date(inv.expires_at).getTime() > Date.now(),
+      );
+      if (hasActiveInvite) {
+        throw new ConflictException(
+          'Já existe um convite pendente para este e-mail. Vincule ao convite existente ou gerencie em Equipe e acessos.',
+        );
+      }
+    }
+
+    const initialLinkedUserId =
+      requestedAccess?.mode === 'link_user'
+        ? requestedAccess.userId
+        : (input.linkedUserId ?? null);
+
+    const effectiveEmail =
+      input.email?.trim() || (requestedAccess?.mode === 'invite' ? requestedAccess.email.trim().toLowerCase() : null);
+
     const { data, error } = await this.db.rpc('create_employee_atomic', {
       p_tenant_id: tenantId,
       p_store_id: storeId,
@@ -547,10 +951,10 @@ export class EmployeesService {
       p_role_title: input.roleTitle.trim(),
       p_employment_type: input.employmentType,
       p_phone: input.phone?.trim() || null,
-      p_email: input.email?.trim() || null,
+      p_email: effectiveEmail,
       p_cpf_last4: input.cpfLast4?.trim() || null,
       p_hired_at: input.hiredAt,
-      p_linked_user_id: input.linkedUserId ?? null,
+      p_linked_user_id: initialLinkedUserId,
       p_store_ids: Array.from(new Set(input.storeIds)),
       p_primary_store_id: input.primaryStoreId ?? null,
       p_notes: input.notes?.trim() || null,
@@ -565,11 +969,95 @@ export class EmployeesService {
     const emp = (data as any).employee;
     const storeIds: string[] = (data as any).store_ids ?? [];
     const primaryStoreId: string = (data as any).primary_store_id ?? storeIds[0];
-    const { data: validStores } = await this.db
-      .from('stores')
-      .select('id, name')
-      .eq('tenant_id', tenantId)
-      .in('id', storeIds);
+
+    let accessResult: EmployeeAccessResult = initialLinkedUserId
+      ? { status: 'linked', linkedUserId: initialLinkedUserId }
+      : { status: 'not_requested' };
+    let linkedInvitationId: string | null = null;
+
+    if (requestedAccess?.mode === 'invite') {
+      try {
+        const team = this.requireTeamService();
+        // Vincula o convite ao funcionário ANTES do envio SMTP (zero janela sem vínculo!).
+        const createdInv = await team.createInvitation(
+          tenantId,
+          actorId,
+          actorRole!,
+          {
+            email: requestedAccess.email.trim().toLowerCase(),
+            roleCode: requestedAccess.roleCode,
+            storeIds: requestedAccess.storeIds,
+          },
+          {
+            beforeSend: async (invId) => {
+              const { error: linkErr } = await this.db.rpc('link_employee_access_atomic', {
+                p_tenant_id: tenantId,
+                p_store_id: storeId,
+                p_employee_id: emp.id,
+                p_mode: 'invitation',
+                p_target_id: invId,
+                p_actor_id: actorId,
+              });
+              if (linkErr) {
+                mapEmployeeRpcError(linkErr);
+              }
+            },
+            onRollback: async (invId) => {
+              await this.db.rpc('link_employee_access_atomic', {
+                p_tenant_id: tenantId,
+                p_store_id: storeId,
+                p_employee_id: emp.id,
+                p_mode: 'unlink_invitation',
+                p_target_id: invId,
+                p_actor_id: actorId,
+              });
+            },
+          },
+        );
+        linkedInvitationId = createdInv.invitation.id;
+        accessResult = {
+          status: 'invite_sent',
+          invitationId: createdInv.invitation.id,
+          message: `Convite enviado para ${requestedAccess.email.trim().toLowerCase()}.`,
+        };
+      } catch (err: any) {
+        accessResult = {
+          status: 'invite_failed',
+          message:
+            err?.message ||
+            'Funcionário cadastrado, mas não foi possível enviar o convite agora. Você pode tentar novamente na aba Acesso ao sistema.',
+        };
+      }
+    } else if (requestedAccess?.mode === 'link_invitation') {
+      const { error: linkErr } = await this.db.rpc('link_employee_access_atomic', {
+        p_tenant_id: tenantId,
+        p_store_id: storeId,
+        p_employee_id: emp.id,
+        p_mode: 'invitation',
+        p_target_id: requestedAccess.invitationId,
+        p_actor_id: actorId,
+      });
+      if (linkErr) {
+        accessResult = {
+          status: 'link_failed',
+          message: 'Funcionário cadastrado, mas não foi possível vincular o convite selecionado. Tente novamente na ficha do funcionário.',
+        };
+      } else {
+        linkedInvitationId = requestedAccess.invitationId;
+        accessResult = { status: 'linked', invitationId: requestedAccess.invitationId };
+      }
+    }
+
+    const [{ data: validStores }, accessMap] = await Promise.all([
+      this.db
+        .from('stores')
+        .select('id, name')
+        .eq('tenant_id', tenantId)
+        .in('id', storeIds),
+      this.buildAccessInfoMap(tenantId, [
+        { id: emp.id, linked_user_id: emp.linked_user_id ?? null, linked_invitation_id: linkedInvitationId },
+      ]),
+    ]);
 
     return {
       id: emp.id,
@@ -583,6 +1071,9 @@ export class EmployeesService {
       hiredAt: emp.hired_at,
       terminatedAt: emp.terminated_at ?? null,
       linkedUserId: emp.linked_user_id ?? null,
+      linkedInvitationId,
+      access: accessMap.get(emp.id),
+      accessResult,
       stores: (validStores ?? []).map((s: any) => ({
         storeId: s.id,
         storeName: s.name,
@@ -610,12 +1101,15 @@ export class EmployeesService {
   ) {
     const emp = await this.ensureEmployeeInStore(tenantId, storeId, employeeId);
 
-    const { data: links } = await this.db
-      .from('employee_stores')
-      .select('store_id, is_primary, stores!inner(name)')
-      .eq('tenant_id', tenantId)
-      .eq('employee_id', employeeId)
-      .eq('active', true);
+    const [{ data: links }, accessMap] = await Promise.all([
+      this.db
+        .from('employee_stores')
+        .select('store_id, is_primary, stores!inner(name)')
+        .eq('tenant_id', tenantId)
+        .eq('employee_id', employeeId)
+        .eq('active', true),
+      this.buildAccessInfoMap(tenantId, [emp]),
+    ]);
 
     let hasDriverProfileWarning = false;
     if (emp.linked_user_id) {
@@ -642,6 +1136,8 @@ export class EmployeesService {
       hiredAt: emp.hired_at,
       terminatedAt: emp.terminated_at ?? null,
       linkedUserId: emp.linked_user_id ?? null,
+      linkedInvitationId: emp.linked_invitation_id ?? null,
+      access: accessMap.get(emp.id),
       stores: (links ?? []).map((l: any) => ({
         storeId: l.store_id,
         storeName: l.stores?.name ?? '',
@@ -709,7 +1205,12 @@ export class EmployeesService {
     employeeId: string,
     actorId: string,
     input: UpdateEmployeeInput,
+    actorRole?: RoleCode,
   ) {
+    if (input.linkedUserId !== undefined) {
+      this.assertCanManageAccess(actorRole);
+    }
+
     const patch: Record<string, unknown> = {};
     if (input.fullName !== undefined) patch.fullName = input.fullName.trim();
     if (input.roleTitle !== undefined) patch.roleTitle = input.roleTitle.trim();
@@ -736,6 +1237,431 @@ export class EmployeesService {
     if (error) {
       mapEmployeeRpcError(error);
     }
+    return data;
+  }
+
+  // ===========================================================================
+  // INTEGRAÇÃO DE ACESSO AO SISTEMA (MVP-27A.1)
+  // ===========================================================================
+
+  async getAccessOptions(
+    tenantId: string,
+    actorRole: RoleCode,
+    referenceEmail?: string | null,
+    excludeEmployeeId?: string | null,
+  ): Promise<EmployeeAccessOptions> {
+    this.assertCanManageAccess(actorRole);
+
+    const [{ data: memberships }, { data: invitations }, { data: linkedEmps }, { data: stores }, { data: roles }] =
+      await Promise.all([
+        this.db
+          .from('tenant_memberships')
+          .select('user_id, status, profiles!inner(full_name, email), roles!inner(code, name)')
+          .eq('tenant_id', tenantId)
+          .eq('status', 'active')
+          .order('created_at', { ascending: true }),
+        this.db
+          .from('team_invitations')
+          .select('id, email, store_ids, status, expires_at, roles!inner(code, name)')
+          .eq('tenant_id', tenantId)
+          .eq('status', 'pending')
+          .order('created_at', { ascending: false }),
+        this.db
+          .from('employees')
+          .select('id, linked_user_id, linked_invitation_id')
+          .eq('tenant_id', tenantId),
+        this.db
+          .from('stores')
+          .select('id, name')
+          .eq('tenant_id', tenantId)
+          .eq('status', 'active')
+          .order('name', { ascending: true }),
+        this.db
+          .from('roles')
+          .select('code, name')
+          .in('code', [...TEAM_ASSIGNABLE_ROLES]),
+      ]);
+
+    const takenUserIds = new Set<string>();
+    const takenInvIds = new Set<string>();
+    for (const e of linkedEmps ?? []) {
+      if (excludeEmployeeId && e.id === excludeEmployeeId) continue;
+      if (e.linked_user_id) takenUserIds.add(e.linked_user_id);
+      if (e.linked_invitation_id) takenInvIds.add(e.linked_invitation_id);
+    }
+
+    const activeStoreList = (stores ?? []).map((s: any) => ({ id: s.id as string, name: s.name as string }));
+    const activeStoreIds = activeStoreList.map((s) => s.id);
+    const storeIdsByUser = new Map<string, string[]>();
+    if (activeStoreIds.length > 0) {
+      const { data: smData } = await this.db
+        .from('store_memberships')
+        .select('user_id, store_id')
+        .in('store_id', activeStoreIds)
+        .eq('status', 'active');
+      for (const sm of smData ?? []) {
+        const list = storeIdsByUser.get(sm.user_id) ?? [];
+        if (!list.includes(sm.store_id)) list.push(sm.store_id);
+        storeIdsByUser.set(sm.user_id, list);
+      }
+    }
+
+    const normRefEmail = (referenceEmail ?? '').trim().toLowerCase();
+    const nowMs = Date.now();
+
+    const members: EmployeeAccessCandidateUser[] = (memberships ?? [])
+      .filter((m: any) => !takenUserIds.has(m.user_id))
+      .map((m: any) => {
+        const email = String(m.profiles?.email ?? '').trim().toLowerCase();
+        const roleCode = m.roles.code as RoleCode;
+        return {
+          userId: m.user_id,
+          fullName: m.profiles?.full_name || email,
+          email: m.profiles?.email || '',
+          roleCode,
+          roleName: m.roles.name || TEAM_ROLE_LABELS[roleCode] || roleCode,
+          storeIds: storeIdsByUser.get(m.user_id) ?? [],
+          emailMatch: Boolean(normRefEmail && email === normRefEmail),
+        };
+      })
+      .sort((a, b) => Number(b.emailMatch) - Number(a.emailMatch));
+
+    const eligibleInvitations: EmployeeAccessCandidateInvitation[] = (invitations ?? [])
+      .filter(
+        (inv: any) =>
+          !takenInvIds.has(inv.id) &&
+          new Date(inv.expires_at).getTime() > nowMs,
+      )
+      .map((inv: any) => {
+        const email = String(inv.email ?? '').trim().toLowerCase();
+        const roleCode = inv.roles.code as RoleCode;
+        return {
+          invitationId: inv.id,
+          email: inv.email,
+          roleCode,
+          roleName: inv.roles.name || TEAM_ROLE_LABELS[roleCode] || roleCode,
+          storeIds: Array.isArray(inv.store_ids) ? inv.store_ids : [],
+          expiresAt: inv.expires_at,
+          emailMatch: Boolean(normRefEmail && email === normRefEmail),
+        };
+      })
+      .sort((a, b) => Number(b.emailMatch) - Number(a.emailMatch));
+
+    const assignableRoles = (roles ?? [])
+      .map((r: any) => ({
+        code: r.code as RoleCode,
+        name: r.name || TEAM_ROLE_LABELS[r.code as RoleCode] || r.code,
+      }))
+      .filter((r) => (actorRole === 'owner' ? true : r.code !== 'owner'));
+
+    return {
+      canManageAccess: true,
+      members,
+      invitations: eligibleInvitations,
+      roles: assignableRoles,
+      stores: activeStoreList,
+    };
+  }
+
+  async inviteEmployeeAccess(
+    tenantId: string,
+    storeId: string,
+    employeeId: string,
+    actorId: string,
+    actorRole: RoleCode,
+    input: InviteEmployeeAccessInput,
+  ) {
+    this.assertCanManageAccess(actorRole);
+    const emp = await this.ensureEmployeeInStore(tenantId, storeId, employeeId);
+    if (emp.linked_user_id) {
+      throw new ConflictException('Este funcionário já possui uma conta de acesso vinculada.');
+    }
+
+    const team = this.requireTeamService();
+    if (emp.linked_invitation_id) {
+      const { data: prevInv, error: prevErr } = await this.db
+        .from('team_invitations')
+        .select('id, status, expires_at')
+        .eq('tenant_id', tenantId)
+        .eq('id', emp.linked_invitation_id)
+        .maybeSingle();
+      if (prevErr) {
+        throw new InternalServerErrorException('Não foi possível consultar o convite atual do funcionário.');
+      }
+
+      const prevIsPendingActive =
+        prevInv && prevInv.status === 'pending' && new Date(prevInv.expires_at).getTime() > Date.now();
+      if (prevInv?.status === 'accepted') {
+        throw new ConflictException(
+          'O convite vinculado a este funcionário já foi aceito. Atualize a página para revisar o acesso.',
+        );
+      }
+      if (prevIsPendingActive && !input.replacePendingInvitation) {
+        throw new ConflictException(
+          'Já existe um convite pendente para este funcionário. Confirme a substituição ou cancele o convite atual antes de enviar outro.',
+        );
+      }
+      if (prevInv && prevInv.status === 'pending') {
+        // Condicional (.eq('status', 'pending')): falha caso o convite tenha acabado de ser aceito!
+        await team.revokeInvitation(tenantId, actorId, actorRole, prevInv.id);
+      }
+      const { error: unlinkErr } = await this.db.rpc('link_employee_access_atomic', {
+        p_tenant_id: tenantId,
+        p_store_id: storeId,
+        p_employee_id: employeeId,
+        p_mode: 'unlink_invitation',
+        p_target_id: emp.linked_invitation_id,
+        p_actor_id: actorId,
+      });
+      if (unlinkErr) {
+        mapEmployeeRpcError(unlinkErr);
+      }
+    }
+
+    const normalizedEmail = input.email.trim().toLowerCase();
+    // Vincula o convite ao funcionário ANTES do envio SMTP (zero janela sem vínculo!).
+    const created = await team.createInvitation(
+      tenantId,
+      actorId,
+      actorRole,
+      {
+        email: normalizedEmail,
+        roleCode: input.roleCode,
+        storeIds: input.storeIds,
+      },
+      {
+        beforeSend: async (invId) => {
+          const { error: linkErr } = await this.db.rpc('link_employee_access_atomic', {
+            p_tenant_id: tenantId,
+            p_store_id: storeId,
+            p_employee_id: employeeId,
+            p_mode: 'invitation',
+            p_target_id: invId,
+            p_actor_id: actorId,
+          });
+          if (linkErr) {
+            mapEmployeeRpcError(linkErr);
+          }
+        },
+        onRollback: async (invId) => {
+          await this.db.rpc('link_employee_access_atomic', {
+            p_tenant_id: tenantId,
+            p_store_id: storeId,
+            p_employee_id: employeeId,
+            p_mode: 'unlink_invitation',
+            p_target_id: invId,
+            p_actor_id: actorId,
+          });
+        },
+      },
+    );
+
+    if (!emp.email) {
+      await this.db
+        .from('employees')
+        .update({ email: normalizedEmail })
+        .eq('tenant_id', tenantId)
+        .eq('id', employeeId);
+    }
+
+    return {
+      ok: true,
+      invitation: created.invitation,
+    };
+  }
+
+  async revokeEmployeeInvitation(
+    tenantId: string,
+    storeId: string,
+    employeeId: string,
+    actorId: string,
+    actorRole: RoleCode,
+  ) {
+    this.assertCanManageAccess(actorRole);
+    const emp = await this.ensureEmployeeInStore(tenantId, storeId, employeeId);
+    if (!emp.linked_invitation_id) {
+      return { ok: true, status: 'none' };
+    }
+
+    const team = this.requireTeamService();
+    const { data: inv, error: invErr } = await this.db
+      .from('team_invitations')
+      .select('id, status')
+      .eq('tenant_id', tenantId)
+      .eq('id', emp.linked_invitation_id)
+      .maybeSingle();
+    if (invErr) {
+      throw new InternalServerErrorException('Não foi possível consultar o convite vinculado.');
+    }
+
+    if (inv?.status === 'accepted') {
+      throw new ConflictException(
+        'Este convite já foi aceito pelo colaborador. Atualize a página para revogar o acesso ativo se desejar.',
+      );
+    }
+
+    let invStatus = inv?.status ?? 'revoked';
+    if (inv && inv.status === 'pending') {
+      const revoked = await team.revokeInvitation(tenantId, actorId, actorRole, inv.id);
+      invStatus = revoked.status;
+    }
+
+    const { error } = await this.db.rpc('link_employee_access_atomic', {
+      p_tenant_id: tenantId,
+      p_store_id: storeId,
+      p_employee_id: employeeId,
+      p_mode: 'unlink_invitation',
+      p_target_id: emp.linked_invitation_id,
+      p_actor_id: actorId,
+    });
+    if (error) {
+      mapEmployeeRpcError(error);
+    }
+
+    return { ok: true, status: invStatus };
+  }
+
+  async linkEmployeeAccess(
+    tenantId: string,
+    storeId: string,
+    employeeId: string,
+    actorId: string,
+    actorRole: RoleCode,
+    input: LinkEmployeeAccessInput,
+  ) {
+    this.assertCanManageAccess(actorRole);
+    const isUserLink = 'userId' in input;
+    const { data, error } = await this.db.rpc('link_employee_access_atomic', {
+      p_tenant_id: tenantId,
+      p_store_id: storeId,
+      p_employee_id: employeeId,
+      p_mode: isUserLink ? 'user' : 'invitation',
+      p_target_id: isUserLink ? input.userId : input.invitationId,
+      p_actor_id: actorId,
+    });
+    if (error) {
+      mapEmployeeRpcError(error);
+    }
+    return data;
+  }
+
+  async unlinkEmployeeAccess(
+    tenantId: string,
+    storeId: string,
+    employeeId: string,
+    actorId: string,
+    actorRole: RoleCode,
+  ) {
+    this.assertCanManageAccess(actorRole);
+    const emp = await this.ensureEmployeeInStore(tenantId, storeId, employeeId);
+    const mode = emp.linked_user_id ? 'unlink_user' : 'unlink_invitation';
+    const targetId = emp.linked_user_id ? null : (emp.linked_invitation_id ?? null);
+    const { data, error } = await this.db.rpc('link_employee_access_atomic', {
+      p_tenant_id: tenantId,
+      p_store_id: storeId,
+      p_employee_id: employeeId,
+      p_mode: mode,
+      p_target_id: targetId,
+      p_actor_id: actorId,
+    });
+    if (error) {
+      mapEmployeeRpcError(error);
+    }
+    return data;
+  }
+
+  async updateEmployeeAccess(
+    tenantId: string,
+    storeId: string,
+    employeeId: string,
+    actorId: string,
+    actorRole: RoleCode,
+    input: UpdateEmployeeAccessInput,
+  ) {
+    this.assertCanManageAccess(actorRole);
+    const emp = await this.ensureEmployeeInStore(tenantId, storeId, employeeId);
+    if (!emp.linked_user_id) {
+      throw new BadRequestException('Este funcionário ainda não possui uma conta de usuário vinculada.');
+    }
+
+    const team = this.requireTeamService();
+    const updated = await team.updateMember(tenantId, actorId, actorRole, emp.linked_user_id, input);
+
+    await this.db.from('employee_audit_logs').insert({
+      tenant_id: tenantId,
+      store_id: storeId,
+      entity_type: 'employee_access',
+      entity_id: employeeId,
+      action: input.status === 'revoked' ? 'revoke_access' : 'update_access',
+      actor_user_id: actorId,
+      payload_json: {
+        linked_user_id: emp.linked_user_id,
+        role_code: updated.roleCode,
+        status: updated.status,
+        store_count: Array.isArray(updated.storeIds) ? updated.storeIds.length : 0,
+      },
+    });
+
+    return updated;
+  }
+
+  async revokeEmployeeAccess(
+    tenantId: string,
+    storeId: string,
+    employeeId: string,
+    actorId: string,
+    actorRole: RoleCode,
+  ) {
+    this.assertCanManageAccess(actorRole);
+    // Executa 100% atomicamente no PostgreSQL (proteção contra aceite concorrente e último proprietário)
+    const { data, error } = await this.db.rpc('revoke_employee_access_atomic', {
+      p_tenant_id: tenantId,
+      p_store_id: storeId,
+      p_employee_id: employeeId,
+      p_actor_id: actorId,
+      p_actor_role_code: actorRole,
+    });
+    if (error) {
+      mapEmployeeRpcError(error);
+    }
+    return data;
+  }
+
+  async offboardEmployee(
+    tenantId: string,
+    storeId: string,
+    employeeId: string,
+    actorId: string,
+    actorRole: RoleCode,
+    input: OffboardEmployeeInput,
+  ) {
+    if (input.revokeAccess) {
+      // Valida permissão de acesso no backend antes mesmo de chamar a RPC;
+      // a RPC revalida atomicamente se houver vínculo/convite ativo.
+      const emp = await this.ensureEmployeeInStore(tenantId, storeId, employeeId);
+      const accessMap = await this.buildAccessInfoMap(tenantId, [emp]);
+      const info = accessMap.get(emp.id);
+      if (info && (info.status === 'active' || info.status === 'invite_pending')) {
+        this.assertCanManageAccess(actorRole);
+      }
+    }
+
+    // Validação + revogação/cancelamento + desligamento + auditoria em UMA ÚNICA TRANSAÇÃO atômica e idempotente (P0)
+    const { data, error } = await this.db.rpc('offboard_employee_atomic', {
+      p_tenant_id: tenantId,
+      p_store_id: storeId,
+      p_employee_id: employeeId,
+      p_terminated_at: input.terminatedAt,
+      p_notes: input.notes?.trim() || null,
+      p_revoke_access: Boolean(input.revokeAccess),
+      p_actor_id: actorId,
+      p_actor_role_code: actorRole,
+    });
+
+    if (error) {
+      mapEmployeeRpcError(error);
+    }
+
     return data;
   }
 

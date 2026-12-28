@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import { financePaymentMethodSchema, type FinancePaymentMethod } from './finance.js';
+import type { RoleCode } from './memberships.js';
+import { teamAssignableRoleEnum, type TeamInvitationStatus } from './team.js';
 
 const isoDateRegex = /^\d{4}-\d{2}-\d{2}$/;
 const isoDateSchema = z.string().regex(isoDateRegex, 'Data deve estar no formato YYYY-MM-DD');
@@ -100,6 +102,98 @@ export const initialCompensationRuleSchema = z.object({
   { message: 'Informe um valor maior que zero (ou percentual maior que 0% para comissão)' },
 );
 
+export const EMPLOYEE_ACCESS_STATUSES = ['none', 'invite_pending', 'active', 'blocked'] as const;
+export const employeeAccessStatusSchema = z.enum(EMPLOYEE_ACCESS_STATUSES);
+export type EmployeeAccessStatus = z.infer<typeof employeeAccessStatusSchema>;
+
+export const employeeAccessRequestSchema = z
+  .discriminatedUnion('mode', [
+    z.object({
+      mode: z.literal('invite'),
+      email: z.string().trim().email('Informe um e-mail válido para o convite').max(255),
+      roleCode: teamAssignableRoleEnum,
+      storeIds: z.array(z.string().uuid()).max(100),
+    }),
+    z.object({
+      mode: z.literal('link_user'),
+      userId: z.string().uuid('Selecione um usuário válido da equipe'),
+    }),
+    z.object({
+      mode: z.literal('link_invitation'),
+      invitationId: z.string().uuid('Selecione um convite pendente válido'),
+    }),
+  ])
+  .superRefine((data, ctx) => {
+    if (
+      data.mode === 'invite' &&
+      !['owner', 'admin'].includes(data.roleCode) &&
+      data.storeIds.length === 0
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['storeIds'],
+        message: 'Selecione ao menos uma loja autorizada para esta função',
+      });
+    }
+  });
+export type EmployeeAccessRequest = z.infer<typeof employeeAccessRequestSchema>;
+
+export const inviteEmployeeAccessSchema = z
+  .object({
+    email: z.string().trim().email('Informe um e-mail válido para o convite').max(255),
+    roleCode: teamAssignableRoleEnum,
+    storeIds: z.array(z.string().uuid()).max(100),
+    replacePendingInvitation: z.boolean().optional(),
+  })
+  .strict()
+  .superRefine((data, ctx) => {
+    if (!['owner', 'admin'].includes(data.roleCode) && data.storeIds.length === 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['storeIds'],
+        message: 'Selecione ao menos uma loja autorizada para esta função',
+      });
+    }
+  });
+export type InviteEmployeeAccessInput = z.infer<typeof inviteEmployeeAccessSchema>;
+
+export const linkEmployeeAccessSchema = z.union([
+  z.object({ userId: z.string().uuid('Selecione um usuário válido da equipe') }).strict(),
+  z.object({ invitationId: z.string().uuid('Selecione um convite pendente válido') }).strict(),
+]);
+export type LinkEmployeeAccessInput = z.infer<typeof linkEmployeeAccessSchema>;
+
+export const updateEmployeeAccessSchema = z
+  .object({
+    roleCode: teamAssignableRoleEnum,
+    storeIds: z.array(z.string().uuid()).max(100),
+    status: z.enum(['active', 'revoked']),
+  })
+  .strict()
+  .superRefine((data, ctx) => {
+    if (
+      data.status === 'active' &&
+      !['owner', 'admin'].includes(data.roleCode) &&
+      data.storeIds.length === 0
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['storeIds'],
+        message: 'Selecione ao menos uma loja autorizada para manter o acesso ativo',
+      });
+    }
+  });
+export type UpdateEmployeeAccessInput = z.infer<typeof updateEmployeeAccessSchema>;
+
+export const offboardEmployeeSchema = z
+  .object({
+    terminatedAt: isoDateSchema,
+    notes: z.string().trim().max(500).nullable().optional(),
+    revokeAccess: z.boolean().default(true),
+  })
+  .strict();
+export type OffboardEmployeeInput = z.infer<typeof offboardEmployeeSchema>;
+
 export const createEmployeeSchema = z.object({
   fullName: z.string().trim().min(2, 'Nome deve ter pelo menos 2 caracteres').max(140),
   roleTitle: z.string().trim().min(2, 'Cargo ou função obrigatório').max(100),
@@ -113,6 +207,7 @@ export const createEmployeeSchema = z.object({
   primaryStoreId: z.string().uuid().optional(),
   notes: z.string().trim().max(1000).nullable().optional(),
   initialRule: initialCompensationRuleSchema.optional(),
+  access: employeeAccessRequestSchema.optional(),
 });
 export type CreateEmployeeInput = z.infer<typeof createEmployeeSchema>;
 
@@ -136,6 +231,7 @@ export type UpdateEmployeeInput = z.infer<typeof updateEmployeeSchema>;
 export const listEmployeesQuerySchema = z.object({
   status: z.enum(['all', 'active', 'inactive', 'on_leave']).default('all'),
   employmentType: z.enum(['all', 'monthly', 'daily', 'hourly', 'commission', 'mixed']).default('all'),
+  accessStatus: z.enum(['all', 'none', 'invite_pending', 'active', 'blocked']).default('all'),
   search: z.string().trim().max(100).optional(),
   limit: z.coerce.number().int().min(1).max(200).default(100),
   offset: z.coerce.number().int().min(0).default(0),
@@ -326,6 +422,65 @@ export interface EmployeeCompensationRule {
   createdAt: string;
 }
 
+export interface EmployeeAccessStoreRef {
+  id: string;
+  name: string;
+}
+
+export interface EmployeeAccessInfo {
+  status: EmployeeAccessStatus;
+  linkedUserId: string | null;
+  email: string | null;
+  fullName: string | null;
+  roleCode: RoleCode | null;
+  roleName: string | null;
+  membershipStatus: 'active' | 'invited' | 'revoked' | null;
+  storeIds: string[];
+  stores: EmployeeAccessStoreRef[];
+  invitationId: string | null;
+  invitationStatus: TeamInvitationStatus | null;
+  invitationExpiresAt: string | null;
+  isOwner: boolean;
+  hasDriverProfile: boolean;
+  hasLinkConflict?: boolean;
+  linkConflictMessage?: string | null;
+}
+
+export interface EmployeeAccessResult {
+  status: 'not_requested' | 'linked' | 'invite_sent' | 'invite_failed' | 'link_failed';
+  message?: string;
+  invitationId?: string;
+  linkedUserId?: string;
+}
+
+export interface EmployeeAccessCandidateUser {
+  userId: string;
+  fullName: string;
+  email: string;
+  roleCode: RoleCode;
+  roleName: string;
+  storeIds: string[];
+  emailMatch: boolean;
+}
+
+export interface EmployeeAccessCandidateInvitation {
+  invitationId: string;
+  email: string;
+  roleCode: RoleCode;
+  roleName: string;
+  storeIds: string[];
+  expiresAt: string;
+  emailMatch: boolean;
+}
+
+export interface EmployeeAccessOptions {
+  canManageAccess: boolean;
+  members: EmployeeAccessCandidateUser[];
+  invitations: EmployeeAccessCandidateInvitation[];
+  roles: { code: RoleCode; name: string }[];
+  stores: EmployeeAccessStoreRef[];
+}
+
 export interface EmployeeSummary {
   id: string;
   fullName: string;
@@ -338,6 +493,8 @@ export interface EmployeeSummary {
   hiredAt: string;
   terminatedAt: string | null;
   linkedUserId: string | null;
+  linkedInvitationId?: string | null;
+  access?: EmployeeAccessInfo;
   stores: EmployeeStoreLink[];
   notes: string | null;
   hasDriverProfileWarning?: boolean;
