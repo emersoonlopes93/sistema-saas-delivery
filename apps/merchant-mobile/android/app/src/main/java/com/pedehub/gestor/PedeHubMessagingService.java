@@ -191,18 +191,47 @@ public class PedeHubMessagingService extends FirebaseMessagingService {
         }
     }
 
+    private static final long VOICE_WATCHDOG_MS = 12_000L;
+
     private void startVoiceEntry(BackgroundVoiceQueue.Entry<VoiceRequest> entry) {
         final VoiceRequest req = entry.payload;
         final int rawRes = voiceRawResForEvent(req.eventType);
         final String phrase = genericPhraseForEvent(req.eventType, req.origin);
         final long capturedEpoch = entry.contextEpoch;
         final float clampedVolume = Math.max(0f, Math.min(1f, req.voiceVolume));
+        final java.util.concurrent.atomic.AtomicBoolean settled = new java.util.concurrent.atomic.AtomicBoolean(false);
+        final Runnable[] watchdogHolder = new Runnable[1];
+        final Runnable completeOnce = () -> {
+            if (!settled.compareAndSet(false, true)) return;
+            if (watchdogHolder[0] != null) MAIN_HANDLER.removeCallbacks(watchdogHolder[0]);
+            // Only advance the queue if this entry still belongs to the active context epoch.
+            if (VOICE_QUEUE.isEpochValid(capturedEpoch)) {
+                finishVoiceEntry(entry);
+            }
+        };
+        final Runnable watchdog = () -> {
+            synchronized (PedeHubSecurePlugin.DISPLAY_LOCK) {
+                if (!VOICE_QUEUE.isEpochValid(capturedEpoch) || settled.get()) return;
+                if (activeVoicePlayer != null) {
+                    try { activeVoicePlayer.release(); } catch (Exception ignored) {}
+                    activeVoicePlayer = null;
+                }
+                if (activeVoiceTts != null) {
+                    try { activeVoiceTts.stop(); activeVoiceTts.shutdown(); } catch (Exception ignored) {}
+                    activeVoiceTts = null;
+                }
+            }
+            completeOnce.run();
+        };
+        watchdogHolder[0] = watchdog;
         long delayMs = req.afterTone ? 600L : 0L;
+        MAIN_HANDLER.postDelayed(watchdog, delayMs + VOICE_WATCHDOG_MS);
         MAIN_HANDLER.postDelayed(() -> {
             synchronized (PedeHubSecurePlugin.DISPLAY_LOCK) {
+                if (settled.get()) return;
                 // Revalida binding, contexto, geração, permissão e canal IMEDIATAMENTE antes de reproduzir áudio.
                 if (!isVoiceStillAuthorized(req.appContext, req.installation, req.generation, req.contextKey, req.displayChannel, capturedEpoch)) {
-                    finishVoiceEntry(entry);
+                    completeOnce.run();
                     return;
                 }
                 if (activeVoicePlayer != null) {
@@ -228,14 +257,14 @@ public class PedeHubMessagingService extends FirebaseMessagingService {
                                     if (activeVoicePlayer == mp) activeVoicePlayer = null;
                                 }
                                 mp.release();
-                                finishVoiceEntry(entry);
+                                completeOnce.run();
                             });
                             player.setOnErrorListener((mp, what, extra) -> {
                                 synchronized (PedeHubSecurePlugin.DISPLAY_LOCK) {
                                     if (activeVoicePlayer == mp) activeVoicePlayer = null;
                                 }
                                 mp.release();
-                                finishVoiceEntry(entry);
+                                completeOnce.run();
                                 return true;
                             });
                             player.start();
@@ -247,23 +276,24 @@ public class PedeHubMessagingService extends FirebaseMessagingService {
                     final AtomicReference<TextToSpeech> ttsRef = new AtomicReference<>();
                     TextToSpeech tts = new TextToSpeech(req.appContext, status -> MAIN_HANDLER.post(() -> {
                         synchronized (PedeHubSecurePlugin.DISPLAY_LOCK) {
+                            if (settled.get()) return;
                             TextToSpeech engine = ttsRef.get();
                             if (engine == null) {
-                                finishVoiceEntry(entry);
+                                completeOnce.run();
                                 return;
                             }
                             if (status != TextToSpeech.SUCCESS
                                 || !isVoiceStillAuthorized(req.appContext, req.installation, req.generation, req.contextKey, req.displayChannel, capturedEpoch)) {
                                 if (activeVoiceTts == engine) activeVoiceTts = null;
                                 try { engine.shutdown(); } catch (Exception ignored) {}
-                                finishVoiceEntry(entry);
+                                completeOnce.run();
                                 return;
                             }
                             int lang = engine.setLanguage(new Locale("pt", "BR"));
                             if (lang < TextToSpeech.LANG_AVAILABLE) {
                                 if (activeVoiceTts == engine) activeVoiceTts = null;
                                 try { engine.shutdown(); } catch (Exception ignored) {}
-                                finishVoiceEntry(entry);
+                                completeOnce.run();
                                 return;
                             }
                             engine.setAudioAttributes(new AudioAttributes.Builder()
@@ -278,7 +308,7 @@ public class PedeHubMessagingService extends FirebaseMessagingService {
                                             if (activeVoiceTts == engine) activeVoiceTts = null;
                                         }
                                         try { engine.shutdown(); } catch (Exception ignored) {}
-                                        finishVoiceEntry(entry);
+                                        completeOnce.run();
                                     });
                                 }
                                 @Override public void onError(String utteranceId) {
@@ -287,19 +317,24 @@ public class PedeHubMessagingService extends FirebaseMessagingService {
                                             if (activeVoiceTts == engine) activeVoiceTts = null;
                                         }
                                         try { engine.shutdown(); } catch (Exception ignored) {}
-                                        finishVoiceEntry(entry);
+                                        completeOnce.run();
                                     });
                                 }
                             });
                             Bundle params = new Bundle();
                             params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, clampedVolume);
-                            engine.speak(phrase, TextToSpeech.QUEUE_FLUSH, params, UUID.randomUUID().toString());
+                            int speakResult = engine.speak(phrase, TextToSpeech.QUEUE_FLUSH, params, UUID.randomUUID().toString());
+                            if (speakResult != TextToSpeech.SUCCESS) {
+                                if (activeVoiceTts == engine) activeVoiceTts = null;
+                                try { engine.shutdown(); } catch (Exception ignored) {}
+                                completeOnce.run();
+                            }
                         }
                     }));
                     ttsRef.set(tts);
                     activeVoiceTts = tts;
                 } catch (Exception ignored) {
-                    finishVoiceEntry(entry);
+                    completeOnce.run();
                 }
             }
         }, delayMs);

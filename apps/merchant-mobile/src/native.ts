@@ -37,7 +37,12 @@ export const Native = registerPlugin<{
     generation: number;
     enabled: boolean;
     revision: number;
-  }): Promise<void>;
+  }): Promise<{
+    bound?: boolean;
+    installationId?: string;
+    generation?: number;
+    reason?: string;
+  }>;
   addListener(
     event: "pushEvent",
     callback: (event: {

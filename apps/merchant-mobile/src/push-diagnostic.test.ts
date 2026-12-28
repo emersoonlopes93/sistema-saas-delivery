@@ -108,4 +108,71 @@ test("executeBindingWithConsentPreserved keeps consent=true on bind failure so a
   assert.equal(stale, "stale");
   assert.deepEqual(state, { consent: true, bindState: "pending" });
   assert.equal(staleCalls, 1);
+
+  // 5. Native.bind resolves silently with { bound: false } (stale_revision) -> MUST stay pending, never bound.
+  const silentNoBind = await executeBindingWithConsentPreserved({
+    capturedEpoch: 4,
+    currentEpoch: () => 4,
+    expectedInstallationId: "inst-1",
+    expectedGeneration: 5,
+    saveState: async (next) => {
+      state = next;
+    },
+    nativeBind: async () => ({ bound: false, reason: "stale_revision" }),
+    verifyNativeBound: async () => ({
+      bound: true,
+      boundInstallationId: "inst-1",
+      boundGeneration: 5,
+    }),
+    onStaleBind: async () => {
+      staleCalls++;
+    },
+  });
+  assert.equal(silentNoBind, "pending");
+  assert.deepEqual(state, { consent: true, bindState: "pending" });
+  assert.equal(shouldReconcileRegistration(state), true);
+
+  // 6. Native.bind resolves, but getNotificationStatus reports mismatched generation -> MUST stay pending.
+  const mismatchStatus = await executeBindingWithConsentPreserved({
+    capturedEpoch: 4,
+    currentEpoch: () => 4,
+    expectedInstallationId: "inst-1",
+    expectedGeneration: 5,
+    saveState: async (next) => {
+      state = next;
+    },
+    nativeBind: async () => ({ bound: true, installationId: "inst-1", generation: 5 }),
+    verifyNativeBound: async () => ({
+      bound: true,
+      boundInstallationId: "inst-1",
+      boundGeneration: 4,
+    }),
+    onStaleBind: async () => {
+      staleCalls++;
+    },
+  });
+  assert.equal(mismatchStatus, "pending");
+  assert.deepEqual(state, { consent: true, bindState: "pending" });
+
+  // 7. Native.bind AND getNotificationStatus confirm matching id+generation -> bound.
+  const confirmed = await executeBindingWithConsentPreserved({
+    capturedEpoch: 4,
+    currentEpoch: () => 4,
+    expectedInstallationId: "inst-1",
+    expectedGeneration: 5,
+    saveState: async (next) => {
+      state = next;
+    },
+    nativeBind: async () => ({ bound: true, installationId: "inst-1", generation: 5 }),
+    verifyNativeBound: async () => ({
+      bound: true,
+      boundInstallationId: "inst-1",
+      boundGeneration: 5,
+    }),
+    onStaleBind: async () => {
+      staleCalls++;
+    },
+  });
+  assert.equal(confirmed, "bound");
+  assert.deepEqual(state, { consent: true, bindState: "bound" });
 });

@@ -33,19 +33,46 @@ export interface PushRegistrationState {
 export async function executeBindingWithConsentPreserved(params: {
   capturedEpoch: number;
   currentEpoch: () => number;
+  expectedInstallationId?: string;
+  expectedGeneration?: number;
   saveState: (state: PushRegistrationState) => Promise<void>;
-  nativeBind: () => Promise<void>;
+  nativeBind: () => Promise<{ bound?: boolean; installationId?: string; generation?: number } | void>;
+  verifyNativeBound?: () => Promise<{
+    bound?: boolean;
+    boundInstallationId?: string;
+    boundGeneration?: number;
+  }>;
   onStaleBind: () => Promise<void>;
-}): Promise<"bound" | "stale"> {
+}): Promise<"bound" | "pending" | "stale"> {
   await params.saveState({ consent: true, bindState: "pending" });
   if (params.capturedEpoch !== params.currentEpoch()) {
     await params.onStaleBind();
     return "stale";
   }
-  await params.nativeBind();
+  const bindResult = await params.nativeBind();
   if (params.capturedEpoch !== params.currentEpoch()) {
     await params.onStaleBind();
     return "stale";
+  }
+  // Never treat a silent resolve (e.g. stale_revision returning bound:false) as confirmed binding.
+  if (bindResult && bindResult.bound === false) {
+    return "pending";
+  }
+  if (params.verifyNativeBound) {
+    const status = await params.verifyNativeBound();
+    if (params.capturedEpoch !== params.currentEpoch()) {
+      await params.onStaleBind();
+      return "stale";
+    }
+    const idOk =
+      !params.expectedInstallationId ||
+      status.boundInstallationId === params.expectedInstallationId;
+    const genOk =
+      params.expectedGeneration === undefined ||
+      Number(status.boundGeneration) === params.expectedGeneration;
+    if (!status.bound || !idOk || !genOk) {
+      return "pending";
+    }
   }
   await params.saveState({ consent: true, bindState: "bound" });
   return "bound";

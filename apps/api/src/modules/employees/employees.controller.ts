@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Body,
   Controller,
+  Delete,
   Get,
   Param,
   ParseUUIDPipe,
@@ -18,13 +19,17 @@ import {
   createEmployeeAdvanceSchema,
   createEmployeeEntrySchema,
   createEmployeeSchema,
+  inviteEmployeeAccessSchema,
+  linkEmployeeAccessSchema,
   listEmployeeAdvancesQuerySchema,
   listEmployeeEntriesQuerySchema,
   listEmployeesQuerySchema,
   listSettlementsQuerySchema,
+  offboardEmployeeSchema,
   payEmployeeAdvanceSchema,
   paySettlementSchema,
   previewSettlementSchema,
+  updateEmployeeAccessSchema,
   updateEmployeeSchema,
 } from '@saas/contracts';
 import { hasPermission, Permissions } from '@saas/permissions';
@@ -160,6 +165,21 @@ export class EmployeesController {
     return this.employeesService.cancelSettlement(req.tenant.id, req.store.id, id, req.user.id, parsed as any);
   }
 
+  @Get('access-options')
+  @RequirePermissions(Permissions.TENANT_MEMBERS_MANAGE)
+  getAccessOptions(
+    @Req() req: any,
+    @Query('email') email?: string,
+    @Query('excludeEmployeeId') excludeEmployeeId?: string,
+  ) {
+    return this.employeesService.getAccessOptions(
+      req.tenant.id,
+      req.tenant.role,
+      email || null,
+      excludeEmployeeId || null,
+    );
+  }
+
   @Get()
   @RequirePermissions(Permissions.EMPLOYEES_VIEW)
   listEmployees(@Req() req: any, @Query() query: Record<string, unknown>) {
@@ -173,7 +193,14 @@ export class EmployeesController {
   createEmployee(@Req() req: any, @Body() body: unknown) {
     const parsed = parseOrThrow(createEmployeeSchema, body, 'Dados do funcionário inválidos');
     const canManageComp = hasPermission(req.tenant.role, Permissions.EMPLOYEES_COMPENSATION_VIEW);
-    return this.employeesService.createEmployee(req.tenant.id, req.store.id, req.user.id, parsed as any, canManageComp);
+    return this.employeesService.createEmployee(
+      req.tenant.id,
+      req.store.id,
+      req.user.id,
+      parsed as any,
+      canManageComp,
+      req.tenant.role,
+    );
   }
 
   @Get(':id')
@@ -191,7 +218,131 @@ export class EmployeesController {
     @Body() body: unknown,
   ) {
     const parsed = parseOrThrow(updateEmployeeSchema, body, 'Dados de atualização inválidos');
-    return this.employeesService.updateEmployee(req.tenant.id, req.store.id, id, req.user.id, parsed as any);
+    return this.employeesService.updateEmployee(
+      req.tenant.id,
+      req.store.id,
+      id,
+      req.user.id,
+      parsed as any,
+      req.tenant.role,
+    );
+  }
+
+  @Post(':id/access/invite')
+  @RequirePermissions(Permissions.TENANT_MEMBERS_MANAGE)
+  inviteEmployeeAccess(
+    @Req() req: any,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() body: unknown,
+  ) {
+    const parsed = parseOrThrow(inviteEmployeeAccessSchema, body, 'Dados de convite inválidos');
+    return this.employeesService.inviteEmployeeAccess(
+      req.tenant.id,
+      req.store.id,
+      id,
+      req.user.id,
+      req.tenant.role,
+      parsed as any,
+    );
+  }
+
+  @Delete(':id/access/invitation')
+  @RequirePermissions(Permissions.TENANT_MEMBERS_MANAGE)
+  revokeEmployeeInvitation(
+    @Req() req: any,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.employeesService.revokeEmployeeInvitation(
+      req.tenant.id,
+      req.store.id,
+      id,
+      req.user.id,
+      req.tenant.role,
+    );
+  }
+
+  @Post(':id/access/link')
+  @RequirePermissions(Permissions.TENANT_MEMBERS_MANAGE)
+  linkEmployeeAccess(
+    @Req() req: any,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() body: unknown,
+  ) {
+    const parsed = parseOrThrow(linkEmployeeAccessSchema, body, 'Dados de vinculação inválidos');
+    return this.employeesService.linkEmployeeAccess(
+      req.tenant.id,
+      req.store.id,
+      id,
+      req.user.id,
+      req.tenant.role,
+      parsed as any,
+    );
+  }
+
+  @Delete(':id/access/link')
+  @RequirePermissions(Permissions.TENANT_MEMBERS_MANAGE)
+  unlinkEmployeeAccess(
+    @Req() req: any,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.employeesService.unlinkEmployeeAccess(
+      req.tenant.id,
+      req.store.id,
+      id,
+      req.user.id,
+      req.tenant.role,
+    );
+  }
+
+  @Patch(':id/access')
+  @RequirePermissions(Permissions.TENANT_MEMBERS_MANAGE)
+  updateEmployeeAccess(
+    @Req() req: any,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() body: unknown,
+  ) {
+    const parsed = parseOrThrow(updateEmployeeAccessSchema, body, 'Dados de acesso inválidos');
+    return this.employeesService.updateEmployeeAccess(
+      req.tenant.id,
+      req.store.id,
+      id,
+      req.user.id,
+      req.tenant.role,
+      parsed as any,
+    );
+  }
+
+  @Post(':id/access/revoke')
+  @RequirePermissions(Permissions.TENANT_MEMBERS_MANAGE)
+  revokeEmployeeAccess(
+    @Req() req: any,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    return this.employeesService.revokeEmployeeAccess(
+      req.tenant.id,
+      req.store.id,
+      id,
+      req.user.id,
+      req.tenant.role,
+    );
+  }
+
+  @Post(':id/offboard')
+  @RequirePermissions(Permissions.EMPLOYEES_MANAGE)
+  offboardEmployee(
+    @Req() req: any,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() body: unknown,
+  ) {
+    const parsed = parseOrThrow(offboardEmployeeSchema, body, 'Dados de desligamento inválidos');
+    return this.employeesService.offboardEmployee(
+      req.tenant.id,
+      req.store.id,
+      id,
+      req.user.id,
+      req.tenant.role,
+      parsed as any,
+    );
   }
 
   @Post(':id/compensation-rules')

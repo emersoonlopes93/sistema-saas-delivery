@@ -241,3 +241,32 @@ Após a segunda revisão independente sobre `b36fa53b5d095664ba0143d8f95ca775301
 - **APK DEV (Rodada 3):** `C:\Projetos\PedeHub-Artefatos\Android\Hotfix-20261228\pedehub-gestor-dev-hotfix-r3-20261228.apk` · `8.790.819` bytes · SHA-256 `A2F36C8CC9098C03DBA972476BCFA58E304E792EEE46E4EADF2D0E0AD559101C` (`com.pedehub.gestor.dev` · `devDebug` · `versionCode=1` · `0.1.0-dev` · FCM compilado)
 - **Nota de integração:** PR #131 (`MVP-27A.1`, migration `#95`) segue aberta/draft e preservada; após sua integração autorizada à `main`, sincronizar a #132 e validar a cadeia completa de `96` migrations (`#95` antes de `#96`).
 
+---
+
+## 8. Rodada 4 — Sincronização com `main@7fa9658` (MVP-27A.1) e Fechamento da Terceira Revisão (PR #132)
+
+Após o merge da PR #131 (`MVP-27A.1`, migration `#95`) na `main` (`8fc067c55e806fdd33e0ad31c67e7c509c9b9924` / status `7fa9658ea8031b78e1ca2033043015c9d6be7647`) e a terceira revisão independente sobre `1d172e1903d4c4b603ec743af9575c390dee7fc7`:
+
+1. **Sincronização com `origin/main@7fa9658`:**
+   - Merge `--no-ff` sem nenhum conflito de código; apenas 3 conflitos documentais (`STATUS_DO_PROJETO.md`, `docs/ROADMAP.md`, `docs/MATRIZ_FUNCIONALIDADES.md`) resolvidos preservando integralmente o histórico do MVP-27A.1 e do hotfix.
+   - Workspace principal (`C:\Projetos\Sistema-SaaS`) e PR #125 preservados intactos.
+2. **P0 — Confirmação real de `Native.bind()` (`PedeHubSecurePlugin.java`, `native.ts`, `push-diagnostic.ts`, `push.ts`, `push-diagnostic.test.ts`):**
+   - `PedeHubSecurePlugin.bind()` deixou de resolver silenciosamente quando a revisão é obsoleta e passou a retornar `{ bound: false, reason: "stale_revision" }` (ou `{ bound: enabled, installationId, generation }` quando gravado).
+   - `executeBindingWithConsentPreserved()` valida `bindResult.bound === true` e, via `verifyNativeBound: () => Native.getNotificationStatus()`, confirma `bound`, `boundInstallationId` e `boundGeneration` no armazenamento nativo antes de gravar `bindState: "bound"`; caso contrário mantém `consent: true` + `bindState: "pending"` para reconciliação automática e lança mensagem amigável de pendência em `enablePush()`.
+   - Cobertura comportamental ampliada em `push-diagnostic.test.ts` (`stale_revision`, divergência em `getNotificationStatus()` e confirmação completa).
+3. **P1 — Tratamento de erro em `TextToSpeech.speak()` e watchdog (`PedeHubMessagingService.java`, `BackgroundVoiceQueueTest.java`):**
+   - Adicionado `VOICE_WATCHDOG_MS = 12_000L` com conclusão idempotente (`AtomicBoolean settled` + `completeOnce`) cercada por `VOICE_QUEUE.isEpochValid(capturedEpoch)`.
+   - Retorno `!= TextToSpeech.SUCCESS` em `engine.speak(...)` encerra imediatamente o slot atual e avança a fila FIFO sem travar nem pular o próximo alerta.
+   - Cancelamento por logout/troca de contexto/revogação continua encerrando imediatamente TTS e `MediaPlayer`.
+   - Novo teste JUnit `duplicateCompletionAfterSpeakFailureDoesNotSkipNextAlert`.
+
+### Evidências da Rodada 4
+- **PostgreSQL 17.11 descartável (`scripts/mvp21a-native-push-pg-test.cjs`):** `{"result":"PASS","postgres":"17.11","migrations":96,"checks":81}` (cadeia completa com `#95` MVP-27A.1 antes de `#96` categorias de push nativo)
+- **`@saas/contracts`:** build + **161/161 PASS** (inclui schemas MVP-27A.1 e modos de alerta)
+- **`@saas/api`:** build + **29/29 PASS** nas suítes direcionadas (`mvp27a1-employee-team`, `hotfix-review-regressions`, `nine9food-delivery-precedence`, `mvp21a-native-push`)
+- **`@saas/merchant-mobile`:** **88/88 PASS** + `tsc --noEmit && vite build` PASS
+- **`scripts/mvp21a-mobile-e2e.cjs`:** **PASS** (`110` requests, `5` viewports, `roles: ["owner","kitchen"]`, `14` cenários de recovery)
+- **Android DEV:** `cap sync android` + `testDevDebugUnitTest` (**25/25 PASS**: `BackgroundVoiceQueueTest` 4/4, `NotificationDisplayTest` 4/4, `PrintServiceCoordinatorTest` 6/6, `PrintWorkerCoreTest` 11/11) + `assembleDevDebug` + `lintDevDebug` (**0 erros, 28 avisos**)
+- **Docs de ambiente:** `node scripts/check-env-docs.cjs` → `ENV_DOCS_CHECK_PASS files=6 dynamic_accesses=0`
+- **APK DEV (Rodada 4):** `C:\Projetos\PedeHub-Artefatos\Android\Hotfix-20261228\pedehub-gestor-dev-hotfix-r4-20261228.apk` · `8.794.394` bytes · SHA-256 `AECA84F2FDC0228845EBB2433194AC004EE751353B2484585E970961A2ECB1D8` (`com.pedehub.gestor.dev` · `devDebug` · `versionCode=1` · `0.1.0-dev` · FCM compilado)
+

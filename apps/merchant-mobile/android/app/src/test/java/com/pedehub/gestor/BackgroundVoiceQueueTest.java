@@ -66,4 +66,28 @@ public class BackgroundVoiceQueueTest {
         assertNull(queue.enqueue("ev-overflow", "overflow"));
         assertEquals(BackgroundVoiceQueue.MAX_QUEUE_SIZE, queue.queuedCount());
     }
+
+    @Test
+    public void duplicateCompletionAfterSpeakFailureDoesNotSkipNextAlert() {
+        BackgroundVoiceQueue<String> queue = new BackgroundVoiceQueue<>();
+        BackgroundVoiceQueue.Entry<String> first = queue.enqueue("ev-1", "Novo pedido");
+        assertNotNull(first);
+        assertNull(queue.enqueue("ev-2", "Entregador chegou"));
+        assertNull(queue.enqueue("ev-3", "Pedido pronto"));
+
+        // First fails / watchdog fires -> advances strictly to ev-2.
+        BackgroundVoiceQueue.Entry<String> next = queue.completeAndNext(first.eventId, first.contextEpoch);
+        assertNotNull(next);
+        assertEquals("ev-2", next.eventId);
+
+        // Late duplicate completion of ev-1 must NOT advance past ev-2.
+        assertNull(queue.completeAndNext(first.eventId, first.contextEpoch));
+        assertTrue(queue.isPlaying());
+        assertEquals(1, queue.queuedCount());
+
+        // Completing ev-2 advances to ev-3.
+        BackgroundVoiceQueue.Entry<String> third = queue.completeAndNext(next.eventId, next.contextEpoch);
+        assertNotNull(third);
+        assertEquals("ev-3", third.eventId);
+    }
 }

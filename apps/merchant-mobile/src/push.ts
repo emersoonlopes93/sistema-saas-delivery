@@ -272,6 +272,8 @@ export const enablePush = (
     const result = await executeBindingWithConsentPreserved({
       capturedEpoch: captured,
       currentEpoch: () => epoch.generation,
+      expectedInstallationId: i.installationId,
+      expectedGeneration: i.expectedGeneration,
       saveState: (state) => save({ ...i, ...state, sound, vibration }),
       nativeBind: () =>
         Native.bind({
@@ -280,12 +282,17 @@ export const enablePush = (
           enabled: true,
           revision: captured,
         }),
+      verifyNativeBound: () => Native.getNotificationStatus(),
       onStaleBind: async () => {
         await remember(i);
         await retryPending();
       },
     });
     if (result === "stale") return;
+    if (result === "pending") {
+      window.dispatchEvent(new Event("device-preferences-changed"));
+      throw new Error("O vínculo local deste aparelho ainda está pendente. Tente novamente em instantes.");
+    }
     Object.assign(i, { consent: true, bindState: "bound", sound, vibration });
     window.dispatchEvent(new Event("device-preferences-changed"));
     return scope.storeName;

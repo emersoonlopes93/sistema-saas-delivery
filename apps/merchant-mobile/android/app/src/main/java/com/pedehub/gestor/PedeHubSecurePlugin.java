@@ -167,14 +167,32 @@ public class PedeHubSecurePlugin extends Plugin {
     @PluginMethod public void bind(PluginCall call) {
         synchronized(DISPLAY_LOCK) {
             try {
-                int revision=call.getInt("revision",0);if(revision<bindingRevision){call.resolve();return;}bindingRevision=revision;
-                JSONObject binding=new JSONObject();binding.put("installationId",call.getString("installationId"));binding.put("generation",call.getInt("generation",0));binding.put("enabled",call.getBoolean("enabled",false));
+                int revision=call.getInt("revision",0);
+                if(revision<bindingRevision){
+                    JSObject skipped=new JSObject();
+                    skipped.put("bound",false);
+                    skipped.put("reason","stale_revision");
+                    call.resolve(skipped);
+                    return;
+                }
+                bindingRevision=revision;
+                String installationId=call.getString("installationId","");
+                int generation=call.getInt("generation",0);
+                boolean enabled=call.getBoolean("enabled",false);
+                JSONObject binding=new JSONObject();
+                binding.put("installationId",installationId);
+                binding.put("generation",generation);
+                binding.put("enabled",enabled);
                 String previous=vault.get("native_binding");
                 vault.put("native_binding",binding.toString());
                 JSONObject old=previous==null?new JSONObject():new JSONObject(previous);
                 if(!old.optString("installationId").equals(binding.optString("installationId")) || old.optLong("generation")!=binding.optLong("generation") || old.optBoolean("enabled")!=binding.optBoolean("enabled"))
                     { PedeHubMessagingService.cancelPendingVoice(); cancelOrderNotificationsOnly(); }
-                call.resolve();
+                JSObject ok=new JSObject();
+                ok.put("bound",enabled);
+                ok.put("installationId",installationId);
+                ok.put("generation",generation);
+                call.resolve(ok);
             }catch(Exception e){call.reject("Native binding failed");}
         }
     }
