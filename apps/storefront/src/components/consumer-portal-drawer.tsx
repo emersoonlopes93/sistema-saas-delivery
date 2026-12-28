@@ -5,15 +5,18 @@ import Link from 'next/link';
 import {
   consumerApiFetch,
   consumerBffAuth,
+  consumerPhoneAuthAvailable,
+  formatBrazilianPhoneMask,
   loadConsumerSession,
   logoutConsumerSession,
   saveConsumerSession,
   type ConsumerProfile,
   type ConsumerSession,
 } from '@/lib/consumer-session';
+import { PhoneOtpAuthBox } from './phone-otp-auth-box';
 
 type PortalTab = 'orders' | 'benefits' | 'favorites' | 'addresses' | 'profile';
-type AuthMode = 'login' | 'register' | 'forgot';
+type AuthMode = 'phone' | 'login' | 'register' | 'forgot';
 
 export interface RebuyCartLine {
   key: string;
@@ -94,10 +97,22 @@ export function ConsumerPortalDrawer({
   const storePrefix = `/customer-portal/menu/${encodeURIComponent(tenantSlug)}/${encodeURIComponent(storeSlug)}`;
 
   const [tab, setTab] = useState<PortalTab>(initialTab);
-  const [authMode, setAuthMode] = useState<AuthMode>('login');
+  const [authMode, setAuthMode] = useState<AuthMode>('phone');
+  const [phoneAuthAvailable, setPhoneAuthAvailable] = useState<boolean>(true);
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState('');
   const [authMessage, setAuthMessage] = useState('');
+
+  // Link phone for existing email+password accounts
+  const [linkPhone, setLinkPhone] = useState('');
+  const [linkCode, setLinkCode] = useState('');
+  const [linkStep, setLinkStep] = useState<'idle' | 'code'>('idle');
+  const [linkBusy, setLinkBusy] = useState(false);
+  const [pendingGuestClaim, setPendingGuestClaim] = useState<{
+    publicToken: string;
+    claimProof: string;
+    orderNumber?: number;
+  } | null>(null);
 
   // Auth form fields
   const [email, setEmail] = useState('');
@@ -126,8 +141,6 @@ export function ConsumerPortalDrawer({
       reconfigurable?: boolean;
     }>
   >([]);
-  const [claimToken, setClaimToken] = useState('');
-  const [claimPhone, setClaimPhone] = useState('');
   const [reviewRating, setReviewRating] = useState(5);
   const [reviewComment, setReviewComment] = useState('');
   const [afterSalesType, setAfterSalesType] = useState<'cancellation_request' | 'support' | 'refund_inquiry'>('support');
@@ -255,7 +268,7 @@ export function ConsumerPortalDrawer({
           consumerApiFetch<{ items: any[] }>(`${storePrefix}/after-sales`),
         ]);
         setProfile(me);
-        setProfName(me.fullName);
+        setProfName(me.fullName ?? '');
         setProfPhone(me.phone ?? '');
         setProfMarketing(me.marketingOptIn);
         setProfWhatsapp(me.whatsappOptIn);
@@ -275,6 +288,41 @@ export function ConsumerPortalDrawer({
   useEffect(() => {
     void loadTabContent();
   }, [loadTabContent]);
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    void consumerPhoneAuthAvailable(tenantSlug, storeSlug).then((available) => {
+      if (!cancelled) {
+        setPhoneAuthAvailable(available);
+        if (!available && !session) {
+          setAuthMode((prev) => (prev === 'phone' ? 'login' : prev));
+        }
+      }
+    });
+    try {
+      const raw = sessionStorage.getItem(`pedehub_last_guest_claim_${tenantSlug}_${storeSlug}`);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { publicToken?: string; claimProof?: string; orderNumber?: number };
+        if (parsed?.publicToken && parsed?.claimProof) {
+          setPendingGuestClaim({
+            publicToken: parsed.publicToken,
+            claimProof: parsed.claimProof,
+            orderNumber: parsed.orderNumber,
+          });
+        } else {
+          setPendingGuestClaim(null);
+        }
+      } else {
+        setPendingGuestClaim(null);
+      }
+    } catch {
+      setPendingGuestClaim(null);
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [open, tenantSlug, storeSlug, session]);
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -497,27 +545,6 @@ export function ConsumerPortalDrawer({
     }
   };
 
-  const handleClaimGuestOrder = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setLoadingTab(true);
-    setPortalError('');
-    setPortalNotice('');
-    try {
-      await consumerApiFetch(`${storePrefix}/orders/claim`, {
-        method: 'POST',
-        body: JSON.stringify({ publicToken: claimToken.trim(), confirmPhone: claimPhone.trim() }),
-      });
-      setClaimToken('');
-      setClaimPhone('');
-      setPortalNotice('Pedido vinculado com segurança à sua conta!');
-      await loadTabContent();
-    } catch (err) {
-      setPortalError(err instanceof Error ? err.message : 'Não foi possível vincular o pedido.');
-    } finally {
-      setLoadingTab(false);
-    }
-  };
-
   const handleAddAddress = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoadingTab(true);
@@ -590,7 +617,12 @@ export function ConsumerPortalDrawer({
         <div className="sheet-head">
           <div>
             <small>{session ? 'MINHA CONTA' : 'PORTAL DO CLIENTE'}</small>
-            <h2>{session ? session.consumer.fullName : storeName}</h2>
+            <h2>
+              {session
+                ? session.consumer.fullName ||
+                  (session.consumer.phone ? formatBrazilianPhoneMask(session.consumer.phone) : 'Minha conta')
+                : storeName}
+            </h2>
           </div>
           <button type="button" className="icon" onClick={onClose} aria-label="Fechar portal">
             ×
@@ -603,11 +635,20 @@ export function ConsumerPortalDrawer({
               <button
                 type="button"
                 role="tab"
+                aria-selected={authMode === 'phone'}
+                className={authMode === 'phone' ? 'portal-tab active' : 'portal-tab'}
+                onClick={() => { setAuthMode('phone'); setAuthError(''); setAuthMessage(''); }}
+              >
+                Celular (WhatsApp)
+              </button>
+              <button
+                type="button"
+                role="tab"
                 aria-selected={authMode === 'login'}
                 className={authMode === 'login' ? 'portal-tab active' : 'portal-tab'}
                 onClick={() => { setAuthMode('login'); setAuthError(''); setAuthMessage(''); }}
               >
-                Entrar
+                E-mail e senha
               </button>
               <button
                 type="button"
@@ -629,6 +670,24 @@ export function ConsumerPortalDrawer({
               </button>
             </div>
 
+            {authMode === 'phone' ? (
+              <>
+                {!phoneAuthAvailable && (
+                  <p className="hint" style={{ marginBottom: 8 }}>
+                    Verificação por WhatsApp indisponível no momento. Você pode finalizar seu pedido como visitante ou entrar com e-mail e senha.
+                  </p>
+                )}
+                <PhoneOtpAuthBox
+                  tenantSlug={tenantSlug}
+                  storeSlug={storeSlug}
+                  onAuthenticated={(consumer) => {
+                    onSessionChange({ authenticated: true, consumer });
+                  }}
+                  onFallbackEmail={() => setAuthMode('login')}
+                />
+              </>
+            ) : (
+            <>
             {authError && <p role="alert" className="state">{authError}</p>}
             {authMessage && <p role="status" className="state ok">{authMessage}</p>}
 
@@ -703,6 +762,8 @@ export function ConsumerPortalDrawer({
                 Você também pode continuar comprando como visitante sem criar conta. Contas de consumidor são isoladas do painel operacional da loja.
               </p>
             </form>
+            </>
+            )}
           </div>
         ) : (
           <div className="portal-body">
@@ -792,23 +853,48 @@ export function ConsumerPortalDrawer({
                   </div>
                 )}
 
-                <form className="portal-subform" onSubmit={(e) => void handleClaimGuestOrder(e)}>
-                  <h4>Fez um pedido como visitante?</h4>
-                  <p className="hint">Vincule informando o código de rastreio (UUID) e o telefone cadastrado no pedido. Comprova apenas a posse desses dados do pedido (não realiza verificação de telefone via OTP).</p>
-                  <input
-                    value={claimToken}
-                    onChange={(e) => setClaimToken(e.target.value)}
-                    placeholder="Código UUID do pedido (/order/...)"
-                    required
-                  />
-                  <input
-                    value={claimPhone}
-                    onChange={(e) => setClaimPhone(e.target.value)}
-                    placeholder="Telefone usado no pedido"
-                    required
-                  />
-                  <button type="submit" className="secondary">Vincular pedido por token e telefone</button>
-                </form>
+                {pendingGuestClaim && (
+                  <div className="portal-card" data-testid="pending-guest-claim-card">
+                    <div className="portal-card-head">
+                      <strong>
+                        Pedido recente {pendingGuestClaim.orderNumber ? `#${pendingGuestClaim.orderNumber}` : ''}
+                      </strong>
+                      <span className="pill">Visitante</span>
+                    </div>
+                    <p className="hint">
+                      Encontramos o pedido feito neste aparelho. Vincule à sua conta com um clique.
+                    </p>
+                    <button
+                      type="button"
+                      className="primary"
+                      onClick={() => {
+                        void (async () => {
+                          setPortalError('');
+                          setPortalNotice('');
+                          try {
+                            await consumerApiFetch(`${storePrefix}/orders/claim`, {
+                              method: 'POST',
+                              body: JSON.stringify({
+                                publicToken: pendingGuestClaim.publicToken,
+                                claimProof: pendingGuestClaim.claimProof,
+                              }),
+                            });
+                            sessionStorage.removeItem(`pedehub_last_guest_claim_${tenantSlug}_${storeSlug}`);
+                            setPendingGuestClaim(null);
+                            setPortalNotice('Pedido vinculado à sua conta!');
+                            await loadTabContent();
+                          } catch (err) {
+                            setPortalError(
+                              err instanceof Error ? err.message : 'Não foi possível vincular o pedido.',
+                            );
+                          }
+                        })();
+                      }}
+                    >
+                      Vincular pedido à minha conta
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 
@@ -1203,7 +1289,92 @@ export function ConsumerPortalDrawer({
                   </div>
                 )}
 
-                <form className="portal-subform" onSubmit={(e) => void handleUpdatePassword(e)}>
+                {!session.consumer.phoneVerified && (
+                  <div className="portal-subform" data-testid="link-phone-section">
+                    <h4>Vincular celular pelo WhatsApp</h4>
+                    <p className="hint">
+                      Associe um número verificado para entrar sem senha nas próximas compras.
+                    </p>
+                    {linkStep === 'idle' ? (
+                      <div className="portal-form">
+                        <input
+                          type="tel"
+                          inputMode="tel"
+                          value={linkPhone}
+                          onChange={(e) => setLinkPhone(formatBrazilianPhoneMask(e.target.value))}
+                          placeholder="(11) 99999-9999"
+                        />
+                        <button
+                          type="button"
+                          className="secondary"
+                          disabled={linkBusy || linkPhone.replace(/\D/g, '').length < 10}
+                          onClick={() => {
+                            void (async () => {
+                              setLinkBusy(true);
+                              setPortalError('');
+                              setPortalNotice('');
+                              try {
+                                await consumerBffAuth('phone/link/send-otp', { phone: linkPhone });
+                                setLinkStep('code');
+                                setPortalNotice('Código enviado no seu WhatsApp!');
+                              } catch (err) {
+                                setPortalError(err instanceof Error ? err.message : 'Não foi possível enviar o código.');
+                              } finally {
+                                setLinkBusy(false);
+                              }
+                            })();
+                          }}
+                        >
+                          {linkBusy ? 'Enviando…' : 'Enviar código no WhatsApp'}
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="portal-form">
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          maxLength={6}
+                          value={linkCode}
+                          onChange={(e) => setLinkCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                          placeholder="Código de 6 dígitos"
+                        />
+                        <button
+                          type="button"
+                          className="primary"
+                          disabled={linkBusy || linkCode.length < 6}
+                          onClick={() => {
+                            void (async () => {
+                              setLinkBusy(true);
+                              setPortalError('');
+                              setPortalNotice('');
+                              try {
+                                const res = await consumerBffAuth<{ linked: boolean; consumer: ConsumerProfile }>(
+                                  'phone/link/verify-otp',
+                                  { phone: linkPhone, code: linkCode },
+                                );
+                                if (res?.consumer) {
+                                  onSessionChange({ authenticated: true, consumer: res.consumer });
+                                }
+                                setLinkStep('idle');
+                                setLinkCode('');
+                                setPortalNotice('Celular verificado e vinculado à sua conta!');
+                              } catch (err) {
+                                setPortalError(err instanceof Error ? err.message : 'Código inválido ou expirado.');
+                              } finally {
+                                setLinkBusy(false);
+                              }
+                            })();
+                          }}
+                        >
+                          {linkBusy ? 'Verificando…' : 'Confirmar número'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {session.consumer.email && (
+                  <form className="portal-subform" onSubmit={(e) => void handleUpdatePassword(e)}>
                   <h4>{recoveryMode ? 'Definir nova senha (recuperação)' : 'Alterar senha'}</h4>
                   {!recoveryMode && (
                     <input
@@ -1225,6 +1396,7 @@ export function ConsumerPortalDrawer({
                   />
                   <button type="submit" className="secondary">Atualizar senha</button>
                 </form>
+                )}
 
                 <button type="button" className="secondary full" onClick={() => void handleLogout('local')}>
                   Sair deste dispositivo

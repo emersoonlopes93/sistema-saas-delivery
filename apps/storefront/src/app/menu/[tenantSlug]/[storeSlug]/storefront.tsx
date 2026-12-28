@@ -1156,7 +1156,9 @@ export default function Menu({
               setPortalOpen(true);
             }}
           >
-            {consumerSession ? consumerSession.consumer.fullName.split(" ")[0] : "Entrar"}
+            {consumerSession
+              ? (consumerSession.consumer.fullName ?? consumerSession.consumer.phone ?? "Conta").split(" ")[0]
+              : "Entrar"}
           </button>
           <button type="button" className="cart-button" onClick={() => void openCart()}>
             Carrinho <span>{count}</span>

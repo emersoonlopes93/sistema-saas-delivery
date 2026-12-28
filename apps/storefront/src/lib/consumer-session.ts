@@ -2,8 +2,8 @@
 
 export interface ConsumerProfile {
   id: string;
-  fullName: string;
-  email: string;
+  fullName: string | null;
+  email: string | null;
   phone: string | null;
   phoneVerified: boolean;
   emailVerified: boolean;
@@ -164,12 +164,51 @@ async function ensureCsrfTokenReady(): Promise<string> {
   return getCsrfToken();
 }
 
+export function formatBrazilianPhoneMask(raw: string): string {
+  const digits = raw.replace(/\D/g, '').replace(/^55(?=\d{10,11}$)/, '').slice(0, 11);
+  if (digits.length <= 2) return digits;
+  if (digits.length <= 7) return `(${digits.slice(0, 2)}) ${digits.slice(2)}`;
+  return `(${digits.slice(0, 2)}) ${digits.slice(2, 7)}-${digits.slice(7)}`;
+}
+
+export async function consumerPhoneAuthAvailable(tenantSlug?: string, storeSlug?: string): Promise<boolean> {
+  try {
+    const qs = new URLSearchParams();
+    if (tenantSlug) qs.set('tenantSlug', tenantSlug);
+    if (storeSlug) qs.set('storeSlug', storeSlug);
+    const res = await fetch(`/api/consumer/auth/phone/status${qs.toString() ? `?${qs.toString()}` : ''}`, {
+      method: 'GET',
+      cache: 'no-store',
+    });
+    const data = await res.json().catch(() => null);
+    return Boolean(res.ok && data?.phoneAuthAvailable);
+  } catch {
+    return false;
+  }
+}
+
 export async function consumerBffAuth<T = any>(
-  endpoint: 'login' | 'register' | 'forgot-password' | 'confirm' | 'update-password' | 'logout',
+  endpoint:
+    | 'login'
+    | 'register'
+    | 'forgot-password'
+    | 'confirm'
+    | 'update-password'
+    | 'logout'
+    | 'phone/send-otp'
+    | 'phone/verify-otp'
+    | 'phone/link/send-otp'
+    | 'phone/link/verify-otp',
   body?: Record<string, unknown>,
 ): Promise<T> {
   const csrf = await ensureCsrfTokenReady();
-  if (endpoint === 'login' || endpoint === 'confirm' || endpoint === 'update-password' || endpoint === 'logout') {
+  if (
+    endpoint === 'login' ||
+    endpoint === 'confirm' ||
+    endpoint === 'update-password' ||
+    endpoint === 'logout' ||
+    endpoint === 'phone/verify-otp'
+  ) {
     abortInFlightSessionRequests();
   }
   const startEpoch = sessionEpoch;

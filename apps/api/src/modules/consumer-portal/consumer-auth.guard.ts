@@ -30,8 +30,8 @@ function extractValidatedSessionIdFromJwt(token: string): string | null {
 export interface AuthenticatedConsumerContext {
   id: string;
   authUserId: string;
-  email: string;
-  fullName: string;
+  email: string | null;
+  fullName: string | null;
   phone: string | null;
   accessToken: string;
   sessionId: string | null;
@@ -121,8 +121,8 @@ export class ConsumerAuthGuard implements CanActivate {
     const ctx: AuthenticatedConsumerContext = {
       id: String(consumer.id),
       authUserId: String(consumer.auth_user_id),
-      email: String(consumer.email),
-      fullName: String(consumer.full_name),
+      email: consumer.email ? String(consumer.email) : null,
+      fullName: consumer.full_name ? String(consumer.full_name) : null,
       phone: consumer.phone ? String(consumer.phone) : null,
       accessToken: token,
       sessionId,

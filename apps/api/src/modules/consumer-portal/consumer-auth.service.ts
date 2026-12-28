@@ -6,21 +6,36 @@ import {
   Injectable,
   InternalServerErrorException,
   Logger,
+  Optional,
   ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type {
   ConsumerForgotPasswordInput,
+  ConsumerLinkPhoneSendInput,
+  ConsumerLinkPhoneVerifyInput,
   ConsumerLoginInput,
   ConsumerLogoutInput,
+  ConsumerPhoneOtpSendInput,
+  ConsumerPhoneOtpVerifyInput,
   ConsumerRefreshInput,
   ConsumerRegisterInput,
   ConsumerUpdatePasswordInput,
   ConsumerVerifyCallbackInput,
 } from '@saas/contracts';
-import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
+import {
+  createCipheriv,
+  createDecipheriv,
+  createHash,
+  createHmac,
+  randomBytes,
+  randomUUID,
+  timingSafeEqual,
+} from 'node:crypto';
+import { normalizeBrazilianMobileDigits } from '@saas/contracts';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
+import { CentralAuthWhatsappService } from '../central-auth-whatsapp/central-auth-whatsapp.service.js';
 import type { AuthenticatedConsumerContext } from './consumer-auth.guard.js';
 
 import { isReservedStorePublicSlug, STORE_PUBLIC_SLUG_REGEX } from '@saas/contracts';
@@ -113,10 +128,12 @@ async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, timeoutMes
 @Injectable()
 export class ConsumerAuthService {
   private readonly logger = new Logger(ConsumerAuthService.name);
+  private readonly phoneOtpCooldowns = new Map<string, { lastSentAt: number; windowStart: number; count: number }>();
 
   constructor(
     private readonly supabase: SupabaseService,
     private readonly config: ConfigService,
+    @Optional() private readonly centralAuthWhatsapp?: CentralAuthWhatsappService,
   ) { }
 
   private get admin() {
@@ -415,8 +432,8 @@ export class ConsumerAuthService {
   private mapConsumerRow(row: Record<string, any>) {
     return {
       id: String(row.id),
-      fullName: String(row.full_name),
-      email: String(row.email),
+      fullName: row.full_name ? String(row.full_name) : null,
+      email: row.email ? String(row.email) : null,
       phone: row.phone ? String(row.phone) : null,
       phoneVerified: Boolean(row.phone_verified),
       emailVerified: Boolean(row.email_verified),
@@ -1061,5 +1078,379 @@ export class ConsumerAuthService {
       scope,
       ...(jar ? { jar } : {}),
     };
+  }
+
+  private deriveClaimProofKey(): Buffer {
+    const rawKey =
+      this.config.get<string>('CONSUMER_CLAIM_PROOF_SECRET')?.trim() ||
+      this.config.get<string>('SUPABASE_SECRET_KEY')?.trim() ||
+      this.config.get<string>('SUPABASE_SERVICE_ROLE_KEY')?.trim() ||
+      '';
+    if (!rawKey) {
+      throw new InternalServerErrorException('Configuração de segurança do servidor incompleta.');
+    }
+    return createHash('sha256').update(`pedehub-guest-claim-v1:${rawKey}`, 'utf8').digest();
+  }
+
+  issueGuestClaimProof(params: {
+    orderId: string;
+    publicToken: string;
+    tenantId: string;
+    storeId: string;
+    phone: string;
+    ttlSeconds?: number;
+  }): string {
+    const phoneDigits = normalizeBrazilianMobileDigits(params.phone) ?? params.phone.replace(/\D/g, '');
+    const exp = Math.floor(Date.now() / 1000) + (params.ttlSeconds ?? 86400);
+    const payload = Buffer.from(
+      JSON.stringify({
+        o: params.orderId,
+        t: params.publicToken,
+        tn: params.tenantId,
+        s: params.storeId,
+        p: phoneDigits,
+        exp,
+      }),
+      'utf8',
+    ).toString('base64url');
+    const sig = createHmac('sha256', this.deriveClaimProofKey()).update(payload, 'utf8').digest('base64url');
+    return `${payload}.${sig}`;
+  }
+
+  verifyGuestClaimProof(
+    proof: string,
+    expected: { publicToken: string; tenantId: string; storeId: string },
+  ): { orderId: string; publicToken: string; phone: string } | null {
+    try {
+      const [payload, sig] = proof.split('.');
+      if (!payload || !sig) return null;
+      const expectedSig = createHmac('sha256', this.deriveClaimProofKey()).update(payload, 'utf8').digest('base64url');
+      const sigBuf = Buffer.from(sig, 'utf8');
+      const expBuf = Buffer.from(expectedSig, 'utf8');
+      if (sigBuf.length !== expBuf.length || !timingSafeEqual(sigBuf, expBuf)) return null;
+      const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+        o?: string;
+        t?: string;
+        tn?: string;
+        s?: string;
+        p?: string;
+        exp?: number;
+      };
+      if (
+        !parsed.o ||
+        parsed.t !== expected.publicToken ||
+        parsed.tn !== expected.tenantId ||
+        parsed.s !== expected.storeId ||
+        !parsed.p ||
+        typeof parsed.exp !== 'number' ||
+        parsed.exp < Math.floor(Date.now() / 1000)
+      ) {
+        return null;
+      }
+      return { orderId: parsed.o, publicToken: parsed.t, phone: parsed.p };
+    } catch {
+      return null;
+    }
+  }
+
+  private enforcePhoneOtpCooldown(phoneDigits: string, clientIp: string): void {
+    if (process.env.NODE_ENV === 'test' && process.env.RATE_LIMIT_ENABLED === 'false') {
+      return;
+    }
+    const now = Date.now();
+    const key = `${phoneDigits}:${clientIp}`;
+    if (this.phoneOtpCooldowns.size > 10000) {
+      for (const [k, v] of this.phoneOtpCooldowns) {
+        if (now - v.windowStart > 900_000) this.phoneOtpCooldowns.delete(k);
+      }
+    }
+    const existing = this.phoneOtpCooldowns.get(key);
+    if (existing) {
+      if (now - existing.lastSentAt < 60_000) {
+        const wait = Math.ceil((60_000 - (now - existing.lastSentAt)) / 1000);
+        throw new BadRequestException(`Aguarde ${wait}s antes de solicitar um novo código.`);
+      }
+      if (now - existing.windowStart < 900_000 && existing.count >= 5) {
+        throw new BadRequestException('Muitas solicitações de código para este número. Tente novamente em alguns minutos.');
+      }
+      if (now - existing.windowStart >= 900_000) {
+        this.phoneOtpCooldowns.set(key, { lastSentAt: now, windowStart: now, count: 1 });
+      } else {
+        existing.lastSentAt = now;
+        existing.count += 1;
+      }
+      return;
+    }
+    this.phoneOtpCooldowns.set(key, { lastSentAt: now, windowStart: now, count: 1 });
+  }
+
+  private async resolveStoreIdIfProvided(tenantSlug?: string, storeSlug?: string): Promise<string | null> {
+    if (!tenantSlug || !storeSlug) return null;
+    const { data } = await this.admin
+      .from('stores')
+      .select('id, tenants!inner(slug)')
+      .eq('slug', storeSlug)
+      .eq('tenants.slug', tenantSlug)
+      .maybeSingle();
+    return data?.id ? String(data.id) : null;
+  }
+
+  async getPhoneAuthStatus(tenantSlug?: string, storeSlug?: string) {
+    if (!this.centralAuthWhatsapp) {
+      return { phoneAuthAvailable: false };
+    }
+    const storeId = await this.resolveStoreIdIfProvided(tenantSlug, storeSlug);
+    const available = await this.centralAuthWhatsapp.isAvailableForStore(storeId);
+    return { phoneAuthAvailable: available };
+  }
+
+  async sendPhoneOtp(input: ConsumerPhoneOtpSendInput, clientIp: string) {
+    const storeId = await this.resolveStoreIdIfProvided(input.tenantSlug, input.storeSlug);
+    if (this.centralAuthWhatsapp) {
+      const available = await this.centralAuthWhatsapp.isAvailableForStore(storeId);
+      if (!available) {
+        throw new ServiceUnavailableException(
+          'A verificação por WhatsApp está temporariamente indisponível. Você pode finalizar seu pedido normalmente como visitante.',
+        );
+      }
+    }
+
+    this.enforcePhoneOtpCooldown(input.phone, clientIp);
+    const e164Phone = `+${input.phone}`;
+
+    const anon = this.getStatelessAnon();
+    try {
+      const { error } = await withTimeout<{ error: any }>(
+        anon.auth.signInWithOtp({
+          phone: e164Phone,
+          options: {
+            shouldCreateUser: true,
+          },
+        }),
+        8000,
+        'Serviço de verificação temporariamente indisponível. Você pode continuar como visitante.',
+      );
+      if (error) {
+        this.logger.warn(`signInWithOtp failed: ${error.message}`);
+        const msg = error.message.toLowerCase();
+        if (msg.includes('rate') || msg.includes('limit') || msg.includes('too many') || error.status === 429) {
+          throw new BadRequestException('Muitas tentativas. Aguarde alguns instantes antes de pedir outro código.');
+        }
+        if (msg.includes('phone') && msg.includes('disabled')) {
+          throw new ServiceUnavailableException(
+            'A verificação por WhatsApp está temporariamente indisponível. Você pode continuar como visitante.',
+          );
+        }
+      }
+    } catch (err) {
+      if (err instanceof BadRequestException || err instanceof ServiceUnavailableException) {
+        throw err;
+      }
+      throw new ServiceUnavailableException(
+        'Serviço de verificação por WhatsApp temporariamente indisponível. Você pode continuar como visitante.',
+      );
+    }
+
+    // Resposta neutra uniforme evita enumeração de contas existentes.
+    return {
+      sent: true,
+      retryAfterSeconds: 60,
+      message: 'Se o número estiver correto, enviamos um código de 6 dígitos no seu WhatsApp.',
+    };
+  }
+
+  async verifyPhoneOtp(input: ConsumerPhoneOtpVerifyInput) {
+    const e164Phone = `+${input.phone}`;
+    const anon = this.getStatelessAnon();
+
+    let data: any;
+    let error: any;
+    try {
+      const res = await withTimeout<{ data: any; error: any }>(
+        anon.auth.verifyOtp({
+          phone: e164Phone,
+          token: input.code,
+          type: 'sms',
+        }),
+        8000,
+        'Não foi possível validar o código agora. Tente novamente em instantes.',
+      );
+      data = res.data;
+      error = res.error;
+    } catch (err) {
+      if (err instanceof ServiceUnavailableException) throw err;
+      throw new ServiceUnavailableException('Serviço de autenticação temporariamente indisponível.');
+    }
+
+    if (error || !data?.user || !data?.session?.access_token || !data?.session?.refresh_token) {
+      throw new UnauthorizedException('Código inválido ou expirado. Solicite um novo código e tente novamente.');
+    }
+
+    if (await this.hasOperationalOrPlatformConflict(data.user.id)) {
+      throw new ForbiddenException('Conta não habilitada para o portal do consumidor.');
+    }
+
+    const { data: syncData, error: syncErr } = await this.admin.rpc('register_or_sync_phone_consumer_atomic', {
+      p_auth_user_id: data.user.id,
+      p_phone: input.phone,
+      p_full_name: input.fullName ?? null,
+      p_marketing_opt_in: Boolean(input.marketingOptIn),
+      p_whatsapp_opt_in: Boolean(input.whatsappOptIn),
+      p_push_opt_in: Boolean(input.pushOptIn),
+    });
+
+    if (syncErr || !syncData || typeof syncData !== 'object') {
+      throw new ServiceUnavailableException('Não foi possível concluir a verificação da conta.');
+    }
+
+    const outcome = (syncData as any).outcome;
+    if (outcome === 'conflict_operational' || outcome === 'phone_conflict') {
+      throw new ForbiddenException('Este número não pôde ser vinculado a esta sessão.');
+    }
+
+    const consumer = (syncData as any).consumer;
+    if (!consumer) {
+      throw new InternalServerErrorException('Não foi possível carregar o perfil do consumidor.');
+    }
+
+    const sessionId = await this.assertConsumerSessionActive(data.user.id, data.session.access_token);
+    const jar = await this.requireJarFence(input.jarId ?? null, String(consumer.id), sessionId);
+
+    let claimedOrder: Record<string, unknown> | null = null;
+    if (input.claimOrder) {
+      try {
+        const { data: ord } = await this.admin
+          .from('orders')
+          .select('id, tenant_id, store_id, public_token')
+          .eq('public_token', input.claimOrder.publicToken)
+          .maybeSingle();
+
+        if (ord) {
+          const verifiedProof = this.verifyGuestClaimProof(input.claimOrder.claimProof, {
+            publicToken: String(ord.public_token),
+            tenantId: String(ord.tenant_id),
+            storeId: String(ord.store_id),
+          });
+          if (
+            verifiedProof &&
+            (normalizeBrazilianMobileDigits(verifiedProof.phone) ?? verifiedProof.phone) === input.phone
+          ) {
+            const { data: claimRes, error: claimErr } = await this.admin.rpc('claim_guest_order_atomic', {
+              p_consumer_account_id: consumer.id,
+              p_tenant_id: ord.tenant_id,
+              p_store_id: ord.store_id,
+              p_public_token: ord.public_token,
+              p_confirm_phone: verifiedProof.phone,
+            });
+            if (!claimErr && claimRes) {
+              claimedOrder = claimRes as Record<string, unknown>;
+            }
+          }
+        }
+      } catch {
+        // Não falha o login se o vínculo do pedido opcional falhar.
+      }
+    }
+
+    return {
+      accessToken: data.session.access_token,
+      refreshToken: data.session.refresh_token,
+      expiresAt: data.session.expires_at ?? null,
+      consumer: this.mapConsumerRow(consumer),
+      jar,
+      ...(claimedOrder ? { claimedOrder } : {}),
+    };
+  }
+
+  async sendLinkPhoneOtp(consumerCtx: AuthenticatedConsumerContext, input: ConsumerLinkPhoneSendInput, clientIp: string) {
+    if (this.centralAuthWhatsapp) {
+      const available = await this.centralAuthWhatsapp.isAvailableForStore(null);
+      if (!available) {
+        throw new ServiceUnavailableException('A verificação por WhatsApp está temporariamente indisponível.');
+      }
+    }
+    this.enforcePhoneOtpCooldown(input.phone, clientIp);
+
+    const e164Phone = `+${input.phone}`;
+    const supabaseUrl = this.config.get<string>('SUPABASE_URL')?.trim()?.replace(/\/$/, '');
+    const anonKey =
+      this.config.get<string>('SUPABASE_PUBLISHABLE_KEY')?.trim() ||
+      this.config.get<string>('SUPABASE_ANON_KEY')?.trim();
+    if (!supabaseUrl || !anonKey) {
+      throw new ServiceUnavailableException('Configuração do servidor de autenticação incompleta.');
+    }
+
+    const res = await fetch(`${supabaseUrl}/auth/v1/user`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        apikey: anonKey,
+        Authorization: `Bearer ${consumerCtx.accessToken}`,
+      },
+      body: JSON.stringify({ phone: e164Phone }),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) {
+      throw new BadRequestException('Não foi possível iniciar a verificação deste número. Verifique se já não está em uso.');
+    }
+
+    return {
+      sent: true,
+      retryAfterSeconds: 60,
+      message: 'Enviamos um código de 6 dígitos no seu WhatsApp para confirmar o número.',
+    };
+  }
+
+  async verifyLinkPhoneOtp(consumerCtx: AuthenticatedConsumerContext, input: ConsumerLinkPhoneVerifyInput) {
+    const e164Phone = `+${input.phone}`;
+    const anon = this.getStatelessAnon();
+    const { data, error } = await anon.auth.verifyOtp({
+      phone: e164Phone,
+      token: input.code,
+      type: 'phone_change',
+    });
+    if (error || !data?.user || data.user.id !== consumerCtx.authUserId) {
+      throw new UnauthorizedException('Código inválido ou expirado.');
+    }
+
+    const { data: linkRes, error: linkErr } = await this.admin.rpc('link_verified_phone_to_consumer_atomic', {
+      p_consumer_account_id: consumerCtx.id,
+      p_auth_user_id: consumerCtx.authUserId,
+      p_phone: input.phone,
+    });
+    if (linkErr || !linkRes || typeof linkRes !== 'object') {
+      throw new ServiceUnavailableException('Não foi possível vincular o número verificado.');
+    }
+    if ((linkRes as any).outcome === 'phone_conflict') {
+      throw new ConflictException('Este número de celular já está associado a outra conta.');
+    }
+    if ((linkRes as any).outcome !== 'linked' || !(linkRes as any).consumer) {
+      throw new BadRequestException('Não foi possível atualizar seu número de celular.');
+    }
+
+    return {
+      linked: true,
+      consumer: this.mapConsumerRow((linkRes as any).consumer),
+    };
+  }
+
+  async handleGotrueSendSmsHook(
+    headers: Record<string, string | string[] | undefined>,
+    rawBody: string,
+    payload: { user?: { phone?: string }; sms?: { otp?: string } },
+  ) {
+    if (!this.centralAuthWhatsapp) {
+      throw new ServiceUnavailableException('Serviço de WhatsApp central não inicializado.');
+    }
+    if (!this.centralAuthWhatsapp.verifyGotrueHookSignature(headers, rawBody)) {
+      throw new UnauthorizedException('Assinatura do webhook inválida.');
+    }
+    const phone = payload?.user?.phone;
+    const otp = payload?.sms?.otp;
+    if (!phone || !otp) {
+      throw new BadRequestException('Payload de verificação incompleto.');
+    }
+    await this.centralAuthWhatsapp.sendOtp(phone, otp);
+    return {};
   }
 }

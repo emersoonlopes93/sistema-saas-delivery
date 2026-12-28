@@ -1,9 +1,13 @@
-import { BadRequestException, Body, Controller, Header, Post, Req, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Header, Post, Query, Req, UseGuards } from '@nestjs/common';
 import {
   consumerForgotPasswordSchema,
   consumerJarCheckSchema,
+  consumerLinkPhoneSendSchema,
+  consumerLinkPhoneVerifySchema,
   consumerLoginSchema,
   consumerLogoutSchema,
+  consumerPhoneOtpSendSchema,
+  consumerPhoneOtpVerifySchema,
   consumerRefreshSchema,
   consumerRegisterSchema,
   consumerUpdatePasswordSchema,
@@ -101,5 +105,66 @@ export class ConsumerAuthController {
       req.consumer,
       parsed.success ? parsed.data : { scope: 'local' },
     );
+  }
+
+  @Get('phone/status')
+  @Header('Cache-Control', 'no-store')
+  phoneStatus(@Query('tenantSlug') tenantSlug?: string, @Query('storeSlug') storeSlug?: string) {
+    return this.consumerAuth.getPhoneAuthStatus(tenantSlug, storeSlug);
+  }
+
+  @Post('phone/send-otp')
+  @Header('Cache-Control', 'no-store')
+  sendPhoneOtp(@Req() req: any, @Body() body: unknown) {
+    const parsed = consumerPhoneOtpSendSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException(parsed.error.issues[0]?.message || 'Número de celular inválido');
+    }
+    const clientIp = String(req.ip || req.socket?.remoteAddress || 'unknown');
+    return this.consumerAuth.sendPhoneOtp(parsed.data, clientIp);
+  }
+
+  @Post('phone/verify-otp')
+  @Header('Cache-Control', 'no-store')
+  verifyPhoneOtp(@Body() body: unknown) {
+    const parsed = consumerPhoneOtpVerifySchema.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException(parsed.error.issues[0]?.message || 'Código de verificação inválido');
+    }
+    return this.consumerAuth.verifyPhoneOtp(parsed.data);
+  }
+
+  @Post('phone/link/send-otp')
+  @UseGuards(ConsumerAuthGuard)
+  @Header('Cache-Control', 'no-store')
+  sendLinkPhoneOtp(@Req() req: any, @Body() body: unknown) {
+    const parsed = consumerLinkPhoneSendSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException(parsed.error.issues[0]?.message || 'Número de celular inválido');
+    }
+    const clientIp = String(req.ip || req.socket?.remoteAddress || 'unknown');
+    return this.consumerAuth.sendLinkPhoneOtp(req.consumer, parsed.data, clientIp);
+  }
+
+  @Post('phone/link/verify-otp')
+  @UseGuards(ConsumerAuthGuard)
+  @Header('Cache-Control', 'no-store')
+  verifyLinkPhoneOtp(@Req() req: any, @Body() body: unknown) {
+    const parsed = consumerLinkPhoneVerifySchema.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException(parsed.error.issues[0]?.message || 'Código de verificação inválido');
+    }
+    return this.consumerAuth.verifyLinkPhoneOtp(req.consumer, parsed.data);
+  }
+
+  @Post('hooks/send-sms')
+  @Header('Cache-Control', 'no-store')
+  sendSmsHook(@Req() req: any, @Body() body: any) {
+    const rawBody = Buffer.isBuffer(req.rawBody)
+      ? req.rawBody.toString('utf8')
+      : typeof req.rawBody === 'string'
+        ? req.rawBody
+        : JSON.stringify(body ?? {});
+    return this.consumerAuth.handleGotrueSendSmsHook(req.headers ?? {}, rawBody, body);
   }
 }

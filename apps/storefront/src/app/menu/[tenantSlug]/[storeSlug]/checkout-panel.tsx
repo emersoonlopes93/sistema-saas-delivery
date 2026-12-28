@@ -11,8 +11,11 @@ import {
 } from "./operating-status";
 import {
   consumerApiFetch,
+  consumerPhoneAuthAvailable,
+  saveConsumerSession,
   type ConsumerSession,
 } from "@/lib/consumer-session";
+import { PhoneOtpAuthBox } from "@/components/phone-otp-auth-box";
 import { flushConversionTelemetry, getCheckoutConversionContext, trackConversionEvent, type CheckoutAcceptedItemInput } from "@/lib/conversion-telemetry";
 import { parseBrlReaisToCents } from "@saas/utils";
 
@@ -130,6 +133,21 @@ export function CheckoutPanel({
   } | null>(null);
   const [pixCopied, setPixCopied] = useState(false);
   const [pixPayerEmail, setPixPayerEmail] = useState("");
+  const [phoneAuthAvailable, setPhoneAuthAvailable] = useState(false);
+  const [guestClaimLinked, setGuestClaimLinked] = useState(false);
+  const [confirmedPhone, setConfirmedPhone] = useState("");
+  const [confirmedName, setConfirmedName] = useState("");
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    void consumerPhoneAuthAvailable(tenantSlug, storeSlug).then((available) => {
+      if (!cancelled) setPhoneAuthAvailable(available);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, tenantSlug, storeSlug]);
   const [generatingPix, setGeneratingPix] = useState(false);
   const [pixError, setPixError] = useState<{ message: string; retryable: boolean } | null>(null);
   const pixRequestInFlight = useRef(false);
@@ -1011,6 +1029,23 @@ export function CheckoutPanel({
         }
       }
       setConfirmed({ ...data, onlinePix });
+      setGuestClaimLinked(false);
+      setConfirmedPhone(String(payload?.customer?.phone ?? ""));
+      setConfirmedName(String(payload?.customer?.name ?? ""));
+      if (!consumerSession && data?.publicToken && data?.claimProof) {
+        try {
+          sessionStorage.setItem(
+            `pedehub_last_guest_claim_${tenantSlug}_${storeSlug}`,
+            JSON.stringify({
+              publicToken: data.publicToken,
+              claimProof: data.claimProof,
+              orderNumber: data.orderNumber,
+            }),
+          );
+        } catch {
+          // Ignore storage restrictions
+        }
+      }
       setPixCharge(null);
       setPixCopied(false);
       setPixError(null);
@@ -1138,6 +1173,45 @@ export function CheckoutPanel({
               <span>Aguardando confirmação da loja.</span>
               <span>Pagamento: {pixCharge?.status === "confirmed" ? "confirmado" : "pendente"}.</span>
             </p>
+            {!consumerSession && confirmed.claimProof && phoneAuthAvailable && !guestClaimLinked && (
+              <div
+                className="portal-card"
+                data-testid="guest-post-checkout-verify"
+                style={{ margin: "12px 0", textAlign: "left" }}
+              >
+                <strong style={{ display: "block", marginBottom: 4 }}>
+                  Salve seus dados para os próximos pedidos
+                </strong>
+                <p className="hint" style={{ marginBottom: 10 }}>
+                  Confirme seu celular pelo WhatsApp para acompanhar este pedido e não precisar preencher tudo de novo.
+                </p>
+                <PhoneOtpAuthBox
+                  tenantSlug={tenantSlug}
+                  storeSlug={storeSlug}
+                  initialPhone={confirmedPhone}
+                  initialName={confirmedName}
+                  claimOrder={{
+                    publicToken: confirmed.publicToken,
+                    claimProof: confirmed.claimProof,
+                  }}
+                  submitLabel="Confirmar celular e salvar pedido"
+                  onAuthenticated={(consumer) => {
+                    saveConsumerSession({ authenticated: true, consumer });
+                    setGuestClaimLinked(true);
+                    try {
+                      sessionStorage.removeItem(`pedehub_last_guest_claim_${tenantSlug}_${storeSlug}`);
+                    } catch {
+                      // Ignore
+                    }
+                  }}
+                />
+              </div>
+            )}
+            {guestClaimLinked && (
+              <p role="status" className="state ok" data-testid="guest-post-checkout-linked">
+                Celular confirmado! Pedido #{confirmed.orderNumber} salvo na sua conta.
+              </p>
+            )}
             <div className="confirmation-actions" data-testid="checkout-confirmation-actions">
               <Link className="primary full" href={`/order/${confirmed.publicToken}`}>Acompanhar pedido</Link>
               {open && confirmed.publicToken && <ConfirmedOrderWhatsapp token={confirmed.publicToken} orderNumber={confirmed.orderNumber} storePhone={storePhone} />}

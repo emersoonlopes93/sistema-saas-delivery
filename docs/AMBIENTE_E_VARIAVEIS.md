@@ -332,6 +332,15 @@ Configurar o tópico Orders (orders_v2) no painel Mercado Pago para a URL da API
 - `WHATSAPP_SEND_ENABLED` (padrão `false`) — autorização independente para envio transacional; manter desligada até homologação controlada.
 - `WHATSAPP_WORKER_ENABLED` (padrão `false`) — processamento periódico backend; requer também as flags de envio/conexão, DEV, allowlist e `STOREFRONT_URL` como origem HTTPS canônica. Nenhuma flag remota alterada.
 
+### Frente B (Evolução MVP-16D) — WhatsApp central de autenticação do consumidor (GoTrue Send SMS Hook)
+- `CENTRAL_AUTH_WHATSAPP_ENABLED` (padrão `false`) — habilita o envio de códigos OTP pelo canal central do PedeHub (totalmente independente do WhatsApp transacional das lojas).
+- `CENTRAL_AUTH_WHATSAPP_PROVIDER` (`evolution_go` ou `meta_cloud`) — provedor ativo; pode ser trocado na tabela `platform_central_auth_whatsapp_config` ou por variável sem recompilar o app.
+- `CENTRAL_AUTH_WHATSAPP_EVOLUTION_URL` / `CENTRAL_AUTH_WHATSAPP_INSTANCE_ID` / `CENTRAL_AUTH_WHATSAPP_TOKEN` — credenciais da instância central no backend.
+- `CENTRAL_AUTH_WHATSAPP_SENDER_PHONE` / `CENTRAL_AUTH_WHATSAPP_SENDER_LABEL` — número e nome do remetente central (substituível sem recadastro de consumidores).
+- `CENTRAL_AUTH_WHATSAPP_PILOT_STORE_IDS` — UUIDs de lojas autorizadas no piloto inicial (vazio = todas quando habilitado).
+- `GOTRUE_HOOK_SEND_SMS_SECRETS` — segredo Standard Webhooks (`v1,whsec_...`) compartilhado com o container GoTrue (`supabase/gotrue:v2.189.0`, com `GOTRUE_EXTERNAL_PHONE_ENABLED=true`, `GOTRUE_SMS_AUTOCONFIRM=false`, `GOTRUE_HOOK_SEND_SMS_ENABLED=true` e `GOTRUE_HOOK_SEND_SMS_URI=https://<api>/api/public/customer-auth/hooks/send-sms`).
+- `CONSUMER_CLAIM_PROOF_SECRET` — segredo opcional para assinar `claimProof` de pedidos de visitante (fallback para `SUPABASE_SECRET_KEY`).
+
 ### MVP-16G.2 — Importação de cardápio por foto/PDF (opt-in, desligada por padrão)
 - `MENU_IMPORT_AI_EXTRACTION_ENABLED` (padrão `false`) — habilita a leitura assistida de fotos e PDFs de cardápio físico no backend (`POST /api/catalog/import/preview-media`). Enquanto `false`, a importação por CSV e Excel (`.xlsx`) funciona integralmente sem dependências externas.
 - `MENU_IMPORT_AI_API_KEY` (opcional, somente backend) — chave da API Gemini utilizada apenas quando `MENU_IMPORT_AI_EXTRACTION_ENABLED=true` e mediante consentimento explícito do lojista. Nunca expor no frontend nem em logs.
