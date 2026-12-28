@@ -1,10 +1,10 @@
 # MVP-27A.1 — Integração de Funcionários e Equipe e Acessos
 
 > **Data:** 28/12/2026
-> **Branch:** `feat/mvp27a1-employee-team-access-integration`
-> **Commit de referência:** `4c2765082e575e7ce6c918e4578f3a0320a419b7` (`origin/main`)
-> **Migration candidata (apenas local):** `supabase/migrations/20261231120000_mvp27a1_employee_team_access_integration.sql` (`#95`, 100% aditiva)
-> **Estado:** Implementado e validado localmente · Draft PR pendente de revisão · Sem merge na `main`, sem migration remota, sem deploy e sem ativação financeira.
+> **PR integrada:** `#131` (`feat/mvp27a1-employee-team-access-integration` → `main`)
+> **SHA homologado / integrado na `main`:** `e8e7969aa309947a37cbf8c94472476a0de63237` (tree `2c171fa9a2d10aaa1b54e265ac7c4c8a7b05fe3b`) / `8fc067c55e806fdd33e0ad31c67e7c509c9b9924` (tree idêntica)
+> **Migration aplicada (DEV e PROD):** `supabase/migrations/20261231120000_mvp27a1_employee_team_access_integration.sql` (`#95`, 100% aditiva, SHA-256 `b21a939e651c07080caf31bd4f8e782819069abaf057fe4d649f29676034f0e1`)
+> **Estado:** Promovido para DEV e PROD (Banco `95/95` + API PROD `https://api.pedehub.com` ativa) · Merchant Web PROD (`https://app.pedehub.com`) pendente de promoção/redeploy manual na Vercel (`Vercel – sistema-saas-delivery` sem auto-deploy ativo na `main`) · Flags financeiras e módulo `employees` inalterados.
 
 ---
 
@@ -149,3 +149,14 @@ Todos os 5 achados da revisão independente (3 P0 + 2 P1) foram corrigidos e cob
 9. **Proteção de proprietário:** validar que administrador não altera/revoga proprietário e que o último proprietário não pode ter o acesso revogado.
 10. **Mobile:** validar a mesma experiência em tela estreita (Web mobile e PedeHub Gestor Mobile).
 11. **Entregadores:** confirmar que `/deliveries/drivers` e `/deliveries/remuneration` continuam funcionando normalmente e independentes.
+
+
+---
+
+## Promoção em DEV e Produção (28/12/2026)
+
+- **PR #131:** `feat/mvp27a1-employee-team-access-integration` integrada na `main` via Squash & Merge (`8fc067c55e806fdd33e0ad31c67e7c509c9b9924`). Árvore Git idêntica ao SHA homologado `e8e7969aa309947a37cbf8c94472476a0de63237` (`2c171fa9a2d10aaa1b54e265ac7c4c8a7b05fe3b`).
+- **Supabase Self-Hosted DEV (`https://supabase-dev.pedehub.com`):** Backup `/var/backups/pedehub-supabase-dev/pre-m95-20261228T064408Z/supabase-dev-pre-m95.dump` validado em restauração isolada; migration `#95` (`20261231120000_mvp27a1_employee_team_access_integration.sql`) aplicada e validada (`95/95`).
+- **Supabase Self-Hosted PROD (`https://supabase.pedehub.com`):** Backup `/var/backups/pedehub-supabase-prod/pre-m95-20261228T070120Z/supabase-prod-pre-m95.dump` (`4.1M`, `SHA256SUMS: OK`) validado com restauração isolada e ensaio prévio em `supabase/postgres:17.6.1.136`; migration `#95` aplicada e validada (`95/95`, preservação integral dos dados: `tenants=3`, `stores=4`, `tenant_memberships=3`, `store_memberships=3`, `team_invitations=0`, `audit_logs=29`, `employees=0`, RLS ativo, índices únicos e ACLs estritas confirmados, `NOTIFY pgrst, 'reload schema'`).
+- **API PROD (`https://api.pedehub.com`):** Publicada no Dokploy (`projeto-saas-delivery-dev-backend-api-2och0i`) a partir do SHA homologado `e8e7969`, com imagem de rollback preservada (`projeto-saas-delivery-dev-backend-api-2och0i:rollback-pre-mvp27a1`), saúde HTTP `200`, CORS para `https://app.pedehub.com` e proteção de endpoints confirmados.
+- **Merchant Web PROD (`https://app.pedehub.com`):** Aguardando promoção/redeploy manual do projeto `sistema-saas-delivery` no painel da Vercel (sem auto-deploy ativo na `main`; build atual permanece compatível com a API publicada).
