@@ -38,8 +38,15 @@ function psql(sql, { user = 'postgres', db = 'postgres', ignoreError = false } =
 async function waitReady() {
   for (let i = 0; i < 60; i += 1) {
     try {
-      docker(['exec', CONTAINER, 'pg_isready', '-U', 'postgres']);
-      docker(['exec', CONTAINER, 'psql', '-U', 'postgres', '-d', 'postgres', '-tAc', 'SELECT 1']);
+      // The official image starts a temporary Unix-socket-only server during
+      // initdb, then stops it and launches PostgreSQL normally. Probe TCP to
+      // ensure we cannot race that temporary server's shutdown.
+      docker(['exec', CONTAINER, 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres']);
+      const ready = docker([
+        'exec', '-e', 'PGPASSWORD=postgres', CONTAINER,
+        'psql', '-h', '127.0.0.1', '-U', 'postgres', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1', '-tAc', 'SELECT 1',
+      ]).trim();
+      if (ready !== '1') throw new Error('PostgreSQL readiness query returned an unexpected result');
       return;
     } catch {
       await new Promise((r) => setTimeout(r, 500));
