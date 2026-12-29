@@ -212,11 +212,20 @@ test('credencial de WhatsApp cifrada e vinculada ao tenant, loja e instância',a
   assert.throws(()=>openConnectionToken(scopeB,row));
   assert.throws(()=>openConnectionToken(scopeA,{...row,instance_id:'id-b'}));
 }));
-test('gate de conexão exige DEV, configuração e allowlist; sem consulta externa quando bloqueado',async()=>withWhatsappCrypto(async()=>{
+test('gate de conexão exige ambiente autorizado, configuração e allowlist do ambiente; sem consulta externa quando bloqueado',async()=>withWhatsappCrypto(async()=>{
   const env={WHATSAPP_CONNECTIONS_ENABLED:'true',APP_ENV:'dev',WHATSAPP_DEV_PILOT_STORE_IDS:'store-a',WHATSAPP_EVOLUTION_GO_URL:'https://evo.example.test/',WHATSAPP_EVOLUTION_GO_GLOBAL_KEY:'fake-global',INTEGRATIONS_ENCRYPTION_KEY:'cd'.repeat(32)};
   assert.ok(connectionConfig('store-a',env));
   assert.equal(connectionConfig('store-b',env),null);
-  assert.equal(connectionConfig('store-a',{...env,APP_ENV:'production'}),null);
+  // DEV and PROD pilots use independent allowlists.
+  assert.equal(connectionConfig('store-a',{...env,APP_ENV:'production'}),null,'PROD must not reuse the DEV allowlist');
+  const prod={...env,APP_ENV:'production',WHATSAPP_DEV_PILOT_STORE_IDS:'store-a',WHATSAPP_PROD_PILOT_STORE_IDS:'store-p'};
+  assert.ok(connectionConfig('store-p',prod));
+  assert.equal(connectionConfig('store-a',prod),null);
+  assert.equal(connectionConfig('store-b',prod),null);
+  assert.equal(connectionConfig('store-p',{...env,WHATSAPP_PROD_PILOT_STORE_IDS:'store-p'}),null,'DEV must not read the PROD allowlist');
+  assert.equal(connectionConfig('store-p',{...prod,APP_ENV:'staging'}),null);
+  assert.equal(connectionConfig('store-p',{...prod,WHATSAPP_CONNECTIONS_ENABLED:'false'}),null);
+  assert.equal(connectionConfig('store-p',{...prod,WHATSAPP_PROD_PILOT_STORE_IDS:''}),null);
   assert.equal(connectionConfig('store-a',{...env,MAINTENANCE_MODE:'true'}),null);
   const {repository}=fakeConnectionRepository();
   const coordinator=new WhatsappConnectionCoordinator(repository,()=>null,async()=>{throw new Error('must not reach provider');});
@@ -287,24 +296,78 @@ test('falha na revalidação final não envia mensagem',async()=>{
 });
 
 import { sendConfig, whatsappCheckoutAvailable } from './modules/transactional-whatsapp/activation.js';
+import { pilotStoreIds, WhatsappOutboxWorker } from './modules/transactional-whatsapp/outbox.worker.js';
 import { SupabaseService } from './core/supabase/supabase.service.js';
 
 test('checkout sem flags nunca consulta tabela opcional nem oferece consentimento',async()=>{
   const fake={getAdminClient:()=>{throw new Error('unexpected DB access');}} as unknown as SupabaseService;
   assert.equal(await whatsappCheckoutAvailable(fake,'tenant-a','store-a'),false);
 });
-test('envio depende de gates independentes, origem segura e loja piloto',async()=>withWhatsappCrypto(()=>{
+test('envio depende de gates independentes, origem segura e loja piloto por ambiente',async()=>withWhatsappCrypto(()=>{
   const env={WHATSAPP_CONNECTIONS_ENABLED:'true',WHATSAPP_WORKER_ENABLED:'true',WHATSAPP_SEND_ENABLED:'true',
-    APP_ENV:'dev',WHATSAPP_DEV_PILOT_STORE_IDS:'store-a',WHATSAPP_EVOLUTION_GO_URL:'https://evo.example.test/',
+    APP_ENV:'dev',WHATSAPP_DEV_PILOT_STORE_IDS:'store-a',WHATSAPP_PROD_PILOT_STORE_IDS:'store-p',
+    WHATSAPP_EVOLUTION_GO_URL:'https://evo.example.test/',
     WHATSAPP_EVOLUTION_GO_GLOBAL_KEY:'fake-global',STOREFRONT_URL:'https://menu.example.test/',MAINTENANCE_MODE:'false'};
   const saved=Object.fromEntries(Object.keys(env).map(k=>[k,process.env[k]]));
   try{
     Object.assign(process.env,env);
     assert.ok(sendConfig('store-a'));
+    assert.equal(sendConfig('store-p'),null);
     assert.equal(sendConfig('store-b'),null);
-    process.env.WHATSAPP_SEND_ENABLED='false';assert.equal(sendConfig('store-a'),null);
-    process.env.WHATSAPP_SEND_ENABLED='true';process.env.WHATSAPP_WORKER_ENABLED='false';assert.equal(sendConfig('store-a'),null);
-    process.env.WHATSAPP_WORKER_ENABLED='true';process.env.STOREFRONT_URL='https://menu.example.test/path';assert.equal(sendConfig('store-a'),null);
+    process.env.APP_ENV='production';
+    assert.ok(sendConfig('store-p'));
+    assert.equal(sendConfig('store-a'),null);
+    assert.equal(sendConfig('store-b'),null);
+    process.env.APP_ENV='staging';assert.equal(sendConfig('store-p'),null);
+    process.env.APP_ENV='production';process.env.MAINTENANCE_MODE='true';assert.equal(sendConfig('store-p'),null);
+    process.env.MAINTENANCE_MODE='false';process.env.WHATSAPP_CONNECTIONS_ENABLED='false';assert.equal(sendConfig('store-p'),null);
+    process.env.WHATSAPP_CONNECTIONS_ENABLED='true';process.env.WHATSAPP_SEND_ENABLED='false';assert.equal(sendConfig('store-p'),null);
+    process.env.WHATSAPP_SEND_ENABLED='true';process.env.WHATSAPP_WORKER_ENABLED='false';assert.equal(sendConfig('store-p'),null);
+    process.env.WHATSAPP_WORKER_ENABLED='true';process.env.STOREFRONT_URL='https://menu.example.test/path';assert.equal(sendConfig('store-p'),null);
+  }finally{for(const [k,v] of Object.entries(saved)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+}));
+test('pilotStoreIds filtra UUIDs válidos, deduplica e isola DEV/PROD no worker sem acessar DB ou provedor quando bloqueado',async()=>withWhatsappCrypto(async()=>{
+  const devId1='11111111-1111-4111-8111-111111111111';
+  const devId2='22222222-2222-4222-8222-222222222222';
+  const prodId1='33333333-3333-4333-8333-333333333333';
+  const prodId2='44444444-4444-4444-8444-444444444444';
+  const env={WHATSAPP_CONNECTIONS_ENABLED:'true',WHATSAPP_WORKER_ENABLED:'true',WHATSAPP_SEND_ENABLED:'true',
+    APP_ENV:'production',
+    WHATSAPP_DEV_PILOT_STORE_IDS:[devId1,'invalid-uuid',devId2,devId1].join(', '),
+    WHATSAPP_PROD_PILOT_STORE_IDS:[prodId1,'not-a-uuid',prodId2,prodId1].join(', '),
+    WHATSAPP_EVOLUTION_GO_URL:'https://evo.example.test/',
+    WHATSAPP_EVOLUTION_GO_GLOBAL_KEY:'fake-global',STOREFRONT_URL:'https://menu.example.test/',MAINTENANCE_MODE:'false'};
+  const saved=Object.fromEntries(Object.keys(env).map(k=>[k,process.env[k]]));
+  const noDb={getAdminClient:()=>{throw new Error('unexpected DB access');}} as unknown as SupabaseService;
+  const worker=new WhatsappOutboxWorker(noDb);
+  try{
+    Object.assign(process.env,env);
+    assert.deepEqual(pilotStoreIds(),[prodId1,prodId2]);
+    process.env.APP_ENV='dev';
+    assert.deepEqual(pilotStoreIds(),[devId1,devId2]);
+    process.env.APP_ENV='staging';
+    assert.deepEqual(pilotStoreIds(),[]);
+    await worker.tick();
+    process.env.APP_ENV='production';
+    process.env.WHATSAPP_PROD_PILOT_STORE_IDS='';
+    assert.deepEqual(pilotStoreIds(),[]);
+    await worker.tick();
+    process.env.WHATSAPP_PROD_PILOT_STORE_IDS=prodId1;
+    process.env.WHATSAPP_SEND_ENABLED='false';
+    assert.deepEqual(pilotStoreIds(),[]);
+    await worker.tick();
+    process.env.WHATSAPP_SEND_ENABLED='true';
+    process.env.WHATSAPP_WORKER_ENABLED='false';
+    assert.deepEqual(pilotStoreIds(),[]);
+    await worker.tick();
+    process.env.WHATSAPP_WORKER_ENABLED='true';
+    process.env.WHATSAPP_CONNECTIONS_ENABLED='false';
+    assert.deepEqual(pilotStoreIds(),[]);
+    await worker.tick();
+    process.env.WHATSAPP_CONNECTIONS_ENABLED='true';
+    process.env.MAINTENANCE_MODE='true';
+    assert.deepEqual(pilotStoreIds(),[]);
+    await worker.tick();
   }finally{for(const [k,v] of Object.entries(saved)){if(v===undefined)delete process.env[k];else process.env[k]=v;}}
 }));
 

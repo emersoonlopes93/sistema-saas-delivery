@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { whatsappEventSchema, type WhatsappEvent } from '@saas/contracts';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { sendConfig, whatsappEntitled } from './activation.js';
-import { openConnectionToken } from './connection.js';
+import { openConnectionToken, pilotStoreIdsFor } from './connection.js';
 import { EvolutionGoAdapter } from './evolution-go.adapter.js';
 import { renderWhatsappMessage } from './policy.js';
 import type { TransportResult } from './transport.js';
@@ -12,7 +12,7 @@ type DispatchRow={id:string;tenant_id:string;store_id:string;instance_id:string;
   event:WhatsappEvent;phone:string;order_number:number;public_token:string;store_name:string};
 
 export function pilotStoreIds():string[]{
-  return [...new Set((process.env.WHATSAPP_DEV_PILOT_STORE_IDS??'').split(',').map(x=>x.trim())
+  return [...new Set(pilotStoreIdsFor()
     .filter(x=>/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(x) && !!sendConfig(x)))];
 }
 
