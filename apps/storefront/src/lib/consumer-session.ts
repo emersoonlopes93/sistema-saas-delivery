@@ -27,6 +27,7 @@ let inMemorySession: ConsumerSession | null = null;
 let inMemoryCsrfToken = '';
 let sessionEpoch = 0;
 let hydrateInFlight: Promise<ConsumerSession | null> | null = null;
+let authMutationInFlight = 0;
 const activeAbortControllers = new Set<AbortController>();
 
 const BROADCAST_CHANNEL_NAME = 'pedehub_consumer_sync_v1';
@@ -116,6 +117,7 @@ export function saveConsumerSession(
 }
 
 export async function hydrateConsumerSession(): Promise<ConsumerSession | null> {
+  if (authMutationInFlight > 0) return inMemorySession;
   if (hydrateInFlight) return hydrateInFlight;
   const startEpoch = sessionEpoch;
   const expectedCid = inMemorySession?.consumer?.id;
@@ -202,14 +204,16 @@ export async function consumerBffAuth<T = any>(
   body?: Record<string, unknown>,
 ): Promise<T> {
   const csrf = await ensureCsrfTokenReady();
-  if (
+  const isSessionMutating =
     endpoint === 'login' ||
     endpoint === 'confirm' ||
     endpoint === 'update-password' ||
     endpoint === 'logout' ||
-    endpoint === 'phone/verify-otp'
-  ) {
+    endpoint === 'phone/verify-otp' ||
+    endpoint === 'phone/link/verify-otp';
+  if (isSessionMutating) {
     abortInFlightSessionRequests();
+    authMutationInFlight += 1;
   }
   const startEpoch = sessionEpoch;
 
@@ -266,6 +270,9 @@ export async function consumerBffAuth<T = any>(
 
     return data as T;
   } finally {
+    if (isSessionMutating) {
+      authMutationInFlight = Math.max(0, authMutationInFlight - 1);
+    }
     activeAbortControllers.delete(ctrl);
   }
 }
@@ -313,6 +320,9 @@ export async function consumerApiFetch<T>(
     }
 
     if (res.status === 409) {
+      if (authMutationInFlight > 0) {
+        throw new Error('Sessão alterada durante a solicitação.');
+      }
       void hydrateConsumerSession();
       throw new Error(data?.message || 'Sessão alterada em outra guia ou janela.');
     }

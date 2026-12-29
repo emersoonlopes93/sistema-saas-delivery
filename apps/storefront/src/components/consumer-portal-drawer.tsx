@@ -94,6 +94,11 @@ export function ConsumerPortalDrawer({
   const dialogRef = useRef<HTMLDialogElement>(null);
   const onRequestOpenRef = useRef(onRequestOpen);
   onRequestOpenRef.current = onRequestOpen;
+  const onFavoritesChangedRef = useRef(onFavoritesChanged);
+  onFavoritesChangedRef.current = onFavoritesChanged;
+  const onSessionChangeRef = useRef(onSessionChange);
+  onSessionChangeRef.current = onSessionChange;
+  const authTransitionRef = useRef(false);
   const storePrefix = `/customer-portal/menu/${encodeURIComponent(tenantSlug)}/${encodeURIComponent(storeSlug)}`;
 
   const [tab, setTab] = useState<PortalTab>(initialTab);
@@ -245,7 +250,7 @@ export function ConsumerPortalDrawer({
   }, [onSessionChange]);
 
   const loadTabContent = useCallback(async () => {
-    if (!open || !session?.authenticated) return;
+    if (!open || !session?.authenticated || authTransitionRef.current) return;
     setLoadingTab(true);
     setPortalError('');
     try {
@@ -259,7 +264,7 @@ export function ConsumerPortalDrawer({
         const res = await consumerApiFetch<{ items: any[] }>(`${storePrefix}/favorites`);
         const items = res.items ?? [];
         setFavoritesData(items);
-        onFavoritesChanged?.(items.map((i) => i.productId));
+        onFavoritesChangedRef.current?.(items.map((i) => i.productId));
       } else if (tab === 'addresses') {
         const res = await consumerApiFetch<{ items: any[] }>('/customer-portal/addresses');
         setAddresses(res.items ?? []);
@@ -279,26 +284,27 @@ export function ConsumerPortalDrawer({
     } catch (err) {
       setPortalError(err instanceof Error ? err.message : 'Não foi possível carregar os dados.');
       if (!loadConsumerSession()) {
-        onSessionChange(null);
+        onSessionChangeRef.current(null);
       }
     } finally {
       setLoadingTab(false);
     }
-  }, [open, session?.authenticated, tab, storePrefix, onFavoritesChanged, onSessionChange]);
+  }, [open, session?.authenticated, session?.consumer?.id, tab, storePrefix]);
 
   useEffect(() => {
     void loadTabContent();
   }, [loadTabContent]);
 
+  const isAuthenticated = Boolean(session?.authenticated);
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
     void consumerPhoneAuthAvailable(tenantSlug, storeSlug).then((available) => {
       if (!cancelled) {
         setPhoneAuthAvailable(available);
-        if (available && !session) {
+        if (available && !isAuthenticated) {
           setAuthMode((prev) => (prev === 'login' ? 'phone' : prev));
-        } else if (!available && !session) {
+        } else if (!available && !isAuthenticated) {
           setAuthMode((prev) => (prev === 'phone' ? 'login' : prev));
         }
       }
@@ -325,7 +331,7 @@ export function ConsumerPortalDrawer({
     return () => {
       cancelled = true;
     };
-  }, [open, tenantSlug, storeSlug, session]);
+  }, [open, tenantSlug, storeSlug, isAuthenticated]);
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -391,6 +397,7 @@ export function ConsumerPortalDrawer({
     setLoadingTab(true);
     setPortalError('');
     setPortalNotice('');
+    authTransitionRef.current = true;
     try {
       const payload = recoveryMode
         ? { password: newPassword }
@@ -412,6 +419,7 @@ export function ConsumerPortalDrawer({
     } catch (err) {
       setPortalError(err instanceof Error ? err.message : 'Não foi possível atualizar a senha.');
     } finally {
+      authTransitionRef.current = false;
       setLoadingTab(false);
     }
   };
@@ -419,6 +427,7 @@ export function ConsumerPortalDrawer({
   const handleDeactivateAccount = async () => {
     setLoadingTab(true);
     setPortalError('');
+    authTransitionRef.current = true;
     try {
       await consumerApiFetch('/customer-portal/me/deactivate', {
         method: 'POST',
@@ -428,6 +437,7 @@ export function ConsumerPortalDrawer({
     } catch (err) {
       setPortalError(err instanceof Error ? err.message : 'Não foi possível encerrar a conta.');
     } finally {
+      authTransitionRef.current = false;
       setLoadingTab(false);
     }
   };
@@ -852,7 +862,7 @@ export function ConsumerPortalDrawer({
                   </div>
                 )}
 
-                {pendingGuestClaim && (
+                {pendingGuestClaim && (profile?.phoneVerified || session.consumer.phoneVerified) && (
                   <div className="portal-card" data-testid="pending-guest-claim-card">
                     <div className="portal-card-head">
                       <strong>
