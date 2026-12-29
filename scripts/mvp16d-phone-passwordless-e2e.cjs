@@ -239,6 +239,7 @@ async function main() {
         TRUSTED_PROXY_IP_HEADER: 'x-real-ip',
       },
       stdio: ['ignore', 'pipe', 'pipe'],
+      detached: process.platform !== 'win32',
       windowsHide: true,
     });
     sfProc.stdout.on('data', (d) => (sfLogs += d.toString()));
@@ -602,7 +603,13 @@ async function main() {
   } finally {
     if (browser) await browser.close().catch(() => {});
     if (sfProc && sfProc.exitCode === null) {
-      try { execFileSync('taskkill', ['/PID', String(sfProc.pid), '/T', '/F'], { stdio: 'ignore' }); } catch { /* gone */ }
+      if (process.platform === 'win32') {
+        try { execFileSync('taskkill', ['/PID', String(sfProc.pid), '/T', '/F'], { stdio: 'ignore' }); } catch { /* gone */ }
+      } else {
+        try { process.kill(-sfProc.pid, 'SIGKILL'); } catch { /* group gone */ }
+        try { sfProc.kill('SIGKILL'); } catch { /* gone */ }
+      }
+      try { sfProc.stdout?.destroy(); sfProc.stderr?.destroy(); sfProc.unref(); } catch { /* ignore */ }
     }
     if (api) await api.stop().catch(() => {});
     if (stack) await stack.stop().catch(() => {});
