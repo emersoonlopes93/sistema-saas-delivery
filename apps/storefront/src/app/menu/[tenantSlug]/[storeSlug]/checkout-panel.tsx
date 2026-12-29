@@ -15,6 +15,7 @@ import {
   saveConsumerSession,
   type ConsumerSession,
 } from "@/lib/consumer-session";
+import { saveDeviceProfile, forgetDeviceProfile, type DeviceProfile } from "@/lib/device-profile";
 import { PhoneOtpAuthBox } from "@/components/phone-otp-auth-box";
 import { flushConversionTelemetry, getCheckoutConversionContext, trackConversionEvent, type CheckoutAcceptedItemInput } from "@/lib/conversion-telemetry";
 import { parseBrlReaisToCents } from "@saas/utils";
@@ -89,6 +90,7 @@ export function CheckoutPanel({
   onConfirmed,
   onOperatingUpdate,
   consumerSession,
+  deviceProfile,
   preselectedCoupon,
   onOpenPortal,
   conversionSupported = false,
@@ -105,6 +107,7 @@ export function CheckoutPanel({
   onConfirmed: () => void;
   onOperatingUpdate?: (operating: PublicStoreOperatingState) => void;
   consumerSession?: ConsumerSession | null;
+  deviceProfile?: DeviceProfile | null;
   preselectedCoupon?: string;
   onOpenPortal?: () => void;
   conversionSupported?: boolean;
@@ -123,6 +126,9 @@ export function CheckoutPanel({
   const [saving, setSaving] = useState(false);
   const [whatsappConsent, setWhatsappConsent] = useState(false);
   const [confirmed, setConfirmed] = useState<any>(null);
+  const [rememberDevice, setRememberDevice] = useState(true);
+  const [deviceSaved, setDeviceSaved] = useState(false);
+  const [deviceForgetFailed, setDeviceForgetFailed] = useState(false);
   const [pixCharge, setPixCharge] = useState<{
     chargeId: string;
     status: string;
@@ -282,6 +288,9 @@ export function CheckoutPanel({
     setAvailabilityStatus("loading");
     setError("");
     setConfirmed(null);
+    setRememberDevice(true);
+    setDeviceSaved(false);
+    setDeviceForgetFailed(false);
     setWhatsappConsent(false);
     quoteAbortRef.current?.abort();
     addressRevisionRef.current += 1;
@@ -338,17 +347,17 @@ export function CheckoutPanel({
   }, [open, consumerSession?.authenticated, tenantSlug, storeSlug]);
 
   useEffect(() => {
-    if (!open || !config || !consumerSession?.consumer || !formRef.current) return;
+    if (!open || !config || (!consumerSession?.consumer && !deviceProfile) || !formRef.current) return;
     const form = formRef.current;
     const setIfEmpty = (name: string, val?: string | null) => {
       if (!val) return;
       const el = form.elements.namedItem(name) as HTMLInputElement | null;
       if (el && !el.value) el.value = val;
     };
-    setIfEmpty("name", consumerSession.consumer.fullName);
-    setIfEmpty("phone", consumerSession.consumer.phone);
-    setIfEmpty("payerEmail", consumerSession.consumer.email);
-  }, [open, config, consumerSession]);
+    setIfEmpty("name", consumerSession?.consumer.fullName ?? deviceProfile?.name);
+    setIfEmpty("phone", consumerSession?.consumer.phone ?? deviceProfile?.phone);
+    setIfEmpty("payerEmail", consumerSession?.consumer.email);
+  }, [open, config, consumerSession, deviceProfile]);
 
   function invalidateAddressQuote() {
     setLocationRecovery(null);
@@ -1029,12 +1038,26 @@ export function CheckoutPanel({
           );
         }
       }
-      setConfirmed({ ...data, onlinePix });
+      // Optional convenience only: the order was already accepted. Failure to
+      // remember this browser must never turn the confirmed order into an error.
+      if (!useAuthenticatedEndpoint && tenantSlug && storeSlug) {
+        if (rememberDevice && typeof data?.deviceProfileTicket === "string") {
+          try {
+            const saved = await saveDeviceProfile(tenantSlug, storeSlug, data.deviceProfileTicket);
+            setDeviceSaved(Boolean(saved));
+          } catch { /* Checkout is independent of the device profile. */ }
+        } else if (!rememberDevice) {
+          await forgetDeviceProfile(tenantSlug, storeSlug).catch(() => setDeviceForgetFailed(true));
+        }
+      }
+      // Never retain the short-lived encrypted exchange ticket in the receipt state.
+      const { deviceProfileTicket: _deviceTicket, ...receipt } = data ?? {};
+      setConfirmed({ ...receipt, onlinePix });
       setGuestClaimLinked(false);
       setGuestClaimError("");
       setConfirmedPhone(String(payload?.customer?.phone ?? ""));
       setConfirmedName(String(payload?.customer?.name ?? ""));
-      if (!consumerSession && data?.publicToken && data?.claimProof) {
+      if (!consumerSession && rememberDevice && data?.publicToken && data?.claimProof) {
         try {
           sessionStorage.setItem(
             `pedehub_last_guest_claim_${tenantSlug}_${storeSlug}`,
@@ -1168,6 +1191,14 @@ export function CheckoutPanel({
               <span>Aguardando confirmação da loja.</span>
               <span>Pagamento: {pixCharge?.status === "confirmed" ? "confirmado" : "pendente"}.</span>
             </p>
+            {deviceForgetFailed && (
+              <p className="state" role="alert">Pedido confirmado. Não foi possível apagar os dados lembrados anteriormente neste dispositivo. Tente sair em Minha conta.</p>
+            )}
+            {deviceSaved && !consumerSession && (
+              <p className="state ok" role="status" data-testid="device-profile-saved">
+                Seus dados foram salvos neste dispositivo. Aqui você poderá acompanhar seus pedidos e comprar novamente sem cadastro.
+              </p>
+            )}
             {!consumerSession && tenantSlug && storeSlug && confirmed.claimProof && phoneAuthAvailable && !guestClaimLinked && !guestClaimError && (
               <div
                 className="portal-card"
@@ -1354,6 +1385,8 @@ export function CheckoutPanel({
                           <h3>1. Seus dados</h3>
                           {consumerSession ? (
                             <span className="pill ok">Conectado: {consumerSession.consumer.fullName}</span>
+                          ) : deviceProfile ? (
+                            <span className="pill ok">Perfil neste dispositivo</span>
                           ) : onOpenPortal ? (
                             <button type="button" className="link" onClick={onOpenPortal}>
                               Entrar para usar endereços e cashback
@@ -1410,8 +1443,21 @@ export function CheckoutPanel({
                           )}
                         </div>
                         {config.deliveryEnabled && deliveryModeUnavailable && <p role="status" className="field-error">{config.deliveryUnavailableReason === "geographic_not_enabled" ? "A entrega está temporariamente indisponível nesta loja." : "Não há regiões disponíveis para entrega no momento."} {config.pickupEnabled ? "Você pode retirar seu pedido na loja." : "Tente novamente mais tarde."}</p>}
+                        {!consumerSession && tenantSlug && storeSlug && (
+                          <label className="checkbox-row">
+                            <input type="checkbox" checked={rememberDevice} onChange={e => setRememberDevice(e.target.checked)} />
+                            Lembrar meus dados e pedidos neste dispositivo
+                          </label>
+                        )}
                         {fulfillment === "delivery" && !deliveryModeUnavailable && (
                           <>
+                            {!consumerSession && deviceProfile?.address && (
+                              <div className="saved-addresses-bar">
+                                <button type="button" className="secondary" onClick={() => applySavedAddress(deviceProfile.address)}>
+                                  Usar último endereço: {deviceProfile.address.street}, {deviceProfile.address.number}
+                                </button>
+                              </div>
+                            )}
                             {consumerSession && savedAddresses.length > 0 && (
                               <div className="saved-addresses-bar">
                                 <small className="hint">Endereços salvos:</small>

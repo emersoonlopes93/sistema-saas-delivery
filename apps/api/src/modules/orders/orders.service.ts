@@ -1,3 +1,4 @@
+import { issueDeviceCheckoutTicket, exchangeDeviceTicket, readDeviceProfile } from './device-profile.js';
 import { whatsappCheckoutAvailable } from '../transactional-whatsapp/activation.js';
 import { normalizeBrazilianWhatsappPhone } from '../transactional-whatsapp/policy.js';
 import { normalizeBrazilianMobileDigits, pizzaHistoricalDescription } from '@saas/contracts';
@@ -541,6 +542,16 @@ export class OrdersService {
     requestId?: string,
   ) {
     const { tenant, store } = await this.publicCatalog.resolve(tenantSlug, storeSlug);
+    const withDeviceTicket = (result: any) => {
+      if (authenticatedConsumer || !result) return result;
+      try {
+        const ticket = issueDeviceCheckoutTicket({ tenantId: tenant.id, storeId: store.id }, input, result);
+        return ticket ? { ...result, deviceProfileTicket: ticket } : result;
+      } catch {
+        // The optional browser profile must never invalidate an already committed order.
+        return result;
+      }
+    };
     // Retrocompatível com visitantes da main anterior (fingerprint(input)), mantendo
     // vínculo explícito de identidade para consumidores autenticados e isolando o contexto de telemetria.
     const { conversion: conversionContext, ...fingerprintInput } = input as (CheckoutInput | AuthenticatedCheckoutInput) & {
@@ -576,7 +587,7 @@ export class OrdersService {
 
     const existingReplay = await tryFindAuthorizedReplay();
     if (existingReplay) {
-      return existingReplay;
+      return withDeviceTicket(existingReplay);
     }
 
     const isGeographicConfirmation =
@@ -712,7 +723,7 @@ export class OrdersService {
       // Se um retry concorrente ocorreu logo após commit de um pedido válido (ex.: cupom único ou alteração posterior de preço), retorna replay autorizado.
       const racedReplay = await tryFindAuthorizedReplay();
       if (racedReplay) {
-        return racedReplay;
+        return withDeviceTicket(racedReplay);
       }
       throw err;
     }
@@ -923,7 +934,15 @@ export class OrdersService {
         claimProof = `${payload}.${sig}`;
       }
     }
-    return claimProof ? { ...(data as Record<string, unknown>), claimProof } : data;
+    return withDeviceTicket(claimProof ? { ...(data as Record<string, unknown>), claimProof } : data);
+  }
+
+  async publicDeviceProfile(tenantSlug: string, storeSlug: string, token: unknown, ticket?: unknown) {
+    const { tenant, store } = await this.publicCatalog.resolve(tenantSlug, storeSlug);
+    const scope = { tenantId: tenant.id, storeId: store.id };
+    return ticket !== undefined
+      ? exchangeDeviceTicket(scope, ticket, token) ?? { profile: null }
+      : { profile: readDeviceProfile(scope, token) };
   }
 
   async validatePublicCoupon(

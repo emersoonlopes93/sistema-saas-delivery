@@ -95,6 +95,8 @@ async function startNextApp(appDir, port, extraEnv = {}) {
 }
 
 async function main() {
+  const { issueDeviceCheckoutTicket, exchangeDeviceTicket, readDeviceProfile } = require('../apps/api/dist/modules/orders/device-profile.js');
+  process.env.CONSUMER_CLAIM_PROOF_SECRET = 'synthetic-storefront-device-e2e-only';
   const argIdx = process.argv.indexOf('--screenshot-dir');
   const screenshotDir =
     argIdx !== -1 && process.argv[argIdx + 1]
@@ -336,10 +338,19 @@ async function main() {
             }),
           );
         }
+        const scope = { tenantId: key.split('/')[0], storeId: storeEntry.store.id };
+        if (sub === '/device-profile' && req.method === 'POST') {
+          const { ticket, token } = JSON.parse(bodyRaw || '{}');
+          return res.end(JSON.stringify(ticket !== undefined
+            ? exchangeDeviceTicket(scope, ticket, token)
+            : { profile: readDeviceProfile(scope, token) }));
+        }
         if (sub === '/orders' && req.method === 'POST') {
+          const deviceProfileTicket = issueDeviceCheckoutTicket(scope, JSON.parse(bodyRaw || '{}'), { publicToken: ORDER_TOKEN, orderNumber: 201 });
           return res.end(
             JSON.stringify({
               id: ORDER_ID,
+              deviceProfileTicket,
               publicToken: ORDER_TOKEN,
               orderNumber: 201,
               subtotalCents: 3490,
@@ -526,6 +537,54 @@ async function main() {
 
   await new Promise((r) => apiStub.listen(4199, '127.0.0.1', r));
   const storefrontSrv = await startNextApp('storefront', 4122);
+  // Exercise the real same-origin BFF route even when Chromium is unavailable.
+  try {
+    const host = storefrontSrv.baseUrl;
+    const devicePath = '/api/consumer/device/kigula-delivery/kigula-delivery';
+    const scope = { tenantId: 'kigula-delivery', storeId: STORES['kigula-delivery/kigula-delivery'].store.id };
+    const ticket = issueDeviceCheckoutTicket(scope, { customer: { name: 'HTTP Visitante', phone: '11999990001' }, fulfillmentType: 'pickup' }, { publicToken: ORDER_TOKEN, orderNumber: 201 });
+    const body = JSON.stringify({ ticket });
+    const headers = { Origin: host, 'x-device-profile': '1', 'Content-Type': 'application/json' };
+    const invalidOrigin = await fetch(host + devicePath, { method: 'POST', headers: { ...headers, Origin: 'https://foreign.invalid' }, body });
+    assert.equal(invalidOrigin.status, 403);
+    const noCustomHeader = await fetch(host + devicePath, { method: 'POST', headers: { Origin: host, 'Content-Type': 'application/json' }, body });
+    assert.equal(noCustomHeader.status, 403);
+    const invalid = await fetch(host + devicePath, { method: 'POST', headers, body: JSON.stringify({ ticket: 'invalid' }) });
+    assert.equal(invalid.status, 400);
+    const saved = await fetch(host + devicePath, { method: 'POST', headers, body });
+    assert.equal(saved.status, 200);
+    const data = await saved.json();
+    assert.equal(data.profile.name, 'HTTP Visitante');
+    assert.ok(!data.token);
+    assert.match(saved.headers.get('cache-control'), /no-store/i);
+    const setCookie = saved.headers.get('set-cookie');
+    assert.match(setCookie, /HttpOnly/i);
+    assert.match(setCookie, /SameSite=Strict/i);
+    const cookie = setCookie.split(';')[0];
+    const read = await fetch(host + devicePath, { headers: { Cookie: cookie } });
+    assert.equal((await read.json()).profile.orders[0].publicToken, ORDER_TOKEN);
+    const fresh = await fetch(host + devicePath);
+    assert.equal((await fresh.json()).profile, null);
+    const wrongScope = await fetch(host + '/api/consumer/device/xeque-mate/matriz', { headers: { Cookie: cookie } });
+    assert.equal((await wrongScope.json()).profile, null);
+    const verified = await fetch(host + devicePath, { headers: { Cookie: cookie + '; pedehub_consumer_at=synthetic' } });
+    assert.equal((await verified.json()).profile, null);
+    const blocked = await fetch(host + devicePath, { method: 'POST', headers: { ...headers, Cookie: 'pedehub_consumer_at=synthetic' }, body });
+    assert.equal(blocked.status, 409);
+    const forgotten = await fetch(host + devicePath, { method: 'DELETE', headers: { ...headers, Cookie: cookie } });
+    assert.equal(forgotten.status, 200);
+    assert.match(forgotten.headers.get('set-cookie'), /Max-Age=0/i);
+    console.log('DEVICE_PROFILE_HTTP_PASS');
+  } catch (error) {
+    storefrontSrv.stop();
+    apiStub.close();
+    throw error;
+  }
+  if (process.argv.includes('--device-http-only')) {
+    storefrontSrv.stop();
+    apiStub.close();
+    return;
+  }
   const browser = await chromium.launch({ headless: true, ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}) });
 
   const forwardBuiltApiOrigin = async (context) => {
@@ -751,6 +810,54 @@ async function main() {
     const trackingButton = await trackingWhatsapp.evaluate(el=>({height:el.getBoundingClientRect().height,width:el.getBoundingClientRect().width,parentWidth:el.parentElement.clientWidth,display:getComputedStyle(el).display}));
     assert.ok(trackingButton.height >= 44 && trackingButton.width <= trackingButton.parentWidth && trackingButton.display==='flex','Tracking WhatsApp link must be a full-sized action');
     await orderPage.close();
+    await page.getByRole('button', { name: 'Voltar ao cardápio' }).click();
+
+    // Device profile survives reload, remains guest-only, is scoped and cannot be
+    // discovered by a different browser. The BFF never exposes the session token.
+    await page.reload();
+    const deviceEndpoint = '/api/consumer/device/kigula-delivery/kigula-delivery';
+    await page.getByTestId('storefront-portal-trigger').filter({ hasText: 'Visitante' }).waitFor();
+    const deviceCookie = (await context390.cookies()).find(cookie => cookie.name === 'pedehub_device_profile');
+    assert.ok(deviceCookie?.httpOnly && deviceCookie.sameSite === 'Strict');
+    assert.equal(deviceCookie.path, deviceEndpoint);
+    assert.equal(await page.evaluate(() => document.cookie.includes('pedehub_device_profile')), false);
+    const profileData = await page.evaluate(async path => (await fetch(path)).json(), deviceEndpoint);
+    assert.equal(profileData.profile.name, 'Visitante E2E');
+    assert.equal(profileData.profile.orders[0].publicToken, ORDER_TOKEN);
+    assert.ok(!profileData.token);
+    const foreignData = await page.evaluate(async () => (await fetch('/api/consumer/device/xeque-mate/matriz')).json());
+    assert.equal(foreignData.profile, null);
+    const freshContext = await browser.newContext();
+    try {
+      const fresh = await freshContext.request.get(storefrontSrv.baseUrl + deviceEndpoint);
+      assert.equal((await fresh.json()).profile, null);
+    } finally { await freshContext.close(); }
+    await page.getByTestId('storefront-portal-trigger').click();
+    await page.getByTestId('device-profile-portal').getByRole('link', { name: 'Acompanhar pedido' }).waitFor();
+    await page.getByRole('button', { name: 'Continuar comprando' }).click();
+    await page.locator('button.product', { hasText: 'X-Bacon Duplo' }).click();
+    await page.getByRole('button', { name: /Adicionar/i }).click();
+    await page.getByRole('button', { name: /Sacola \(1\)/i }).click();
+    await page.getByRole('button', { name: 'Finalizar pedido' }).click();
+    await page.waitForFunction(() => document.querySelector('input[name="name"]')?.value === 'Visitante E2E' &&
+      document.querySelector('input[name="phone"]')?.value === '11999990001');
+    assert.equal(await page.locator('input[name="name"]').inputValue(), 'Visitante E2E');
+    assert.equal(await page.locator('input[name="phone"]').inputValue(), '11999990001');
+    await page.getByRole('button', { name: /Fechar checkout/i }).click();
+    await page.getByTestId('storefront-portal-trigger').click();
+    await page.getByRole('button', { name: 'Sair deste dispositivo' }).click();
+    await page.locator('.portal-auth-tabs').waitFor();
+    await page.getByRole('button', { name: 'Fechar portal' }).click();
+    assert.equal((await context390.cookies()).some(cookie => cookie.name === 'pedehub_device_profile'), false);
+    // Opt-out on a shared browser never installs a new device capability.
+    await page.getByRole('button', { name: /Sacola \(1\)/i }).click();
+    await page.getByRole('button', { name: 'Finalizar pedido' }).click();
+    await page.locator('input[name="name"]').fill('Visitante Compartilhado');
+    await page.locator('input[name="phone"]').fill('11999990001');
+    await page.getByLabel('Lembrar meus dados e pedidos neste dispositivo').uncheck();
+    await page.getByRole('button', { name: 'Confirmar pedido' }).click();
+    await page.getByText('Seu pedido foi enviado para a loja.').waitFor();
+    assert.equal((await context390.cookies()).some(cookie => cookie.name === 'pedehub_device_profile'), false);
     await page.getByRole('button', { name: 'Voltar ao cardápio' }).click();
 
     // Share / QR modal: the compact header keeps a single accessible trigger.
