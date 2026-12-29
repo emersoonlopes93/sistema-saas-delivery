@@ -128,6 +128,7 @@ async function main() {
     updatedAt: '2026-12-02T00:00:00.000Z',
   };
 
+  let showStoreCover = true;
   let apiServer;
   let nextProc;
   let browser;
@@ -185,6 +186,9 @@ async function main() {
       }
       if (url.pathname === '/api/operating-hours/status') {
         return res.end(JSON.stringify({ isOpen: true, manualOverride: 'none', isPaused: false }));
+      }
+      if (url.pathname === `/api/stores/${storeId}` && req.method === 'GET') {
+        return res.end(JSON.stringify({ id: storeId, settings: { storefrontPresentation: { showCover: showStoreCover, showcaseLayout: 'auto' }, minOrderAmount: 15, defaultPrepTimeMinutes: 25 } }));
       }
       if (url.pathname === `/api/stores/${storeId}/branding` && req.method === 'GET') {
         return res.end(JSON.stringify(brandingState));
@@ -357,6 +361,9 @@ async function main() {
       throw new Error(`Preview not visible at ${page.url()}: ${bodyText} (${err.message})`);
     }
 
+    await page.getByTestId('branding-live-preview').getByText('Preparo: 25 min', { exact: true }).waitFor();
+    await page.getByTestId('branding-live-preview').getByText(/Pedido mínimo: R\$\s*15,00/).waitFor();
+
     // 1. Verify zero AudioContext autoplay warning
     assert.equal(consoleWarnings.length, 0, `Unexpected AudioContext warnings: ${consoleWarnings.join('; ')}`);
 
@@ -469,6 +476,11 @@ async function main() {
 
       await page.screenshot({ path: path.join(screenshotDir, `branding-editor-${width}.png`), fullPage: false });
     }
+
+    showStoreCover = false;
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.getByTestId('branding-live-preview').waitFor({ state: 'visible' });
+    assert.equal(await page.getByTestId('preview-banner').count(), 0, 'A stored cover must not appear when the unit hides it');
 
     fs.unlinkSync(tmpLogoPath);
     fs.unlinkSync(tmpSvgPath);

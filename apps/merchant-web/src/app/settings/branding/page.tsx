@@ -59,6 +59,11 @@ import {
 } from '@/lib/branding-image-client';
 
 type BrandingApiResponse = StorePublicIdentityResponse & { updatedAt: string | null };
+type PreviewStoreSettings = {
+  storefrontPresentation?: unknown;
+  minOrderAmount?: number;
+  defaultPrepTimeMinutes?: number;
+};
 
 const PRIMARY_SLOTS: BrandingAssetSlot[] = ['logo', 'cover'];
 const ADVANCED_SLOTS: BrandingAssetSlot[] = ['app_icon', 'share_image'];
@@ -177,6 +182,7 @@ export default function StoreBrandingPage() {
   } | null>(null);
 
   const [data, setData] = React.useState<BrandingApiResponse | null>(null);
+  const [previewSettings, setPreviewSettings] = React.useState<PreviewStoreSettings | null>(null);
   const [displayName, setDisplayName] = React.useState('');
   const [description, setDescription] = React.useState('');
   const [primaryColor, setPrimaryColor] = React.useState<string>(DEFAULT_STORE_BRANDING_COLORS.primaryColor);
@@ -210,6 +216,7 @@ export default function StoreBrandingPage() {
     setUploadingSlot(null);
     setUploadStage(null);
     setData(null);
+    setPreviewSettings(null);
     setQrSvg('');
     setQrPngUrl('');
     setQrError(null);
@@ -251,11 +258,13 @@ export default function StoreBrandingPage() {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetchQuery<BrandingApiResponse>(`/stores/${storeId}/branding`, {
-        tenantId,
-        storeId,
-      });
+      const [res, store] = await Promise.all([
+        fetchQuery<BrandingApiResponse>(`/stores/${storeId}/branding`, { tenantId, storeId }),
+        // The branding response contains the assets, not the store's presentation settings.
+        fetchQuery<{ settings?: PreviewStoreSettings }>(`/stores/${storeId}`, { tenantId, storeId }).catch(() => null),
+      ]);
       if (!contextGuardRef.current.isContextActive(op.epoch, op.ctxKey) || requestSeqRef.current !== seq) return;
+      setPreviewSettings(store?.settings ?? null);
       applyIdentity(res, { preserveDraftFields: false });
     } catch (err) {
       if (!contextGuardRef.current.isContextActive(op.epoch, op.ctxKey)) return;
@@ -525,6 +534,14 @@ export default function StoreBrandingPage() {
   const previewLogoUrl = localPreviews.logo || data?.branding.logoUrl || null;
   const previewCoverUrl = localPreviews.cover || data?.branding.coverUrl || null;
   const previewTitle = displayName.trim() || data?.store.name || 'Minha Loja';
+  const previewShowCover = resolveStorefrontPresentation(previewSettings?.storefrontPresentation ?? data?.presentation).showCover;
+  const previewInfo = ['Entrega · prazo conforme endereço', 'Retirada no balcão'];
+  if (typeof previewSettings?.defaultPrepTimeMinutes === 'number' && Number.isFinite(previewSettings.defaultPrepTimeMinutes) && previewSettings.defaultPrepTimeMinutes > 0) {
+    previewInfo.push(`Preparo: ${previewSettings.defaultPrepTimeMinutes} min`);
+  }
+  if (typeof previewSettings?.minOrderAmount === 'number' && Number.isFinite(previewSettings.minOrderAmount) && previewSettings.minOrderAmount >= 0) {
+    previewInfo.push(previewSettings.minOrderAmount === 0 ? 'Sem pedido mínimo' : `Pedido mínimo: ${new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(previewSettings.minOrderAmount)}`);
+  }
 
   if (!canView) {
     return (
@@ -883,7 +900,7 @@ export default function StoreBrandingPage() {
                 <div>
                   <CardTitle className="text-base">Pré-visualização responsiva</CardTitle>
                   <CardDescription>
-                    Prévia do layout público com as cores e imagens do rascunho. Produtos, status e informações de entrega são ilustrativos.
+                    Prévia do layout público com as cores e imagens do rascunho. Produtos, status e modalidades são ilustrativos; preparo e mínimo seguem as configurações da unidade.
                   </CardDescription>
                 </div>
                 <div className="inline-flex rounded-lg border border-border p-0.5">
@@ -976,13 +993,13 @@ export default function StoreBrandingPage() {
                   </div>
 
                   <div className={cn('space-y-3', previewMode === 'mobile' ? 'p-3.5' : 'p-5')}>
-                    {previewCoverUrl && resolveStorefrontPresentation(data?.presentation).showCover && (
+                    {previewCoverUrl && previewShowCover && (
                       <div data-testid="preview-banner" className="aspect-[3/1] max-h-[240px] overflow-hidden rounded-[14px]" style={{ backgroundColor: 'rgba(127,127,127,0.09)' }}>
                         <img src={previewCoverUrl} alt="" className="h-full w-full object-contain" />
                       </div>
                     )}
                     <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                      {['Entrega · prazo conforme endereço', 'Retirada no balcão', 'Preparo: 30 min', 'Pedido mínimo: R$ 15,00'].map((info) => (
+                      {previewInfo.map((info) => (
                         <span key={info} className="rounded-full border px-2 py-1 font-semibold" style={{ backgroundColor: surfaceColor, borderColor: 'rgba(0,0,0,0.10)' }}>{info}</span>
                       ))}
                       {description.trim() && (
