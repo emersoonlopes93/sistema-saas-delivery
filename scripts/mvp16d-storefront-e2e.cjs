@@ -9,6 +9,7 @@ const os = require('node:os');
 const path = require('node:path');
 const zlib = require('node:zlib');
 const { chromium } = require('@playwright/test');
+const { assertStorefrontCover } = require('./lib/assert-storefront-cover.cjs');
 
 const root = path.resolve(__dirname, '..');
 
@@ -104,7 +105,7 @@ async function main() {
   // Tall 360x720 portrait PNG specifically to verify .detail-image never distorts or crops!
   const portraitPng = makeSolidPng(360, 720, 185, 28, 28);
   const squarePng = makeSolidPng(256, 256, 30, 58, 138);
-  const coverPng = makeSolidPng(960, 320, 24, 48, 36);
+  const coverPng = makeSolidPng(1200, 400, 24, 48, 36);
 
   const STORES = {
     'kigula-delivery/kigula-delivery': {
@@ -621,6 +622,30 @@ async function main() {
 
     await page.goto(`${storefrontSrv.baseUrl}/menu/kigula-delivery/kigula-delivery`, { waitUntil: 'networkidle' });
     await page.getByRole('heading', { name: 'Kigula Burger' }).waitFor();
+
+    // Both requested source ratios fill the content width, including the desktop
+    // 3:1 banner that previously hit the fixed 240px height limit.
+    const coverImages = [
+      { width: 1400, height: 768, png: makeSolidPng(1400, 768, 56, 24, 48) },
+      { width: 1200, height: 400, png: coverPng },
+      { width: 480, height: 720, png: makeSolidPng(480, 720, 48, 24, 56) },
+    ];
+    const coverContext = await browser.newContext({ viewport: { width: 390, height: 844 }, serviceWorkers: 'block' });
+    await forwardBuiltApiOrigin(coverContext);
+    const coverPage = await coverContext.newPage();
+    try {
+      for (const fixture of coverImages) {
+        await coverPage.route('**/cover/cover.png', route => route.fulfill({ contentType: 'image/png', body: fixture.png }));
+        await coverPage.goto(`${storefrontSrv.baseUrl}/menu/kigula-delivery/kigula-delivery`, { waitUntil: 'networkidle' });
+        for (const width of [320, 390, 768, 1280]) {
+          await coverPage.setViewportSize({ width, height: 900 });
+          await assertStorefrontCover(coverPage, 'storefront-cover', fixture.width, fixture.height);
+        }
+        await coverPage.unroute('**/cover/cover.png');
+      }
+    } finally {
+      await coverContext.close();
+    }
 
     // The previous API fixture intentionally omits priceFrom. The minimum must remain conservative.
     assert.match(await page.locator('button.product', { hasText: 'X-Bacon Duplo' }).locator('b').innerText(), /^A partir de /);

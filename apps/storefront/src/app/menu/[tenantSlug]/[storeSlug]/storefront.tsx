@@ -1,6 +1,7 @@
 "use client";
 
 import { catalogPriceLabel } from '@saas/utils';
+import { StorefrontCover } from '@saas/ui/dist/storefront-cover.js';
 import { PizzaConfiguratorDialog } from '@saas/ui/dist/pizza-configurator-dialog.js';
 import type { PizzaConfiguration } from '@saas/ui/dist/pizza-configurator.js';
 import { pizzaCompositionLines, type PizzaPublicDetail, type PizzaSnapshot } from '@saas/contracts';
@@ -1187,9 +1188,7 @@ export default function Menu({
         {(showCover || description || fulfillmentMeta || storeMeta?.addressSummary) && (
           <section className="store-intro" aria-label="Informações da loja">
             {showCover && (
-              <div className="store-intro-cover" aria-hidden="true">
-                <img src={branding?.coverUrl ?? ""} alt="" />
-              </div>
+              <StorefrontCover src={branding?.coverUrl ?? ""} className="store-intro-cover" testId="storefront-cover" />
             )}
             <div className="store-intro-content">
               <div className="store-intro-meta">
