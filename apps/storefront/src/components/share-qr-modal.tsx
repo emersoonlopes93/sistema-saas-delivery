@@ -36,6 +36,9 @@ export function ShareQrModal({
     if (!open || typeof window === 'undefined') return;
     const url = buildPublicMenuUrl(window.location.origin, { tenantSlug, storeSlug, publicSlug });
     setShareUrl(url);
+    setQrSvg('');
+    setQrPngUrl('');
+    setCopied(false);
     let active = true;
     Promise.all([
       generateQrCodeSvg(url, { width: 220, darkColor: '#171411', lightColor: '#ffffff' }),
@@ -71,9 +74,17 @@ export function ShareQrModal({
 
   const handleCopy = async () => {
     if (!shareUrl) return;
-    await navigator.clipboard?.writeText(shareUrl);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    try {
+      if (!navigator.clipboard) throw new Error('Clipboard unavailable');
+      await navigator.clipboard.writeText(shareUrl);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // The read-only field remains selectable for manual copying.
+      const input = dialogRef.current?.querySelector<HTMLInputElement>('input[readonly]');
+      input?.focus();
+      input?.select();
+    }
   };
 
   return (
