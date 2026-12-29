@@ -63,3 +63,42 @@ export function assertNeverStoreSenderForAuth(sender: ResolvedWhatsappSender): v
     throw new Error('SECURITY_VIOLATION: tenant/store WhatsApp sender cannot dispatch authentication credentials');
   }
 }
+
+export interface RoutingConfigDbLike {
+  from(table: string): any;
+}
+
+/**
+ * Single authoritative precedence for effective WhatsApp channel routing mode:
+ *  1. `CENTRAL_AUTH_WHATSAPP_ROUTING_MODE` (unset -> 'automatic'; invalid -> null fail-closed).
+ *  2. If `db` is provided for APP_ENV in {'dev', 'production'}:
+ *     - DB query error -> null (fail-closed)
+ *     - DB row exists -> DB `routing_mode` (invalid -> null fail-closed)
+ *     - No DB row -> env routing mode ('automatic' by default, preserving PR #133).
+ */
+export async function resolveEffectiveWhatsappRoutingMode(
+  db?: RoutingConfigDbLike | null,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<WhatsappChannelRoutingMode | null> {
+  const envMode = parseWhatsappRoutingMode(env.CENTRAL_AUTH_WHATSAPP_ROUTING_MODE);
+  if (!envMode) return null;
+
+  const appEnv = env.APP_ENV?.trim();
+  if (!db || (appEnv !== 'dev' && appEnv !== 'production')) {
+    return envMode;
+  }
+
+  try {
+    const { data, error } = await db
+      .from('platform_central_auth_whatsapp_config')
+      .select('routing_mode')
+      .eq('environment', appEnv)
+      .maybeSingle();
+
+    if (error) return null;
+    if (!data) return envMode;
+    return parseWhatsappRoutingMode(typeof data.routing_mode === 'string' ? data.routing_mode : 'automatic');
+  } catch {
+    return null;
+  }
+}

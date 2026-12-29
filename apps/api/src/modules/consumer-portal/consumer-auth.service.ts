@@ -1263,7 +1263,7 @@ export class ConsumerAuthService {
             shouldCreateUser: true,
           },
         }),
-        12000,
+        7500,
         'Serviço de verificação temporariamente indisponível. Você pode continuar como visitante.',
       );
       if (error) {
@@ -1280,7 +1280,13 @@ export class ConsumerAuthService {
         );
       }
     } catch (err) {
-      await this.admin.rpc('fail_consumer_phone_otp_authorization', { p_id: authzId }).then(() => null, () => null);
+      if (err instanceof ServiceUnavailableException) {
+        await this.admin
+          .rpc('finish_consumer_phone_otp_dispatch', { p_id: authzId, p_state: 'uncertain' })
+          .then(() => null, () => null);
+      } else {
+        await this.admin.rpc('fail_consumer_phone_otp_authorization', { p_id: authzId }).then(() => null, () => null);
+      }
       if (err instanceof BadRequestException || err instanceof ServiceUnavailableException || err instanceof HttpException) {
         throw err;
       }
@@ -1389,6 +1395,9 @@ export class ConsumerAuthService {
     const outcome = (syncData as any).outcome;
     if (outcome === 'conflict_operational' || outcome === 'phone_conflict' || outcome === 'identity_mismatch') {
       throw new ForbiddenException('Este número não pôde ser vinculado a esta sessão.');
+    }
+    if (outcome === 'expired') {
+      throw new UnauthorizedException('Código expirado. Solicite um novo código.');
     }
     if (outcome === 'replay') {
       throw new UnauthorizedException('Este código já foi utilizado. Solicite um novo código.');
@@ -1503,15 +1512,19 @@ export class ConsumerAuthService {
           Authorization: `Bearer ${consumerCtx.accessToken}`,
         },
         body: JSON.stringify({ phone: e164Phone }),
-        signal: AbortSignal.timeout(12000),
+        signal: AbortSignal.timeout(7500),
       });
       if (!res.ok) {
         await this.admin.rpc('fail_consumer_phone_otp_authorization', { p_id: authzId }).then(() => null, () => null);
         throw new BadRequestException('Não foi possível iniciar a verificação deste número. Verifique se já não está em uso.');
       }
     } catch (err) {
-      await this.admin.rpc('fail_consumer_phone_otp_authorization', { p_id: authzId }).then(() => null, () => null);
-      if (err instanceof BadRequestException) throw err;
+      if (err instanceof BadRequestException) {
+        throw err;
+      }
+      await this.admin
+        .rpc('finish_consumer_phone_otp_dispatch', { p_id: authzId, p_state: 'uncertain' })
+        .then(() => null, () => null);
       throw new ServiceUnavailableException('Não foi possível enviar o código no WhatsApp agora. Tente novamente.');
     }
 
@@ -1555,13 +1568,22 @@ export class ConsumerAuthService {
     }
     const beginOutcome = (beginData as any).outcome;
     if (beginOutcome === 'expired') {
-      throw new UnauthorizedException('Código expirado. Solicite um novo código.');
+      throw new BadRequestException({
+        code: 'OTP_EXPIRED',
+        message: 'Código expirado. Solicite um novo código.',
+      });
     }
     if (beginOutcome === 'locked') {
-      throw new UnauthorizedException('Número excessivo de tentativas. Solicite um novo código.');
+      throw new BadRequestException({
+        code: 'OTP_LOCKED',
+        message: 'Número excessivo de tentativas. Solicite um novo código.',
+      });
     }
     if (beginOutcome !== 'ok' || typeof (beginData as any).id !== 'string') {
-      throw new UnauthorizedException('Código inválido ou expirado.');
+      throw new BadRequestException({
+        code: 'OTP_INVALID',
+        message: 'Código inválido ou expirado.',
+      });
     }
     const authzId = String((beginData as any).id);
 
@@ -1574,24 +1596,35 @@ export class ConsumerAuthService {
     }
 
     const e164Phone = `+${input.phone}`;
-    const res = await fetch(`${supabaseUrl}/auth/v1/verify`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        apikey: anonKey,
-        Authorization: `Bearer ${consumerCtx.accessToken}`,
-      },
-      body: JSON.stringify({
-        type: 'phone_change',
-        phone: e164Phone,
-        token: input.code,
-      }),
-      signal: AbortSignal.timeout(8000),
-    });
+    let res: Response;
+    try {
+      res = await fetch(`${supabaseUrl}/auth/v1/verify`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          apikey: anonKey,
+          Authorization: `Bearer ${consumerCtx.accessToken}`,
+        },
+        body: JSON.stringify({
+          type: 'phone_change',
+          phone: e164Phone,
+          token: input.code,
+        }),
+        signal: AbortSignal.timeout(7500),
+      });
+    } catch {
+      throw new ServiceUnavailableException('Serviço de autenticação temporariamente indisponível.');
+    }
     const payload = (await res.json().catch(() => null)) as any;
+    if (res.status === 401 && String(payload?.error_code || payload?.code || '').includes('session')) {
+      throw new UnauthorizedException('Sessão expirada ou inválida. Entre novamente.');
+    }
     const verifiedUser = payload?.user ?? payload;
     if (!res.ok || !verifiedUser?.id || verifiedUser.id !== consumerCtx.authUserId) {
-      throw new UnauthorizedException('Código inválido ou expirado.');
+      throw new BadRequestException({
+        code: 'OTP_INVALID',
+        message: 'Código inválido ou expirado.',
+      });
     }
 
     const { data: linkRes, error: linkErr } = await this.admin.rpc('link_verified_phone_to_consumer_atomic', {
@@ -1602,6 +1635,12 @@ export class ConsumerAuthService {
     });
     if (linkErr || !linkRes || typeof linkRes !== 'object') {
       throw new ServiceUnavailableException('Não foi possível vincular o número verificado.');
+    }
+    if ((linkRes as any).outcome === 'expired') {
+      throw new BadRequestException({
+        code: 'OTP_EXPIRED',
+        message: 'Código expirado. Solicite um novo código.',
+      });
     }
     if ((linkRes as any).outcome === 'phone_conflict') {
       throw new ConflictException('Este número de celular já está associado a outra conta.');
@@ -1699,16 +1738,29 @@ export class ConsumerAuthService {
     });
 
     if (result.state === 'accepted') {
-      await this.admin.rpc('finish_consumer_phone_otp_dispatch', { p_id: authzId, p_state: 'sent' });
+      const { data: finished, error: finishErr } = await this.admin.rpc('finish_consumer_phone_otp_dispatch', {
+        p_id: authzId,
+        p_state: 'sent',
+      });
+      if (finishErr || finished !== true) {
+        await this.admin
+          .rpc('finish_consumer_phone_otp_dispatch', { p_id: authzId, p_state: 'uncertain' })
+          .then(() => null, () => null);
+        throw new ServiceUnavailableException('Não foi possível confirmar a persistência do envio do código.');
+      }
       return {};
     }
 
     if (result.state === 'uncertain') {
-      await this.admin.rpc('finish_consumer_phone_otp_dispatch', { p_id: authzId, p_state: 'uncertain' });
+      await this.admin
+        .rpc('finish_consumer_phone_otp_dispatch', { p_id: authzId, p_state: 'uncertain' })
+        .then(() => null, () => null);
       throw new ServiceUnavailableException('Não foi possível confirmar o envio do código no provedor.');
     }
 
-    await this.admin.rpc('finish_consumer_phone_otp_dispatch', { p_id: authzId, p_state: 'failed' });
+    await this.admin
+      .rpc('finish_consumer_phone_otp_dispatch', { p_id: authzId, p_state: 'failed' })
+      .then(() => null, () => null);
     throw new ServiceUnavailableException('Canal de verificação indisponível no momento.');
   }
 }

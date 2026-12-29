@@ -82,47 +82,32 @@ export async function POST(req: Request) {
     return bffReauthRequired(req);
   }
 
-  const exec = (token: string) =>
-    fetch(`${apiBase}/public/customer-auth/phone/link/verify-otp`, {
-      method: 'POST',
-      cache: 'no-store',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({
-        ...(body && typeof body === 'object' ? body : {}),
-        jarId: jar.jarId,
-      }),
-      signal: AbortSignal.timeout(12000),
-    });
-
-  let upstream = await exec(accessToken);
-  if (upstream.status === 401 && refreshToken && !refreshedTokens) {
-    const refreshed = await refreshWithCoordination(refreshToken, jar);
-    if (!refreshed.ok && refreshed.stale) return bffStaleConflict();
-    if (refreshed.ok) {
-      const postCheck = await verifyJarFenceRemote(jar, refreshed.accessToken);
-      if (!postCheck.valid) {
-        return postCheck.reason === 'stale_generation' ? bffStaleConflict() : bffReauthRequired(req);
-      }
-      refreshedTokens = {
-        accessToken: refreshed.accessToken,
-        refreshToken: refreshed.refreshToken,
-        consumerId: refreshed.consumerId,
-      };
-      upstream = await exec(refreshed.accessToken);
-    }
-  }
+  let upstream = await fetch(`${apiBase}/public/customer-auth/phone/link/verify-otp`, {
+    method: 'POST',
+    cache: 'no-store',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify({
+      ...(body && typeof body === 'object' ? body : {}),
+      jarId: jar.jarId,
+    }),
+    signal: AbortSignal.timeout(10000),
+  });
 
   const payload = await upstream.json().catch(() => null);
   const csrfToken = ensureCsrfTokenValue(cookieStore);
 
   if (!upstream.ok) {
     const res = bffJson(
-      { message: payload?.message || 'Código inválido ou expirado.' },
+      {
+        message: payload?.message || 'Código inválido ou expirado.',
+        ...(typeof payload?.code === 'string' ? { code: payload.code } : {}),
+      },
       upstream.status >= 400 ? upstream.status : 400,
     );
+    // Only clear cookies on genuine session 401; preserve session & jar on OTP 400 errors.
     if (upstream.status === 401) {
       clearConsumerCookies(res, req);
     } else if (refreshedTokens) {

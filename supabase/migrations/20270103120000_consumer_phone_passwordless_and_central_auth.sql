@@ -177,10 +177,32 @@ CREATE TABLE IF NOT EXISTS public.platform_central_auth_whatsapp_config (
   provider_base_url text NULL,
   instance_id text NULL,
   credentials_enc text NULL,
+  identity_verified_at timestamptz NULL,
+  identity_verified_by text NULL,
   updated_by uuid NULL,
   created_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
-  updated_at timestamptz NOT NULL DEFAULT pg_catalog.now()
+  updated_at timestamptz NOT NULL DEFAULT pg_catalog.now(),
+  CONSTRAINT platform_central_auth_whatsapp_enabled_identity_chk CHECK (
+    NOT enabled OR (
+      provider = 'evolution_go'
+      AND NULLIF(pg_catalog.btrim(instance_id), '') IS NOT NULL
+      AND public.normalize_br_mobile(sender_phone) IS NOT NULL
+      AND identity_verified_at IS NOT NULL
+    )
+  )
 );
+
+-- Contadores atômicos de rate limit por escopo (auditoria/observabilidade + serialização consistente)
+CREATE TABLE IF NOT EXISTS public.consumer_phone_otp_rate_counters (
+  scope_key text NOT NULL,
+  window_start timestamptz NOT NULL,
+  hit_count integer NOT NULL DEFAULT 0 CHECK (hit_count >= 0),
+  PRIMARY KEY (scope_key, window_start)
+);
+
+ALTER TABLE public.consumer_phone_otp_rate_counters ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.consumer_phone_otp_rate_counters FROM PUBLIC, anon, authenticated;
+GRANT ALL ON TABLE public.consumer_phone_otp_rate_counters TO service_role;
 
 CREATE OR REPLACE TRIGGER trigger_platform_central_auth_whatsapp_config_updated_at
   BEFORE UPDATE ON public.platform_central_auth_whatsapp_config
@@ -245,7 +267,8 @@ $$;
 REVOKE ALL ON FUNCTION public.is_phone_or_user_operational_conflict(text, uuid) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.is_phone_or_user_operational_conflict(text, uuid) TO service_role;
 
--- 6. Criar autorização (rate limit durável por número/IP/loja/global + cooldown)
+-- 6. Criar autorização (rate limit durável e atômico por número/IP/loja/global + cooldown + limites configuráveis)
+DROP FUNCTION IF EXISTS public.create_consumer_phone_otp_authorization(text, uuid, text, text, uuid, uuid, boolean);
 CREATE OR REPLACE FUNCTION public.create_consumer_phone_otp_authorization(
   p_purpose text,
   p_store_id uuid,
@@ -253,7 +276,8 @@ CREATE OR REPLACE FUNCTION public.create_consumer_phone_otp_authorization(
   p_ip_hash text,
   p_auth_user_id uuid,
   p_consumer_account_id uuid,
-  p_privacy_accepted boolean
+  p_privacy_accepted boolean,
+  p_limits jsonb DEFAULT NULL
 ) RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -263,6 +287,14 @@ DECLARE
   v_phone text := public.normalize_br_mobile(p_phone);
   v_last timestamptz;
   v_id uuid;
+  v_now timestamptz := pg_catalog.now();
+  v_cooldown_sec integer := GREATEST(1, LEAST(3600, COALESCE((p_limits->>'cooldownSeconds')::integer, 60)));
+  v_phone_limit integer := GREATEST(1, LEAST(1000, COALESCE((p_limits->>'phone15m')::integer, 5)));
+  v_ip_limit integer := GREATEST(1, LEAST(5000, COALESCE((p_limits->>'ip15m')::integer, 20)));
+  v_store_limit integer := GREATEST(1, LEAST(50000, COALESCE((p_limits->>'store1h')::integer, 300)));
+  v_global_limit integer := GREATEST(1, LEAST(500000, COALESCE((p_limits->>'global1h')::integer, 2000)));
+  v_bucket_15m timestamptz := pg_catalog.to_timestamp(pg_catalog.floor(EXTRACT(EPOCH FROM v_now) / 900) * 900);
+  v_bucket_1h timestamptz := pg_catalog.date_trunc('hour', v_now);
 BEGIN
   IF v_phone IS NULL THEN
     RETURN jsonb_build_object('outcome', 'invalid_phone');
@@ -282,36 +314,47 @@ BEGIN
   DELETE FROM public.consumer_phone_otp_authorizations
   WHERE id IN (
     SELECT id FROM public.consumer_phone_otp_authorizations
-    WHERE created_at < pg_catalog.now() - interval '7 days'
+    WHERE created_at < v_now - interval '7 days'
     LIMIT 50
   );
   DELETE FROM public.consumer_otp_hook_webhooks
   WHERE webhook_id IN (
     SELECT webhook_id FROM public.consumer_otp_hook_webhooks
-    WHERE received_at < pg_catalog.now() - interval '2 days'
+    WHERE received_at < v_now - interval '2 days'
+    LIMIT 50
+  );
+  DELETE FROM public.consumer_phone_otp_rate_counters
+  WHERE (scope_key, window_start) IN (
+    SELECT scope_key, window_start FROM public.consumer_phone_otp_rate_counters
+    WHERE window_start < v_now - interval '2 days'
     LIMIT 50
   );
 
-  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('consumer_phone_otp:' || v_phone));
+  -- Ordem estrita e consistente de locks para serializar TODOS os escopos sem deadlock:
+  -- global -> store -> ip -> phone
+  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('otp_rl:global'));
+  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('otp_rl:store:' || p_store_id::text));
+  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('otp_rl:ip:' || p_ip_hash));
+  PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('otp_rl:phone:' || v_phone));
 
   SELECT MAX(created_at) INTO v_last
   FROM public.consumer_phone_otp_authorizations
   WHERE phone = v_phone;
-  IF v_last IS NOT NULL AND v_last > pg_catalog.now() - interval '60 seconds' THEN
+  IF v_last IS NOT NULL AND v_last > v_now - pg_catalog.make_interval(secs => v_cooldown_sec) THEN
     RETURN jsonb_build_object(
       'outcome', 'cooldown',
-      'retryAfterSeconds', GREATEST(1, CEIL(EXTRACT(EPOCH FROM (v_last + interval '60 seconds' - pg_catalog.now())))::int)
+      'retryAfterSeconds', GREATEST(1, CEIL(EXTRACT(EPOCH FROM (v_last + pg_catalog.make_interval(secs => v_cooldown_sec) - v_now)))::int)
     );
   END IF;
 
   IF (SELECT COUNT(*) FROM public.consumer_phone_otp_authorizations
-      WHERE phone = v_phone AND created_at > pg_catalog.now() - interval '15 minutes') >= 5
+      WHERE phone = v_phone AND created_at > v_now - interval '15 minutes') >= v_phone_limit
      OR (SELECT COUNT(*) FROM public.consumer_phone_otp_authorizations
-      WHERE ip_hash = p_ip_hash AND created_at > pg_catalog.now() - interval '15 minutes') >= 20
+      WHERE ip_hash = p_ip_hash AND created_at > v_now - interval '15 minutes') >= v_ip_limit
      OR (SELECT COUNT(*) FROM public.consumer_phone_otp_authorizations
-      WHERE store_id = p_store_id AND created_at > pg_catalog.now() - interval '1 hour') >= 300
+      WHERE store_id = p_store_id AND created_at > v_now - interval '1 hour') >= v_store_limit
      OR (SELECT COUNT(*) FROM public.consumer_phone_otp_authorizations
-      WHERE created_at > pg_catalog.now() - interval '1 hour') >= 2000 THEN
+      WHERE created_at > v_now - interval '1 hour') >= v_global_limit THEN
     RETURN jsonb_build_object('outcome', 'rate_limited');
   END IF;
 
@@ -327,12 +370,22 @@ BEGIN
     COALESCE(p_privacy_accepted, false), p_ip_hash
   ) RETURNING id INTO v_id;
 
-  RETURN jsonb_build_object('outcome', 'created', 'id', v_id, 'retryAfterSeconds', 60);
+  -- Contadores atômicos por escopo (mesma transação protegida pela ordem global->store->ip->phone)
+  INSERT INTO public.consumer_phone_otp_rate_counters (scope_key, window_start, hit_count)
+  VALUES
+    ('global', v_bucket_1h, 1),
+    ('store:' || p_store_id::text, v_bucket_1h, 1),
+    ('ip:' || p_ip_hash, v_bucket_15m, 1),
+    ('phone:' || v_phone, v_bucket_15m, 1)
+  ON CONFLICT (scope_key, window_start) DO UPDATE
+    SET hit_count = public.consumer_phone_otp_rate_counters.hit_count + 1;
+
+  RETURN jsonb_build_object('outcome', 'created', 'id', v_id, 'retryAfterSeconds', v_cooldown_sec);
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.create_consumer_phone_otp_authorization(text, uuid, text, text, uuid, uuid, boolean) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.create_consumer_phone_otp_authorization(text, uuid, text, text, uuid, uuid, boolean) TO service_role;
+REVOKE ALL ON FUNCTION public.create_consumer_phone_otp_authorization(text, uuid, text, text, uuid, uuid, boolean, jsonb) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.create_consumer_phone_otp_authorization(text, uuid, text, text, uuid, uuid, boolean, jsonb) TO service_role;
 
 -- 7. Hook do GoTrue: consome (atomicamente) a autorização antes de qualquer envio
 -- No GoTrue v2.189.0:
@@ -568,6 +621,10 @@ BEGIN
   IF NOT FOUND THEN
     RETURN jsonb_build_object('outcome', 'replay');
   END IF;
+  IF v_auth.expires_at <= pg_catalog.now() THEN
+    UPDATE public.consumer_phone_otp_authorizations SET state = 'expired' WHERE id = v_auth.id;
+    RETURN jsonb_build_object('outcome', 'expired');
+  END IF;
 
   PERFORM pg_catalog.set_config('app.consumer_phone_verification', 'on', true);
 
@@ -666,6 +723,10 @@ BEGIN
   FOR UPDATE;
   IF NOT FOUND THEN
     RETURN jsonb_build_object('outcome', 'replay');
+  END IF;
+  IF v_auth.expires_at <= pg_catalog.now() THEN
+    UPDATE public.consumer_phone_otp_authorizations SET state = 'expired' WHERE id = v_auth.id;
+    RETURN jsonb_build_object('outcome', 'expired');
   END IF;
 
   SELECT * INTO v_consumer

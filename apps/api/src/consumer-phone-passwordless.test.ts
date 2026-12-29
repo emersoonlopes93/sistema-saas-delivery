@@ -15,15 +15,19 @@ import {
   assertNeverStoreSenderForAuth,
   parseWhatsappRoutingMode,
   resolveAllowedSenderForPurpose,
+  resolveEffectiveWhatsappRoutingMode,
 } from './modules/central-auth-whatsapp/channel-routing.policy.js';
 import {
   centralPilotStoreIdsFor,
   CentralAuthWhatsappService,
 } from './modules/central-auth-whatsapp/central-auth-whatsapp.service.js';
+import { resolveTrustedConsumerClientIp } from './modules/consumer-portal/consumer-auth.guard.js';
 import { ConsumerAuthService } from './modules/consumer-portal/consumer-auth.service.js';
 import { ConsumerPortalService } from './modules/consumer-portal/consumer-portal.service.js';
 import { encryptIntegrationSecret } from './modules/integrations/integration-secrets.crypto.js';
-import { sendConfig } from './modules/transactional-whatsapp/activation.js';
+import { sendConfig, whatsappCheckoutAvailable } from './modules/transactional-whatsapp/activation.js';
+import { EvolutionGoAdapter } from './modules/transactional-whatsapp/evolution-go.adapter.js';
+import { WhatsappOutboxWorker } from './modules/transactional-whatsapp/outbox.worker.js';
 
 const STORE_DEV_1 = '11111111-1111-4111-8111-111111111111';
 const STORE_PROD_1 = '22222222-2222-4222-8222-222222222222';
@@ -36,14 +40,23 @@ function fakeConfig(map: Record<string, string | undefined>) {
   } as any;
 }
 
-function fakeDbWithConfigRow(result: { data: any; error: any }) {
+function fakeDbWithConfigRow(
+  result: { data: any; error: any },
+  opts?: {
+    storeConnResult?: { data: any; error: any };
+    otherEnvResult?: { data: any; error: any };
+  },
+) {
   return {
     getAdminClient: () => ({
-      from: () => ({
+      from: (table: string) => ({
         select: () => ({
           eq: () => ({
             maybeSingle: async () => result,
+            limit: async () => opts?.storeConnResult ?? { data: [], error: null },
           }),
+          neq: async () => opts?.otherEnvResult ?? { data: [], error: null },
+          limit: async () => ({ data: [], error: null }),
         }),
       }),
     }),
@@ -177,6 +190,9 @@ test('CentralAuthWhatsappService falha fechado: allowlist vazia, separação DEV
       CENTRAL_AUTH_WHATSAPP_ROUTING_MODE: 'automatic',
       CENTRAL_AUTH_WHATSAPP_PROVIDER: 'evolution_go',
       CENTRAL_AUTH_WHATSAPP_EVOLUTION_URL: 'https://central.example.test/',
+      CENTRAL_AUTH_WHATSAPP_INSTANCE_ID: 'central-prod-v1',
+      CENTRAL_AUTH_WHATSAPP_SENDER_PHONE: '5513999990001',
+      CENTRAL_AUTH_WHATSAPP_DEDICATED_INSTANCE_VERIFIED: 'true',
       CENTRAL_AUTH_WHATSAPP_TOKEN: 'central-dedicated-token-12345',
       CENTRAL_AUTH_WHATSAPP_DEV_PILOT_STORE_IDS: STORE_DEV_1,
       CENTRAL_AUTH_WHATSAPP_PROD_PILOT_STORE_IDS: `${STORE_PROD_1}, not-a-uuid, ${STORE_PROD_2}, ${STORE_PROD_1}`,
@@ -252,6 +268,7 @@ test('CentralAuthWhatsappService falha fechado: allowlist vazia, separação DEV
           provider_base_url: 'https://evo-v2.example.test/',
           instance_id: 'inst-v2',
           credentials_enc: enc,
+          identity_verified_at: '2026-12-29T00:00:00Z',
         },
         error: null,
       }),
@@ -440,5 +457,285 @@ test('Guest claimProof v1 valida HMAC, versão, escopo e expiração', () => {
   assert.equal(
     auth.verifyGuestClaimProof(`${proof}x`, { publicToken: STORE_DEV_1, tenantId: STORE_PROD_1, storeId: STORE_PROD_2 }),
     null,
+  );
+});
+
+test('P0 identidade efetiva central: bloqueia ausência de identidade, gate não verificado, colisão com loja, cross-env e divergência do provedor', async () => {
+  await withEncryptionKey(async () => {
+    const baseEnv: Record<string, string | undefined> = {
+      APP_ENV: 'production',
+      MAINTENANCE_MODE: 'false',
+      CENTRAL_AUTH_WHATSAPP_ENABLED: 'true',
+      CENTRAL_AUTH_WHATSAPP_ROUTING_MODE: 'automatic',
+      CENTRAL_AUTH_WHATSAPP_PROVIDER: 'evolution_go',
+      CENTRAL_AUTH_WHATSAPP_EVOLUTION_URL: 'https://central.example.test/',
+      CENTRAL_AUTH_WHATSAPP_INSTANCE_ID: 'central-prod-v1',
+      CENTRAL_AUTH_WHATSAPP_SENDER_PHONE: '5513999990001',
+      CENTRAL_AUTH_WHATSAPP_DEDICATED_INSTANCE_VERIFIED: 'true',
+      CENTRAL_AUTH_WHATSAPP_TOKEN: 'central-dedicated-token-12345',
+      CENTRAL_AUTH_WHATSAPP_PROD_PILOT_STORE_IDS: STORE_PROD_1,
+    };
+
+    // 1) Ausência de instanceId ou senderPhone
+    const noId = await new CentralAuthWhatsappService(
+      fakeDbWithConfigRow({ data: null, error: null }),
+      fakeConfig({ ...baseEnv, CENTRAL_AUTH_WHATSAPP_INSTANCE_ID: '' }),
+    ).resolveConfigForStore(STORE_PROD_1);
+    assert.equal(noId.available, false);
+    assert.equal(noId.available === false && noId.reason, 'incomplete_identity');
+
+    const noPhone = await new CentralAuthWhatsappService(
+      fakeDbWithConfigRow({ data: null, error: null }),
+      fakeConfig({ ...baseEnv, CENTRAL_AUTH_WHATSAPP_SENDER_PHONE: '' }),
+    ).resolveConfigForStore(STORE_PROD_1);
+    assert.equal(noPhone.available, false);
+    assert.equal(noPhone.available === false && noPhone.reason, 'incomplete_identity');
+
+    // 2) Gate manual auditado não verificado
+    const unverified = await new CentralAuthWhatsappService(
+      fakeDbWithConfigRow({ data: null, error: null }),
+      fakeConfig({ ...baseEnv, CENTRAL_AUTH_WHATSAPP_DEDICATED_INSTANCE_VERIFIED: 'false' }),
+    ).resolveConfigForStore(STORE_PROD_1);
+    assert.equal(unverified.available, false);
+    assert.equal(unverified.available === false && unverified.reason, 'identity_unverified');
+
+    // 3) Colisão com instância de loja (token/instância de loja)
+    const storeCollision = await new CentralAuthWhatsappService(
+      fakeDbWithConfigRow(
+        { data: null, error: null },
+        { storeConnResult: { data: [{ store_id: STORE_PROD_2 }], error: null } },
+      ),
+      fakeConfig({ ...baseEnv, CENTRAL_AUTH_WHATSAPP_INSTANCE_ID: STORE_PROD_2 }),
+    ).resolveConfigForStore(STORE_PROD_1);
+    assert.equal(storeCollision.available, false);
+    assert.equal(storeCollision.available === false && storeCollision.reason, 'store_instance_collision');
+
+    // 4) Colisão cross-env (mesmo número compartilhado com DEV)
+    const crossEnv = await new CentralAuthWhatsappService(
+      fakeDbWithConfigRow(
+        { data: null, error: null },
+        { otherEnvResult: { data: [{ environment: 'dev', instance_id: 'dev-inst', sender_phone: '5513999990001' }], error: null } },
+      ),
+      fakeConfig(baseEnv),
+    ).resolveConfigForStore(STORE_PROD_1);
+    assert.equal(crossEnv.available, false);
+    assert.equal(crossEnv.available === false && crossEnv.reason, 'cross_env_collision');
+
+    // 5) EvolutionGoAdapter bloqueia ID/JID divergente ANTES de chamar /send/text
+    let sendCalled = 0;
+    const adapter = new EvolutionGoAdapter(
+      'https://central.example.test/',
+      async () => 'central-dedicated-token-12345',
+      async (input) => {
+        if (String(input).endsWith('/instance/status')) {
+          return Response.json({
+            message: 'success',
+            data: { Connected: true, LoggedIn: true, Id: 'loja-inst-hijack', Jid: '5513988887777@s.whatsapp.net' },
+          });
+        }
+        sendCalled += 1;
+        return Response.json({ message: 'success', data: { Info: { ID: 'SHOULD_NOT_SEND' } } });
+      },
+    );
+    const idMismatch = await adapter.sendText({
+      storeId: 'central-auth',
+      phone: '5513999990000',
+      text: 'Código 123456',
+      expectedIdentity: { instanceId: 'central-prod-v1', senderPhone: '5513999990001' },
+    });
+    assert.deepEqual(idMismatch, { state: 'failed', reason: 'rejected' });
+    assert.equal(sendCalled, 0);
+  });
+});
+
+test('P1 roteamento unificado: env inválido falha fechado, DB central_only suprime checkout/worker e preserva #133 com central desligado', async () => {
+  await withEncryptionKey(async () => {
+    const saved = { ...process.env };
+    try {
+      process.env.APP_ENV = 'dev';
+      process.env.MAINTENANCE_MODE = 'false';
+      process.env.STOREFRONT_URL = 'https://menu.pedehub.test/';
+      process.env.WHATSAPP_CONNECTIONS_ENABLED = 'true';
+      process.env.WHATSAPP_SEND_ENABLED = 'true';
+      process.env.WHATSAPP_WORKER_ENABLED = 'true';
+      process.env.WHATSAPP_DEV_PILOT_STORE_IDS = STORE_DEV_1;
+      process.env.WHATSAPP_EVOLUTION_GO_URL = 'https://evo.example.test/';
+      process.env.WHATSAPP_EVOLUTION_GO_GLOBAL_KEY = 'global-key';
+
+      // Env inválido falha fechado no sendConfig
+      process.env.CENTRAL_AUTH_WHATSAPP_ROUTING_MODE = 'modo_invalido';
+      assert.equal(sendConfig(STORE_DEV_1), null);
+
+      // Env automatic + sem registro DB => #133 preservado
+      process.env.CENTRAL_AUTH_WHATSAPP_ROUTING_MODE = 'automatic';
+      assert.ok(sendConfig(STORE_DEV_1));
+      const noRowMode = await resolveEffectiveWhatsappRoutingMode(
+        {
+          from: () => ({
+            select: () => ({
+              eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }),
+            }),
+          }),
+        },
+        process.env,
+      );
+      assert.equal(noRowMode, 'automatic');
+
+      // DB central_only suprime whatsappCheckoutAvailable mesmo com env automatic
+      const fakeSupaCentralOnly = {
+        getAdminClient: () => ({
+          from: (table: string) => ({
+            select: () => ({
+              eq: () => {
+                if (table === 'platform_central_auth_whatsapp_config') {
+                  return { maybeSingle: async () => ({ data: { routing_mode: 'central_only' }, error: null }) };
+                }
+                return {
+                  eq: () => ({
+                    maybeSingle: async () => ({
+                      data:
+                        table === 'store_whatsapp_preferences'
+                          ? { enabled: true, events: ['order_confirmed'] }
+                          : { provision_state: 'ready', operation_lease: null },
+                      error: null,
+                    }),
+                  }),
+                };
+              },
+            }),
+          }),
+          rpc: async () => {
+            throw new Error('worker must not claim/dispatch when DB routing_mode is central_only');
+          },
+        }),
+      } as any;
+      assert.equal(await whatsappCheckoutAvailable(fakeSupaCentralOnly, STORE_PROD_1, STORE_DEV_1), false);
+      await new WhatsappOutboxWorker(fakeSupaCentralOnly).tick();
+
+      // DB erro falha fechado
+      const errMode = await resolveEffectiveWhatsappRoutingMode(
+        {
+          from: () => ({
+            select: () => ({
+              eq: () => ({ maybeSingle: async () => ({ data: null, error: { message: 'db down' } }) }),
+            }),
+          }),
+        },
+        process.env,
+      );
+      assert.equal(errMode, null);
+    } finally {
+      for (const k of Object.keys(process.env)) {
+        if (!(k in saved)) delete process.env[k];
+      }
+      Object.assign(process.env, saved);
+    }
+  });
+});
+
+test('P0 IP confiável do BFF ignora X-Forwarded-For arbitrário e valida HMAC + timestamp', () => {
+  const secret = 'super-secret-bff-internal-key-1234';
+  const ts = String(Date.now());
+  const sig = createHmac('sha256', secret).update(`${ts}:198.51.100.42`, 'utf8').digest('hex');
+
+  assert.equal(
+    resolveTrustedConsumerClientIp(
+      {
+        ip: '10.0.0.5',
+        headers: {
+          'x-forwarded-for': '203.0.113.99',
+          'x-pedehub-bff-client-ip': '198.51.100.42',
+          'x-pedehub-bff-ts': ts,
+          'x-pedehub-bff-sig': sig,
+        },
+      },
+      secret,
+    ),
+    '198.51.100.42',
+  );
+
+  // Assinatura adulterada ou XFF sem HMAC cai no req.ip
+  assert.equal(
+    resolveTrustedConsumerClientIp(
+      {
+        ip: '10.0.0.5',
+        headers: {
+          'x-forwarded-for': '203.0.113.99',
+          'x-pedehub-bff-client-ip': '198.51.100.42',
+          'x-pedehub-bff-ts': ts,
+          'x-pedehub-bff-sig': '0'.repeat(64),
+        },
+      },
+      secret,
+    ),
+    '10.0.0.5',
+  );
+});
+
+test('P1 verifyLinkPhoneOtp retorna 400 (OTP_INVALID/OTP_EXPIRED/OTP_LOCKED) e nunca 401; hook falha fechado se finish falhar', async () => {
+  const makeFakeAdmin = (beginOutcome: string, finishSentResult = { data: true, error: null as any }) => ({
+    from: (table: string) => {
+      if (table === 'stores') {
+        const chain: any = {
+          select: () => chain,
+          eq: () => chain,
+          maybeSingle: async () => ({ data: { id: STORE_PROD_1, tenant_id: STORE_DEV_1 }, error: null }),
+        };
+        return chain;
+      }
+      return {};
+    },
+    rpc: async (fn: string, args: any) => {
+      if (fn === 'begin_consumer_phone_otp_verification') {
+        return { data: { outcome: beginOutcome, id: STORE_PROD_2 }, error: null };
+      }
+      if (fn === 'claim_consumer_phone_otp_dispatch') {
+        return { data: { outcome: 'authorized', id: STORE_PROD_2, storeId: STORE_PROD_1, phone: '5513999990000' }, error: null };
+      }
+      if (fn === 'finish_consumer_phone_otp_dispatch' && args?.p_state === 'sent') {
+        return finishSentResult;
+      }
+      return { data: true, error: null };
+    },
+  });
+
+  const svcLocked = new ConsumerAuthService(
+    { getAdminClient: () => makeFakeAdmin('locked') } as any,
+    fakeConfig({}),
+    { isAvailableForStore: async () => true } as any,
+  );
+  await assert.rejects(
+    svcLocked.verifyLinkPhoneOtp(
+      { id: STORE_DEV_1, authUserId: STORE_PROD_2, email: 'a@b.com', fullName: 'A', phone: null, accessToken: 'tok', sessionId: STORE_DEV_1 },
+      { phone: '5513999990000', code: '123456', tenantSlug: 't1', storeSlug: 's1' },
+    ),
+    (err: any) => err?.getStatus?.() === 400 && err?.getResponse?.()?.code === 'OTP_LOCKED',
+  );
+
+  // Hook: se persistência de 'sent' retornar false, NUNCA retorna 200
+  const secretRaw = Buffer.from('hook-secret-bytes-1234567890');
+  const nowMs = Date.now();
+  const ts = String(Math.floor(nowMs / 1000));
+  const msgId = 'msg_persist_fail';
+  const body = JSON.stringify({ user: { id: STORE_DEV_1, phone: '5513999990000' }, sms: { otp: '654321', phone: '5513999990000' } });
+  const sig = createHmac('sha256', secretRaw).update(`${msgId}.${ts}.${body}`, 'utf8').digest('base64');
+
+  const hookEnv = { GOTRUE_HOOK_SEND_SMS_SECRETS: `v1,whsec_${secretRaw.toString('base64')}` };
+  const central = new CentralAuthWhatsappService(
+    fakeDbWithConfigRow({ data: null, error: null }),
+    fakeConfig(hookEnv),
+  );
+  (central as any).dispatchOtp = async () => ({ state: 'accepted', providerMessageId: 'MSG_OK' });
+  const hookSvc = new ConsumerAuthService(
+    { getAdminClient: () => makeFakeAdmin('ok', { data: false, error: null }) } as any,
+    fakeConfig(hookEnv),
+    central,
+  );
+  await assert.rejects(
+    hookSvc.handleGotrueSendSmsHook(
+      { 'webhook-id': msgId, 'webhook-timestamp': ts, 'webhook-signature': `v1,${sig}` },
+      body,
+    ),
+    (err: any) => err?.getStatus?.() === 503,
   );
 });

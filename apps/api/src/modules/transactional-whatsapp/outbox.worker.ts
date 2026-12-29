@@ -2,6 +2,10 @@ import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/commo
 import { randomUUID } from 'node:crypto';
 import { whatsappEventSchema, type WhatsappEvent } from '@saas/contracts';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
+import {
+  resolveAllowedSenderForPurpose,
+  resolveEffectiveWhatsappRoutingMode,
+} from '../central-auth-whatsapp/channel-routing.policy.js';
 import { sendConfig, whatsappEntitled } from './activation.js';
 import { openConnectionToken, pilotStoreIdsFor } from './connection.js';
 import { EvolutionGoAdapter } from './evolution-go.adapter.js';
@@ -39,12 +43,16 @@ export class WhatsappOutboxWorker implements OnModuleInit,OnModuleDestroy {
   }
   private async runOne(ids:string[]){
     const db=this.supabase.getAdminClient(),lease=randomUUID();
+    const preMode=await resolveEffectiveWhatsappRoutingMode(db,process.env);
+    if (!preMode || resolveAllowedSenderForPurpose(preMode,'store_order_transactional')!=='store') return;
     const claim=await db.rpc('whatsapp_claim_next',{p_store_ids:ids,p_lease:lease});
     if(claim.error)throw new Error('Claim failed');
     if(!claim.data)return;
     const row=claim.data as DispatchRow;
     const allowed=async()=>{
       if(this.stopped||!ids.includes(row.store_id)||!sendConfig(row.store_id)||!await whatsappEntitled(this.supabase,row.tenant_id))return false;
+      const mode=await resolveEffectiveWhatsappRoutingMode(db,process.env);
+      if(!mode||resolveAllowedSenderForPurpose(mode,'store_order_transactional')!=='store')return false;
       const check=await db.rpc('whatsapp_dispatch_allowed',{p_id:row.id,p_lease:lease,p_store_id:row.store_id,p_instance_id:row.instance_id});
       return !check.error&&check.data===true;
     };

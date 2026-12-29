@@ -247,6 +247,7 @@ async function startStack(opts = {}) {
     docker(['run', '-d', '--name', names.pg, '--network', names.network, '--network-alias', 'db', '-p', `127.0.0.1:${pgPort}:5432`,
       '--memory', '1500m', '--tmpfs', '/var/lib/postgresql/data:rw,size=1g', '-e', `POSTGRES_PASSWORD=${DB_PASSWORD}`, IMAGES.postgres]);
     stack.pgPort = pgPort;
+    stack.pgContainer = names.pg;
     let stable = 0;
     for (let i = 0; i < 120 && stable < 3; i++) {
       try {

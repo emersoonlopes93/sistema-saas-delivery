@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import type { WhatsappChannelRoutingMode } from '@saas/contracts';
+import { normalizeBrazilianMobileDigits, type WhatsappChannelRoutingMode } from '@saas/contracts';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { decryptIntegrationSecret } from '../integrations/integration-secrets.crypto.js';
@@ -13,6 +13,7 @@ import {
 } from './channel-routing.policy.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const INSTANCE_ID_RE = /^[a-zA-Z0-9_-]{1,100}$/;
 
 export type CentralAuthUnavailableReason =
   | 'invalid_store'
@@ -27,6 +28,10 @@ export type CentralAuthUnavailableReason =
   | 'invalid_credentials'
   | 'global_key_forbidden'
   | 'incomplete_config'
+  | 'incomplete_identity'
+  | 'identity_unverified'
+  | 'store_instance_collision'
+  | 'cross_env_collision'
   | 'invalid_provider_url';
 
 export type CentralAuthResolution =
@@ -35,10 +40,10 @@ export type CentralAuthResolution =
       environment: 'dev' | 'production';
       routingMode: WhatsappChannelRoutingMode;
       provider: 'evolution_go';
-      senderPhone: string | null;
+      senderPhone: string;
       senderLabel: string;
       baseUrl: string;
-      instanceId: string | null;
+      instanceId: string;
       token: string;
       source: 'db' | 'env';
     }
@@ -165,7 +170,7 @@ export class CentralAuthWhatsappService {
       const { data, error } = await db
         .from('platform_central_auth_whatsapp_config')
         .select(
-          'enabled, provider, routing_mode, sender_phone, sender_label, provider_base_url, instance_id, credentials_enc',
+          'enabled, provider, routing_mode, sender_phone, sender_label, provider_base_url, instance_id, credentials_enc, identity_verified_at',
         )
         .eq('environment', appEnv)
         .maybeSingle();
@@ -187,6 +192,7 @@ export class CentralAuthWhatsappService {
     let senderPhone: string | null = null;
     let senderLabel = 'PedeHub';
     let source: 'db' | 'env' = 'env';
+    let identityVerified = false;
 
     if (dbRow !== null) {
       source = 'db';
@@ -213,6 +219,7 @@ export class CentralAuthWhatsappService {
       instanceId = typeof dbRow.instance_id === 'string' && dbRow.instance_id.trim() ? dbRow.instance_id.trim() : null;
       senderPhone = typeof dbRow.sender_phone === 'string' && dbRow.sender_phone.trim() ? dbRow.sender_phone.trim() : null;
       senderLabel = typeof dbRow.sender_label === 'string' && dbRow.sender_label.trim() ? dbRow.sender_label.trim() : 'PedeHub';
+      identityVerified = typeof dbRow.identity_verified_at === 'string' && dbRow.identity_verified_at.trim().length > 0;
 
       if (typeof dbRow.credentials_enc !== 'string' || !dbRow.credentials_enc.trim()) {
         return { available: false, reason: 'invalid_credentials', routingMode: dbRoutingMode };
@@ -241,6 +248,7 @@ export class CentralAuthWhatsappService {
       token = this.getEnv('CENTRAL_AUTH_WHATSAPP_TOKEN')?.trim() || null;
       senderPhone = this.getEnv('CENTRAL_AUTH_WHATSAPP_SENDER_PHONE')?.trim() || null;
       senderLabel = this.getEnv('CENTRAL_AUTH_WHATSAPP_SENDER_LABEL')?.trim() || 'PedeHub';
+      identityVerified = this.getEnv('CENTRAL_AUTH_WHATSAPP_DEDICATED_INSTANCE_VERIFIED')?.trim() === 'true';
     }
 
     if (!baseUrl) {
@@ -249,9 +257,54 @@ export class CentralAuthWhatsappService {
     if (!token || !token.trim()) {
       return { available: false, reason: 'incomplete_config', routingMode: effectiveRoutingMode };
     }
+    const normalizedSenderPhone = normalizeBrazilianMobileDigits(senderPhone ?? '');
+    if (!instanceId || !INSTANCE_ID_RE.test(instanceId) || !normalizedSenderPhone) {
+      return { available: false, reason: 'incomplete_identity', routingMode: effectiveRoutingMode };
+    }
+    if (!identityVerified) {
+      return { available: false, reason: 'identity_unverified', routingMode: effectiveRoutingMode };
+    }
     if (globalKey && token.trim() === globalKey) {
       this.logger.warn('Central auth WhatsApp rejected global Evolution Go key.');
       return { available: false, reason: 'global_key_forbidden', routingMode: effectiveRoutingMode };
+    }
+
+    try {
+      const db = this.supabase.getAdminClient();
+      const storeConnPromise = UUID_RE.test(instanceId)
+        ? db.from('store_whatsapp_connections').select('store_id').eq('instance_id', instanceId).limit(1)
+        : Promise.resolve({ data: [], error: null });
+      const [storeConnRes, otherEnvRes] = await Promise.all([
+        storeConnPromise,
+        db
+          .from('platform_central_auth_whatsapp_config')
+          .select('environment, instance_id, sender_phone')
+          .neq('environment', appEnv),
+      ]);
+      if (storeConnRes.error || otherEnvRes.error) {
+        this.logger.warn('Central auth WhatsApp isolation check failed; failing closed.');
+        return { available: false, reason: 'db_error', routingMode: effectiveRoutingMode };
+      }
+      if (Array.isArray(storeConnRes.data) && storeConnRes.data.length > 0) {
+        this.logger.warn('Central auth WhatsApp blocked: instance_id matches a store connection.');
+        return { available: false, reason: 'store_instance_collision', routingMode: effectiveRoutingMode };
+      }
+      const otherRows = Array.isArray(otherEnvRes.data) ? otherEnvRes.data : [];
+      for (const row of otherRows) {
+        const otherInstance = typeof row?.instance_id === 'string' ? row.instance_id.trim().toLowerCase() : '';
+        const otherPhone = normalizeBrazilianMobileDigits(
+          typeof row?.sender_phone === 'string' ? row.sender_phone : '',
+        );
+        if (
+          (otherInstance && otherInstance === instanceId.toLowerCase()) ||
+          (otherPhone && otherPhone === normalizedSenderPhone)
+        ) {
+          this.logger.warn('Central auth WhatsApp blocked: cross-environment identity collision.');
+          return { available: false, reason: 'cross_env_collision', routingMode: effectiveRoutingMode };
+        }
+      }
+    } catch {
+      return { available: false, reason: 'db_error', routingMode: effectiveRoutingMode };
     }
 
     try {
@@ -266,7 +319,7 @@ export class CentralAuthWhatsappService {
       environment: appEnv,
       routingMode: effectiveRoutingMode,
       provider: 'evolution_go',
-      senderPhone,
+      senderPhone: normalizedSenderPhone,
       senderLabel,
       baseUrl,
       instanceId,
@@ -380,6 +433,11 @@ export class CentralAuthWhatsappService {
       storeId: 'central-auth',
       phone: input.phone,
       text: message,
+      timeoutMs: 3500,
+      expectedIdentity: {
+        instanceId: cfg.instanceId,
+        senderPhone: cfg.senderPhone,
+      },
     });
 
     if (result.state === 'uncertain') {

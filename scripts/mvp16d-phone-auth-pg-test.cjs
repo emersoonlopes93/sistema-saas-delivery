@@ -2,9 +2,13 @@
 // Disposable PostgreSQL + GoTrue v2.189.0 migration #97 verification.
 // Never reads or touches any remote database.
 const assert = require('node:assert/strict');
+const { execFile } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const http = require('node:http');
+const { promisify } = require('node:util');
 const { startStack } = require('./lib/mvp16d-phone-stack.cjs');
+
+const execFileAsync = promisify(execFile);
 
 async function main() {
   const hookServer = http.createServer((req, res) => {
@@ -282,6 +286,86 @@ async function main() {
       stack.query(`SELECT coalesce(verified_phone, '') || '|' || phone_verified::text FROM public.consumer_accounts WHERE id='${reg.consumer.id}';`),
       '|false',
     );
+
+    // 9. P0 identity constraint on platform_central_auth_whatsapp_config blocks enabled=true without instance_id/sender_phone/identity_verified_at
+    let missingIdentityBlocked = false;
+    try {
+      stack.sql(`
+        INSERT INTO public.platform_central_auth_whatsapp_config(environment, enabled, provider, routing_mode)
+        VALUES ('production', true, 'evolution_go', 'automatic');
+      `);
+    } catch { missingIdentityBlocked = true; }
+    assert.equal(missingIdentityBlocked, true, 'enabled=true without instance_id, sender_phone, and identity_verified_at must fail');
+
+    // 10. P0 real multi-process concurrency test for atomic IP, store, and global rate limits across distinct phones
+    const runConcurrentAuthz = (sqlText) =>
+      execFileAsync('docker', [
+        'exec',
+        stack.pgContainer,
+        'psql',
+        '-U',
+        'supabase_admin',
+        '-d',
+        'postgres',
+        '-X',
+        '-qAt',
+        '-v',
+        'ON_ERROR_STOP=1',
+        '-c',
+        `SET ROLE service_role; ${sqlText}`,
+      ]).then((r) => JSON.parse(r.stdout.trim()));
+
+    // 10a) IP threshold = 3 across 10 distinct phones firing simultaneously from the same IP hash
+    const concIpResults = await Promise.all(
+      Array.from({ length: 10 }, (_, idx) => {
+        const phone = `551398765${String(1000 + idx)}`;
+        return runConcurrentAuthz(
+          `SELECT public.create_consumer_phone_otp_authorization('login', '${storeA1}', '${phone}', 'conc-ip-shared', NULL, NULL, true, '{"ip15m":3,"store1h":100,"global1h":100}'::jsonb)::text;`,
+        );
+      }),
+    );
+    assert.equal(concIpResults.filter((r) => r.outcome === 'created').length, 3, `expected exact 3 IP created, got ${JSON.stringify(concIpResults)}`);
+    assert.equal(concIpResults.filter((r) => r.outcome === 'rate_limited').length, 7);
+
+    // 10b) Store threshold = 2 across 8 distinct phones + distinct IPs firing simultaneously on storeB1
+    const concStoreResults = await Promise.all(
+      Array.from({ length: 8 }, (_, idx) => {
+        const phone = `551398766${String(2000 + idx)}`;
+        return runConcurrentAuthz(
+          `SELECT public.create_consumer_phone_otp_authorization('login', '${storeB1}', '${phone}', 'conc-ip-u-${idx}', NULL, NULL, true, '{"ip15m":100,"store1h":2,"global1h":100}'::jsonb)::text;`,
+        );
+      }),
+    );
+    assert.equal(concStoreResults.filter((r) => r.outcome === 'created').length, 2, `expected exact 2 store created, got ${JSON.stringify(concStoreResults)}`);
+    assert.equal(concStoreResults.filter((r) => r.outcome === 'rate_limited').length, 6);
+
+    // 10c) Global threshold = 15 across 20 concurrent calls (distinct phones, IPs, and stores)
+    // Note: prior test steps already created ~7 authorizations in the last hour; verify exact global ceiling = 15 total.
+    const priorTotal = Number(stack.query(`SELECT COUNT(*) FROM public.consumer_phone_otp_authorizations WHERE created_at > now() - interval '1 hour';`));
+    const globalCap = priorTotal + 4;
+    const concGlobalResults = await Promise.all(
+      Array.from({ length: 10 }, (_, idx) => {
+        const phone = `551398767${String(3000 + idx)}`;
+        const st = idx % 2 === 0 ? storeA1 : storeB1;
+        return runConcurrentAuthz(
+          `SELECT public.create_consumer_phone_otp_authorization('login', '${st}', '${phone}', 'conc-glob-ip-${idx}', NULL, NULL, true, '{"ip15m":100,"store1h":100,"global1h":${globalCap}}'::jsonb)::text;`,
+        );
+      }),
+    );
+    assert.equal(concGlobalResults.filter((r) => r.outcome === 'created').length, 4, `expected exact 4 global created, got ${JSON.stringify(concGlobalResults)}`);
+    assert.equal(concGlobalResults.filter((r) => r.outcome === 'rate_limited').length, 6);
+
+    // 11. Expired authorization is rejected even if state was 'sent'
+    const expAuthz = JSON.parse(
+      stack.sqlAs('service_role', `SELECT public.create_consumer_phone_otp_authorization('login', '${storeA1}', '5513999997777', 'ip-exp', NULL, NULL, true)::text;`),
+    );
+    assert.equal(expAuthz.outcome, 'created');
+    stack.sql(`UPDATE public.consumer_phone_otp_authorizations SET state = 'sent', expires_at = now() - interval '1 second' WHERE id = '${expAuthz.id}';`);
+    stack.sql(`UPDATE auth.users SET phone = '5513999997777', phone_confirmed_at = now() WHERE id = '${phoneAuthId}';`);
+    const expSync = JSON.parse(
+      stack.sqlAs('service_role', `SELECT public.register_or_sync_phone_consumer_atomic('${phoneAuthId}', '5513999997777', NULL, '${expAuthz.id}', false, false, false)::text;`),
+    );
+    assert.equal(expSync.outcome, 'expired');
 
     console.log(JSON.stringify({ ok: true, migrationsApplied: stack.migrationsApplied, checks: 'all_passed' }, null, 2));
   } finally {

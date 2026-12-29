@@ -25,7 +25,7 @@ import {
   consumerUpdatePasswordSchema,
   consumerVerifyCallbackSchema,
 } from '@saas/contracts';
-import { ConsumerAuthGuard, ConsumerAuthRateGuard } from './consumer-auth.guard.js';
+import { ConsumerAuthGuard, ConsumerAuthRateGuard, resolveTrustedConsumerClientIp } from './consumer-auth.guard.js';
 import { ConsumerAuthService } from './consumer-auth.service.js';
 
 @Controller('public/customer-auth')
@@ -132,7 +132,7 @@ export class ConsumerAuthController {
     if (!parsed.success) {
       throw new BadRequestException(parsed.error.issues[0]?.message || 'Número de celular inválido');
     }
-    const clientIp = String(req.ip || req.socket?.remoteAddress || 'unknown');
+    const clientIp = resolveTrustedConsumerClientIp(req);
     return this.consumerAuth.sendPhoneOtp(parsed.data, clientIp);
   }
 
@@ -154,7 +154,7 @@ export class ConsumerAuthController {
     if (!parsed.success) {
       throw new BadRequestException(parsed.error.issues[0]?.message || 'Número de celular inválido');
     }
-    const clientIp = String(req.ip || req.socket?.remoteAddress || 'unknown');
+    const clientIp = resolveTrustedConsumerClientIp(req);
     return this.consumerAuth.sendLinkPhoneOtp(req.consumer, parsed.data, clientIp);
   }
 

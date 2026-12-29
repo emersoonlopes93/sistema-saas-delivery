@@ -100,6 +100,7 @@ async function main() {
   const CENTRAL_TOKEN = 'central-e2e-secret-token-abc12345';
   const CENTRAL_TOKEN_V2 = 'central-e2e-rotated-token-xyz98765';
   const GLOBAL_KEY = 'evolution-global-key-forbidden-for-otp';
+  const BFF_INTERNAL_SECRET = 'bff-internal-hmac-secret-e2e-123456';
 
   const GUEST_PHONE = '13999990001';
   const GUEST_PHONE_FULL = '5513999990001';
@@ -212,11 +213,14 @@ async function main() {
         CENTRAL_AUTH_WHATSAPP_PROVIDER: 'evolution_go',
         CENTRAL_AUTH_WHATSAPP_EVOLUTION_URL: stack.provider.url,
         CENTRAL_AUTH_WHATSAPP_INSTANCE_ID: 'central-v1',
+        CENTRAL_AUTH_WHATSAPP_SENDER_PHONE: '5511999990099',
+        CENTRAL_AUTH_WHATSAPP_DEDICATED_INSTANCE_VERIFIED: 'true',
         CENTRAL_AUTH_WHATSAPP_TOKEN: CENTRAL_TOKEN,
         CENTRAL_AUTH_WHATSAPP_SENDER_LABEL: 'PedeHub',
         CENTRAL_AUTH_WHATSAPP_DEV_PILOT_STORE_IDS: `${STORE_1}, ${STORE_2}`,
         WHATSAPP_EVOLUTION_GO_GLOBAL_KEY: GLOBAL_KEY,
         GOTRUE_HOOK_SEND_SMS_SECRETS: stack.hookSecret,
+        CONSUMER_BFF_INTERNAL_SECRET: BFF_INTERNAL_SECRET,
       },
     });
 
@@ -231,6 +235,7 @@ async function main() {
         STOREFRONT_INTERNAL_API_URL: `${api.url}/api`,
         NEXT_PUBLIC_SUPABASE_URL: stack.gatewayUrl,
         NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: stack.anonKey,
+        CONSUMER_BFF_INTERNAL_SECRET: BFF_INTERNAL_SECRET,
       },
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
@@ -484,8 +489,14 @@ async function main() {
       field: 'central_auth_whatsapp_token_enc',
     });
     stack.sql(`
-      INSERT INTO public.platform_central_auth_whatsapp_config(environment, enabled, provider, routing_mode, sender_label, provider_base_url, instance_id, credentials_enc)
-      VALUES ('dev', true, 'evolution_go', 'automatic', 'PedeHubV2', '${stack.provider.url}', 'central-v2', '${encV2}');
+      INSERT INTO public.platform_central_auth_whatsapp_config(
+        environment, enabled, provider, routing_mode, sender_phone, sender_label,
+        provider_base_url, instance_id, credentials_enc, identity_verified_at, identity_verified_by
+      )
+      VALUES (
+        'dev', true, 'evolution_go', 'automatic', '5511999990088', 'PedeHubV2',
+        '${stack.provider.url}', 'central-v2', '${encV2}', now(), 'e2e-audit'
+      );
     `);
 
     const stAfterRotate = await fetch(`${api.url}/api/public/customer-auth/phone/status?tenantSlug=piloto-dois&storeSlug=loja-dois`).then((r) => r.json());
@@ -515,6 +526,19 @@ async function main() {
     const sendCall = stack.provider.calls.find((c) => c.path === '/send/text');
     assert.equal(sendCall.apikey, CENTRAL_TOKEN_V2, 'rotated DB token must be used live without rebuild');
     assert.match(sendCall.body.text, /PedeHubV2/);
+
+    // P1: Wrong link OTP must return 400 (not 401), preserve session/cookies, consume only 1 attempt, and allow retry
+    const wrongOtpCode = otpLegacy === '000000' ? '111111' : '000000';
+    await legacyPage.getByTestId('link-phone-section').getByPlaceholder('Código de 6 dígitos').fill(wrongOtpCode);
+    const wrongLinkResPromise = legacyPage.waitForResponse(
+      (r) => r.url().includes('/api/consumer/auth/phone/link/verify-otp') && r.request().method() === 'POST',
+    );
+    await legacyPage.getByTestId('link-phone-section').getByRole('button', { name: /Confirmar número/i }).click();
+    const wrongLinkRes = await wrongLinkResPromise;
+    assert.equal(wrongLinkRes.status(), 400, `Wrong link OTP must return 400, got ${wrongLinkRes.status()}`);
+    await legacyPage.getByTestId('link-phone-section').waitFor({ state: 'visible', timeout: 5000 });
+    const meStillAuthed = await legacyPage.evaluate(async () => (await fetch('/api/consumer/portal/me', { credentials: 'same-origin' })).status);
+    assert.equal(meStillAuthed, 200, 'Session must remain intact after wrong link OTP');
 
     await legacyPage.getByTestId('link-phone-section').getByPlaceholder('Código de 6 dígitos').fill(otpLegacy);
     await legacyPage.getByTestId('link-phone-section').getByRole('button', { name: /Confirmar número/i }).click();
