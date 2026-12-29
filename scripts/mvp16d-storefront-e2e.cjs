@@ -852,21 +852,80 @@ async function main() {
     assert.equal(await page.locator('input[name="name"]').inputValue(), 'Visitante E2E');
     assert.equal(await page.locator('input[name="phone"]').inputValue(), '11999990001');
     await page.getByRole('button', { name: /Fechar checkout/i }).click();
+    await page.locator('dialog.checkout-sheet input[name="name"]').waitFor({ state: 'detached' });
+    await page.locator('dialog.checkout-sheet input[name="phone"]').waitFor({ state: 'detached' });
     await mobileProfileTrigger.click();
     await page.getByRole('button', { name: 'Sair deste dispositivo' }).click();
     await page.locator('.portal-auth-tabs').waitFor();
     await page.getByRole('button', { name: 'Fechar portal' }).click();
     assert.equal((await context390.cookies()).some(cookie => cookie.name === 'pedehub_device_profile'), false);
     // Opt-out on a shared browser never installs a new device capability.
-    await page.getByRole('button', { name: /Sacola \(1\)/i }).click();
-    await page.getByRole('button', { name: 'Finalizar pedido' }).click();
-    await page.locator('input[name="name"]').fill('Visitante Compartilhado');
-    await page.locator('input[name="phone"]').fill('11999990001');
-    await page.getByLabel('Lembrar meus dados e pedidos neste dispositivo').uncheck();
-    await page.getByRole('button', { name: 'Confirmar pedido' }).click();
-    await page.getByText('Seu pedido foi enviado para a loja.').waitFor();
-    assert.equal((await context390.cookies()).some(cookie => cookie.name === 'pedehub_device_profile'), false);
-    await page.getByRole('button', { name: 'Voltar ao cardápio' }).click();
+    // Wait for the actual guest identity and the fresh checkout, not an old form
+    // that may still exist while the dialog is opening / configuration reloads.
+    const checkoutRequests = [];
+    const checkoutResponse = response => {
+      const pathname = new URL(response.url()).pathname;
+      if (/\/public\/menu\/kigula-delivery\/kigula-delivery\/(checkout|orders)$/.test(pathname) || pathname === deviceEndpoint) {
+        checkoutRequests.push({ pathname, method: response.request().method(), status: response.status() });
+      }
+    };
+    page.on('response', checkoutResponse);
+    try {
+      const guestTrigger = page.getByRole('navigation', { name: 'Navegação rápida' })
+        .getByRole('button', { name: 'Entrar', exact: true });
+      await guestTrigger.waitFor({ state: 'visible' });
+      assert.equal((await page.evaluate(async path => (await fetch(path)).json(), deviceEndpoint)).profile, null);
+      await page.getByRole('button', { name: /Sacola \(1\)/i }).click();
+      const [freshCheckout] = await Promise.all([
+        page.waitForResponse(response => response.request().method() === 'GET' &&
+          new URL(response.url()).pathname.endsWith('/public/menu/kigula-delivery/kigula-delivery/checkout')),
+        page.getByRole('button', { name: 'Finalizar pedido' }).click(),
+      ]);
+      assert.equal(freshCheckout.status(), 200);
+      const checkout = page.locator('dialog.checkout-sheet[open]');
+      const name = checkout.locator('input[name="name"]');
+      const phone = checkout.locator('input[name="phone"]');
+      await name.waitFor({ state: 'visible' });
+      assert.equal(await name.inputValue(), '', 'Previous customer name must not survive logout/reopen');
+      assert.equal(await phone.inputValue(), '', 'Previous customer phone must not survive logout/reopen');
+      await name.fill('Visitante Compartilhado');
+      await phone.fill('11999990001');
+      const remember = checkout.getByLabel('Lembrar meus dados e pedidos neste dispositivo');
+      await remember.uncheck();
+      assert.equal(await remember.isChecked(), false);
+      assert.equal(await name.inputValue(), 'Visitante Compartilhado');
+      assert.equal(await phone.inputValue(), '11999990001');
+      assert.deepEqual(await checkout.locator('form').evaluate(form => [...form.elements]
+        .filter(el => el.willValidate && !el.validity.valid)
+        .map(el => ({ name: el.name, message: el.validationMessage }))), [], 'Checkout must be natively valid before submit');
+      const [orderResponse] = await Promise.all([
+        page.waitForResponse(response => response.request().method() === 'POST' &&
+          new URL(response.url()).pathname.endsWith('/public/menu/kigula-delivery/kigula-delivery/orders')),
+        checkout.getByRole('button', { name: 'Confirmar pedido' }).click(),
+      ]);
+      assert.equal(orderResponse.status(), 200, 'Opt-out must not block the order');
+      assert.deepEqual(orderResponse.request().postDataJSON().customer, { name: 'Visitante Compartilhado', phone: '11999990001' });
+      await checkout.getByText('Seu pedido foi enviado para a loja.').waitFor();
+      assert.ok(checkoutRequests.some(response => response.pathname === deviceEndpoint && response.method === 'DELETE' && response.status === 200), 'Opt-out must clear the device capability');
+      assert.ok(!checkoutRequests.some(response => response.pathname === deviceEndpoint && response.method === 'POST'), 'Opt-out must not exchange the ticket');
+      assert.equal((await context390.cookies()).some(cookie => cookie.name === 'pedehub_device_profile'), false);
+      await checkout.getByRole('button', { name: 'Voltar ao cardápio' }).click();
+      console.log('DEVICE_PROFILE_BROWSER_OPT_OUT_PASS');
+    } catch (error) {
+      const diagnostics = await page.evaluate(() => {
+        const checkout = document.querySelector('dialog.checkout-sheet');
+        return { open: checkout?.open, text: checkout?.innerText,
+          fields: [...(checkout?.querySelectorAll('input,select,textarea') || [])].map(el => ({
+            name: el.name, valid: el.validity.valid, message: el.validationMessage,
+            ...(el.type === 'checkbox' || el.type === 'radio' ? { checked: el.checked } : {}),
+          })) };
+      }).catch(() => null);
+      console.error('DEVICE_PROFILE_BROWSER_OPT_OUT_DIAGNOSTICS', JSON.stringify({ checkoutRequests, diagnostics, consoleErrors }));
+      await page.screenshot({ path: path.join(screenshotDir, 'device-profile-opt-out-failure.png') }).catch(() => {});
+      throw error;
+    } finally {
+      page.off('response', checkoutResponse);
+    }
 
     // Share / QR modal: the compact header keeps a single accessible trigger.
     const shareButton = page.getByRole('button', { name: 'Compartilhar / QR Code', exact: true });

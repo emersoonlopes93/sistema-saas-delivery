@@ -282,6 +282,11 @@ export function CheckoutPanel({
       quoteAbortRef.current?.abort();
       addressRevisionRef.current += 1;
       if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+      // Do not expose the previous checkout or its uncontrolled customer inputs
+      // on reopen while the new checkout configuration is still being loaded.
+      setConfig(null);
+      setAvailabilityStatus("loading");
+      setConfirmed(null);
       return;
     }
     setConfig(null);
@@ -1100,7 +1105,7 @@ export function CheckoutPanel({
           {...{ view: "checkout" }}
         />
       )}
-      {confirmed ? (
+      {!open ? null : confirmed ? (
         <div className="sheet-inner checkout-form">
           <div className="sheet-head">
             <div>
