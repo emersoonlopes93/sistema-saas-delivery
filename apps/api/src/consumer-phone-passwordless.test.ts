@@ -26,9 +26,15 @@ import { resolveTrustedConsumerClientIp } from './modules/consumer-portal/consum
 import { ConsumerAuthService } from './modules/consumer-portal/consumer-auth.service.js';
 import { ConsumerPortalService } from './modules/consumer-portal/consumer-portal.service.js';
 import { encryptIntegrationSecret } from './modules/integrations/integration-secrets.crypto.js';
-import { sendConfig, whatsappCheckoutAvailable } from './modules/transactional-whatsapp/activation.js';
+import {
+  sendConfig,
+  transactionalSendAllowed,
+  whatsappCheckoutAvailable,
+} from './modules/transactional-whatsapp/activation.js';
 import { EvolutionGoAdapter } from './modules/transactional-whatsapp/evolution-go.adapter.js';
-import { WhatsappOutboxWorker } from './modules/transactional-whatsapp/outbox.worker.js';
+import { pilotStoreIds, WhatsappOutboxWorker } from './modules/transactional-whatsapp/outbox.worker.js';
+import { sealConnectionToken } from './modules/transactional-whatsapp/connection.js';
+import { TransactionalWhatsappService } from './modules/transactional-whatsapp/whatsapp.controller.js';
 
 const STORE_DEV_1 = '11111111-1111-4111-8111-111111111111';
 const STORE_PROD_1 = '22222222-2222-4222-8222-222222222222';
@@ -140,8 +146,8 @@ test('política de roteamento de canais NUNCA autoriza remetente do lojista para
   assert.throws(() => assertNeverStoreSenderForAuth('store'));
 });
 
-test('sendConfig transacional respeita central_only sem afetar automatic/store_only', () => {
-  withEncryptionKey(() => {
+test('sendConfig não bloqueia antecipadamente por central_only (delega à política efetiva) mas falha fechado em env inválido', async () => {
+  await withEncryptionKey(() => {
     const keys = [
       'APP_ENV',
       'WHATSAPP_CONNECTIONS_ENABLED',
@@ -171,8 +177,14 @@ test('sendConfig transacional respeita central_only sem afetar automatic/store_o
       assert.ok(sendConfig(STORE_DEV_1));
       process.env.CENTRAL_AUTH_WHATSAPP_ROUTING_MODE = 'store_only';
       assert.ok(sendConfig(STORE_DEV_1));
+      // central_only no env NÃO pode bloquear sendConfig/pilotStoreIds antecipadamente antes de consultar o banco
       process.env.CENTRAL_AUTH_WHATSAPP_ROUTING_MODE = 'central_only';
+      assert.ok(sendConfig(STORE_DEV_1));
+      assert.deepEqual(pilotStoreIds(), [STORE_DEV_1]);
+      // Valor sintaticamente inválido no env sempre falha fechado
+      process.env.CENTRAL_AUTH_WHATSAPP_ROUTING_MODE = 'invalid_mode';
       assert.equal(sendConfig(STORE_DEV_1), null);
+      assert.deepEqual(pilotStoreIds(), []);
     } finally {
       for (const [k, v] of Object.entries(saved)) {
         if (v === undefined) delete process.env[k];
@@ -596,7 +608,7 @@ test('P1 roteamento unificado: env inválido falha fechado, DB central_only supr
                     maybeSingle: async () => ({
                       data:
                         table === 'store_whatsapp_preferences'
-                          ? { enabled: true, events: ['order_confirmed'] }
+                          ? { enabled: true, events: ['accepted'] }
                           : { provision_state: 'ready', operation_lease: null },
                       error: null,
                     }),
@@ -673,66 +685,227 @@ test('P0 IP confiável do BFF ignora X-Forwarded-For arbitrário e valida HMAC +
     );
 });
 
-test('P1 matriz completa de roteamento: evaluateWhatsappRoutingMode, resolveEffectiveWhatsappRoutingMode e resolveConfigForStore concordam em todas as combinações', async () => {
+test('P1 matriz completa de roteamento nos consumidores reais (CentralAuth, Checkout, Worker, Controller/transactionalSendAllowed e pilotStoreIds)', async () => {
   await withEncryptionKey(async () => {
-    const enc = encryptIntegrationSecret('central-matrix-token-12345', {
-      tenantId: 'platform',
-      storeId: 'central-auth:production',
-      provider: 'central-auth:inst-matrix',
-      field: 'central_auth_whatsapp_token_enc',
-    });
-    const modes: Array<string | undefined> = ['automatic', 'store_only', 'central_only', undefined, 'invalid_mode'];
-    const dbCases: Array<{ label: string; row: any; err: any; expectedFor: (envM: string | null) => string | null }> = [
-      { label: 'no_row', row: null, err: null, expectedFor: (envM) => envM },
-      { label: 'db_automatic', row: { routing_mode: 'automatic' }, err: null, expectedFor: (envM) => (envM ? 'automatic' : null) },
-      { label: 'db_store_only', row: { routing_mode: 'store_only' }, err: null, expectedFor: (envM) => (envM ? 'store_only' : null) },
-      { label: 'db_central_only', row: { routing_mode: 'central_only' }, err: null, expectedFor: (envM) => (envM ? 'central_only' : null) },
-      { label: 'db_invalid', row: { routing_mode: 'bogus' }, err: null, expectedFor: () => null },
-      { label: 'db_error', row: null, err: { message: 'timeout' }, expectedFor: () => null },
-    ];
+    const savedEnv = { ...process.env };
+    try {
+      const enc = encryptIntegrationSecret('central-matrix-token-12345', {
+        tenantId: 'platform',
+        storeId: 'central-auth:production',
+        provider: 'central-auth:inst-matrix',
+        field: 'central_auth_whatsapp_token_enc',
+      });
+      const modes: Array<string | undefined> = ['automatic', 'store_only', 'central_only', undefined, 'invalid_mode'];
+      const dbCases: Array<{ label: string; row: any; err: any; expectedFor: (envM: string | null) => string | null }> = [
+        { label: 'no_row', row: null, err: null, expectedFor: (envM) => envM },
+        { label: 'db_automatic', row: { routing_mode: 'automatic' }, err: null, expectedFor: (envM) => (envM ? 'automatic' : null) },
+        { label: 'db_store_only', row: { routing_mode: 'store_only' }, err: null, expectedFor: (envM) => (envM ? 'store_only' : null) },
+        { label: 'db_central_only', row: { routing_mode: 'central_only' }, err: null, expectedFor: (envM) => (envM ? 'central_only' : null) },
+        { label: 'db_invalid', row: { routing_mode: 'bogus' }, err: null, expectedFor: () => null },
+        { label: 'db_error', row: null, err: { message: 'timeout' }, expectedFor: () => null },
+      ];
 
-    for (const envRaw of modes) {
-      const envM = parseWhatsappRoutingMode(envRaw);
-      for (const c of dbCases) {
-        const expected = c.expectedFor(envM);
-        const evalRes = evaluateWhatsappRoutingMode(envRaw, c.row, c.err);
-        assert.equal(evalRes, expected, `evaluate mismatch env=${String(envRaw)} db=${c.label}`);
+      for (const envRaw of modes) {
+        Object.assign(process.env, {
+          APP_ENV: 'production',
+          MAINTENANCE_MODE: 'false',
+          STOREFRONT_URL: 'https://menu.pedehub.test/',
+          WHATSAPP_CONNECTIONS_ENABLED: 'true',
+          WHATSAPP_SEND_ENABLED: 'true',
+          WHATSAPP_WORKER_ENABLED: 'true',
+          WHATSAPP_PROD_PILOT_STORE_IDS: STORE_PROD_1,
+          WHATSAPP_EVOLUTION_GO_URL: 'https://evo.example.test/',
+          WHATSAPP_EVOLUTION_GO_GLOBAL_KEY: 'global-key-matrix',
+        });
+        if (envRaw === undefined) delete process.env.CENTRAL_AUTH_WHATSAPP_ROUTING_MODE;
+        else process.env.CENTRAL_AUTH_WHATSAPP_ROUTING_MODE = envRaw;
 
-        const dbRowFull = c.row
-          ? {
-              enabled: true,
-              provider: 'evolution_go',
-              routing_mode: c.row.routing_mode,
-              sender_phone: '5513999990001',
-              sender_label: 'PedeHub',
-              provider_base_url: 'https://central.example.test/',
-              instance_id: 'inst-matrix',
-              credentials_enc: enc,
-              identity_verified_at: '2026-12-29T00:00:00Z',
+        const envM = parseWhatsappRoutingMode(envRaw);
+        assert.deepEqual(
+          pilotStoreIds(),
+          envM ? [STORE_PROD_1] : [],
+          `pilotStoreIds mismatch for env=${String(envRaw)}`,
+        );
+
+        for (const c of dbCases) {
+          const ctxLabel = `env=${String(envRaw)} db=${c.label}`;
+          const expected = c.expectedFor(envM);
+          const evalRes = evaluateWhatsappRoutingMode(envRaw, c.row, c.err);
+          assert.equal(evalRes, expected, `evaluate mismatch ${ctxLabel}`);
+
+          const dbRowFull = c.row
+            ? {
+                enabled: true,
+                provider: 'evolution_go',
+                routing_mode: c.row.routing_mode,
+                sender_phone: '5513999990001',
+                sender_label: 'PedeHub',
+                provider_base_url: 'https://central.example.test/',
+                instance_id: 'inst-matrix',
+                credentials_enc: enc,
+                identity_verified_at: '2026-12-29T00:00:00Z',
+              }
+            : null;
+
+          // 1) Consumidor real de OTP central: CentralAuthWhatsappService.resolveConfigForStore
+          const cfgRes = await new CentralAuthWhatsappService(
+            fakeDbWithConfigRow({ data: dbRowFull, error: c.err }),
+            fakeConfig({
+              APP_ENV: 'production',
+              MAINTENANCE_MODE: 'false',
+              CENTRAL_AUTH_WHATSAPP_ENABLED: 'true',
+              CENTRAL_AUTH_WHATSAPP_ROUTING_MODE: envRaw,
+              CENTRAL_AUTH_WHATSAPP_PROVIDER: 'evolution_go',
+              CENTRAL_AUTH_WHATSAPP_EVOLUTION_URL: 'https://central.example.test/',
+              CENTRAL_AUTH_WHATSAPP_INSTANCE_ID: 'inst-matrix',
+              CENTRAL_AUTH_WHATSAPP_SENDER_PHONE: '5513999990001',
+              CENTRAL_AUTH_WHATSAPP_DEDICATED_INSTANCE_VERIFIED: 'true',
+              CENTRAL_AUTH_WHATSAPP_TOKEN: 'central-matrix-token-12345',
+              CENTRAL_AUTH_WHATSAPP_PROD_PILOT_STORE_IDS: STORE_PROD_1,
+            }),
+          ).resolveConfigForStore(STORE_PROD_1);
+
+          const expectedCentralAvailable = expected === 'automatic' || expected === 'central_only';
+          assert.equal(cfgRes.available, expectedCentralAvailable, `CentralAuth mismatch ${ctxLabel}`);
+          assert.notEqual(resolveAllowedSenderForPurpose(evalRes, 'consumer_auth_otp'), 'store');
+
+          // 2) Consumidores reais do WhatsApp transacional:
+          //    whatsappCheckoutAvailable, transactionalSendAllowed, TransactionalWhatsappService (settings + save) e WhatsappOutboxWorker.tick() (com envio real)
+          const storeInstanceId = STORE_PROD_2;
+          const storeTokenEnc = sealConnectionToken(
+            { tenantId: STORE_DEV_1, storeId: STORE_PROD_1 },
+            storeInstanceId,
+            'store-transactional-token-1234567890123456',
+          );
+          let workerClaimCalls = 0;
+          let workerFinishState: string | null = null;
+          let providerSendCalls = 0;
+          const fakeTransactionalAdmin = {
+            from: (table: string) => {
+              if (table === 'platform_central_auth_whatsapp_config') {
+                return {
+                  select: () => ({
+                    eq: () => ({
+                      maybeSingle: async () => ({ data: c.row, error: c.err }),
+                    }),
+                  }),
+                };
+              }
+              if (table === 'subscriptions') {
+                const subChain: any = {
+                  select: () => subChain,
+                  eq: () => subChain,
+                  neq: () => subChain,
+                  order: () => subChain,
+                  limit: () => subChain,
+                  maybeSingle: async () => ({
+                    data: {
+                      id: null,
+                      status: 'active',
+                      plan_versions: { module_keys: ['orders', 'storefront'] },
+                    },
+                    error: null,
+                  }),
+                };
+                return subChain;
+              }
+              return {
+                select: () => ({
+                  eq: () => ({
+                    eq: () => ({
+                      maybeSingle: async () => ({
+                        data:
+                          table === 'store_whatsapp_preferences'
+                            ? { enabled: true, events: ['accepted'] }
+                            : { provision_state: 'ready', operation_lease: null },
+                        error: null,
+                      }),
+                    }),
+                  }),
+                }),
+              };
+            },
+            rpc: async (fn: string, args?: any) => {
+              if (fn === 'whatsapp_store_history') {
+                return { data: [], error: null };
+              }
+              if (fn === 'whatsapp_set_preferences') {
+                return { data: true, error: null };
+              }
+              if (fn === 'whatsapp_claim_next') {
+                workerClaimCalls += 1;
+                return {
+                  data: {
+                    id: STORE_OUT,
+                    tenant_id: STORE_DEV_1,
+                    store_id: STORE_PROD_1,
+                    instance_id: storeInstanceId,
+                    token_enc: storeTokenEnc,
+                    event: 'accepted',
+                    phone: '5513999990000',
+                    order_number: 101,
+                    public_token: STORE_DEV_1,
+                    store_name: 'Loja Matriz',
+                  },
+                  error: null,
+                };
+              }
+              if (fn === 'whatsapp_dispatch_allowed') {
+                return { data: true, error: null };
+              }
+              if (fn === 'whatsapp_finish_message') {
+                workerFinishState = args?.p_state ?? null;
+                return { data: true, error: null };
+              }
+              throw new Error(`unexpected RPC ${fn}`);
+            },
+          };
+          const fakeTransactionalSupa = { getAdminClient: () => fakeTransactionalAdmin } as any;
+
+          const expectedStoreTransactional = expected === 'automatic' || expected === 'store_only';
+          const checkoutAvail = await whatsappCheckoutAvailable(fakeTransactionalSupa, STORE_DEV_1, STORE_PROD_1);
+          assert.equal(checkoutAvail, expectedStoreTransactional, `whatsappCheckoutAvailable mismatch ${ctxLabel}`);
+
+          const sendAllowed = await transactionalSendAllowed(fakeTransactionalAdmin, STORE_PROD_1, process.env);
+          assert.equal(sendAllowed, expectedStoreTransactional, `transactionalSendAllowed mismatch ${ctxLabel}`);
+
+          const txService = new TransactionalWhatsappService(fakeTransactionalSupa);
+          (txService as any).connection = async () => ({ connection: 'connected' });
+          const settingsView = await txService.settings(STORE_DEV_1, STORE_PROD_1);
+          assert.equal(settingsView.activationAvailable, expectedStoreTransactional, `settings.activationAvailable mismatch ${ctxLabel}`);
+          if (expectedStoreTransactional) {
+            const savedView = await txService.save(STORE_DEV_1, STORE_PROD_1, { enabled: true, events: ['accepted'] });
+            assert.equal(savedView.activationAvailable, true, `save allowed mismatch ${ctxLabel}`);
+          } else {
+            await assert.rejects(
+              txService.save(STORE_DEV_1, STORE_PROD_1, { enabled: true, events: ['accepted'] }),
+              `save must reject when transactional routing is blocked (${ctxLabel})`,
+            );
+          }
+
+          const origFetch = globalThis.fetch;
+          globalThis.fetch = (async (input: any) => {
+            if (String(input).endsWith('/instance/status')) {
+              return Response.json({ message: 'success', data: { Connected: true, LoggedIn: true } });
             }
-          : null;
-
-        const cfgRes = await new CentralAuthWhatsappService(
-          fakeDbWithConfigRow({ data: dbRowFull, error: c.err }),
-          fakeConfig({
-            APP_ENV: 'production',
-            MAINTENANCE_MODE: 'false',
-            CENTRAL_AUTH_WHATSAPP_ENABLED: 'true',
-            CENTRAL_AUTH_WHATSAPP_ROUTING_MODE: envRaw,
-            CENTRAL_AUTH_WHATSAPP_PROVIDER: 'evolution_go',
-            CENTRAL_AUTH_WHATSAPP_EVOLUTION_URL: 'https://central.example.test/',
-            CENTRAL_AUTH_WHATSAPP_INSTANCE_ID: 'inst-matrix',
-            CENTRAL_AUTH_WHATSAPP_SENDER_PHONE: '5513999990001',
-            CENTRAL_AUTH_WHATSAPP_DEDICATED_INSTANCE_VERIFIED: 'true',
-            CENTRAL_AUTH_WHATSAPP_TOKEN: 'central-matrix-token-12345',
-            CENTRAL_AUTH_WHATSAPP_PROD_PILOT_STORE_IDS: STORE_PROD_1,
-          }),
-        ).resolveConfigForStore(STORE_PROD_1);
-
-        const expectedCentralAvailable = expected === 'automatic' || expected === 'central_only';
-        assert.equal(cfgRes.available, expectedCentralAvailable, `resolveConfig mismatch env=${String(envRaw)} db=${c.label}`);
-        assert.notEqual(resolveAllowedSenderForPurpose(evalRes, 'consumer_auth_otp'), 'store');
+            providerSendCalls += 1;
+            return Response.json({ message: 'success', data: { Info: { ID: 'MSG_TX_101' } } });
+          }) as typeof fetch;
+          try {
+            await new WhatsappOutboxWorker(fakeTransactionalSupa).tick();
+          } finally {
+            globalThis.fetch = origFetch;
+          }
+          assert.equal(workerClaimCalls, expectedStoreTransactional ? 1 : 0, `WhatsappOutboxWorker claim mismatch ${ctxLabel}`);
+          assert.equal(providerSendCalls, expectedStoreTransactional ? 1 : 0, `WhatsappOutboxWorker send mismatch ${ctxLabel}`);
+          assert.equal(workerFinishState, expectedStoreTransactional ? 'accepted' : null, `WhatsappOutboxWorker finish mismatch ${ctxLabel}`);
+        }
       }
+    } finally {
+      for (const k of Object.keys(process.env)) {
+        if (!(k in savedEnv)) delete process.env[k];
+      }
+      Object.assign(process.env, savedEnv);
     }
   });
 });
