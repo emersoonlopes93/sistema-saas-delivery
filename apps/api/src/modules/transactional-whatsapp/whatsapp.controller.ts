@@ -1,5 +1,5 @@
 import { normalizeBrazilianWhatsappPhone } from './policy.js';
-import { sendConfig } from './activation.js';
+import { transactionalSendAllowed } from './activation.js';
 import { BadRequestException, Body, Controller, Get, Header, Injectable, Param, ParseUUIDPipe, Post, Put, Req, ServiceUnavailableException, UseGuards } from '@nestjs/common';
 import { defaultWhatsappPreferences, whatsappPreferencesSchema, type WhatsappSettingsView } from '@saas/contracts';
 import { Permissions } from '@saas/permissions';
@@ -52,8 +52,11 @@ export class TransactionalWhatsappService {
     if (historyResult.error) throw new ServiceUnavailableException('Não foi possível carregar o histórico.');
     const prefs = result.data ? whatsappPreferencesSchema.parse(result.data) : defaultWhatsappPreferences;
     // Connection pilot is independent of automated message activation.
-    const connection = await this.connection(tenantId,storeId);
-    return { ...prefs, activationAvailable: !!sendConfig(storeId) && connection.connection==='connected', connection: connection.connection, history: (historyResult.data ?? []).map((item: any) => ({
+    const [connection, sendAllowed] = await Promise.all([
+      this.connection(tenantId, storeId),
+      transactionalSendAllowed(this.db, storeId),
+    ]);
+    return { ...prefs, activationAvailable: sendAllowed && connection.connection==='connected', connection: connection.connection, history: (historyResult.data ?? []).map((item: any) => ({
       id: item.id, event: item.event, state: item.state, createdAt: item.created_at,
       orderNumber: item.order_number,
     })) };
@@ -62,7 +65,7 @@ export class TransactionalWhatsappService {
   async save(tenantId: string, storeId: string, body: unknown) {
     const parsed = whatsappPreferencesSchema.safeParse(body);
     if (!parsed.success) throw new BadRequestException('Revise as opções de mensagens.');
-    if (parsed.data.enabled && (!sendConfig(storeId) || !parsed.data.events.length ||
+    if (parsed.data.enabled && (!(await transactionalSendAllowed(this.db, storeId)) || !parsed.data.events.length ||
       (await this.connection(tenantId,storeId)).connection!=='connected')) {
       throw new BadRequestException('Conecte seu WhatsApp e escolha pelo menos um aviso antes de ativar.');
     }

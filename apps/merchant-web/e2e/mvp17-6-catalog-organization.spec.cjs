@@ -1,4 +1,150 @@
 const { test, expect } = require('@playwright/test');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const DIAG_DIR = process.env.MVP17_6_DIAG_DIR || path.join(os.tmpdir(), 'mvp17-6-catalog-diagnostics');
+
+async function stabilizeResponsiveViewport(page, width, height) {
+  await page.setViewportSize({ width, height });
+  await page.waitForFunction(
+    ({ expectedWidth }) => {
+      if (window.innerWidth !== expectedWidth) return false;
+      const smMatches = window.matchMedia('(min-width: 640px)').matches;
+      if (smMatches !== (expectedWidth >= 640)) return false;
+      const links = Array.from(document.querySelectorAll('link[rel="stylesheet"]'));
+      if (links.length === 0 || links.some((l) => !l.sheet)) return false;
+      if (document.fonts && document.fonts.status !== 'loaded') return false;
+      const toolbar = document.querySelector('[data-testid="product-toolbar"]');
+      if (toolbar) {
+        const cs = window.getComputedStyle(toolbar);
+        if (cs.display !== 'flex') return false;
+        const expectedDir = expectedWidth < 640 ? 'column' : 'row';
+        if (cs.flexDirection !== expectedDir) return false;
+        const orderBtn = toolbar.querySelector(
+          'button[aria-label="Ordenar categorias"], button[aria-label="Concluir ordenação"]',
+        );
+        if (orderBtn && orderBtn.parentElement && orderBtn.parentElement !== toolbar) {
+          const rowCs = window.getComputedStyle(orderBtn.parentElement);
+          if (expectedWidth < 640) {
+            if (rowCs.display !== 'flex' || rowCs.flexWrap !== 'nowrap') return false;
+          } else if (rowCs.display !== 'contents') {
+            return false;
+          }
+        }
+      }
+      return true;
+    },
+    { expectedWidth: width },
+    { timeout: 15000 },
+  );
+  // Wait until two consecutive animation frames produce identical bounding rects (layout & reflow settled)
+  await page.evaluate(
+    () =>
+      new Promise((resolve) => {
+        const snapshot = () => {
+          const toolbar = document.querySelector('[data-testid="product-toolbar"]');
+          if (!toolbar) return String(window.innerWidth);
+          return Array.from(toolbar.querySelectorAll('button, summary, a'))
+            .map((el) => {
+              const r = el.getBoundingClientRect();
+              return `${Math.round(r.x * 100)}:${Math.round(r.y * 100)}:${Math.round(r.width * 100)}:${Math.round(r.height * 100)}`;
+            })
+            .join('|');
+        };
+        let prev = snapshot();
+        let stableFrames = 0;
+        const step = () => {
+          requestAnimationFrame(() => {
+            const cur = snapshot();
+            if (cur === prev) {
+              stableFrames += 1;
+              if (stableFrames >= 2) {
+                resolve(true);
+                return;
+              }
+            } else {
+              prev = cur;
+              stableFrames = 0;
+            }
+            step();
+          });
+        };
+        step();
+      }),
+  );
+}
+
+async function captureCatalogLayoutDiagnostics(page, testInfo, tag) {
+  try {
+    fs.mkdirSync(DIAG_DIR, { recursive: true });
+    const safeName = `${testInfo.title.replace(/[^a-z0-9]+/gi, '_').slice(0, 50)}_${tag}`;
+    const pngPath = path.join(DIAG_DIR, `${safeName}.png`);
+    const jsonPath = path.join(DIAG_DIR, `${safeName}.json`);
+    await page.screenshot({ path: pngPath, fullPage: true }).catch(() => {});
+    const dump = await page
+      .evaluate(() => {
+        const pickStyle = (el) => {
+          if (!el) return null;
+          const cs = window.getComputedStyle(el);
+          const r = el.getBoundingClientRect();
+          return {
+            tag: el.tagName,
+            ariaLabel: el.getAttribute('aria-label'),
+            className: el.className,
+            rect: { x: r.x, y: r.y, width: r.width, height: r.height, top: r.top, bottom: r.bottom },
+            computed: {
+              display: cs.display,
+              flexDirection: cs.flexDirection,
+              flexWrap: cs.flexWrap,
+              order: cs.order,
+              gap: cs.gap,
+              rowGap: cs.rowGap,
+              columnGap: cs.columnGap,
+              height: cs.height,
+              minHeight: cs.minHeight,
+              width: cs.width,
+              padding: cs.padding,
+              fontSize: cs.fontSize,
+            },
+          };
+        };
+        const toolbar = document.querySelector('[data-testid="product-toolbar"]');
+        const orderBtn = toolbar?.querySelector('button[aria-label="Ordenar categorias"], button[aria-label="Concluir ordenação"]');
+        const selectBtn = toolbar?.querySelector('button[aria-label="Selecionar produtos"], button[aria-label="Concluir seleção"]');
+        const moreSum = toolbar?.querySelector('summary[aria-label="Mais ações do cardápio"]');
+        return {
+          innerWidth: window.innerWidth,
+          innerHeight: window.innerHeight,
+          smMediaMatches: window.matchMedia('(min-width: 640px)').matches,
+          fontsStatus: document.fonts ? document.fonts.status : 'unsupported',
+          stylesheets: Array.from(document.querySelectorAll('link[rel="stylesheet"]')).map((l) => ({
+            loaded: Boolean(l.sheet),
+            href: l.getAttribute('href'),
+          })),
+          toolbar: pickStyle(toolbar),
+          secondaryRow: pickStyle(orderBtn?.parentElement),
+          orderButton: pickStyle(orderBtn),
+          selectButton: pickStyle(selectBtn),
+          moreSummary: pickStyle(moreSum),
+        };
+      })
+      .catch((e) => ({ evalError: String(e) }));
+    fs.writeFileSync(jsonPath, JSON.stringify(dump, null, 2));
+    await testInfo.attach(`diagnostics-${tag}.json`, {
+      body: Buffer.from(JSON.stringify(dump, null, 2), 'utf8'),
+      contentType: 'application/json',
+    });
+  } catch {
+    // Diagnostic helper must never mask the original test error
+  }
+}
+
+test.afterEach(async ({ page }, testInfo) => {
+  if (testInfo.status !== testInfo.expectedStatus) {
+    await captureCatalogLayoutDiagnostics(page, testInfo, 'afterEach-failure');
+  }
+});
 
 const MOCK_TENANT_ID = '11111111-1111-4111-8111-111111111111';
 const MOCK_STORE_ID = '22222222-2222-4222-8222-222222222222';
@@ -155,6 +301,7 @@ test('organize categories with pointer, keyboard alternative and bulk archive on
   await page.setViewportSize({width:1280,height:900});
   await page.goto('/catalog/categories');
   await expect(page.getByRole('heading',{name:'Categorias',exact:true}).first()).toBeVisible();
+  await stabilizeResponsiveViewport(page, 1280, 900);
   const source=page.getByRole('button',{name:'Arrastar Bebidas'});
   const target=page.locator(`[data-org-item="${B}"]`);
   await expect(source).toBeVisible();
@@ -163,7 +310,7 @@ test('organize categories with pointer, keyboard alternative and bulk archive on
   await page.mouse.down();await page.mouse.move(t.x+t.width/2,t.y+t.height/2,{steps:8});await page.mouse.up();
   await expect.poll(()=>changes.length).toBe(1);
   await expect(page.getByText('Ordem salva no cardápio.')).toBeVisible();
-  await page.setViewportSize({width:390,height:844});
+  await stabilizeResponsiveViewport(page, 390, 844);
   await page.getByRole('button',{name:'Mover Bebidas para cima'}).click();
   await expect.poll(()=>changes.length).toBe(2);
   await expect(page.getByRole('checkbox',{name:'Selecionar 2 exibidos'})).toBeEnabled();
@@ -176,7 +323,7 @@ test('organize categories with pointer, keyboard alternative and bulk archive on
   await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1)).toBe(true);
 });
 
-test('Products: reorder categories and perform selection per row, page and complete category without leaving Products', async ({page})=>{
+test('Products: reorder categories and perform selection per row, page and complete category without leaving Products', async ({page}, testInfo)=>{
   await setupMockMerchantSession(page);
   const a='44444444-4444-4444-8444-444444444451',b='44444444-4444-4444-8444-444444444452';
   const row=(id,name,position)=>({id,name,position,status:'active',kind:'category',updated_at:'2026-12-26T12:00:00Z',item_count:3,category_name:null});
@@ -218,21 +365,40 @@ test('Products: reorder categories and perform selection per row, page and compl
   await page.setViewportSize({width:1280,height:900});
   await page.goto('/catalog/products');
   await expect(page.getByRole('heading',{name:'Produtos',exact:true})).toBeVisible();
+  await stabilizeResponsiveViewport(page, 1280, 900);
   for (const width of [320,390]) {
-    await page.setViewportSize({width,height:844});
+    await stabilizeResponsiveViewport(page, width, 844);
     const toolbar=page.getByTestId('product-toolbar');
     const order=toolbar.getByRole('button',{name:'Ordenar categorias',exact:true});
     const select=toolbar.getByRole('button',{name:'Selecionar produtos',exact:true});
+    const more=toolbar.locator('summary[aria-label="Mais ações do cardápio"]');
     await expect(order).toBeVisible();
     await expect(select).toBeVisible();
-    const orderBox=await order.boundingBox(), selectBox=await select.boundingBox();
-    expect(Math.abs(orderBox.y-selectBox.y)).toBeLessThan(2);
-    expect(orderBox.height).toBeGreaterThanOrEqual(44);
-    const more=toolbar.locator('summary[aria-label="Mais ações do cardápio"]');
     await expect(more).toBeVisible();
-    const moreBox=await more.boundingBox();
-    expect(Math.abs(orderBox.y-moreBox.y)).toBeLessThan(2);
-    expect(moreBox.height).toBeGreaterThanOrEqual(44);
+    const boxes = await toolbar.evaluate((root) => {
+      const o = root.querySelector('button[aria-label="Ordenar categorias"]');
+      const s = root.querySelector('button[aria-label="Selecionar produtos"]');
+      const m = root.querySelector('summary[aria-label="Mais ações do cardápio"]');
+      const rect = (el) => {
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { x: r.x, y: r.y, width: r.width, height: r.height };
+      };
+      return { orderBox: rect(o), selectBox: rect(s), moreBox: rect(m) };
+    });
+    const { orderBox, selectBox, moreBox } = boxes;
+    try {
+      expect(orderBox).not.toBeNull();
+      expect(selectBox).not.toBeNull();
+      expect(moreBox).not.toBeNull();
+      expect(Math.abs(orderBox.y-selectBox.y)).toBeLessThan(2);
+      expect(orderBox.height).toBeGreaterThanOrEqual(44);
+      expect(Math.abs(orderBox.y-moreBox.y)).toBeLessThan(2);
+      expect(moreBox.height).toBeGreaterThanOrEqual(44);
+    } catch (err) {
+      await captureCatalogLayoutDiagnostics(page, testInfo, `width-${width}`);
+      throw err;
+    }
     await more.click();
     await expect(toolbar.getByRole('link',{name:'Importar cardápio',exact:true})).toBeVisible();
     await expect(toolbar.getByRole('button',{name:/Sabores de pizza/})).toBeVisible();
@@ -247,7 +413,7 @@ test('Products: reorder categories and perform selection per row, page and compl
     await expect.poll(()=>category.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
     await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1)).toBe(true);
   }
-  await page.setViewportSize({width:1280,height:900});
+  await stabilizeResponsiveViewport(page, 1280, 900);
   await page.getByRole('button',{name:'Ordenar categorias',exact:true}).click();
   const source=page.getByRole('button',{name:'Arrastar Bebidas'}),target=page.locator(`[data-org-item="${b}"]`);
   await expect(source).toBeVisible();
@@ -269,7 +435,7 @@ test('Products: reorder categories and perform selection per row, page and compl
   await expect.poll(()=>actions.length).toBe(2);
   expect(actions.map(x=>x.id)).toEqual([products[0].id,products[2].id]);
   await expect(page.getByText('2 de 2 itens alterados.')).toBeVisible();
-  await page.setViewportSize({width:390,height:844});
+  await stabilizeResponsiveViewport(page, 390, 844);
   await page.getByRole('button',{name:'Selecionar todos os itens de Bebidas',exact:true}).click();
   await page.getByRole('button',{name:'Ativar / publicar (3)',exact:true}).click();
   await page.getByRole('button',{name:'Confirmar',exact:true}).click();
@@ -302,7 +468,7 @@ test('Products and Combos open without client exceptions and offer a semantic im
     await expect(importLink).toBeVisible();
     await expect(importLink).toHaveAttribute('href','/catalog/import');
     for(const width of [320,390]){
-      await page.setViewportSize({width,height:844});
+      await stabilizeResponsiveViewport(page, width, 844);
       await expect(page.getByRole('heading',{name:title,exact:true})).toBeVisible();
       const menu=page.getByRole('button',{name:'Abrir navegação',exact:true});
       const store=page.locator('#shell-store');

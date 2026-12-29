@@ -6,7 +6,47 @@ import {
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import { isIP } from 'node:net';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
+
+export function resolveTrustedConsumerClientIp(
+  request: { headers?: Record<string, unknown>; ip?: unknown; socket?: { remoteAddress?: unknown } },
+  secretOverride?: string,
+): string {
+  const fallbackIp = String(request?.ip || request?.socket?.remoteAddress || 'unknown');
+  const secret = (secretOverride ?? process.env.CONSUMER_BFF_INTERNAL_SECRET ?? '').trim();
+  if (!secret || secret.length < 16 || !request?.headers) {
+    return fallbackIp;
+  }
+
+  const getHeader = (name: string): string | null => {
+    const val = request.headers?.[name];
+    if (Array.isArray(val)) return typeof val[0] === 'string' ? val[0].trim() : null;
+    return typeof val === 'string' ? val.trim() : null;
+  };
+
+  const claimedIp = getHeader('x-pedehub-bff-client-ip');
+  const tsRaw = getHeader('x-pedehub-bff-ts');
+  const sig = getHeader('x-pedehub-bff-sig');
+  if (!claimedIp || !tsRaw || !sig || !isIP(claimedIp) || !/^\d{10,16}$/.test(tsRaw) || !/^[a-f0-9]{64}$/i.test(sig)) {
+    return fallbackIp;
+  }
+
+  const tsMs = Number(tsRaw);
+  if (!Number.isFinite(tsMs) || Math.abs(Date.now() - tsMs) > 60_000) {
+    return fallbackIp;
+  }
+
+  const expected = createHmac('sha256', secret).update(`${tsRaw}:${claimedIp}`, 'utf8').digest('hex');
+  const expectedBuf = Buffer.from(expected, 'utf8');
+  const sigBuf = Buffer.from(sig.toLowerCase(), 'utf8');
+  if (expectedBuf.length !== sigBuf.length || !timingSafeEqual(expectedBuf, sigBuf)) {
+    return fallbackIp;
+  }
+
+  return claimedIp;
+}
 
 function extractValidatedSessionIdFromJwt(token: string): string | null {
   try {
@@ -30,8 +70,8 @@ function extractValidatedSessionIdFromJwt(token: string): string | null {
 export interface AuthenticatedConsumerContext {
   id: string;
   authUserId: string;
-  email: string;
-  fullName: string;
+  email: string | null;
+  fullName: string | null;
   phone: string | null;
   accessToken: string;
   sessionId: string | null;
@@ -46,22 +86,35 @@ export class ConsumerAuthRateGuard implements CanActivate {
       return true;
     }
     const request = context.switchToHttp().getRequest();
+    const path = String(request.originalUrl || request.url || '').split('?')[0];
+    // GoTrue Send SMS Hook is authenticated by Standard Webhooks HMAC + DB replay protection
+    // + atomic per-phone/IP/store authorization, not by caller IP (GoTrue uses a single internal IP).
+    // Read-only phone/status is called by the storefront BFF for every visitor behind a shared server IP.
+    if (
+      path.endsWith('/public/customer-auth/hooks/send-sms') ||
+      path.endsWith('/public/customer-auth/phone/status')
+    ) {
+      return true;
+    }
     const now = Date.now();
-    const ip = String(request.ip || request.socket?.remoteAddress || 'unknown');
-    let bucket = this.buckets.get(ip);
+    const ip = resolveTrustedConsumerClientIp(request);
+    const isJarCheck = path.endsWith('/public/customer-auth/jar-check');
+    const bucketKey = isJarCheck ? `jar:${ip}` : ip;
+    const maxPerMinute = isJarCheck ? 600 : 25;
+    let bucket = this.buckets.get(bucketKey);
     if (!bucket || bucket.until <= now) {
       if (this.buckets.size >= 10000) {
         for (const [key, value] of this.buckets) {
           if (value.until <= now) this.buckets.delete(key);
         }
       }
-      if (this.buckets.size >= 10000 && !this.buckets.has(ip)) {
+      if (this.buckets.size >= 10000 && !this.buckets.has(bucketKey)) {
         throw new HttpException('Muitas tentativas. Aguarde um minuto.', 429);
       }
       bucket = { until: now + 60_000, count: 0 };
-      this.buckets.set(ip, bucket);
+      this.buckets.set(bucketKey, bucket);
     }
-    if (++bucket.count > 25) {
+    if (++bucket.count > maxPerMinute) {
       throw new HttpException('Muitas tentativas. Aguarde um minuto.', 429);
     }
     return true;
@@ -121,8 +174,8 @@ export class ConsumerAuthGuard implements CanActivate {
     const ctx: AuthenticatedConsumerContext = {
       id: String(consumer.id),
       authUserId: String(consumer.auth_user_id),
-      email: String(consumer.email),
-      fullName: String(consumer.full_name),
+      email: consumer.email ? String(consumer.email) : null,
+      fullName: consumer.full_name ? String(consumer.full_name) : null,
       phone: consumer.phone ? String(consumer.phone) : null,
       accessToken: token,
       sessionId,

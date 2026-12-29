@@ -258,6 +258,18 @@ jobs:
           path: /tmp/mvp16d-gotrue-diagnostics
           if-no-files-found: ignore
 
+      - name: Verify consumer phone passwordless auth, atomic rate limits and sender identity on PostgreSQL
+        if: needs.classify.outputs.run_pg == 'true' || needs.classify.outputs.full_ci == 'true'
+        run: node scripts/mvp16d-phone-auth-pg-test.cjs
+
+      - name: Verify GoTrue v2.189.0 Send SMS Hook stack smoke
+        if: needs.classify.outputs.run_storefront == 'true' || needs.classify.outputs.run_pg == 'true' || needs.classify.outputs.full_ci == 'true'
+        run: node scripts/mvp16d-phone-stack-smoke.cjs
+
+      - name: Verify consumer phone passwordless full E2E (GoTrue + API + Storefront BFF + Playwright)
+        if: needs.classify.outputs.run_storefront == 'true' || needs.classify.outputs.run_pg == 'true' || needs.classify.outputs.full_ci == 'true'
+        run: node scripts/mvp16d-phone-passwordless-e2e.cjs
+
       - name: Verify MVP-16D.1 Branding Editor, QR decode, AudioContext and responsive preview in browser
         if: needs.classify.outputs.run_merchant_web == 'true' || needs.classify.outputs.full_ci == 'true'
         run: node scripts/mvp16d1-branding-editor-e2e.cjs --screenshot-dir /tmp/mvp16d1-branding-screenshots
@@ -412,7 +424,19 @@ jobs:
 
       - name: Verify catalog reordering and bulk archive on desktop and mobile
         if: needs.classify.outputs.run_merchant_web == 'true' || needs.classify.outputs.full_ci == 'true'
-        run: pnpm exec playwright test --config=playwright.mvp17-6-catalog-organization.config.cjs
+        env:
+          MVP17_6_DIAG_DIR: /tmp/mvp17-6-catalog-diagnostics
+        run: |
+          rm -rf apps/merchant-web/.next
+          pnpm exec playwright test --config=playwright.mvp17-6-catalog-organization.config.cjs
+
+      - name: Upload MVP-17.6 catalog organization failure diagnostics
+        if: failure() && (needs.classify.outputs.run_merchant_web == 'true' || needs.classify.outputs.full_ci == 'true')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mvp17-6-catalog-diagnostics
+          path: /tmp/mvp17-6-catalog-diagnostics
+          if-no-files-found: ignore
 
   print-agent-windows:
     needs: classify

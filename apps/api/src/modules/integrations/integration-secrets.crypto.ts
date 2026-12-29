@@ -6,7 +6,8 @@ export type IntegrationSecretField =
   | 'webhook_secret_enc'
   | 'oauth_access_token_enc'
   | 'oauth_refresh_token_enc'
-  | 'whatsapp_instance_token_enc';
+  | 'whatsapp_instance_token_enc'
+  | 'central_auth_whatsapp_token_enc';
 
 export interface IntegrationSecretContext {
   tenantId: string;

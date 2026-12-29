@@ -27,14 +27,21 @@ export class EvolutionGoAdapter implements TransactionalWhatsappTransport {
     this.origin = url.origin;
   }
 
-  private async call(path: string, key: string, method: 'GET' | 'POST' | 'DELETE', body?: JsonObject, allowEmptyData = false): Promise<JsonObject> {
+  private async call(
+    path: string,
+    key: string,
+    method: 'GET' | 'POST' | 'DELETE',
+    body?: JsonObject,
+    allowEmptyData = false,
+    timeoutMs = 10000,
+  ): Promise<JsonObject> {
     if (!key || /[\r\n]/.test(key)) throw new EvolutionGoError('rejected');
     let response: Response;
     try {
       response = await this.request(this.origin + path, {
         method, headers: { apikey: key, accept: 'application/json', ...(body ? {'content-type':'application/json'} : {}) },
         ...(body ? {body: JSON.stringify(body)} : {}),
-        redirect: 'error', signal: AbortSignal.timeout(10000),
+        redirect: 'error', signal: AbortSignal.timeout(Math.max(250, timeoutMs)),
       });
     } catch {
       throw new EvolutionGoError('uncertain');
@@ -70,8 +77,11 @@ export class EvolutionGoAdapter implements TransactionalWhatsappTransport {
     await this.call('/instance/connect', await this.key(storeId), 'POST', {subscribe:['CONNECTION','QRCODE']});
   }
 
-  private async flags(key: string): Promise<{connected:boolean;loggedIn:boolean} | null> {
-    const d = await this.call('/instance/status', key, 'GET');
+  private async flags(
+    key: string,
+    timeoutMs = 10000,
+  ): Promise<{ connected: boolean; loggedIn: boolean; instanceId: string | null; phone: string | null } | null> {
+    const d = await this.call('/instance/status', key, 'GET', undefined, false, timeoutMs);
     const boolean = (a: unknown, b: unknown): boolean | undefined => {
       if (a !== undefined && b !== undefined && a !== b) return undefined;
       const value = a ?? b;
@@ -79,7 +89,23 @@ export class EvolutionGoAdapter implements TransactionalWhatsappTransport {
     };
     const connected = boolean(d.Connected,d.connected);
     const loggedIn = boolean(d.LoggedIn,d.loggedIn);
-    return connected === undefined || loggedIn === undefined ? null : {connected,loggedIn};
+    if (connected === undefined || loggedIn === undefined) return null;
+    const rawInstanceId =
+      [d.Id, d.id, d.InstanceId, d.instanceId, d.InstanceName, d.instanceName, d.Name, d.name].find(
+        (v): v is string => typeof v === 'string' && v.trim().length > 0,
+      ) ?? null;
+    const rawPhone =
+      [d.Jid, d.jid, d.OwnerJid, d.ownerJid, d.Phone, d.phone, d.Number, d.number].find(
+        (v): v is string => typeof v === 'string' && v.trim().length > 0,
+      ) ?? null;
+    const strippedPhone = rawPhone ? rawPhone.trim().replace(/:.*$/, '').replace(/@.*$/, '') : null;
+    const normalizedPhone = strippedPhone ? normalizeBrazilianWhatsappPhone(strippedPhone) : null;
+    return {
+      connected,
+      loggedIn,
+      instanceId: rawInstanceId ? rawInstanceId.trim() : null,
+      phone: normalizedPhone,
+    };
   }
 
   async status(storeId: string): Promise<EvolutionConnection> {
@@ -132,23 +158,53 @@ export class EvolutionGoAdapter implements TransactionalWhatsappTransport {
     await this.call('/instance/logout', await this.key(storeId), 'DELETE', undefined, true);
   }
 
-  async sendText(input: { storeId: string; phone: string; text: string; beforeDispatch?: () => Promise<boolean> }): Promise<TransportResult> {
+  async sendText(input: {
+    storeId: string;
+    phone: string;
+    text: string;
+    beforeDispatch?: () => Promise<boolean>;
+    timeoutMs?: number;
+    expectedIdentity?: { instanceId?: string; senderPhone?: string };
+  }): Promise<TransportResult> {
     const number = normalizeBrazilianWhatsappPhone(input.phone);
     if (!number) return {state:'failed',reason:'invalid_recipient'};
     if (!input.text.trim() || input.text.length > 4000) return {state:'failed',reason:'rejected'};
+    const deadlineMs = typeof input.timeoutMs === 'number' && input.timeoutMs > 0 ? Date.now() + input.timeoutMs : null;
+    const remainingMs = (cap: number): number | null => {
+      if (!deadlineMs) return cap;
+      const left = deadlineMs - Date.now();
+      return left >= 250 ? Math.min(cap, left) : null;
+    };
     let key: string;
     try {
       key = await this.key(input.storeId);
+      const statusTimeout = remainingMs(10000);
+      if (statusTimeout === null) return {state:'failed',reason:'rejected'};
       // v0.7.3 sendText can start/reconnect a session internally. Do not
       // initiate sends on an offline, unauthenticated or unknown session.
-      const flags = await this.flags(key);
+      const flags = await this.flags(key, statusTimeout);
       if (!flags?.connected || !flags.loggedIn) return {state:'failed',reason:'not_connected'};
+      if (
+        input.expectedIdentity?.instanceId &&
+        flags.instanceId &&
+        flags.instanceId.toLowerCase() !== input.expectedIdentity.instanceId.trim().toLowerCase()
+      ) {
+        return {state:'failed',reason:'rejected'};
+      }
+      if (input.expectedIdentity?.senderPhone && flags.phone) {
+        const expectedPhone = normalizeBrazilianWhatsappPhone(input.expectedIdentity.senderPhone);
+        if (!expectedPhone || flags.phone !== expectedPhone) {
+          return {state:'failed',reason:'rejected'};
+        }
+      }
     } catch { return {state:'failed',reason:'not_connected'}; }
     try {
       if (input.beforeDispatch && !(await input.beforeDispatch())) return {state:'suppressed'};
     } catch { return {state:'suppressed'}; }
+    const sendTimeout = remainingMs(10000);
+    if (sendTimeout === null) return {state:'failed',reason:'rejected'};
     try {
-      const data = await this.call('/send/text',key,'POST',{number,text:input.text,formatJid:true});
+      const data = await this.call('/send/text',key,'POST',{number,text:input.text,formatJid:true},false,sendTimeout);
       const messageId = object(data.Info)?.ID ?? data.messageId;
       if (typeof messageId !== 'string' || !/^[A-Za-z0-9_-]{1,160}$/.test(messageId)) return {state:'uncertain'};
       return {state:'accepted',providerMessageId:messageId};

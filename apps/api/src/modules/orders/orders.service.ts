@@ -1,6 +1,6 @@
 import { whatsappCheckoutAvailable } from '../transactional-whatsapp/activation.js';
 import { normalizeBrazilianWhatsappPhone } from '../transactional-whatsapp/policy.js';
-import { pizzaHistoricalDescription } from '@saas/contracts';
+import { normalizeBrazilianMobileDigits, pizzaHistoricalDescription } from '@saas/contracts';
 import {
   BadRequestException,
   ConflictException,
@@ -42,7 +42,7 @@ import {
   structuredDeliveryAddressSchema,
   ValidateCouponInput,
 } from '@saas/contracts';
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { CatalogService } from '../catalog/catalog.service.js';
 import { loadProductOptionOverrides } from '../catalog/modifier-rules-resolver.js';
@@ -898,7 +898,32 @@ export class OrdersService {
         new Logger(OrdersService.name).warn(`conversion attribution skipped order=${String((data as any).id)}`);
       }
     }
-    return data;
+    const orderId = (data as any)?.id ? String((data as any).id) : null;
+    const publicToken = (data as any)?.publicToken
+      ? String((data as any).publicToken)
+      : (data as any)?.public_token
+        ? String((data as any).public_token)
+        : null;
+    let claimProof: string | undefined;
+    if (!authenticatedConsumer && orderId && publicToken && input.customer?.phone) {
+      const mobileDigits = normalizeBrazilianMobileDigits(String(input.customer.phone));
+      const rawKey =
+        process.env.CONSUMER_CLAIM_PROOF_SECRET?.trim() ||
+        process.env.SUPABASE_SECRET_KEY?.trim() ||
+        process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ||
+        '';
+      if (mobileDigits && rawKey) {
+        const key = createHash('sha256').update(`pedehub-guest-claim-v1:${rawKey}`, 'utf8').digest();
+        const exp = Math.floor(Date.now() / 1000) + 7200;
+        const payload = Buffer.from(
+          JSON.stringify({ v: 1, o: orderId, t: publicToken, tn: tenant.id, s: store.id, p: mobileDigits, exp }),
+          'utf8',
+        ).toString('base64url');
+        const sig = createHmac('sha256', key).update(payload, 'utf8').digest('base64url');
+        claimProof = `${payload}.${sig}`;
+      }
+    }
+    return claimProof ? { ...(data as Record<string, unknown>), claimProof } : data;
   }
 
   async validatePublicCoupon(

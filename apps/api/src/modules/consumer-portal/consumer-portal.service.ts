@@ -11,6 +11,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import {
+  normalizeBrazilianMobileDigits,
   parseComboCompositionSnapshot,
   type AuthenticatedCheckoutInput,
   type ClaimGuestOrderInput,
@@ -25,6 +26,7 @@ import { CombosService } from '../catalog/combos.service.js';
 import { PublicCatalogService } from '../catalog/public-catalog.service.js';
 import { EntitlementsService } from '../entitlements/entitlements.service.js';
 import { MarketingService } from '../marketing/marketing.service.js';
+import { ConsumerAuthService } from './consumer-auth.service.js';
 import { OrdersService } from '../orders/orders.service.js';
 
 @Injectable()
@@ -38,6 +40,7 @@ export class ConsumerPortalService {
     @Optional() @Inject(EntitlementsService) private readonly entitlements?: EntitlementsService,
     @Optional() @Inject(CombosService) private readonly combos?: CombosService,
     @Optional() @Inject(PizzasService) private readonly pizzas?: PizzasService,
+    @Optional() @Inject(ConsumerAuthService) private readonly consumerAuth?: ConsumerAuthService,
   ) {}
 
   private get db() {
@@ -47,8 +50,8 @@ export class ConsumerPortalService {
   private mapProfile(row: Record<string, any>) {
     return {
       id: String(row.id),
-      fullName: String(row.full_name),
-      email: String(row.email),
+      fullName: row.full_name ? String(row.full_name) : null,
+      email: row.email ? String(row.email) : null,
       phone: row.phone ? String(row.phone) : null,
       phoneVerified: Boolean(row.phone_verified),
       emailVerified: Boolean(row.email_verified),
@@ -92,9 +95,31 @@ export class ConsumerPortalService {
   }
 
   async updateMe(consumerId: string, input: ConsumerProfileUpdateInput) {
+    const { data: current, error: curErr } = await this.db
+      .from('consumer_accounts')
+      .select('id, phone_verified, verified_phone')
+      .eq('id', consumerId)
+      .eq('status', 'active')
+      .maybeSingle();
+
+    if (curErr) throw new InternalServerErrorException('Não foi possível consultar perfil.');
+    if (!current) throw new NotFoundException('Perfil não encontrado.');
+
     const patch: Record<string, unknown> = {};
     if (input.fullName !== undefined) patch.full_name = input.fullName;
-    if (input.phone !== undefined) patch.phone = input.phone;
+    if (input.phone !== undefined) {
+      if (current.phone_verified) {
+        const requestedMobile = input.phone ? normalizeBrazilianMobileDigits(input.phone) : null;
+        if (!requestedMobile || requestedMobile !== current.verified_phone) {
+          throw new BadRequestException(
+            'Para alterar ou remover seu celular verificado, utilize a verificação por código via WhatsApp.',
+          );
+        }
+        // Identical to verified_phone; do not include in generic profile patch.
+      } else {
+        patch.phone = input.phone;
+      }
+    }
     if (input.marketingOptIn !== undefined) patch.marketing_opt_in = input.marketingOptIn;
     if (input.whatsappOptIn !== undefined) patch.whatsapp_opt_in = input.whatsappOptIn;
     if (input.pushOptIn !== undefined) patch.push_opt_in = input.pushOptIn;
@@ -111,6 +136,11 @@ export class ConsumerPortalService {
       .select('*')
       .maybeSingle();
 
+    if (error?.message?.includes('phone_verification_forbidden')) {
+      throw new BadRequestException(
+        'Para alterar ou remover seu celular verificado, utilize a verificação por código via WhatsApp.',
+      );
+    }
     if (error) throw new InternalServerErrorException('Não foi possível atualizar perfil.');
     if (!data) throw new NotFoundException('Perfil não encontrado.');
     return this.mapProfile(data);
@@ -669,12 +699,41 @@ export class ConsumerPortalService {
 
   async claimGuestOrder(consumerId: string, tenantSlug: string, storeSlug: string, input: ClaimGuestOrderInput) {
     const { tenant, store } = await this.publicCatalog.resolve(tenantSlug, storeSlug);
+
+    if (input.claimProof) {
+      if (!this.consumerAuth) {
+        throw new BadRequestException('Não foi possível validar a prova de titularidade.');
+      }
+      const verified = this.consumerAuth.verifyGuestClaimProof(input.claimProof, {
+        publicToken: input.publicToken,
+        tenantId: tenant.id,
+        storeId: store.id,
+      });
+      if (!verified) {
+        throw new BadRequestException('Prova de titularidade inválida ou expirada.');
+      }
+      const { data, error } = await this.db.rpc('claim_guest_order_verified_phone_atomic', {
+        p_consumer_account_id: consumerId,
+        p_tenant_id: tenant.id,
+        p_store_id: store.id,
+        p_public_token: input.publicToken,
+        p_order_id: verified.orderId,
+      });
+      if (error?.message?.includes('order_claim_rejected')) {
+        throw new BadRequestException('Não foi possível confirmar a titularidade deste pedido nesta loja.');
+      }
+      if (error) {
+        throw new InternalServerErrorException('Não foi possível vincular o pedido à sua conta.');
+      }
+      return data;
+    }
+
     const { data, error } = await this.db.rpc('claim_guest_order_atomic', {
       p_consumer_account_id: consumerId,
       p_tenant_id: tenant.id,
       p_store_id: store.id,
       p_public_token: input.publicToken,
-      p_confirm_phone: input.confirmPhone,
+      p_confirm_phone: input.confirmPhone ?? '',
     });
 
     if (

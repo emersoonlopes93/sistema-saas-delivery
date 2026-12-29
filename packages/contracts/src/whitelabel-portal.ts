@@ -284,10 +284,112 @@ const requiredConsumerPhone = z
 export const claimGuestOrderSchema = z
   .object({
     publicToken: uuidSchema,
-    confirmPhone: requiredConsumerPhone,
+    confirmPhone: requiredConsumerPhone.optional(),
+    claimProof: z.string().trim().min(20).max(1024).optional(),
+  })
+  .strict()
+  .superRefine((v, ctx) => {
+    if (!v.claimProof && !v.confirmPhone) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Prova de titularidade ou telefone de confirmação obrigatório',
+      });
+    }
+  });
+export type ClaimGuestOrderInput = z.infer<typeof claimGuestOrderSchema>;
+
+export function normalizeBrazilianMobileDigits(raw: string): string | null {
+  const digits = normalizeBrazilianPhone(raw);
+  if (!digits) return null;
+  const local = digits.startsWith('55') && (digits.length === 12 || digits.length === 13)
+    ? digits.slice(2)
+    : digits;
+  // Celular brasileiro válido: DDD (2 dígitos, 11-99) + 9 + 8 dígitos = 11 dígitos
+  if (!/^[1-9][0-9]9[0-9]{8}$/.test(local)) {
+    return null;
+  }
+  return `55${local}`;
+}
+
+export function normalizeBrazilianMobileE164(raw: string): string | null {
+  const digits = normalizeBrazilianMobileDigits(raw);
+  return digits ? `+${digits}` : null;
+}
+
+const requiredBrazilianMobileDigits = z
+  .string()
+  .trim()
+  .transform((value) => normalizeBrazilianMobileDigits(value) ?? '')
+  .refine((value) => /^55[1-9][0-9]9[0-9]{8}$/.test(value), 'Informe um número de celular válido com DDD');
+
+export const whatsappChannelRoutingModeSchema = z.enum(['automatic', 'store_only', 'central_only']);
+export type WhatsappChannelRoutingMode = z.infer<typeof whatsappChannelRoutingModeSchema>;
+
+export const consumerPhoneOtpSendSchema = z
+  .object({
+    phone: requiredBrazilianMobileDigits,
+    tenantSlug: z.string().trim().min(1, 'Loja inválida').max(80),
+    storeSlug: z.string().trim().min(1, 'Loja inválida').max(80),
+    acceptPrivacy: z.literal(true, {
+      errorMap: () => ({
+        message: 'Confirme ciência da política de privacidade para receber o código de acesso',
+      }),
+    }),
   })
   .strict();
-export type ClaimGuestOrderInput = z.infer<typeof claimGuestOrderSchema>;
+export type ConsumerPhoneOtpSendInput = z.infer<typeof consumerPhoneOtpSendSchema>;
+
+export const consumerPhoneOtpVerifySchema = z
+  .object({
+    phone: requiredBrazilianMobileDigits,
+    code: z
+      .string()
+      .trim()
+      .regex(/^\d{6}$/, 'Informe o código de 6 dígitos enviado no WhatsApp'),
+    tenantSlug: z.string().trim().min(1, 'Loja inválida').max(80),
+    storeSlug: z.string().trim().min(1, 'Loja inválida').max(80),
+    fullName: z
+      .string()
+      .trim()
+      .min(2, 'Nome deve ter pelo menos 2 caracteres')
+      .max(160)
+      .optional(),
+    marketingOptIn: z.boolean().optional().default(false),
+    whatsappOptIn: z.boolean().optional().default(false),
+    pushOptIn: z.boolean().optional().default(false),
+    jarId: z.string().uuid().optional(),
+    claimOrder: z
+      .object({
+        publicToken: uuidSchema,
+        claimProof: z.string().trim().min(20).max(1024),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
+export type ConsumerPhoneOtpVerifyInput = z.infer<typeof consumerPhoneOtpVerifySchema>;
+
+export const consumerLinkPhoneSendSchema = z
+  .object({
+    phone: requiredBrazilianMobileDigits,
+    tenantSlug: z.string().trim().min(1, 'Loja inválida').max(80),
+    storeSlug: z.string().trim().min(1, 'Loja inválida').max(80),
+  })
+  .strict();
+export type ConsumerLinkPhoneSendInput = z.infer<typeof consumerLinkPhoneSendSchema>;
+
+export const consumerLinkPhoneVerifySchema = z
+  .object({
+    phone: requiredBrazilianMobileDigits,
+    code: z
+      .string()
+      .trim()
+      .regex(/^\d{6}$/, 'Informe o código de 6 dígitos enviado no WhatsApp'),
+    tenantSlug: z.string().trim().min(1, 'Loja inválida').max(80),
+    storeSlug: z.string().trim().min(1, 'Loja inválida').max(80),
+  })
+  .strict();
+export type ConsumerLinkPhoneVerifyInput = z.infer<typeof consumerLinkPhoneVerifySchema>;
 
 export const authenticatedCheckoutInputSchema = z
   .object({

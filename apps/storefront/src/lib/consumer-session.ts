@@ -2,8 +2,8 @@
 
 export interface ConsumerProfile {
   id: string;
-  fullName: string;
-  email: string;
+  fullName: string | null;
+  email: string | null;
   phone: string | null;
   phoneVerified: boolean;
   emailVerified: boolean;
@@ -27,6 +27,7 @@ let inMemorySession: ConsumerSession | null = null;
 let inMemoryCsrfToken = '';
 let sessionEpoch = 0;
 let hydrateInFlight: Promise<ConsumerSession | null> | null = null;
+let authMutationInFlight = 0;
 const activeAbortControllers = new Set<AbortController>();
 
 const BROADCAST_CHANNEL_NAME = 'pedehub_consumer_sync_v1';
@@ -116,6 +117,7 @@ export function saveConsumerSession(
 }
 
 export async function hydrateConsumerSession(): Promise<ConsumerSession | null> {
+  if (authMutationInFlight > 0) return inMemorySession;
   if (hydrateInFlight) return hydrateInFlight;
   const startEpoch = sessionEpoch;
   const expectedCid = inMemorySession?.consumer?.id;
@@ -164,13 +166,54 @@ async function ensureCsrfTokenReady(): Promise<string> {
   return getCsrfToken();
 }
 
+export function formatBrazilianPhoneMask(raw: string): string {
+  const digits = raw.replace(/\D/g, '').replace(/^55(?=\d{10,11}$)/, '').slice(0, 11);
+  if (digits.length <= 2) return digits;
+  if (digits.length <= 7) return `(${digits.slice(0, 2)}) ${digits.slice(2)}`;
+  return `(${digits.slice(0, 2)}) ${digits.slice(2, 7)}-${digits.slice(7)}`;
+}
+
+export async function consumerPhoneAuthAvailable(tenantSlug?: string, storeSlug?: string): Promise<boolean> {
+  try {
+    const qs = new URLSearchParams();
+    if (tenantSlug) qs.set('tenantSlug', tenantSlug);
+    if (storeSlug) qs.set('storeSlug', storeSlug);
+    const res = await fetch(`/api/consumer/auth/phone/status${qs.toString() ? `?${qs.toString()}` : ''}`, {
+      method: 'GET',
+      cache: 'no-store',
+    });
+    const data = await res.json().catch(() => null);
+    return Boolean(res.ok && data?.phoneAuthAvailable);
+  } catch {
+    return false;
+  }
+}
+
 export async function consumerBffAuth<T = any>(
-  endpoint: 'login' | 'register' | 'forgot-password' | 'confirm' | 'update-password' | 'logout',
+  endpoint:
+    | 'login'
+    | 'register'
+    | 'forgot-password'
+    | 'confirm'
+    | 'update-password'
+    | 'logout'
+    | 'phone/send-otp'
+    | 'phone/verify-otp'
+    | 'phone/link/send-otp'
+    | 'phone/link/verify-otp',
   body?: Record<string, unknown>,
 ): Promise<T> {
   const csrf = await ensureCsrfTokenReady();
-  if (endpoint === 'login' || endpoint === 'confirm' || endpoint === 'update-password' || endpoint === 'logout') {
+  const isSessionMutating =
+    endpoint === 'login' ||
+    endpoint === 'confirm' ||
+    endpoint === 'update-password' ||
+    endpoint === 'logout' ||
+    endpoint === 'phone/verify-otp' ||
+    endpoint === 'phone/link/verify-otp';
+  if (isSessionMutating) {
     abortInFlightSessionRequests();
+    authMutationInFlight += 1;
   }
   const startEpoch = sessionEpoch;
 
@@ -185,7 +228,10 @@ export async function consumerBffAuth<T = any>(
       headers: {
         'Content-Type': 'application/json',
         ...(csrf ? { 'x-consumer-csrf': csrf } : {}),
-        ...(endpoint === 'update-password' && inMemorySession?.consumer?.id
+        ...((endpoint === 'update-password' ||
+          endpoint === 'phone/link/send-otp' ||
+          endpoint === 'phone/link/verify-otp') &&
+        inMemorySession?.consumer?.id
           ? { 'x-consumer-id': inMemorySession.consumer.id }
           : {}),
       },
@@ -224,6 +270,9 @@ export async function consumerBffAuth<T = any>(
 
     return data as T;
   } finally {
+    if (isSessionMutating) {
+      authMutationInFlight = Math.max(0, authMutationInFlight - 1);
+    }
     activeAbortControllers.delete(ctrl);
   }
 }
@@ -271,6 +320,9 @@ export async function consumerApiFetch<T>(
     }
 
     if (res.status === 409) {
+      if (authMutationInFlight > 0) {
+        throw new Error('Sessão alterada durante a solicitação.');
+      }
       void hydrateConsumerSession();
       throw new Error(data?.message || 'Sessão alterada em outra guia ou janela.');
     }

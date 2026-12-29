@@ -837,11 +837,37 @@ async function main() {
     });
     assert.equal(csrfBlockedStatus, 403, 'Same-origin BFF mutation without CSRF header must return 403');
 
-    // 2) Claim verified guest order via UI
-    await page.getByPlaceholder(/Código UUID do pedido/i).fill(guestOrderToken);
-    await page.getByPlaceholder(/Telefone usado no pedido/i).fill('11988887777');
-    await page.getByRole('button', { name: 'Vincular pedido por token e telefone' }).click();
-    await page.getByText(/Pedido vinculado à sua conta|vinculado/i).first().waitFor({ timeout: 10000 });
+    // 2) Verify manual UUID input was removed from UI and claim legacy guest order via BFF API
+    assert.equal(
+      await page.getByPlaceholder(/Código UUID do pedido/i).count(),
+      0,
+      'Manual UUID claim input must not appear in UI',
+    );
+    const claimResult = await page.evaluate(async (token) => {
+      const sessionRes = await fetch('/api/consumer/session', { credentials: 'same-origin' });
+      const sessionJson = await sessionRes.json().catch(() => null);
+      const csrfToken = sessionJson?.csrfToken;
+      const consumerId = sessionJson?.consumer?.id;
+      if (!sessionRes.ok || !csrfToken || !consumerId) {
+        return { ok: false, step: 'session', status: sessionRes.status, body: sessionJson };
+      }
+      const claimRes = await fetch('/api/consumer/portal/menu/demo-tenant/demo-store/orders/claim', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'content-type': 'application/json',
+          'x-consumer-csrf': csrfToken,
+          'x-consumer-id': consumerId,
+        },
+        body: JSON.stringify({ publicToken: token, confirmPhone: '11988887777' }),
+      });
+      const claimJson = await claimRes.json().catch(() => null);
+      return { ok: claimRes.ok, step: 'claim', status: claimRes.status, body: claimJson };
+    }, guestOrderToken);
+    assert.ok(
+      claimResult.ok && (claimResult.status === 200 || claimResult.status === 201),
+      `Legacy guest order claim via BFF failed: ${JSON.stringify(claimResult)}`,
+    );
 
     const consumerRowId = psql(pgName, DB_NAME, `
       SELECT id FROM public.consumer_accounts WHERE lower(email) = lower('${consumerEmail}');
