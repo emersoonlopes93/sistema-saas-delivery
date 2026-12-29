@@ -712,7 +712,7 @@ export function UnifiedCatalogView({
   const altCreateDetailsRef = React.useRef<HTMLDetailsElement>(null);
   const moreActionsRef = React.useRef<HTMLDetailsElement>(null);
   const hasMobileMore = !fixedKind || (canCreate && canUpdate && !isAssistedEdit);
-  const mobileActionsCount = Number(!fixedKind&&bulk.canOrder)+Number(bulk.canManage)+Number(hasMobileMore);
+  const hasSecondaryActions = (!fixedKind && bulk.canOrder) || bulk.canManage || hasMobileMore;
   const activeMobileFilters = Number(Boolean(!fixedKind&&kindFilter))+Number(Boolean(statusFilter))+Number(Boolean(availabilityFilter));
 
   if (contextLoading) {
@@ -750,10 +750,12 @@ export function UnifiedCatalogView({
         title={fixedKind==='combo'?'Combos':'Produtos'}
         description={fixedKind==='combo'?'Crie e gerencie suas combinações de produtos e pizzas.':`Gerencie seu cardápio · Unidade: ${storeName}`}
         action={
-          <div data-testid="product-toolbar" className={`grid w-full min-w-0 gap-1.5 ${mobileActionsCount>=3?'grid-cols-3':mobileActionsCount===2?'grid-cols-2':'grid-cols-1'} sm:flex sm:w-auto sm:flex-wrap sm:items-center sm:gap-2`}>
-            {!fixedKind&&bulk.canOrder&&<Button type="button" variant="outline" className="order-2 min-h-11 min-w-0 gap-1 px-1.5 text-xs sm:order-none sm:min-h-10 sm:gap-1.5 sm:px-4 sm:text-sm" aria-label={orderCategories?'Concluir ordenação':'Ordenar categorias'} aria-expanded={orderCategories} disabled={bulk.busy||bulk.active} onClick={()=>setOrderCategories(v=>!v)}><GripVertical size={16} className="shrink-0"/><span className="sm:hidden">{orderCategories?'Concluir':'Ordenar'}</span><span className="hidden sm:inline">{orderCategories?'Concluir ordenação':'Ordenar categorias'}</span></Button>}
-            {bulk.canManage&&<Button type="button" variant={bulk.active?'primary':'outline'} className="order-2 min-h-11 min-w-0 gap-1 px-1.5 text-xs sm:order-none sm:min-h-10 sm:gap-1.5 sm:px-4 sm:text-sm" aria-label={bulk.active?'Concluir seleção':'Selecionar produtos'} aria-pressed={bulk.active} disabled={bulk.busy||orderCategories} onClick={bulk.toggleMode}><CheckSquare size={16} className="shrink-0"/><span className="sm:hidden">{bulk.active?'Concluir':'Selecionar'}</span><span className="hidden sm:inline">{bulk.active?'Concluir seleção':'Selecionar produtos'}</span></Button>}
-            {hasMobileMore&&<details ref={moreActionsRef} className="relative order-2 min-w-0 sm:hidden">
+          <div data-testid="product-toolbar" className="flex w-full min-w-0 flex-col gap-1.5 sm:w-auto sm:flex-row sm:flex-wrap sm:items-center sm:gap-2">
+            {hasSecondaryActions && (
+            <div className="order-2 flex w-full min-w-0 flex-nowrap items-start gap-1.5 sm:contents">
+            {!fixedKind&&bulk.canOrder&&<Button type="button" variant="outline" className="min-h-11 min-w-0 flex-1 gap-1 px-1.5 text-xs sm:flex-none sm:min-h-10 sm:gap-1.5 sm:px-4 sm:text-sm" aria-label={orderCategories?'Concluir ordenação':'Ordenar categorias'} aria-expanded={orderCategories} disabled={bulk.busy||bulk.active} onClick={()=>setOrderCategories(v=>!v)}><GripVertical size={16} className="shrink-0"/><span className="sm:hidden">{orderCategories?'Concluir':'Ordenar'}</span><span className="hidden sm:inline">{orderCategories?'Concluir ordenação':'Ordenar categorias'}</span></Button>}
+            {bulk.canManage&&<Button type="button" variant={bulk.active?'primary':'outline'} className="min-h-11 min-w-0 flex-1 gap-1 px-1.5 text-xs sm:flex-none sm:min-h-10 sm:gap-1.5 sm:px-4 sm:text-sm" aria-label={bulk.active?'Concluir seleção':'Selecionar produtos'} aria-pressed={bulk.active} disabled={bulk.busy||orderCategories} onClick={bulk.toggleMode}><CheckSquare size={16} className="shrink-0"/><span className="sm:hidden">{bulk.active?'Concluir':'Selecionar'}</span><span className="hidden sm:inline">{bulk.active?'Concluir seleção':'Selecionar produtos'}</span></Button>}
+            {hasMobileMore&&<details ref={moreActionsRef} className="relative min-w-0 flex-1 sm:hidden">
               <summary aria-label="Mais ações do cardápio" className="flex min-h-11 cursor-pointer list-none items-center justify-center gap-1 rounded-md border border-input bg-background px-1.5 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary [&::-webkit-details-marker]:hidden"><MoreHorizontal size={17} className="shrink-0"/> Mais</summary>
               <div className="absolute right-0 z-40 mt-1 w-56 max-w-[calc(100vw-32px)] rounded-xl border border-border bg-popover p-1.5 shadow-xl">
                 {!fixedKind&&<button type="button" onClick={()=>{if(moreActionsRef.current)moreActionsRef.current.open=false;setFlavorsModalOpen(true);}} className="flex min-h-11 w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-medium hover:bg-muted"><Utensils size={16} className="shrink-0 text-primary"/> Sabores de pizza {typeof totals?.flavors_total==='number'&&<span className="ml-auto rounded bg-muted px-1.5 text-xs">{totals.flavors_total}</span>}</button>}
@@ -761,6 +763,8 @@ export function UnifiedCatalogView({
                 {!fixedKind&&canCreate&&<button type="button" onClick={()=>{if(moreActionsRef.current)moreActionsRef.current.open=false;setCategoryModal({open:true,category:null});}} className="flex min-h-11 w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm font-medium hover:bg-muted"><FolderPlus size={16} className="shrink-0 text-primary"/> Nova categoria</button>}
               </div>
             </details>}
+            </div>
+            )}
             {!fixedKind&&<Button
               type="button"
               variant="outline"
@@ -801,7 +805,7 @@ export function UnifiedCatalogView({
             )}
 
             {canShowPrimaryCreate && (
-              <div className="order-1 col-span-full flex w-full min-w-0 items-center sm:order-none sm:w-auto">
+              <div className="order-1 flex w-full min-w-0 items-center sm:order-none sm:w-auto">
                 <Button
                   type="button"
                   onClick={() =>

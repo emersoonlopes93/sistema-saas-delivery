@@ -229,6 +229,10 @@ test('Products: reorder categories and perform selection per row, page and compl
     expect(Math.abs(orderBox.y-selectBox.y)).toBeLessThan(2);
     expect(orderBox.height).toBeGreaterThanOrEqual(44);
     const more=toolbar.locator('summary[aria-label="Mais ações do cardápio"]');
+    await expect(more).toBeVisible();
+    const moreBox=await more.boundingBox();
+    expect(Math.abs(orderBox.y-moreBox.y)).toBeLessThan(2);
+    expect(moreBox.height).toBeGreaterThanOrEqual(44);
     await more.click();
     await expect(toolbar.getByRole('link',{name:'Importar cardápio',exact:true})).toBeVisible();
     await expect(toolbar.getByRole('button',{name:/Sabores de pizza/})).toBeVisible();

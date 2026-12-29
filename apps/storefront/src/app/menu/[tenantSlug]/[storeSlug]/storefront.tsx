@@ -146,6 +146,7 @@ type MenuData = {
     name: string;
     businessName: string;
     slug?: string;
+    publicSlug?: string | null;
     tenantSlug?: string;
     phone?: string | null;
     addressSummary?: string | null;
@@ -175,11 +176,13 @@ const base = process.env.NEXT_PUBLIC_API_URL || "http://localhost:3001/api";
 export default function Menu({
   tenantSlug,
   storeSlug,
+  publicSlug = null,
   initialIdentity = null,
   initialMenu = null,
 }: {
   tenantSlug: string;
   storeSlug: string;
+  publicSlug?: string | null;
   initialIdentity?: StorePublicIdentityResponse | null;
   initialMenu?: MenuData | null;
 }) {
@@ -231,6 +234,8 @@ export default function Menu({
   const [fulfillmentMeta, setFulfillmentMeta] = useState<{
     deliveryEnabled?: boolean;
     pickupEnabled?: boolean;
+    minOrderCents?: number;
+    defaultPrepTimeMinutes?: number;
   } | null>(null);
   const [operatingState, setOperatingState] =
     useState<PublicStoreOperatingState | null>(null);
@@ -298,12 +303,16 @@ export default function Menu({
         deliveryEnabled?: boolean;
         deliveryCheckoutMode?: string;
         pickupEnabled?: boolean;
+        minOrderCents?: number;
+        defaultPrepTimeMinutes?: number;
         operating?: PublicStoreOperatingState;
       };
       if (controller.signal.aborted || seq !== operatingSeq.current) return;
       setFulfillmentMeta({
         deliveryEnabled: json.deliveryEnabled && json.deliveryCheckoutMode !== "unavailable",
         pickupEnabled: json.pickupEnabled,
+        minOrderCents: json.minOrderCents,
+        defaultPrepTimeMinutes: json.defaultPrepTimeMinutes,
       });
       if (json.operating) {
         setOperatingState(json.operating);
@@ -320,6 +329,7 @@ export default function Menu({
       ) {
         return;
       }
+      setFulfillmentMeta(null);
       setOperatingState(null);
       setOperatingLoadState("error");
     }
@@ -1034,6 +1044,13 @@ export default function Menu({
   const storeMeta = data?.store ?? initialIdentity?.store ?? null;
   const presentation = resolveStorefrontPresentation(data?.presentation ?? initialIdentity?.presentation);
   const showCover = presentation.showCover && Boolean(branding?.coverUrl);
+  // The live menu has the canonical slug (including an explicit null for legacy stores).
+  // Fall back to the server identity / short route resolution only if an older API omits it.
+  const sharePublicSlug = data?.store.publicSlug !== undefined
+    ? data.store.publicSlug
+    : initialIdentity?.store.publicSlug !== undefined
+      ? initialIdentity.store.publicSlug
+      : publicSlug;
   const displayName = branding?.displayName || storeMeta?.name || "Cardápio";
   const businessName = storeMeta?.businessName || "";
   const description = branding?.description?.trim() || "";
@@ -1168,13 +1185,24 @@ export default function Menu({
         {(showCover || description || fulfillmentMeta || storeMeta?.addressSummary) && (
           <section className="store-intro" aria-label="Informações da loja">
             {showCover && (
-              <div className="store-intro-cover" aria-hidden="true"
-                style={{ backgroundImage: `url(${branding?.coverUrl})` }} />
+              <div className="store-intro-cover" aria-hidden="true">
+                <img src={branding?.coverUrl ?? ""} alt="" />
+              </div>
             )}
             <div className="store-intro-content">
               <div className="store-intro-meta">
-                {fulfillmentMeta?.deliveryEnabled && <span>Entrega</span>}
+                {fulfillmentMeta?.deliveryEnabled && <span>Entrega · prazo conforme endereço</span>}
                 {fulfillmentMeta?.pickupEnabled && <span>Retirada no balcão</span>}
+                {typeof fulfillmentMeta?.defaultPrepTimeMinutes === "number" &&
+                  Number.isFinite(fulfillmentMeta.defaultPrepTimeMinutes) &&
+                  fulfillmentMeta.defaultPrepTimeMinutes > 0 && (
+                    <span>Preparo: {fulfillmentMeta.defaultPrepTimeMinutes} min</span>
+                  )}
+                {typeof fulfillmentMeta?.minOrderCents === "number" &&
+                  Number.isFinite(fulfillmentMeta.minOrderCents) &&
+                  fulfillmentMeta.minOrderCents >= 0 && (
+                    <span>{fulfillmentMeta.minOrderCents > 0 ? `Pedido mínimo: ${money(fulfillmentMeta.minOrderCents)}` : "Sem pedido mínimo"}</span>
+                  )}
               </div>
               {(description || storeMeta?.addressSummary) && (
                 <details className="store-intro-details">
@@ -1408,9 +1436,9 @@ export default function Menu({
                     {[...catPizzas.map((pizza)=>({position:pizza.position, node:<article key={pizza.id} className="product-wrap pizza-card">
                       <button className="product" type="button" disabled={!pizzaReady} onClick={()=>void openPizza(pizza.id)}>
                         <span className="product-copy"><strong>{pizza.name}</strong><span className="product-desc">{pizza.description}</span><b>{catalogPriceLabel(pizza.minPriceCents,pizza.priceFrom??true)}</b></span>
-                        {pizza.imageUrl?<img src={pizza.imageUrl} alt={pizza.name}/>:<span className="product-placeholder" aria-hidden="true">P</span>}
+                        {pizza.imageUrl?<img src={pizza.imageUrl} alt={pizza.name}/>:<span className="placeholder" aria-hidden="true">P</span>}
                       </button>
-                      <button type="button" className="fav-btn" disabled={!pizzaReady} aria-label={`${favoriteIds.has(pizza.id)?'Remover favorito':'Favoritar'} ${pizza.name}`} onClick={()=>void toggleFavorite(pizza.id)}>{favoriteIds.has(pizza.id)?'♥':'♡'}</button>
+                      <button type="button" className={favoriteIds.has(pizza.id) ? "fav-btn active" : "fav-btn"} disabled={!pizzaReady} aria-pressed={favoriteIds.has(pizza.id)} aria-label={`${favoriteIds.has(pizza.id)?'Remover favorito':'Favoritar'} ${pizza.name}`} onClick={()=>void toggleFavorite(pizza.id)}>{favoriteIds.has(pizza.id)?'♥':'♡'}</button>
                     </article>})),
                     ...catCombos.map((cb) => {
                       const isFav = favoriteIds.has(cb.id);
@@ -1952,6 +1980,7 @@ export default function Menu({
         storeName={displayName}
         tenantSlug={tenantSlug}
         storeSlug={storeSlug}
+        publicSlug={sharePublicSlug}
       />
 
       <ConsumerPortalDrawer

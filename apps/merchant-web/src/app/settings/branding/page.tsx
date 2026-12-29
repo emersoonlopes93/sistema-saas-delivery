@@ -20,7 +20,6 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
-  ShoppingBag,
   Smartphone,
   Sparkles,
   Trash2,
@@ -44,6 +43,7 @@ import { Permissions } from '@saas/permissions';
 import {
   buildPublicMenuUrl,
   DEFAULT_STORE_BRANDING_COLORS,
+  resolveStorefrontPresentation,
   type BrandingAssetSlot,
   type StorePublicIdentityResponse,
 } from '@saas/contracts';
@@ -59,6 +59,11 @@ import {
 } from '@/lib/branding-image-client';
 
 type BrandingApiResponse = StorePublicIdentityResponse & { updatedAt: string | null };
+type PreviewStoreSettings = {
+  storefrontPresentation?: unknown;
+  minOrderAmount?: number;
+  defaultPrepTimeMinutes?: number;
+};
 
 const PRIMARY_SLOTS: BrandingAssetSlot[] = ['logo', 'cover'];
 const ADVANCED_SLOTS: BrandingAssetSlot[] = ['app_icon', 'share_image'];
@@ -177,6 +182,7 @@ export default function StoreBrandingPage() {
   } | null>(null);
 
   const [data, setData] = React.useState<BrandingApiResponse | null>(null);
+  const [previewSettings, setPreviewSettings] = React.useState<PreviewStoreSettings | null>(null);
   const [displayName, setDisplayName] = React.useState('');
   const [description, setDescription] = React.useState('');
   const [primaryColor, setPrimaryColor] = React.useState<string>(DEFAULT_STORE_BRANDING_COLORS.primaryColor);
@@ -210,6 +216,7 @@ export default function StoreBrandingPage() {
     setUploadingSlot(null);
     setUploadStage(null);
     setData(null);
+    setPreviewSettings(null);
     setQrSvg('');
     setQrPngUrl('');
     setQrError(null);
@@ -251,11 +258,13 @@ export default function StoreBrandingPage() {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetchQuery<BrandingApiResponse>(`/stores/${storeId}/branding`, {
-        tenantId,
-        storeId,
-      });
+      const [res, store] = await Promise.all([
+        fetchQuery<BrandingApiResponse>(`/stores/${storeId}/branding`, { tenantId, storeId }),
+        // The branding response contains the assets, not the store's presentation settings.
+        fetchQuery<{ settings?: PreviewStoreSettings }>(`/stores/${storeId}`, { tenantId, storeId }).catch(() => null),
+      ]);
       if (!contextGuardRef.current.isContextActive(op.epoch, op.ctxKey) || requestSeqRef.current !== seq) return;
+      setPreviewSettings(store?.settings ?? null);
       applyIdentity(res, { preserveDraftFields: false });
     } catch (err) {
       if (!contextGuardRef.current.isContextActive(op.epoch, op.ctxKey)) return;
@@ -525,6 +534,14 @@ export default function StoreBrandingPage() {
   const previewLogoUrl = localPreviews.logo || data?.branding.logoUrl || null;
   const previewCoverUrl = localPreviews.cover || data?.branding.coverUrl || null;
   const previewTitle = displayName.trim() || data?.store.name || 'Minha Loja';
+  const previewShowCover = resolveStorefrontPresentation(previewSettings?.storefrontPresentation ?? data?.presentation).showCover;
+  const previewInfo = ['Entrega · prazo conforme endereço', 'Retirada no balcão'];
+  if (typeof previewSettings?.defaultPrepTimeMinutes === 'number' && Number.isFinite(previewSettings.defaultPrepTimeMinutes) && previewSettings.defaultPrepTimeMinutes > 0) {
+    previewInfo.push(`Preparo: ${previewSettings.defaultPrepTimeMinutes} min`);
+  }
+  if (typeof previewSettings?.minOrderAmount === 'number' && Number.isFinite(previewSettings.minOrderAmount) && previewSettings.minOrderAmount >= 0) {
+    previewInfo.push(previewSettings.minOrderAmount === 0 ? 'Sem pedido mínimo' : `Pedido mínimo: ${new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(previewSettings.minOrderAmount)}`);
+  }
 
   if (!canView) {
     return (
@@ -883,7 +900,7 @@ export default function StoreBrandingPage() {
                 <div>
                   <CardTitle className="text-base">Pré-visualização responsiva</CardTitle>
                   <CardDescription>
-                    Prévia ilustrativa (produtos demonstrativos) com cores, logo e banner ao vivo.
+                    Prévia do layout público com as cores e imagens do rascunho. Produtos, status e modalidades são ilustrativos; preparo e mínimo seguem as configurações da unidade.
                   </CardDescription>
                 </div>
                 <div className="inline-flex rounded-lg border border-border p-0.5">
@@ -943,152 +960,89 @@ export default function StoreBrandingPage() {
                   )}
                   style={{ backgroundColor, color: textColor }}
                 >
-                  {/* Banner isolado sem sobreposição no logotipo */}
-                  <div
-                    data-testid="preview-banner"
-                    className={cn(
-                      'relative w-full overflow-hidden',
-                      previewMode === 'mobile' ? 'h-24' : 'h-32',
-                    )}
-                    style={{
-                      backgroundColor: accentColor,
-                      backgroundImage: previewCoverUrl ? `url(${previewCoverUrl})` : undefined,
-                      backgroundSize: 'cover',
-                      backgroundPosition: 'center',
-                    }}
-                  >
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/45 via-black/10 to-transparent" />
-                    <span
-                      className="absolute right-3 top-3 rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white shadow-sm"
-                      style={{ backgroundColor: accentColor }}
-                    >
-                      Aberto agora
-                    </span>
-                  </div>
-
-                  {/* Cabeçalho estruturado abaixo do banner (zero margem negativa) */}
+                  {/* A prévia usa a mesma ordem e proporções do cardápio público. */}
                   <div
                     data-testid="preview-header"
-                    className="border-b px-4 py-3.5"
-                    style={{ backgroundColor: surfaceColor, borderColor: 'rgba(0,0,0,0.08)' }}
+                    className="flex items-center justify-between gap-1.5 border-b px-3 py-2"
+                    style={{ backgroundColor: surfaceColor, borderColor: 'rgba(0,0,0,0.10)' }}
                   >
-                    <div className="flex items-start gap-3">
+                    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
                       <div
                         data-testid="preview-logo"
-                        className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-2xl border p-1 shadow-sm"
-                        style={{ backgroundColor: surfaceColor, borderColor: 'rgba(0,0,0,0.12)' }}
-                      >
-                        {previewLogoUrl ? (
-                          <img src={previewLogoUrl} alt="Logo da loja" className="h-full w-full object-contain" />
-                        ) : (
-                          <span className="text-base font-bold" style={{ color: primaryColor }}>
-                            {previewTitle.slice(0, 2).toUpperCase()}
-                          </span>
-                        )}
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <p
-                          data-testid="preview-store-name"
-                          className="break-words text-base font-bold leading-snug"
-                        >
-                          {previewTitle}
-                        </p>
-                        <p className="truncate text-[11px] opacity-75">{data?.store.businessName}</p>
-                        <p className="mt-1 line-clamp-2 text-xs opacity-80">
-                          {description.trim() || 'Descrição comercial do seu estabelecimento aparece aqui para os clientes.'}
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Conteúdo do cardápio (Mobile 1 coluna vs Desktop 2 colunas + resumo) */}
-                  <div className={cn('p-4', previewMode === 'desktop' && 'grid gap-4 md:grid-cols-[minmax(0,1fr)_210px]')}>
-                    <div className="min-w-0 space-y-3">
-                      <div className="flex flex-wrap gap-1.5">
-                        <span
-                          className="rounded-full px-3 py-1 text-[11px] font-semibold text-white"
-                          style={{ backgroundColor: primaryColor }}
-                        >
-                          Destaques
-                        </span>
-                        <span
-                          className="rounded-full border px-3 py-1 text-[11px] font-medium"
-                          style={{ backgroundColor: surfaceColor, borderColor: 'rgba(0,0,0,0.1)' }}
-                        >
-                          Lanches
-                        </span>
-                        <span
-                          className="rounded-full border px-3 py-1 text-[11px] font-medium"
-                          style={{ backgroundColor: surfaceColor, borderColor: 'rgba(0,0,0,0.1)' }}
-                        >
-                          Bebidas
-                        </span>
-                      </div>
-
-                      <div className={cn('grid gap-2.5', previewMode === 'desktop' ? 'sm:grid-cols-2' : 'grid-cols-1')}>
-                        {[
-                          { name: 'Combo Especial da Casa', desc: 'Pão brioche, blend 180g e fritas', price: 'R$ 34,90' },
-                          { name: 'Smash Duplo Bacon', desc: 'Dois blends 90g e cheddar cremoso', price: 'R$ 29,90' },
-                        ].map((item) => (
-                          <div
-                            key={item.name}
-                            className="flex items-center justify-between gap-2 rounded-xl border p-3"
-                            style={{ backgroundColor: surfaceColor, borderColor: 'rgba(0,0,0,0.08)' }}
-                          >
-                            <div className="min-w-0">
-                              <p className="truncate text-xs font-bold">{item.name}</p>
-                              <p className="line-clamp-1 text-[11px] opacity-70">{item.desc}</p>
-                              <p className="mt-1 text-xs font-extrabold" style={{ color: primaryColor }}>
-                                {item.price}
-                              </p>
-                            </div>
-                            <span
-                              className="shrink-0 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold text-white"
-                              style={{ backgroundColor: primaryColor }}
-                            >
-                              Adicionar
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                      <p className="text-[10px] opacity-65">Itens ilustrativos — não substituem o catálogo real da loja.</p>
-                    </div>
-
-                    {previewMode === 'desktop' ? (
-                      <div
-                        className="flex flex-col justify-between rounded-xl border p-3"
-                        style={{ backgroundColor: surfaceColor, borderColor: 'rgba(0,0,0,0.08)' }}
-                      >
-                        <div className="space-y-1.5">
-                          <p className="flex items-center gap-1.5 text-xs font-bold">
-                            <ShoppingBag className="h-3.5 w-3.5" style={{ color: primaryColor }} />
-                            Sua sacola
-                          </p>
-                          <p className="text-[11px] opacity-75">1× Combo Especial da Casa</p>
-                        </div>
-                        <div className="mt-4 space-y-2 border-t pt-2" style={{ borderColor: 'rgba(0,0,0,0.08)' }}>
-                          <div className="flex items-center justify-between text-xs font-bold">
-                            <span>Total</span>
-                            <span style={{ color: primaryColor }}>R$ 34,90</span>
-                          </div>
-                          <span
-                            className="block w-full rounded-lg py-1.5 text-center text-[11px] font-semibold text-white"
-                            style={{ backgroundColor: primaryColor }}
-                          >
-                            Finalizar pedido
-                          </span>
-                        </div>
-                      </div>
-                    ) : (
-                      <div
-                        className="flex items-center justify-between rounded-xl px-3.5 py-2.5 text-xs font-semibold text-white"
+                        className="grid h-[42px] w-[42px] shrink-0 place-items-center overflow-hidden rounded-xl text-[15px] font-extrabold text-white"
                         style={{ backgroundColor: primaryColor }}
                       >
-                        <span>Ver sacola (1)</span>
-                        <span>R$ 34,90</span>
+                        {previewLogoUrl ? (
+                          <img src={previewLogoUrl} alt="Logo da loja" className="h-full w-full bg-white object-contain" />
+                        ) : previewTitle.slice(0, 2).toUpperCase()}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p data-testid="preview-store-name" className="truncate text-base font-bold leading-tight">{previewTitle}</p>
+                        {data?.store.businessName && data.store.businessName.trim().toLocaleLowerCase('pt-BR') !== previewTitle.trim().toLocaleLowerCase('pt-BR') && (
+                          <p className="mt-0.5 truncate text-xs opacity-70">{data.store.businessName}</p>
+                        )}
+                      </div>
+                      <span className="shrink-0 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">● Aberta</span>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1" aria-hidden="true">
+                      {['↗', '☾'].map((symbol) => (
+                        <span key={symbol} className="grid h-9 w-9 place-items-center rounded-full border" style={{ borderColor: 'rgba(0,0,0,0.10)' }}>{symbol}</span>
+                      ))}
+                      {previewMode === 'desktop' && <span className="rounded-lg border px-2 py-2 text-xs font-semibold" style={{ borderColor: 'rgba(0,0,0,0.10)' }}>Entrar</span>}
+                    </div>
+                  </div>
+
+                  <div className={cn('space-y-3', previewMode === 'mobile' ? 'p-3.5' : 'p-5')}>
+                    {previewCoverUrl && previewShowCover && (
+                      <div data-testid="preview-banner" className="aspect-[3/1] max-h-[240px] overflow-hidden rounded-[14px]" style={{ backgroundColor: 'rgba(127,127,127,0.09)' }}>
+                        <img src={previewCoverUrl} alt="" className="h-full w-full object-contain" />
                       </div>
                     )}
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                      {previewInfo.map((info) => (
+                        <span key={info} className="rounded-full border px-2 py-1 font-semibold" style={{ backgroundColor: surfaceColor, borderColor: 'rgba(0,0,0,0.10)' }}>{info}</span>
+                      ))}
+                      {description.trim() && (
+                        <details className="ml-auto min-w-0">
+                          <summary className="cursor-pointer font-semibold" style={{ color: primaryColor }}>Sobre a loja</summary>
+                          <p className="mt-2 break-words text-xs">{description.trim()}</p>
+                        </details>
+                      )}
+                    </div>
+                    <div className="rounded-xl border px-3.5 py-3 text-sm opacity-80" style={{ backgroundColor: surfaceColor, borderColor: 'rgba(0,0,0,0.10)' }}>Buscar no cardápio...</div>
+                    <div className="flex flex-wrap gap-2">
+                      {['Todos', 'Lanches', 'Bebidas'].map((category, index) => (
+                        <span key={category} className="rounded-full border px-3 py-2 text-sm font-medium" style={{ backgroundColor: index === 0 ? primaryColor : surfaceColor, color: index === 0 ? '#fff' : textColor, borderColor: index === 0 ? primaryColor : 'rgba(0,0,0,0.10)' }}>{category}</span>
+                      ))}
+                    </div>
+                    <p className="pt-2 text-lg font-extrabold">Lanches</p>
+                    <div className={cn('grid gap-3', previewMode === 'desktop' ? 'grid-cols-1 lg:grid-cols-2' : 'grid-cols-1')}>
+                      {[
+                        { name: 'Combo Especial da Casa', desc: 'Pão brioche, blend 180g e fritas', price: 'R$ 34,90' },
+                        { name: 'Smash Duplo Bacon', desc: 'Dois blends 90g e cheddar cremoso', price: 'R$ 29,90' },
+                      ].map((item) => (
+                        <div key={item.name} className="relative flex min-w-0 items-stretch gap-3.5 rounded-2xl border py-3.5 pl-4 pr-3" style={{ backgroundColor: surfaceColor, borderColor: 'rgba(0,0,0,0.10)' }}>
+                          <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                            <p className="break-words text-[15px] font-bold leading-tight">{item.name}</p>
+                            <p className="line-clamp-2 text-[13px] opacity-70">{item.desc}</p>
+                            <p className="mt-auto text-sm font-bold" style={{ color: primaryColor }}>{item.price}</p>
+                          </div>
+                          <div className="grid aspect-square w-[clamp(76px,27%,112px)] shrink-0 place-items-center self-start rounded-xl" style={{ backgroundColor: 'rgba(127,127,127,0.09)' }} aria-hidden="true">
+                            <ImageIcon className="h-7 w-7 opacity-30" />
+                          </div>
+                          <span className="absolute right-[17px] top-[19px] grid h-9 w-9 place-items-center rounded-full border text-lg leading-none shadow-sm" style={{ backgroundColor: surfaceColor, borderColor: 'rgba(0,0,0,0.10)' }} aria-hidden="true">♡</span>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="flex items-center justify-between rounded-xl px-4 py-3 text-sm font-bold text-white" style={{ backgroundColor: primaryColor }}>
+                      <span>Ver carrinho · 1 item</span><span>R$ 34,90</span>
+                    </div>
                   </div>
+                  {previewMode === 'mobile' && (
+                    <div className="grid grid-cols-4 border-t px-1 py-3 text-center text-xs font-bold" style={{ backgroundColor: surfaceColor, borderColor: 'rgba(0,0,0,0.10)' }}>
+                      <span>Cardápio</span><span>Buscar</span><span>Sacola (1)</span><span>Entrar</span>
+                    </div>
+                  )}
                 </div>
               </div>
             </CardContent>
