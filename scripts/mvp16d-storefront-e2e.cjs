@@ -816,7 +816,15 @@ async function main() {
     // discovered by a different browser. The BFF never exposes the session token.
     await page.reload();
     const deviceEndpoint = '/api/consumer/device/kigula-delivery/kigula-delivery';
-    await page.getByTestId('storefront-portal-trigger').filter({ hasText: 'Visitante' }).waitFor();
+    const mobileProfileTrigger = page.getByRole('navigation', { name: 'Navegação rápida' })
+      .getByRole('button', { name: 'Minha conta', exact: true });
+    await mobileProfileTrigger.waitFor({ state: 'visible' });
+    // The header account button is deliberately hidden on mobile. Verify the
+    // returning customer's name on desktop, then exercise the actual mobile entry point.
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.getByTestId('storefront-portal-trigger').filter({ hasText: 'Visitante' }).waitFor({ state: 'visible' });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await mobileProfileTrigger.waitFor({ state: 'visible' });
     const deviceCookie = (await context390.cookies()).find(cookie => cookie.name === 'pedehub_device_profile');
     assert.ok(deviceCookie?.httpOnly && deviceCookie.sameSite === 'Strict');
     assert.equal(deviceCookie.path, deviceEndpoint);
@@ -832,7 +840,7 @@ async function main() {
       const fresh = await freshContext.request.get(storefrontSrv.baseUrl + deviceEndpoint);
       assert.equal((await fresh.json()).profile, null);
     } finally { await freshContext.close(); }
-    await page.getByTestId('storefront-portal-trigger').click();
+    await mobileProfileTrigger.click();
     await page.getByTestId('device-profile-portal').getByRole('link', { name: 'Acompanhar pedido' }).waitFor();
     await page.getByRole('button', { name: 'Continuar comprando' }).click();
     await page.locator('button.product', { hasText: 'X-Bacon Duplo' }).click();
@@ -844,7 +852,7 @@ async function main() {
     assert.equal(await page.locator('input[name="name"]').inputValue(), 'Visitante E2E');
     assert.equal(await page.locator('input[name="phone"]').inputValue(), '11999990001');
     await page.getByRole('button', { name: /Fechar checkout/i }).click();
-    await page.getByTestId('storefront-portal-trigger').click();
+    await mobileProfileTrigger.click();
     await page.getByRole('button', { name: 'Sair deste dispositivo' }).click();
     await page.locator('.portal-auth-tabs').waitFor();
     await page.getByRole('button', { name: 'Fechar portal' }).click();
