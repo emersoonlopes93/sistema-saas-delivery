@@ -69,13 +69,30 @@ export interface RoutingConfigDbLike {
 }
 
 /**
- * Single authoritative precedence for effective WhatsApp channel routing mode:
- *  1. `CENTRAL_AUTH_WHATSAPP_ROUTING_MODE` (unset -> 'automatic'; invalid -> null fail-closed).
- *  2. If `db` is provided for APP_ENV in {'dev', 'production'}:
- *     - DB query error -> null (fail-closed)
- *     - DB row exists -> DB `routing_mode` (invalid -> null fail-closed)
- *     - No DB row -> env routing mode ('automatic' by default, preserving PR #133).
+ * Pure single-source-of-truth precedence evaluator shared by:
+ * - `CentralAuthWhatsappService.resolveConfigForStore`
+ * - `resolveEffectiveWhatsappRoutingMode` (used by `whatsappCheckoutAvailable` and `WhatsappOutboxWorker`)
+ *
+ * Rules (identical everywhere):
+ *  1. Invalid `CENTRAL_AUTH_WHATSAPP_ROUTING_MODE` env value => `null` (fail-closed for ALL senders).
+ *  2. DB query error => `null` (fail-closed for ALL senders).
+ *  3. DB row exists => DB `routing_mode` wins over valid env (invalid DB value => `null`).
+ *  4. No DB row => env `routing_mode` (unset/empty defaults to `'automatic'`, preserving MVP-24A.1).
  */
+export function evaluateWhatsappRoutingMode(
+  envRaw: string | null | undefined,
+  dbRow: Record<string, any> | null | undefined,
+  dbError: unknown = null,
+): WhatsappChannelRoutingMode | null {
+  const envMode = parseWhatsappRoutingMode(envRaw);
+  if (!envMode) return null;
+  if (dbError) return null;
+  if (dbRow !== null && dbRow !== undefined) {
+    return parseWhatsappRoutingMode(typeof dbRow.routing_mode === 'string' ? dbRow.routing_mode : 'automatic');
+  }
+  return envMode;
+}
+
 export async function resolveEffectiveWhatsappRoutingMode(
   db?: RoutingConfigDbLike | null,
   env: NodeJS.ProcessEnv = process.env,
@@ -95,9 +112,7 @@ export async function resolveEffectiveWhatsappRoutingMode(
       .eq('environment', appEnv)
       .maybeSingle();
 
-    if (error) return null;
-    if (!data) return envMode;
-    return parseWhatsappRoutingMode(typeof data.routing_mode === 'string' ? data.routing_mode : 'automatic');
+    return evaluateWhatsappRoutingMode(env.CENTRAL_AUTH_WHATSAPP_ROUTING_MODE, data ?? null, error);
   } catch {
     return null;
   }

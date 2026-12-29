@@ -8,6 +8,7 @@ import { EvolutionGoAdapter } from '../transactional-whatsapp/evolution-go.adapt
 import type { TransportResult } from '../transactional-whatsapp/transport.js';
 import {
   assertNeverStoreSenderForAuth,
+  evaluateWhatsappRoutingMode,
   parseWhatsappRoutingMode,
   resolveAllowedSenderForPurpose,
 } from './channel-routing.policy.js';
@@ -151,12 +152,6 @@ export class CentralAuthWhatsappService {
       return { available: false, reason: 'invalid_routing_mode', routingMode: null };
     }
 
-    const envSender = resolveAllowedSenderForPurpose(envRoutingMode, 'consumer_auth_otp');
-    assertNeverStoreSenderForAuth(envSender);
-    if (envSender !== 'central') {
-      return { available: false, reason: 'routing_store_only', routingMode: envRoutingMode };
-    }
-
     const pilotIds = centralPilotStoreIdsFor(this.getEnv);
     if (pilotIds.length === 0 || !pilotIds.includes(normalizedStoreId)) {
       return { available: false, reason: 'store_not_in_pilot', routingMode: envRoutingMode };
@@ -185,7 +180,20 @@ export class CentralAuthWhatsappService {
       return { available: false, reason: 'db_error', routingMode: envRoutingMode };
     }
 
-    let effectiveRoutingMode: WhatsappChannelRoutingMode = envRoutingMode;
+    let effectiveRoutingMode: WhatsappChannelRoutingMode | null = evaluateWhatsappRoutingMode(
+      this.getEnv('CENTRAL_AUTH_WHATSAPP_ROUTING_MODE'),
+      dbRow,
+      null,
+    );
+    if (!effectiveRoutingMode) {
+      return { available: false, reason: 'invalid_routing_mode', routingMode: null };
+    }
+    const effectiveSender = resolveAllowedSenderForPurpose(effectiveRoutingMode, 'consumer_auth_otp');
+    assertNeverStoreSenderForAuth(effectiveSender);
+    if (effectiveSender !== 'central') {
+      return { available: false, reason: 'routing_store_only', routingMode: effectiveRoutingMode };
+    }
+
     let baseUrl: string | null = null;
     let instanceId: string | null = null;
     let token: string | null = null;
@@ -196,21 +204,8 @@ export class CentralAuthWhatsappService {
 
     if (dbRow !== null) {
       source = 'db';
-      const dbRoutingMode = parseWhatsappRoutingMode(
-        typeof dbRow.routing_mode === 'string' ? dbRow.routing_mode : 'automatic',
-      );
-      if (!dbRoutingMode) {
-        return { available: false, reason: 'invalid_routing_mode', routingMode: null };
-      }
-      effectiveRoutingMode = dbRoutingMode;
-      const dbSender = resolveAllowedSenderForPurpose(dbRoutingMode, 'consumer_auth_otp');
-      assertNeverStoreSenderForAuth(dbSender);
-      if (dbSender !== 'central') {
-        return { available: false, reason: 'routing_store_only', routingMode: dbRoutingMode };
-      }
-
       if (dbRow.enabled !== true || dbRow.provider !== 'evolution_go') {
-        return { available: false, reason: 'db_disabled', routingMode: dbRoutingMode };
+        return { available: false, reason: 'db_disabled', routingMode: effectiveRoutingMode };
       }
 
       baseUrl = validateStrictHttpsOrigin(
@@ -222,7 +217,7 @@ export class CentralAuthWhatsappService {
       identityVerified = typeof dbRow.identity_verified_at === 'string' && dbRow.identity_verified_at.trim().length > 0;
 
       if (typeof dbRow.credentials_enc !== 'string' || !dbRow.credentials_enc.trim()) {
-        return { available: false, reason: 'invalid_credentials', routingMode: dbRoutingMode };
+        return { available: false, reason: 'invalid_credentials', routingMode: effectiveRoutingMode };
       }
       try {
         token = decryptIntegrationSecret(dbRow.credentials_enc, {
@@ -233,10 +228,10 @@ export class CentralAuthWhatsappService {
         });
       } catch {
         this.logger.warn('Central auth WhatsApp credential decryption failed; failing closed.');
-        return { available: false, reason: 'invalid_credentials', routingMode: dbRoutingMode };
+        return { available: false, reason: 'invalid_credentials', routingMode: effectiveRoutingMode };
       }
       if (!token || !token.trim()) {
-        return { available: false, reason: 'invalid_credentials', routingMode: dbRoutingMode };
+        return { available: false, reason: 'invalid_credentials', routingMode: effectiveRoutingMode };
       }
     } else {
       const envProvider = (this.getEnv('CENTRAL_AUTH_WHATSAPP_PROVIDER') ?? 'disabled').trim();

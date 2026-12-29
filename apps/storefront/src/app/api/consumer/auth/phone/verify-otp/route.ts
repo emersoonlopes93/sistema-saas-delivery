@@ -1,3 +1,4 @@
+import { buildTrustedBffIpHeaders, checkBffVisitorOtpRateLimit } from '@/lib/bff-client-ip';
 import {
   attachConsumerCookies,
   bffJson,
@@ -17,13 +18,20 @@ export async function POST(req: Request) {
     return bffJson({ message: guard.message }, 403);
   }
 
+  if (!checkBffVisitorOtpRateLimit(req, 30)) {
+    return bffJson({ message: 'Muitas tentativas. Aguarde um minuto antes de verificar novamente.' }, 429);
+  }
+
   const jar = parseJarCookie(cookieStore);
   const body = await req.json().catch(() => null);
   const apiBase = resolveBffApiBase();
   const upstream = await fetch(`${apiBase}/public/customer-auth/phone/verify-otp`, {
     method: 'POST',
     cache: 'no-store',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      ...buildTrustedBffIpHeaders(req),
+    },
     body: JSON.stringify({
       ...(body && typeof body === 'object' ? body : {}),
       ...(jar ? { jarId: jar.jarId } : {}),

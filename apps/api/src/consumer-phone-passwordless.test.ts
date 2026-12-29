@@ -13,6 +13,7 @@ import {
 } from '@saas/contracts';
 import {
   assertNeverStoreSenderForAuth,
+  evaluateWhatsappRoutingMode,
   parseWhatsappRoutingMode,
   resolveAllowedSenderForPurpose,
   resolveEffectiveWhatsappRoutingMode,
@@ -654,22 +655,86 @@ test('P0 IP confiável do BFF ignora X-Forwarded-For arbitrário e valida HMAC +
     '198.51.100.42',
   );
 
-  // Assinatura adulterada ou XFF sem HMAC cai no req.ip
-  assert.equal(
-    resolveTrustedConsumerClientIp(
-      {
-        ip: '10.0.0.5',
-        headers: {
-          'x-forwarded-for': '203.0.113.99',
-          'x-pedehub-bff-client-ip': '198.51.100.42',
-          'x-pedehub-bff-ts': ts,
-          'x-pedehub-bff-sig': '0'.repeat(64),
+    // Assinatura adulterada ou XFF sem HMAC cai no req.ip
+    assert.equal(
+      resolveTrustedConsumerClientIp(
+        {
+          ip: '10.0.0.5',
+          headers: {
+            'x-forwarded-for': '203.0.113.99',
+            'x-pedehub-bff-client-ip': '198.51.100.42',
+            'x-pedehub-bff-ts': ts,
+            'x-pedehub-bff-sig': '0'.repeat(64),
+          },
         },
-      },
-      secret,
-    ),
-    '10.0.0.5',
-  );
+        secret,
+      ),
+      '10.0.0.5',
+    );
+});
+
+test('P1 matriz completa de roteamento: evaluateWhatsappRoutingMode, resolveEffectiveWhatsappRoutingMode e resolveConfigForStore concordam em todas as combinações', async () => {
+  await withEncryptionKey(async () => {
+    const enc = encryptIntegrationSecret('central-matrix-token-12345', {
+      tenantId: 'platform',
+      storeId: 'central-auth:production',
+      provider: 'central-auth:inst-matrix',
+      field: 'central_auth_whatsapp_token_enc',
+    });
+    const modes: Array<string | undefined> = ['automatic', 'store_only', 'central_only', undefined, 'invalid_mode'];
+    const dbCases: Array<{ label: string; row: any; err: any; expectedFor: (envM: string | null) => string | null }> = [
+      { label: 'no_row', row: null, err: null, expectedFor: (envM) => envM },
+      { label: 'db_automatic', row: { routing_mode: 'automatic' }, err: null, expectedFor: (envM) => (envM ? 'automatic' : null) },
+      { label: 'db_store_only', row: { routing_mode: 'store_only' }, err: null, expectedFor: (envM) => (envM ? 'store_only' : null) },
+      { label: 'db_central_only', row: { routing_mode: 'central_only' }, err: null, expectedFor: (envM) => (envM ? 'central_only' : null) },
+      { label: 'db_invalid', row: { routing_mode: 'bogus' }, err: null, expectedFor: () => null },
+      { label: 'db_error', row: null, err: { message: 'timeout' }, expectedFor: () => null },
+    ];
+
+    for (const envRaw of modes) {
+      const envM = parseWhatsappRoutingMode(envRaw);
+      for (const c of dbCases) {
+        const expected = c.expectedFor(envM);
+        const evalRes = evaluateWhatsappRoutingMode(envRaw, c.row, c.err);
+        assert.equal(evalRes, expected, `evaluate mismatch env=${String(envRaw)} db=${c.label}`);
+
+        const dbRowFull = c.row
+          ? {
+              enabled: true,
+              provider: 'evolution_go',
+              routing_mode: c.row.routing_mode,
+              sender_phone: '5513999990001',
+              sender_label: 'PedeHub',
+              provider_base_url: 'https://central.example.test/',
+              instance_id: 'inst-matrix',
+              credentials_enc: enc,
+              identity_verified_at: '2026-12-29T00:00:00Z',
+            }
+          : null;
+
+        const cfgRes = await new CentralAuthWhatsappService(
+          fakeDbWithConfigRow({ data: dbRowFull, error: c.err }),
+          fakeConfig({
+            APP_ENV: 'production',
+            MAINTENANCE_MODE: 'false',
+            CENTRAL_AUTH_WHATSAPP_ENABLED: 'true',
+            CENTRAL_AUTH_WHATSAPP_ROUTING_MODE: envRaw,
+            CENTRAL_AUTH_WHATSAPP_PROVIDER: 'evolution_go',
+            CENTRAL_AUTH_WHATSAPP_EVOLUTION_URL: 'https://central.example.test/',
+            CENTRAL_AUTH_WHATSAPP_INSTANCE_ID: 'inst-matrix',
+            CENTRAL_AUTH_WHATSAPP_SENDER_PHONE: '5513999990001',
+            CENTRAL_AUTH_WHATSAPP_DEDICATED_INSTANCE_VERIFIED: 'true',
+            CENTRAL_AUTH_WHATSAPP_TOKEN: 'central-matrix-token-12345',
+            CENTRAL_AUTH_WHATSAPP_PROD_PILOT_STORE_IDS: STORE_PROD_1,
+          }),
+        ).resolveConfigForStore(STORE_PROD_1);
+
+        const expectedCentralAvailable = expected === 'automatic' || expected === 'central_only';
+        assert.equal(cfgRes.available, expectedCentralAvailable, `resolveConfig mismatch env=${String(envRaw)} db=${c.label}`);
+        assert.notEqual(resolveAllowedSenderForPurpose(evalRes, 'consumer_auth_otp'), 'store');
+      }
+    }
+  });
 });
 
 test('P1 verifyLinkPhoneOtp retorna 400 (OTP_INVALID/OTP_EXPIRED/OTP_LOCKED) e nunca 401; hook falha fechado se finish falhar', async () => {

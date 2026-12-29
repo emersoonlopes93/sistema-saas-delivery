@@ -1,3 +1,4 @@
+import { buildTrustedBffIpHeaders, checkBffVisitorOtpRateLimit } from '@/lib/bff-client-ip';
 import {
   attachConsumerCookies,
   bffJson,
@@ -23,6 +24,9 @@ export async function POST(req: Request) {
   const guard = verifySameOriginAndCsrf(req, cookieStore);
   if (!guard.ok) {
     return bffJson({ message: guard.message }, 403);
+  }
+  if (!checkBffVisitorOtpRateLimit(req, 30)) {
+    return bffJson({ message: 'Muitas tentativas. Aguarde um minuto antes de verificar novamente.' }, 429);
   }
 
   const expectedCid = req.headers.get('x-consumer-id')?.trim();
@@ -88,6 +92,7 @@ export async function POST(req: Request) {
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${accessToken}`,
+      ...buildTrustedBffIpHeaders(req),
     },
     body: JSON.stringify({
       ...(body && typeof body === 'object' ? body : {}),

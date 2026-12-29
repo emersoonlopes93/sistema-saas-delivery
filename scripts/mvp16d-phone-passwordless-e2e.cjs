@@ -236,6 +236,7 @@ async function main() {
         NEXT_PUBLIC_SUPABASE_URL: stack.gatewayUrl,
         NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: stack.anonKey,
         CONSUMER_BFF_INTERNAL_SECRET: BFF_INTERNAL_SECRET,
+        TRUSTED_PROXY_IP_HEADER: 'x-real-ip',
       },
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
