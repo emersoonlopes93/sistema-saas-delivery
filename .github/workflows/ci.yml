@@ -424,7 +424,19 @@ jobs:
 
       - name: Verify catalog reordering and bulk archive on desktop and mobile
         if: needs.classify.outputs.run_merchant_web == 'true' || needs.classify.outputs.full_ci == 'true'
-        run: pnpm exec playwright test --config=playwright.mvp17-6-catalog-organization.config.cjs
+        env:
+          MVP17_6_DIAG_DIR: /tmp/mvp17-6-catalog-diagnostics
+        run: |
+          rm -rf apps/merchant-web/.next
+          pnpm exec playwright test --config=playwright.mvp17-6-catalog-organization.config.cjs
+
+      - name: Upload MVP-17.6 catalog organization failure diagnostics
+        if: failure() && (needs.classify.outputs.run_merchant_web == 'true' || needs.classify.outputs.full_ci == 'true')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mvp17-6-catalog-diagnostics
+          path: /tmp/mvp17-6-catalog-diagnostics
+          if-no-files-found: ignore
 
   print-agent-windows:
     needs: classify
