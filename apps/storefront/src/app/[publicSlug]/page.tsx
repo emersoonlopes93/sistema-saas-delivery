@@ -135,6 +135,7 @@ export default async function ShortMenuPage({
       key={`${resolved.tenantSlug}/${resolved.storeSlug}`}
       tenantSlug={resolved.tenantSlug}
       storeSlug={resolved.storeSlug}
+      publicSlug={resolved.publicSlug}
       initialIdentity={identityRes.resolvedFromApi ? identityRes.identity : null}
       initialMenu={initialMenu}
     />

@@ -139,6 +139,7 @@ async function main() {
         id: 'bbbb2222-0000-4000-8000-000000000002',
         name: 'Xeque Mate Pizzaria',
         slug: 'matriz',
+        publicSlug: 'xeque-mate',
         businessName: 'Xeque Mate LTDA',
         tenantSlug: 'xeque-mate',
         phone: '11988880002',
@@ -234,6 +235,9 @@ async function main() {
     req.on('data', (chunk) => (bodyRaw += chunk));
     req.on('end', () => {
       res.setHeader('Content-Type', 'application/json');
+      if (url.pathname === '/api/public/links/resolve/xeque-mate' || url.pathname === '/api/public/links/resolve/xeque-antigo') {
+        return res.end(JSON.stringify({ tenantSlug: 'xeque-mate', storeSlug: 'matriz', publicSlug: 'xeque-mate', canonicalPath: '/xeque-mate', isHistoricalAlias: url.pathname.endsWith('xeque-antigo') }));
+      }
       const menuMatch = /^\/api\/public\/menu\/([^/]+)\/([^/]+)(\/.*)?$/.exec(url.pathname);
       if (menuMatch) {
         const key = `${decodeURIComponent(menuMatch[1])}/${decodeURIComponent(menuMatch[2])}`;
@@ -309,6 +313,9 @@ async function main() {
             JSON.stringify({
               deliveryEnabled: true,
               pickupEnabled: true,
+              minOrderCents: 1500,
+              defaultPrepTimeMinutes: 25,
+              deliveryCheckoutMode: 'zone',
               payments: { cash: true, card: true, pix: true },
               onlinePixEnabled: false,
               zones: [{ id: 'z1', name: 'Centro', fee_cents: 600 }],
@@ -518,7 +525,7 @@ async function main() {
 
   await new Promise((r) => apiStub.listen(4199, '127.0.0.1', r));
   const storefrontSrv = await startNextApp('storefront', 4122);
-  const browser = await chromium.launch({ headless: true });
+  const browser = await chromium.launch({ headless: true, ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}) });
 
   const forwardBuiltApiOrigin = async (context) => {
     await context.route('http://localhost:3001/**', async (route) => {
@@ -618,6 +625,29 @@ async function main() {
     // The previous API fixture intentionally omits priceFrom. The minimum must remain conservative.
     assert.match(await page.locator('button.product', { hasText: 'X-Bacon Duplo' }).locator('b').innerText(), /^A partir de /);
 
+    await page.getByText('Preparo: 25 min', { exact: true }).waitFor();
+    await page.getByText(/Pedido mínimo: R\$\s*15,00/).waitFor();
+    await page.getByText('Entrega · prazo conforme endereço', { exact: true }).waitFor();
+
+    // The favorite is an independent control sitting on the thumbnail (not a third layout column).
+    const thumbnail = page.locator('button.product', { hasText: 'X-Bacon Duplo' }).locator('img');
+    const favorite = page.getByRole('button', { name: 'Favoritar X-Bacon Duplo' });
+    const thumbBox = await thumbnail.boundingBox();
+    const favBox = await favorite.boundingBox();
+    assert.ok(thumbBox && favBox && favBox.x >= thumbBox.x && favBox.x + favBox.width <= thumbBox.x + thumbBox.width + 1);
+    assert.equal(await thumbnail.evaluate(el => getComputedStyle(el).objectFit), 'contain');
+
+    async function assertMobileSheet() {
+      for (const width of [320, 390, 768]) {
+        await page.setViewportSize({ width, height: 844 });
+        const sheet = page.locator('dialog[open]').last();
+        await sheet.waitFor({ state: 'visible' });
+        const box = await sheet.boundingBox();
+        assert.ok(box && Math.abs(box.x) <= 1 && Math.abs(box.width - width) <= 1, `Sheet must be edge-to-edge at ${width}px: ${JSON.stringify(box)}`);
+      }
+      await page.setViewportSize({ width: 390, height: 844 });
+    }
+
     // Check no horizontal overflow at 390px
     const overflow390 = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
     assert.equal(overflow390, false, 'Zero horizontal overflow at 390px');
@@ -627,6 +657,7 @@ async function main() {
     await page.locator('button.product', { hasText: 'X-Bacon Duplo' }).click();
     const detailImg = page.locator('img.detail-image');
     await detailImg.waitFor({ state: 'visible' });
+    await assertMobileSheet();
     const imgMetrics = await detailImg.evaluate((img) => ({
       complete: img.complete,
       naturalWidth: img.naturalWidth,
@@ -645,6 +676,7 @@ async function main() {
     // Add to cart -> Guest checkout
     await page.getByRole('button', { name: /Adicionar/i }).click();
     await page.getByRole('button', { name: /Sacola \(1\)/i }).click();
+    await assertMobileSheet();
     await page.getByRole('button', { name: 'Finalizar pedido' }).click();
     await page.locator('input[name="name"]').fill('Visitante E2E');
     await page.locator('input[name="phone"]').fill('11999990001');
@@ -702,6 +734,8 @@ async function main() {
     assert.equal(await page.locator('header').getByRole('button', { name: 'Compartilhar / QR Code', exact: true }).count(), 1);
     await shareButton.click();
     await page.getByTestId('storefront-qr-code').locator('svg').waitFor({ state: 'visible' });
+    await assertMobileSheet();
+    assert.equal(await page.getByRole('textbox', { name: 'Link do cardápio' }).inputValue(), `${storefrontSrv.baseUrl}/menu/kigula-delivery/kigula-delivery`);
     await page.getByRole('button', { name: 'Fechar compartilhamento' }).click();
 
     // Consumer Portal Login, Benefits, Rebuy
@@ -775,6 +809,24 @@ async function main() {
     await page1280.screenshot({ path: path.join(screenshotDir, 'storefront-1280.png') });
 
     await page1280.goto(`${storefrontSrv.baseUrl}/menu/xeque-mate/matriz`, { waitUntil: 'networkidle' });
+    assert.equal(new URL(page1280.url()).pathname, '/xeque-mate');
+    await page1280.getByRole('button', { name: 'Compartilhar / QR Code' }).click();
+    await page1280.getByTestId('storefront-qr-code').locator('svg').waitFor();
+    assert.equal(await page1280.getByRole('textbox', { name: 'Link do cardápio' }).inputValue(), `${storefrontSrv.baseUrl}/xeque-mate`);
+    const { generateQrCodeSvg } = require('../packages/utils/dist');
+    const expectedShortQr = await generateQrCodeSvg(`${storefrontSrv.baseUrl}/xeque-mate`, { width: 220, darkColor: '#171411', lightColor: '#ffffff' });
+    // Compare the module path, not serialized attribute order/whitespace.
+    const expectedPaths = [...expectedShortQr.matchAll(/<path[^>]*d="([^"]+)"/g)].map(match => match[1]);
+    const actualPaths = await page1280.getByTestId('storefront-qr-code').locator('path').evaluateAll(paths => paths.map(path => path.getAttribute('d')));
+    assert.deepEqual(actualPaths, expectedPaths);
+    await page1280.getByRole('button', { name: 'Fechar compartilhamento' }).click();
+    await page1280.goto(`${storefrontSrv.baseUrl}/xeque-antigo?utm_source=teste`);
+    assert.equal(new URL(page1280.url()).pathname, '/xeque-mate');
+    assert.equal(new URL(page1280.url()).searchParams.get('utm_source'), 'teste');
+    await page1280.getByRole('button', { name: 'Compartilhar / QR Code' }).click();
+    await page1280.getByTestId('storefront-qr-code').locator('svg').waitFor();
+    assert.equal(await page1280.getByRole('textbox', { name: 'Link do cardápio' }).inputValue(), `${storefrontSrv.baseUrl}/xeque-mate`);
+    await page1280.getByRole('button', { name: 'Fechar compartilhamento' }).click();
     await page1280.getByRole('heading', { name: 'Xeque Mate Pizzaria' }).waitFor();
     const colorB = await page1280.locator('.site').evaluate((el) => el.style.getPropertyValue('--brand-primary'));
     assert.equal(colorB, '#047857');
