@@ -37,6 +37,7 @@ import {
   Input,
   Label,
   LoadingState,
+  StorefrontCover,
   cn,
 } from '@saas/ui';
 import { Permissions } from '@saas/permissions';
@@ -88,7 +89,7 @@ const SLOT_META: Record<
   },
   cover: {
     title: 'Imagem de capa (banner opcional)',
-    hint: 'PNG, JPEG ou WebP (mín. 480×160 px, ideal 1200×400 px, até 5 MB).',
+    hint: 'PNG, JPEG ou WebP (mín. 480×160 px, ideal 1200×400 px, até 5 MB). A capa preenche a largura e mantém a proporção; imagens muito altas são recortadas ao centro.',
     accept: 'image/png,image/jpeg,image/webp',
     urlKey: 'coverUrl',
     aspectClass: 'h-28 w-full rounded-xl',
@@ -592,22 +593,26 @@ export default function StoreBrandingPage() {
             )}
           </div>
           <p className="text-xs leading-relaxed text-muted-foreground">{meta.hint}</p>
-          <div
-            className={cn(
-              'flex items-center justify-center overflow-hidden border border-dashed border-border bg-muted/30 p-1.5',
-              meta.aspectClass,
-            )}
-          >
-            {displayImgUrl ? (
-              <img
-                src={displayImgUrl}
-                alt={meta.title}
-                className={cn('h-full w-full object-contain', (isInheritedAppIcon || isInheritedShare) && !localUrl && 'opacity-75')}
-              />
-            ) : (
-              <span className="px-2 text-center text-[11px] text-muted-foreground">Sem imagem enviada</span>
-            )}
-          </div>
+          {slot === 'cover' && displayImgUrl ? (
+            <StorefrontCover src={displayImgUrl} alt={meta.title} testId="branding-cover-thumbnail" />
+          ) : (
+            <div
+              className={cn(
+                'flex items-center justify-center overflow-hidden border border-dashed border-border bg-muted/30 p-1.5',
+                meta.aspectClass,
+              )}
+            >
+              {displayImgUrl ? (
+                <img
+                  src={displayImgUrl}
+                  alt={meta.title}
+                  className={cn('h-full w-full object-contain', (isInheritedAppIcon || isInheritedShare) && !localUrl && 'opacity-75')}
+                />
+              ) : (
+                <span className="px-2 text-center text-[11px] text-muted-foreground">Sem imagem enviada</span>
+              )}
+            </div>
+          )}
         </div>
 
         {slotErr && (
@@ -994,9 +999,7 @@ export default function StoreBrandingPage() {
 
                   <div className={cn('space-y-3', previewMode === 'mobile' ? 'p-3.5' : 'p-5')}>
                     {previewCoverUrl && previewShowCover && (
-                      <div data-testid="preview-banner" className="aspect-[3/1] max-h-[240px] overflow-hidden rounded-[14px]" style={{ backgroundColor: 'rgba(127,127,127,0.09)' }}>
-                        <img src={previewCoverUrl} alt="" className="h-full w-full object-contain" />
-                      </div>
+                      <StorefrontCover src={previewCoverUrl} testId="preview-banner" />
                     )}
                     <div className="flex flex-wrap items-center gap-1.5 text-xs">
                       {previewInfo.map((info) => (

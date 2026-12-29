@@ -10,6 +10,7 @@ const os = require('node:os');
 const path = require('node:path');
 const zlib = require('node:zlib');
 const { chromium } = require('@playwright/test');
+const { assertStorefrontCover } = require('./lib/assert-storefront-cover.cjs');
 
 const root = path.resolve(__dirname, '..');
 
@@ -96,7 +97,7 @@ async function main() {
   const tenantId = '11111111-1111-4111-8111-111111111111';
   const storeId = '22222222-2222-4222-8222-222222222222';
   const transparentPng = makeSolidPng(160, 160, 180, 35, 24, 0);
-  const coverPng = makeSolidPng(640, 240, 2, 122, 72, 255);
+  let coverPng = makeSolidPng(1200, 400, 2, 122, 72, 255);
 
   let brandingState = {
     store: {
@@ -397,6 +398,28 @@ async function main() {
     await page.getByText('Imagem de capa (banner opcional) atualizado com sucesso.').waitFor();
     await page.getByTestId('preview-banner').locator('img').waitFor({ state: 'visible' });
 
+    // Uploaded art and live preview use the same geometry as the public menu.
+    for (const [imageWidth, imageHeight] of [[1200, 400], [1400, 768], [480, 720]]) {
+      if (imageWidth !== 1200) {
+        coverPng = makeSolidPng(imageWidth, imageHeight, 122, 24, 72, 255);
+        await page.getByTestId('branding-slot-cover').locator('input[type="file"]').setInputFiles({
+          name: 'cover.png', mimeType: 'image/png', buffer: coverPng,
+        });
+        await page.getByText('Imagem de capa (banner opcional) atualizado com sucesso.').waitFor();
+      }
+      for (const width of [1280, 768, 390, 320]) {
+        await page.setViewportSize({ width, height: 900 });
+        await page.getByRole('button', { name: width === 1280 ? 'Desktop' : 'Mobile', exact: true }).click();
+        // The preview wrapper has a width transition when switching modes.
+        await page.getByTestId('branding-live-preview').evaluate(el =>
+          Promise.all(el.parentElement.getAnimations().map(animation => animation.finished.catch(() => {})))
+        );
+        await assertStorefrontCover(page, 'preview-banner', imageWidth, imageHeight);
+        await assertStorefrontCover(page, 'branding-cover-thumbnail', imageWidth, imageHeight);
+      }
+    }
+
+    await page.setViewportSize({ width: 1280, height: 900 });
     // Expand advanced section and verify "Usando logotipo principal"
     await page.getByRole('button', { name: /Personalização avançada/i }).click();
     await page.getByTestId('branding-slot-app_icon').getByText('Usando logotipo principal').waitFor();

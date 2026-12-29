@@ -16,3 +16,5 @@ export * from './dispatch-dialog.js';
 export * from './catalog-organization.js';
 
 export * from './catalog-product-bulk.js';
+
+export * from './storefront-cover.js';
