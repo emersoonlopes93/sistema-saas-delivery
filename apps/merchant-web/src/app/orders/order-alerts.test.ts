@@ -781,3 +781,171 @@ test('per-device browser notification states, Service Worker mobile delivery, an
     ctrl.dispose();
   });
 });
+
+test('event-to-sound/voice routing: new_order.wav exclusively for order.created, serialized without overlap or leak', async () => {
+  const eventsPlayed: Array<{ kind: 'asset' | 'osc' | 'voice'; label: string; volume?: number }> = [];
+  let ctxClosed = 0;
+  const createdAssets: string[] = [];
+
+  class FakeAudio {
+    src: string;
+    volume = 1;
+    onended: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    paused = false;
+    constructor(url: string) {
+      this.src = url;
+      createdAssets.push(url);
+    }
+    async play() {
+      eventsPlayed.push({ kind: 'asset', label: this.src, volume: this.volume });
+      setTimeout(() => {
+        if (!this.paused) this.onended?.();
+      }, 15);
+    }
+    pause() {
+      this.paused = true;
+    }
+  }
+
+  const audioStub = {
+    Audio: FakeAudio,
+    AudioContext: class {
+      state = 'running';
+      currentTime = 0;
+      destination = {};
+      async resume() {}
+      createOscillator() {
+        return {
+          type: 'sine',
+          frequency: {
+            setValueAtTime: (freq: number) => {
+              eventsPlayed.push({ kind: 'osc', label: String(freq) });
+            },
+          },
+          connect() {},
+          start() {},
+          stop() {},
+        };
+      }
+      createGain() {
+        return {
+          gain: { setValueAtTime() {}, linearRampToValueAtTime() {}, exponentialRampToValueAtTime() {} },
+          connect() {},
+        };
+      }
+      async close() {
+        ctxClosed += 1;
+      }
+    },
+  };
+
+  await withFakeWindow(audioStub, async () => {
+    const prevAudio = (globalThis as Record<string, unknown>).Audio;
+    (globalThis as Record<string, unknown>).Audio = FakeAudio;
+    const storage = createMemoryStorage();
+    const ctrl = new OrderAlertController({
+      storage,
+      useSharedInTabDedupe: false,
+      speechAdapter: {
+        speak: async (text, opts) => {
+          eventsPlayed.push({ kind: 'voice', label: text, volume: opts.volume });
+          return true;
+        },
+      },
+    });
+    try {
+      ctrl.syncOperationalPreferences({
+        soundEnabled: true,
+        voiceEnabled: true,
+        soundVolume: 0.65,
+        voiceVolume: 0.9,
+        eventModes: {
+          'order.created': 'sound_and_voice',
+          'courier.arrived_at_store': 'sound_and_voice',
+          'order.canceled': 'sound_only',
+          'order.ready': 'voice_only',
+          'inventory.low_stock': 'silent',
+          'pricing.negative_contribution': 'off',
+        },
+      });
+
+      const mk = (id: string, eventType: Parameters<typeof getAlertToneSequence>[0]) => ({
+        id,
+        tenantId: 't1',
+        storeId: 's1',
+        eventType,
+        origin: '99food' as const,
+        priority: 'high' as const,
+        orderId: eventType === 'order.created' ? `ord-${id}` : null,
+        orderNumber: 201,
+        connectionId: null,
+        provider: null,
+        title: 'Teste',
+        message: 'Teste',
+        targetPath: '/orders',
+        idempotencyKey: `idem-${id}`,
+        dedupeScopeKey: null,
+        operationalState: 'active' as const,
+        requiresAcknowledgment: false,
+        acknowledgedAt: null,
+        acknowledgedByUserId: null,
+        resolvedAt: null,
+        resolvedReason: null,
+        isRead: false,
+        readAt: null,
+        metadataSanitized: null,
+        occurredAt: '2026-12-29T12:00:00.000Z',
+        expiresAt: null,
+        createdAt: '2026-12-29T12:00:00.000Z',
+        updatedAt: '2026-12-29T12:00:00.000Z',
+      });
+
+      // Burst of new order, duplicate new order, courier arrival, canceled, ready, silent, off
+      await ctrl.playOperationalNotificationAlert(mk('e1', 'order.created'), { tenantId: 't1', storeId: 's1' });
+      const dup = await ctrl.playOperationalNotificationAlert(mk('e1', 'order.created'), { tenantId: 't1', storeId: 's1' });
+      assert.equal(dup.deduplicated, true);
+      await ctrl.playOperationalNotificationAlert(mk('e2', 'courier.arrived_at_store'), { tenantId: 't1', storeId: 's1' });
+      await ctrl.playOperationalNotificationAlert(mk('e3', 'order.canceled'), { tenantId: 't1', storeId: 's1' });
+      await ctrl.playOperationalNotificationAlert(mk('e4', 'order.ready'), { tenantId: 't1', storeId: 's1' });
+      await ctrl.playOperationalNotificationAlert(mk('e5', 'inventory.low_stock'), { tenantId: 't1', storeId: 's1' });
+      await ctrl.playOperationalNotificationAlert(mk('e6', 'pricing.negative_contribution'), { tenantId: 't1', storeId: 's1' });
+
+      // Only e1 (order.created) used /sounds/new_order.wav!
+      const wavAssets = createdAssets.filter((u) => u.includes('new_order.wav'));
+      assert.equal(wavAssets.length, 1);
+
+      // Verify order.created played new_order.wav BEFORE its voice asset (no overlap)
+      const wavIdx = eventsPlayed.findIndex((e) => e.kind === 'asset' && e.label === '/sounds/new_order.wav');
+      const voiceNewOrderIdx = eventsPlayed.findIndex((e) => e.kind === 'asset' && e.label === '/sounds/merchant_audio_new_order.mp3');
+      assert.ok(wavIdx >= 0 && voiceNewOrderIdx > wavIdx);
+
+      // Verify non-order.created events use EVENT_SPECIFIC_TONES oscillators (e.g. 587.33 for courier, 659.25 for canceled)
+      assert.ok(eventsPlayed.some((e) => e.kind === 'osc' && e.label === '587.33'));
+      assert.ok(eventsPlayed.some((e) => e.kind === 'osc' && e.label === '659.25'));
+
+      // Verify all non-order.created tone sequences are non-empty and distinct from new_order.wav
+      for (const evt of [
+        'courier.arrived_at_store',
+        'order.canceled',
+        'order.ready',
+        'order.acceptance_delayed',
+        'order.preparation_delayed',
+        'courier.waiting_pickup_delayed',
+        'integration.degraded',
+        'integration.recovered',
+        'printing.job_failed',
+        'inventory.low_stock',
+        'pricing.margin_below_target',
+      ] as const) {
+        assert.ok(getAlertToneSequence(evt, 'classic_chime').length > 0);
+      }
+
+      ctrl.dispose();
+      assert.equal(ctxClosed, 1);
+    } finally {
+      ctrl.dispose();
+      (globalThis as Record<string, unknown>).Audio = prevAudio;
+    }
+  });
+});

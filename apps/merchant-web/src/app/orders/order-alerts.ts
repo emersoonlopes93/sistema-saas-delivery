@@ -985,19 +985,37 @@ const ALERT_VOICE_ASSETS: Partial<Record<OperationalNotificationEventType, strin
   'courier.arrived_at_store': '/sounds/merchant_audio_courier_arrived_online_payment.mp3',
 };
 
-function playHtmlAudioAsset(url: string, volume: number): Promise<boolean> {
+const SOUND_ASSET_MAX_DURATION_MS = 5_000;
+
+function playHtmlAudioAsset(
+  url: string,
+  volume: number,
+  maxDurationMs = VOICE_SPEECH_TIMEOUT_MS,
+  activePlayers?: Set<HTMLAudioElement>,
+): Promise<boolean> {
   if (typeof Audio === 'undefined') return Promise.resolve(false);
   return new Promise((resolve) => {
     let settled = false;
+    let player: HTMLAudioElement | null = null;
     const finish = (ok: boolean) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (player) {
+        activePlayers?.delete(player);
+        try {
+          player.pause();
+          player.src = '';
+        } catch {
+          // noop
+        }
+      }
       resolve(ok);
     };
-    const timer = setTimeout(() => finish(true), VOICE_SPEECH_TIMEOUT_MS);
+    const timer = setTimeout(() => finish(true), maxDurationMs);
     try {
-      const player = new Audio(url);
+      player = new Audio(url);
+      activePlayers?.add(player);
       player.volume = clampSoundVolume(volume, 0.8);
       player.onended = () => finish(true);
       player.onerror = () => finish(false);
@@ -1026,6 +1044,7 @@ export class OrderAlertController {
   private readonly remotePlayedKeys = new Map<string, number>();
   private readonly activeRepeats = new Map<string, RepeatEntry>();
   private readonly speechQueue: QueuedSpeechItem[] = [];
+  private readonly activeHtmlPlayers = new Set<HTMLAudioElement>();
   private speaking = false;
   private disposed = false;
   private detachGestureListener: (() => void) | null = null;
@@ -1222,20 +1241,21 @@ export class OrderAlertController {
     return true;
   }
 
-  private scheduleToneSequence(
+  private async playToneSequence(
     ctx: AudioContext,
     eventType: OperationalNotificationEventType = 'order.created',
     profile: AlertSoundProfile = this.operationalPrefs.soundProfile,
-  ): boolean {
+  ): Promise<boolean> {
     if (this.volume <= 0) return true;
     const assetUrl = ALERT_SOUND_ASSETS[eventType];
     if (assetUrl && typeof Audio !== 'undefined') {
-      void playHtmlAudioAsset(assetUrl, this.volume).then((ok) => {
-        if (!ok && !this.disposed) {
-          this.scheduleToneOscillator(ctx, eventType, profile);
-        }
-      });
-      return true;
+      const ok = await playHtmlAudioAsset(
+        assetUrl,
+        this.volume,
+        SOUND_ASSET_MAX_DURATION_MS,
+        this.activeHtmlPlayers,
+      );
+      if (ok || this.disposed) return ok;
     }
     return this.scheduleToneOscillator(ctx, eventType, profile);
   }
@@ -1270,7 +1290,7 @@ export class OrderAlertController {
     this.operationalPrefs = { ...this.operationalPrefs, soundEnabled: true };
     this.state = 'ready';
     if (playPreview) {
-      this.scheduleToneSequence(ctx, 'order.created', this.operationalPrefs.soundProfile);
+      void this.playToneSequence(ctx, 'order.created', this.operationalPrefs.soundProfile);
     }
     return { enabled: true, state: 'ready' };
   }
@@ -1297,7 +1317,7 @@ export class OrderAlertController {
       };
     }
     if (playPreview) {
-      this.scheduleToneSequence(ctx, 'order.created', this.operationalPrefs.soundProfile);
+      void this.playToneSequence(ctx, 'order.created', this.operationalPrefs.soundProfile);
     }
     return {
       enabled: this.enabled,
@@ -1326,7 +1346,7 @@ export class OrderAlertController {
         message: 'Áudio bloqueado pelo navegador. Clique novamente na página para liberar.',
       };
     }
-    this.scheduleToneSequence(ctx, eventType, profileOverride ?? this.operationalPrefs.soundProfile);
+    await this.playToneSequence(ctx, eventType, profileOverride ?? this.operationalPrefs.soundProfile);
     return { played: true, state: 'ready' };
   }
 
@@ -1355,7 +1375,7 @@ export class OrderAlertController {
     if (!unlocked) {
       return { played: false, state: 'blocked' };
     }
-    this.scheduleToneSequence(ctx, eventType, profileOverride ?? this.operationalPrefs.soundProfile);
+    await this.playToneSequence(ctx, eventType, profileOverride ?? this.operationalPrefs.soundProfile);
     return { played: true, state: 'ready' };
   }
 
@@ -1422,7 +1442,12 @@ export class OrderAlertController {
         let spoke = false;
         const voiceAssetUrl = next.eventType ? ALERT_VOICE_ASSETS[next.eventType] : undefined;
         if (voiceAssetUrl && typeof Audio !== 'undefined') {
-          spoke = await playHtmlAudioAsset(voiceAssetUrl, next.volume);
+          spoke = await playHtmlAudioAsset(
+            voiceAssetUrl,
+            next.volume,
+            VOICE_SPEECH_TIMEOUT_MS,
+            this.activeHtmlPlayers,
+          );
         }
         if (!spoke && this.speechAdapter) {
           try {
@@ -1572,7 +1597,7 @@ export class OrderAlertController {
     if (!this.tryClaimCrossTabDedupe(dedupeKey)) {
       return { played: false, state: 'ready', deduplicated: true };
     }
-    this.scheduleToneSequence(ctx, 'order.created', this.operationalPrefs.soundProfile);
+    await this.playToneSequence(ctx, 'order.created', this.operationalPrefs.soundProfile);
     if (this.operationalPrefs.voiceEnabled) {
       const phrase = getOperationalVoiceAnnouncement('order.created');
       if (phrase) {
@@ -1754,6 +1779,15 @@ export class OrderAlertController {
   dispose(): void {
     this.disposed = true;
     this.clearAllRepeats();
+    for (const player of this.activeHtmlPlayers) {
+      try {
+        player.pause();
+        player.src = '';
+      } catch {
+        // noop
+      }
+    }
+    this.activeHtmlPlayers.clear();
     while (this.speechQueue.length > 0) {
       const pending = this.speechQueue.shift();
       pending?.resolve({ spoke: false, fallbackPlayed: false });

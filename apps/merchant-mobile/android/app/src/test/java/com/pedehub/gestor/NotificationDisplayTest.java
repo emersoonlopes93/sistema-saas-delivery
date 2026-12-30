@@ -34,10 +34,20 @@ public class NotificationDisplayTest {
         assertFalse(NotificationDisplay.post(()->true,event,()->{throw new SecurityException("permission revoked");}));
         assertTrue(event.acquire());
     }
-    @Test public void soundNotificationChannelsUseVersionedIdsForUpdatedRawAudio() {
-        assertEquals("orders_sound_vibrate_v2", NotificationDisplay.resolveNotificationChannelId(true, true));
-        assertEquals("orders_sound_quiet_v2", NotificationDisplay.resolveNotificationChannelId(true, false));
-        assertEquals("orders_silent_vibrate", NotificationDisplay.resolveNotificationChannelId(false, true));
-        assertEquals("orders_silent_quiet", NotificationDisplay.resolveNotificationChannelId(false, false));
+    @Test public void soundNotificationChannelsRouteByEventAndPreserveLegacyMuteOrBlock() {
+        assertEquals("orders_new_order_sound_vibrate", NotificationDisplay.resolveNotificationChannelId("order.created", true, true));
+        assertEquals("orders_new_order_sound_quiet", NotificationDisplay.resolveNotificationChannelId("order.created", true, false));
+        assertEquals("orders_alerts_sound_vibrate", NotificationDisplay.resolveNotificationChannelId("courier.arrived_at_store", true, true));
+        assertEquals("orders_alerts_sound_quiet", NotificationDisplay.resolveNotificationChannelId("order.canceled", true, false));
+        assertEquals("orders_silent_vibrate", NotificationDisplay.resolveNotificationChannelId("order.created", false, true));
+        assertEquals("orders_silent_quiet", NotificationDisplay.resolveNotificationChannelId("order.ready", false, false));
+
+        assertEquals(4_300L, NotificationDisplay.backgroundVoiceDelayMs("order.created", true));
+        assertEquals(900L, NotificationDisplay.backgroundVoiceDelayMs("courier.arrived_at_store", true));
+        assertEquals(0L, NotificationDisplay.backgroundVoiceDelayMs("order.created", false));
+
+        assertEquals(0, NotificationDisplay.resolveEffectiveChannelImportance(0, true, 4));
+        assertEquals(2, NotificationDisplay.resolveEffectiveChannelImportance(4, false, 4));
+        assertEquals(4, NotificationDisplay.resolveEffectiveChannelImportance(4, true, 4));
     }
 }

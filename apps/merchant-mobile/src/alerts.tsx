@@ -27,54 +27,69 @@ const MOBILE_VOICE_AUDIO_FILES: Record<string, string> = {
   "courier.arrived_at_store": "/sounds/merchant_audio_courier_arrived_online_payment.mp3",
 };
 
+const MAX_SOUND_DURATION_MS = 5000;
+
 function playAudioFile(url: string, volume: number): Promise<boolean> {
   if (typeof Audio === "undefined") return Promise.resolve(false);
   return new Promise((resolve) => {
+    let settled = false;
+    let player: HTMLAudioElement | null = null;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (player) {
+        try { player.pause(); player.src = ""; } catch { /* ignore */ }
+      }
+      resolve(ok);
+    };
+    const timer = setTimeout(() => finish(true), MAX_SOUND_DURATION_MS);
     try {
-      const player = new Audio(url);
+      player = new Audio(url);
       player.volume = Math.max(0, Math.min(1, volume));
-      player.onended = () => resolve(true);
-      player.onerror = () => resolve(false);
-      void player.play().catch(() => resolve(false));
+      player.onended = () => finish(true);
+      player.onerror = () => finish(false);
+      void player.play().catch(() => finish(false));
     } catch {
-      resolve(false);
+      finish(false);
     }
   });
 }
 
-export function testAlertSound(volume = 0.8) {
-  if (!browserTest && typeof Audio !== "undefined") {
+function playShortOscillatorChime(volume: number, eventType = "order.created") {
+  unlockSound();
+  if (!audio) return;
+  const freqs =
+    eventType === "courier.arrived_at_store"
+      ? [587.33, 880]
+      : eventType === "order.canceled"
+        ? [659.25, 493.88, 392]
+        : [783.99, 1046.5];
+  const baseGain = Math.max(0, Math.min(1, volume)) * 0.14;
+  const startTime = audio.currentTime;
+  const osc = audio.createOscillator();
+  const gain = audio.createGain();
+  osc.connect(gain);
+  gain.connect(audio.destination);
+  freqs.forEach((freq, idx) => {
+    const noteStart = startTime + idx * 0.13;
+    osc.frequency.setValueAtTime(freq, noteStart);
+    gain.gain.setValueAtTime(baseGain, noteStart);
+    gain.gain.exponentialRampToValueAtTime(0.001, noteStart + 0.12);
+  });
+  osc.start(startTime);
+  osc.stop(startTime + freqs.length * 0.13 + 0.02);
+}
+
+export function testAlertSound(volume = 0.8, eventType = "order.created") {
+  if (!browserTest && eventType === "order.created" && typeof Audio !== "undefined") {
     void playAudioFile("/sounds/new_order.wav", volume).then((ok) => {
       if (ok) return;
-      unlockSound();
-      const oscillator = audio!.createOscillator(),
-        gain = audio!.createGain();
-      oscillator.frequency.value = 880;
-      gain.gain.setValueAtTime(
-        Math.max(0, Math.min(1, volume)) * 0.12,
-        audio!.currentTime,
-      );
-      gain.gain.exponentialRampToValueAtTime(0.001, audio!.currentTime + 0.5);
-      oscillator.connect(gain);
-      gain.connect(audio!.destination);
-      oscillator.start();
-      oscillator.stop(audio!.currentTime + 0.5);
+      playShortOscillatorChime(volume, eventType);
     });
     return;
   }
-  unlockSound();
-  const oscillator = audio!.createOscillator(),
-    gain = audio!.createGain();
-  oscillator.frequency.value = 880;
-  gain.gain.setValueAtTime(
-    Math.max(0, Math.min(1, volume)) * 0.12,
-    audio!.currentTime,
-  );
-  gain.gain.exponentialRampToValueAtTime(0.001, audio!.currentTime + 0.5);
-  oscillator.connect(gain);
-  gain.connect(audio!.destination);
-  oscillator.start();
-  oscillator.stop(audio!.currentTime + 0.5);
+  playShortOscillatorChime(volume, eventType);
 }
 export function testAlertVoice(
   phrase = "Novo pedido recebido.",
@@ -177,13 +192,11 @@ export function OperationalAlerts() {
             ? getOperationalVoiceAnnouncement(n.eventType, n.origin)
             : null;
           if (browserTest) {
-            if (sound) testAlertSound(serverPrefs.soundVolume);
+            if (sound) testAlertSound(serverPrefs.soundVolume, n.eventType);
             if (phrase) testAlertVoice(phrase, serverPrefs.voiceVolume, n.eventType);
           } else if (sound || phrase) {
             await Native.playOperationalAlert({contextKey, revision: captured, sound,
-              soundVolume: serverPrefs.soundVolume, phrase: phrase ?? "", voiceVolume: serverPrefs.voiceVolume, eventType: n.eventType}).catch(() => undefined);
-            // The native chime is ~450ms; avoid replacing it when several orders arrive together.
-            if (sound) await new Promise(resolve => setTimeout(resolve, 550));
+              soundVolume: serverPrefs.soundVolume, phrase: phrase ?? "", voiceVolume: serverPrefs.voiceVolume, eventType: n.eventType, eventId: n.id}).catch(() => undefined);
           }
           if (prefs.vibration) {
             if (browserTest) navigator.vibrate?.(180);

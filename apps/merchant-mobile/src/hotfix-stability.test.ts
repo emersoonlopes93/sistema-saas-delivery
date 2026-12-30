@@ -97,3 +97,30 @@ test("client.ts keeps renewed session on mutation 401 without replaying or loggi
   assert.match(src, /return force \? refreshFlight\.run\(runCheck\) : runCheck\(\)/);
   assert.match(src, /"session_refreshed"/);
 });
+
+test("new_order.wav is 3-5s identical across mobile/android/web and non-order.created events do not route to R.raw.new_order", async () => {
+  const { readFileSync } = await import("node:fs");
+  const mobileWav = readFileSync(new URL("../public/sounds/new_order.wav", import.meta.url));
+  const rawWav = readFileSync(new URL("../android/app/src/main/res/raw/new_order.wav", import.meta.url));
+  const webWav = readFileSync(new URL("../../merchant-web/public/sounds/new_order.wav", import.meta.url));
+  assert.equal(mobileWav.equals(rawWav), true);
+  assert.equal(mobileWav.equals(webWav), true);
+  const byteRate = mobileWav.readUInt32LE(28);
+  const durSec = (mobileWav.length - 44) / byteRate;
+  assert.ok(durSec >= 3.0 && durSec <= 5.0, `Expected 3-5s WAV, got ${durSec}s`);
+
+  const chimeWav = readFileSync(new URL("../android/app/src/main/res/raw/alert_chime.wav", import.meta.url));
+  const chimeDur = (chimeWav.length - 44) / chimeWav.readUInt32LE(28);
+  assert.ok(chimeDur > 0.3 && chimeDur <= 1.5, `Expected short chime WAV, got ${chimeDur}s`);
+
+  const alertsSrc = readFileSync(new URL("./alerts.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(alertsSrc, /setTimeout\(resolve,\s*550\)/);
+  assert.match(alertsSrc, /eventType === "order\.created"/);
+
+  const pluginSrc = readFileSync(
+    new URL("../android/app/src/main/java/com/pedehub/gestor/PedeHubSecurePlugin.java", import.meta.url),
+    "utf8",
+  );
+  assert.match(pluginSrc, /toneRawResForEvent/);
+  assert.match(pluginSrc, /FOREGROUND_ALERT_QUEUE/);
+});
