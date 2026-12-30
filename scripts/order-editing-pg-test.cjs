@@ -488,13 +488,16 @@ const keep = (item, quantity = item.quantity, extra = {}) => ({ kind: 'keep', or
     //      inclusão de item B consumindo X, e remoção de A mantendo B NÃO pode devolver X de B!
     const [pNoRec, vNoRec, recNoRec] = Array.from({ length: 3 }, randomUUID);
     sql(`INSERT INTO public.catalog_products(id,tenant_id,category_id,name,status) VALUES(${q(pNoRec)},${q(T)},${q(CAT)},'Item Sem Ficha','active');
-         INSERT INTO public.catalog_variants(id,tenant_id,product_id,name,price_cents,active) VALUES(${q(vNoRec)},${q(T)},${q(pNoRec)},'Unica',900,true);`);
+         INSERT INTO public.catalog_variants(id,tenant_id,product_id,name,price_cents,active) VALUES(${q(vNoRec)},${q(T)},${q(pNoRec)},'Unica',900,true);
+         INSERT INTO public.catalog_store_variants(tenant_id,store_id,product_id,variant_id,available) VALUES(${q(T)},${q(S)},${q(pNoRec)},${q(vNoRec)},true) ON CONFLICT (tenant_id,store_id,variant_id) DO UPDATE SET available=true;`);
     const oNoRec = randomUUID();
     const itNoRec = randomUUID();
-    sql(`INSERT INTO public.orders(id,tenant_id,store_id,order_number,customer_name,customer_phone,fulfillment_type,operational_status,payment_method,payment_status,subtotal_cents,delivery_fee_cents,discount_cents,total_cents,source)
-         VALUES(${q(oNoRec)},${q(T)},${q(S)},9901,'Cliente Sem Ficha','11999990001','pickup','accepted','pix','pending',900,0,0,900,'storefront');
+    sql(`INSERT INTO public.orders(id,tenant_id,store_id,customer_id,order_number,idempotency_key,request_hash,source,fulfillment_type,customer_name,customer_phone,subtotal_cents,total_cents,payment_method,payment_status,operational_status)
+         VALUES(${q(oNoRec)},${q(T)},${q(S)},${q(customerId)},9901,${q(randomUUID())},${q(hash().slice(0, 64))},'storefront','pickup','Cliente Sem Ficha','11999990001',900,900,'pix','pending','pending');
          INSERT INTO public.order_items(id,tenant_id,order_id,product_id,product_name,variant_id,variant_name,quantity,unit_price_cents,extras_cents,total_cents,item_kind,checkout_line_index)
-         VALUES(${q(itNoRec)},${q(T)},${q(oNoRec)},${q(pNoRec)},'Item Sem Ficha',${q(vNoRec)},'Unica',1,900,0,900,'simple',0);`);
+         VALUES(${q(itNoRec)},${q(T)},${q(oNoRec)},${q(pNoRec)},'Item Sem Ficha',${q(vNoRec)},'Unica',1,900,0,900,'simple',0);
+         INSERT INTO public.payment_records(tenant_id,order_id,method,status,amount_cents) VALUES(${q(T)},${q(oNoRec)},'pix','pending',900);`);
+    advance(oNoRec, 'accepted', S);
     assert.equal(sql(`SELECT count(*) FROM public.order_inventory_consumptions WHERE order_id=${q(oNoRec)}`), '0', 'nenhum consumo inicial');
     // Agora cadastra receita para Item A apontando para o MESMO ingrediente X (ING.coca)!
     sql(`INSERT INTO public.inventory_recipes(id,tenant_id,target_type,variant_id) VALUES(${q(recNoRec)},${q(T)},'variant',${q(vNoRec)});
@@ -526,12 +529,13 @@ const keep = (item, quantity = item.quantity, extra = {}) => ({ kind: 'keep', or
     const oLeg = randomUUID();
     const itLegA = randomUUID();
     const itLegB = randomUUID();
-    sql(`INSERT INTO public.orders(id,tenant_id,store_id,order_number,customer_name,customer_phone,fulfillment_type,operational_status,payment_method,payment_status,subtotal_cents,delivery_fee_cents,discount_cents,total_cents,source)
-         VALUES(${q(oLeg)},${q(T)},${q(S)},9902,'Cliente Legado','11999990002','pickup','pending','pix','pending',2300,0,0,2300,'storefront');
+    sql(`INSERT INTO public.orders(id,tenant_id,store_id,customer_id,order_number,idempotency_key,request_hash,source,fulfillment_type,customer_name,customer_phone,subtotal_cents,total_cents,payment_method,payment_status,operational_status)
+         VALUES(${q(oLeg)},${q(T)},${q(S)},${q(customerId)},9902,${q(randomUUID())},${q(hash().slice(0, 64))},'storefront','pickup','Cliente Legado','11999990002',2300,2300,'pix','pending','pending');
          INSERT INTO public.order_items(id,tenant_id,order_id,product_id,product_name,variant_id,variant_name,quantity,unit_price_cents,extras_cents,total_cents,item_kind,checkout_line_index)
          VALUES(${q(itLegA)},${q(T)},${q(oLeg)},${q(P.guarana)},'Guaraná 2 L',${q(V.guarana)},'2 L',1,1000,0,1000,'simple',0),
-               (${q(itLegB)},${q(T)},${q(oLeg)},${q(P.coca)},'Coca-Cola 2 L',${q(V.coca)},'2 L',1,1300,0,1300,'simple',1);`);
-    sql(`SELECT public.transition_order_status(${q(T)},${q(S)},${q(oLeg)},${q(ACTOR)},'pending','accepted',NULL)`);
+               (${q(itLegB)},${q(T)},${q(oLeg)},${q(P.coca)},'Coca-Cola 2 L',${q(V.coca)},'2 L',1,1300,0,1300,'simple',1);
+         INSERT INTO public.payment_records(tenant_id,order_id,method,status,amount_cents) VALUES(${q(T)},${q(oLeg)},'pix','pending',2300);`);
+    advance(oLeg, 'accepted', S);
     // Simula pedido legado pré-#98 apagando apenas as linhas de proveniência por item.
     sql(`DELETE FROM public.order_item_inventory_consumptions WHERE order_id=${q(oLeg)}`);
     // Permuta as receitas de Guaraná (X=1000g) e Coca (Y=1000g) no catálogo -> AGREGADO DO PEDIDO CONTINUA IDÊNTICO (X=1000g, Y=1000g)!
