@@ -22,7 +22,11 @@ export class PublicOrdersController {
   @Post('address-autocomplete') autocomplete(@Param('tenantSlug') tenant: string, @Param('storeSlug') store: string, @Body() body: unknown) { const parsed = deliveryAddressAutocompleteQuerySchema.safeParse(body); if (!parsed.success) throw new BadRequestException('Consulta de endereço inválida'); return this.orders.autocompletePublicDeliveryAddress(tenant, store, parsed.data); }
   @Post('delivery-quote') quote(@Param('tenantSlug') tenant: string, @Param('storeSlug') store: string, @Body() body: unknown) { const parsed = deliveryQuoteInputSchema.safeParse(body); if (!parsed.success) throw new BadRequestException('Endereço ou solicitação de cotação inválida'); return this.orders.quotePublicDelivery(tenant, store, parsed.data); }
   @Post('coupons/validate') validateCoupon(@Param('tenantSlug') tenant: string, @Param('storeSlug') store: string, @Body() body: unknown) { const parsed = validateCouponInputSchema.safeParse(body); if (!parsed.success) throw new BadRequestException('Dados inválidos para validar cupom'); return this.orders.validatePublicCoupon(tenant, store, parsed.data); }
-  @Post('orders') create(@Param('tenantSlug') tenant: string, @Param('storeSlug') store: string, @Body() body: unknown) {
+  @Post('device-profile') @Header('Cache-Control', 'private, no-store')
+  deviceProfile(@Param('tenantSlug') tenant: string, @Param('storeSlug') store: string, @Body() body: { token?: unknown; ticket?: unknown } | null) {
+    return this.orders.publicDeviceProfile(tenant, store, body?.token, body?.ticket);
+  }
+  @Post('orders') @Header('Cache-Control', 'private, no-store') create(@Param('tenantSlug') tenant: string, @Param('storeSlug') store: string, @Body() body: unknown) {
     const ctx = getRequestContext();
     const requestId = ctx?.requestId ?? randomUUID();
     const correlationId = ctx?.correlationId ?? requestId;

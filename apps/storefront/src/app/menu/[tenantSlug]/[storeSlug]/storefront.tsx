@@ -35,6 +35,7 @@ import {
   subscribeConsumerCrossTabSync,
   type ConsumerSession,
 } from "@/lib/consumer-session";
+import { readDeviceProfile, type DeviceProfile } from "@/lib/device-profile";
 import { generatePseudonymousHex, trackConversionEvent } from "@/lib/conversion-telemetry";
 
 let acceptSequence = 0;
@@ -225,6 +226,38 @@ export default function Menu({
   const [portalOpen, setPortalOpen] = useState(false);
   const [portalTab, setPortalTab] = useState<"orders" | "benefits" | "favorites" | "addresses" | "profile">("orders");
   const [consumerSession, setConsumerSession] = useState<ConsumerSession | null>(null);
+  const [deviceProfile, setDeviceProfile] = useState<DeviceProfile | null>(null);
+  useEffect(() => {
+    let active = true;
+    let revision = 0;
+    setDeviceProfile(null);
+    if (consumerSession) return;
+    const sync = () => {
+      const current = ++revision;
+      void readDeviceProfile(tenantSlug, storeSlug).then(profile => {
+        if (active && current === revision) setDeviceProfile(profile);
+      }).catch(() => {
+        if (active && current === revision) setDeviceProfile(null);
+      });
+    };
+    sync();
+    window.addEventListener("pedehub:device-profile-changed", sync);
+    window.addEventListener("focus", sync);
+    let channel: BroadcastChannel | null = null;
+    try {
+      if (typeof BroadcastChannel !== "undefined") channel = new BroadcastChannel("pedehub_device_profile_v1");
+      if (channel) channel.onmessage = event => {
+        if (event.data?.tenant === tenantSlug && event.data?.store === storeSlug) sync();
+      };
+    } catch { /* Focus still refreshes the browser-local profile. */ }
+    return () => {
+      active = false;
+      channel?.close();
+      window.removeEventListener("pedehub:device-profile-changed", sync);
+      window.removeEventListener("focus", sync);
+    };
+  }, [tenantSlug, storeSlug, consumerSession?.consumer.id]);
+
   const [favoriteIds, setFavoriteIds] = useState<Set<string>>(new Set());
   const [onlyFavorites, setOnlyFavorites] = useState(false);
   const [preselectedCoupon, setPreselectedCoupon] = useState("");
@@ -1176,7 +1209,7 @@ export default function Menu({
           >
             {consumerSession
               ? (consumerSession.consumer.fullName ?? consumerSession.consumer.phone ?? "Conta").split(" ")[0]
-              : "Entrar"}
+              : deviceProfile?.name.split(" ")[0] || "Entrar"}
           </button>
           <button type="button" className="cart-button" onClick={() => void openCart()}>
             Carrinho <span>{count}</span>
@@ -1613,7 +1646,7 @@ export default function Menu({
             setPortalOpen(true);
           }}
         >
-          <span>{consumerSession ? "Portal" : "Entrar"}</span>
+          <span>{consumerSession || deviceProfile ? "Minha conta" : "Entrar"}</span>
         </button>
       </nav>
 
@@ -1966,6 +1999,7 @@ export default function Menu({
         onConfirmed={() => setCart([])}
         onOperatingUpdate={handleOperatingUpdate}
         consumerSession={consumerSession}
+        deviceProfile={consumerSession ? null : deviceProfile}
         preselectedCoupon={preselectedCoupon}
         conversionSupported={Boolean(data?.capabilities?.conversion)}
         onOpenPortal={() => {
@@ -1992,6 +2026,8 @@ export default function Menu({
         storeName={displayName}
         initialTab={portalTab}
         session={consumerSession}
+        deviceProfile={consumerSession ? null : deviceProfile}
+        onDeviceForgotten={() => setDeviceProfile(null)}
         onSessionChange={setConsumerSession}
         onRequestOpen={(targetTab) => {
           if (targetTab) setPortalTab(targetTab);

@@ -656,7 +656,15 @@ async function main() {
     const consumerPass1 = 'ConsumerPass!123';
     const consumerPass2 = 'ConsumerPass!999';
 
+    // The default guest checkout remembers this device, not a verified account.
+    // Wait for the profile to hydrate and use the real upgrade path before
+    // exercising the legacy email registration and explicit guest-order claim.
+    await page.getByTestId('storefront-portal-trigger').filter({ hasText: 'Ana' }).waitFor({ timeout: 15000 });
     await page.getByTestId('storefront-portal-trigger').click();
+    const rememberedDevice = page.getByTestId('device-profile-portal');
+    await rememberedDevice.waitFor({ state: 'visible', timeout: 10000 });
+    assert.equal(await rememberedDevice.getByRole('link', { name: 'Acompanhar pedido' }).getAttribute('href'), `/order/${guestOrderToken}`);
+    await rememberedDevice.getByRole('button', { name: /Acessar conta com e-mail|Confirmar celular ou acessar conta/i }).click();
     await page.getByRole('tab', { name: 'Criar conta' }).waitFor({ timeout: 15000 });
     await page.getByRole('tab', { name: 'Criar conta' }).click();
     await page.getByLabel(/Nome completo/i).fill('Maria Consumidora');

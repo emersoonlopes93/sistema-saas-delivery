@@ -13,6 +13,7 @@ import {
   type ConsumerProfile,
   type ConsumerSession,
 } from '@/lib/consumer-session';
+import { forgetDeviceProfile, type DeviceProfile } from '@/lib/device-profile';
 import { PhoneOtpAuthBox } from './phone-otp-auth-box';
 
 type PortalTab = 'orders' | 'benefits' | 'favorites' | 'addresses' | 'profile';
@@ -70,6 +71,8 @@ export function ConsumerPortalDrawer({
   storeName,
   initialTab = 'orders',
   session,
+  deviceProfile,
+  onDeviceForgotten,
   onSessionChange,
   onRequestOpen,
   onRebuyToCart,
@@ -84,6 +87,8 @@ export function ConsumerPortalDrawer({
   storeName: string;
   initialTab?: PortalTab;
   session: ConsumerSession | null;
+  deviceProfile?: DeviceProfile | null;
+  onDeviceForgotten?: () => void;
   onSessionChange: (next: ConsumerSession | null) => void;
   onRequestOpen?: (targetTab?: PortalTab) => void;
   onRebuyToCart: (lines: RebuyCartLine[], notice: string) => void;
@@ -105,6 +110,15 @@ export function ConsumerPortalDrawer({
   const [authMode, setAuthMode] = useState<AuthMode>('login');
   const [phoneAuthAvailable, setPhoneAuthAvailable] = useState<boolean | null>(null);
   const [authBusy, setAuthBusy] = useState(false);
+  const [showDeviceAuth, setShowDeviceAuth] = useState(false);
+  const [deviceBusy, setDeviceBusy] = useState(false);
+  const [deviceError, setDeviceError] = useState('');
+  useEffect(() => {
+    if (open) {
+      setShowDeviceAuth(false);
+      setDeviceError('');
+    }
+  }, [open, tenantSlug, storeSlug]);
   const [authError, setAuthError] = useState('');
   const [authMessage, setAuthMessage] = useState('');
 
@@ -378,6 +392,7 @@ export function ConsumerPortalDrawer({
   };
 
   const handleLogout = async (scope: 'local' | 'global' = 'local') => {
+    await forgetDeviceProfile(tenantSlug, storeSlug).catch(() => undefined);
     await logoutConsumerSession(scope);
     onSessionChange(null);
     setRecoveryMode(false);
@@ -630,12 +645,12 @@ export function ConsumerPortalDrawer({
       <div className="sheet-inner portal-inner">
         <div className="sheet-head">
           <div>
-            <small>{session ? 'MINHA CONTA' : 'PORTAL DO CLIENTE'}</small>
+            <small>{session || deviceProfile ? 'MINHA CONTA' : 'PORTAL DO CLIENTE'}</small>
             <h2>
               {session
                 ? session.consumer.fullName ||
                   (session.consumer.phone ? formatBrazilianPhoneMask(session.consumer.phone) : 'Minha conta')
-                : storeName}
+                : deviceProfile?.name || storeName}
             </h2>
           </div>
           <button type="button" className="icon" onClick={onClose} aria-label="Fechar portal">
@@ -643,8 +658,39 @@ export function ConsumerPortalDrawer({
           </button>
         </div>
 
-        {!session ? (
+        {!session && deviceProfile && !showDeviceAuth ? (
+          <div className="portal-auth-box" data-testid="device-profile-portal">
+            <div className="portal-card">
+              <strong>Seu perfil neste dispositivo</strong>
+              <p className="hint">Seus dados estão salvos neste navegador. O telefone ainda não foi verificado.</p>
+              <h3>Seus pedidos neste dispositivo</h3>
+              {deviceProfile.orders.map(order => (
+                <div className="portal-card" key={order.publicToken}>
+                  <strong>Pedido #{order.orderNumber}</strong>
+                  <Link className="secondary full" prefetch={false} href={`/order/${order.publicToken}`}>Acompanhar pedido</Link>
+                </div>
+              ))}
+            </div>
+            <button type="button" className="primary full" onClick={onClose}>Continuar comprando</button>
+            <button type="button" className="secondary full" onClick={() => setShowDeviceAuth(true)}>
+              {phoneAuthAvailable ? 'Confirmar celular ou acessar conta' : 'Acessar conta com e-mail'}
+            </button>
+            <button type="button" className="link" disabled={deviceBusy} onClick={async () => {
+              setDeviceBusy(true);
+              setDeviceError('');
+              try {
+                await forgetDeviceProfile(tenantSlug, storeSlug);
+                setPendingGuestClaim(null);
+                onDeviceForgotten?.();
+              } catch {
+                setDeviceError('Não foi possível sair deste dispositivo. Tente novamente.');
+              } finally { setDeviceBusy(false); }
+            }}>Sair deste dispositivo</button>
+            {deviceError && <p className="state" role="alert">{deviceError}</p>}
+          </div>
+        ) : !session ? (
           <div className="portal-auth-box">
+            {deviceProfile && <button className="link" type="button" onClick={() => setShowDeviceAuth(false)}>Voltar aos meus pedidos</button>}
             <div className="portal-auth-tabs" role="tablist">
               {phoneAuthAvailable === true && (
                 <button
@@ -690,6 +736,8 @@ export function ConsumerPortalDrawer({
               <PhoneOtpAuthBox
                 tenantSlug={tenantSlug}
                 storeSlug={storeSlug}
+                initialName={deviceProfile?.name}
+                initialPhone={deviceProfile?.phone}
                 onAuthenticated={(consumer) => {
                   onSessionChange({ authenticated: true, consumer });
                 }}
