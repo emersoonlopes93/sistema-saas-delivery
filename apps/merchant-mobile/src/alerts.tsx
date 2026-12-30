@@ -28,8 +28,89 @@ const MOBILE_VOICE_AUDIO_FILES: Record<string, string> = {
 };
 
 const MAX_SOUND_DURATION_MS = 5000;
+const MAX_VOICE_DURATION_MS = 12000;
 
-function playAudioFile(url: string, volume: number): Promise<boolean> {
+type MobileToneNote = {
+  frequency: number;
+  offsetSec: number;
+  durationSec: number;
+  type: OscillatorType;
+  gainScale: number;
+};
+
+const MOBILE_EVENT_SPECIFIC_TONES: Record<string, readonly MobileToneNote[]> = {
+  "courier.arrived_at_store": [
+    { frequency: 587.33, offsetSec: 0, durationSec: 0.16, type: "sine", gainScale: 1 },
+    { frequency: 880, offsetSec: 0.14, durationSec: 0.22, type: "sine", gainScale: 1.05 },
+    { frequency: 587.33, offsetSec: 0.36, durationSec: 0.16, type: "sine", gainScale: 1 },
+    { frequency: 880, offsetSec: 0.5, durationSec: 0.28, type: "sine", gainScale: 1.05 },
+  ],
+  "order.canceled": [
+    { frequency: 659.25, offsetSec: 0, durationSec: 0.18, type: "triangle", gainScale: 0.9 },
+    { frequency: 493.88, offsetSec: 0.16, durationSec: 0.18, type: "triangle", gainScale: 0.85 },
+    { frequency: 392.0, offsetSec: 0.32, durationSec: 0.32, type: "triangle", gainScale: 0.8 },
+  ],
+  "order.ready": [
+    { frequency: 783.99, offsetSec: 0, durationSec: 0.14, type: "sine", gainScale: 0.85 },
+    { frequency: 1046.5, offsetSec: 0.12, durationSec: 0.24, type: "sine", gainScale: 0.9 },
+  ],
+  "delivery.assigned": [
+    { frequency: 659.25, offsetSec: 0, durationSec: 0.14, type: "sine", gainScale: 0.85 },
+    { frequency: 880.0, offsetSec: 0.12, durationSec: 0.22, type: "sine", gainScale: 0.9 },
+  ],
+  "delivery.unassigned": [
+    { frequency: 523.25, offsetSec: 0, durationSec: 0.14, type: "triangle", gainScale: 0.8 },
+  ],
+  "integration.degraded": [
+    { frequency: 440, offsetSec: 0, durationSec: 0.16, type: "square", gainScale: 0.4 },
+    { frequency: 349.23, offsetSec: 0.18, durationSec: 0.22, type: "square", gainScale: 0.4 },
+    { frequency: 440, offsetSec: 0.42, durationSec: 0.16, type: "square", gainScale: 0.4 },
+  ],
+  "integration.recovered": [
+    { frequency: 523.25, offsetSec: 0, durationSec: 0.14, type: "sine", gainScale: 0.85 },
+    { frequency: 659.25, offsetSec: 0.12, durationSec: 0.14, type: "sine", gainScale: 0.9 },
+    { frequency: 783.99, offsetSec: 0.24, durationSec: 0.24, type: "sine", gainScale: 0.95 },
+  ],
+  "order.acceptance_delayed": [
+    { frequency: 880, offsetSec: 0, durationSec: 0.16, type: "triangle", gainScale: 1 },
+    { frequency: 987.77, offsetSec: 0.18, durationSec: 0.22, type: "triangle", gainScale: 1 },
+  ],
+  "order.preparation_delayed": [
+    { frequency: 740, offsetSec: 0, durationSec: 0.16, type: "triangle", gainScale: 0.95 },
+    { frequency: 880, offsetSec: 0.18, durationSec: 0.22, type: "triangle", gainScale: 0.95 },
+  ],
+  "courier.waiting_pickup_delayed": [
+    { frequency: 659.25, offsetSec: 0, durationSec: 0.16, type: "sine", gainScale: 0.95 },
+    { frequency: 880, offsetSec: 0.16, durationSec: 0.24, type: "sine", gainScale: 1 },
+  ],
+  "printing.job_failed": [
+    { frequency: 392, offsetSec: 0, durationSec: 0.18, type: "square", gainScale: 0.45 },
+    { frequency: 311.13, offsetSec: 0.2, durationSec: 0.24, type: "square", gainScale: 0.45 },
+  ],
+  "inventory.low_stock": [
+    { frequency: 523.25, offsetSec: 0, durationSec: 0.16, type: "sine", gainScale: 0.8 },
+  ],
+  "inventory.out_of_stock": [
+    { frequency: 440, offsetSec: 0, durationSec: 0.16, type: "triangle", gainScale: 0.9 },
+    { frequency: 440, offsetSec: 0.2, durationSec: 0.2, type: "triangle", gainScale: 0.9 },
+  ],
+  "inventory.negative_stock": [
+    { frequency: 349.23, offsetSec: 0, durationSec: 0.18, type: "square", gainScale: 0.45 },
+    { frequency: 293.66, offsetSec: 0.2, durationSec: 0.24, type: "square", gainScale: 0.45 },
+  ],
+  "inventory.production_needed": [
+    { frequency: 587.33, offsetSec: 0, durationSec: 0.18, type: "sine", gainScale: 0.85 },
+  ],
+  "pricing.margin_below_target": [
+    { frequency: 523.25, offsetSec: 0, durationSec: 0.16, type: "sine", gainScale: 0.75 },
+  ],
+  "pricing.negative_contribution": [
+    { frequency: 392, offsetSec: 0, durationSec: 0.18, type: "triangle", gainScale: 0.85 },
+    { frequency: 329.63, offsetSec: 0.18, durationSec: 0.22, type: "triangle", gainScale: 0.85 },
+  ],
+};
+
+function playAudioFile(url: string, volume: number, maxDurationMs = MAX_SOUND_DURATION_MS): Promise<boolean> {
   if (typeof Audio === "undefined") return Promise.resolve(false);
   return new Promise((resolve) => {
     let settled = false;
@@ -43,7 +124,7 @@ function playAudioFile(url: string, volume: number): Promise<boolean> {
       }
       resolve(ok);
     };
-    const timer = setTimeout(() => finish(true), MAX_SOUND_DURATION_MS);
+    const timer = setTimeout(() => finish(true), maxDurationMs);
     try {
       player = new Audio(url);
       player.volume = Math.max(0, Math.min(1, volume));
@@ -59,31 +140,33 @@ function playAudioFile(url: string, volume: number): Promise<boolean> {
 function playShortOscillatorChime(volume: number, eventType = "order.created") {
   unlockSound();
   if (!audio) return;
-  const freqs =
-    eventType === "courier.arrived_at_store"
-      ? [587.33, 880]
-      : eventType === "order.canceled"
-        ? [659.25, 493.88, 392]
-        : [783.99, 1046.5];
+  const notes = MOBILE_EVENT_SPECIFIC_TONES[eventType] ?? [
+    { frequency: 783.99, offsetSec: 0, durationSec: 0.14, type: "sine", gainScale: 0.9 },
+    { frequency: 1046.5, offsetSec: 0.12, durationSec: 0.24, type: "sine", gainScale: 0.95 },
+  ];
   const baseGain = Math.max(0, Math.min(1, volume)) * 0.14;
   const startTime = audio.currentTime;
   const osc = audio.createOscillator();
   const gain = audio.createGain();
+  osc.type = notes[0]?.type ?? "sine";
   osc.connect(gain);
   gain.connect(audio.destination);
-  freqs.forEach((freq, idx) => {
-    const noteStart = startTime + idx * 0.13;
-    osc.frequency.setValueAtTime(freq, noteStart);
-    gain.gain.setValueAtTime(baseGain, noteStart);
-    gain.gain.exponentialRampToValueAtTime(0.001, noteStart + 0.12);
+  let maxEnd = 0;
+  notes.forEach((note) => {
+    const noteStart = startTime + note.offsetSec;
+    const noteEnd = noteStart + note.durationSec;
+    if (note.offsetSec + note.durationSec > maxEnd) maxEnd = note.offsetSec + note.durationSec;
+    osc.frequency.setValueAtTime(note.frequency, noteStart);
+    gain.gain.setValueAtTime(Math.max(0.001, baseGain * note.gainScale), noteStart);
+    gain.gain.exponentialRampToValueAtTime(0.001, noteEnd);
   });
   osc.start(startTime);
-  osc.stop(startTime + freqs.length * 0.13 + 0.02);
+  osc.stop(startTime + maxEnd + 0.02);
 }
 
 export function testAlertSound(volume = 0.8, eventType = "order.created") {
   if (!browserTest && eventType === "order.created" && typeof Audio !== "undefined") {
-    void playAudioFile("/sounds/new_order.wav", volume).then((ok) => {
+    void playAudioFile("/sounds/new_order.wav", volume, MAX_SOUND_DURATION_MS).then((ok) => {
       if (ok) return;
       playShortOscillatorChime(volume, eventType);
     });
@@ -98,7 +181,7 @@ export function testAlertVoice(
 ) {
   const voiceFile = MOBILE_VOICE_AUDIO_FILES[eventType];
   if (!browserTest && voiceFile && typeof Audio !== "undefined") {
-    void playAudioFile(voiceFile, volume).then((ok) => {
+    void playAudioFile(voiceFile, volume, MAX_VOICE_DURATION_MS).then((ok) => {
       if (ok) return;
       if (!("speechSynthesis" in window) || typeof SpeechSynthesisUtterance === "undefined") return;
       const utterance = new SpeechSynthesisUtterance(phrase);
@@ -195,8 +278,12 @@ export function OperationalAlerts() {
             if (sound) testAlertSound(serverPrefs.soundVolume, n.eventType);
             if (phrase) testAlertVoice(phrase, serverPrefs.voiceVolume, n.eventType);
           } else if (sound || phrase) {
-            await Native.playOperationalAlert({contextKey, revision: captured, sound,
-              soundVolume: serverPrefs.soundVolume, phrase: phrase ?? "", voiceVolume: serverPrefs.voiceVolume, eventType: n.eventType, eventId: n.id}).catch(() => undefined);
+            const playRes = await Native.playOperationalAlert({contextKey, revision: captured, sound,
+              soundVolume: serverPrefs.soundVolume, phrase: phrase ?? "", voiceVolume: serverPrefs.voiceVolume, eventType: n.eventType, eventId: n.id}).catch(() => ({ accepted: false, status: "dropped" }));
+            if (playRes && !playRes.accepted && (playRes.status === "full" || playRes.status === "dropped")) {
+              windowState.untrack(n.id);
+              continue;
+            }
           }
           if (prefs.vibration) {
             if (browserTest) navigator.vibrate?.(180);

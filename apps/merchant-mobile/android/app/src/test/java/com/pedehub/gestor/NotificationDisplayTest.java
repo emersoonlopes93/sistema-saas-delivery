@@ -37,8 +37,13 @@ public class NotificationDisplayTest {
     @Test public void soundNotificationChannelsRouteByEventAndPreserveLegacyMuteOrBlock() {
         assertEquals("orders_new_order_sound_vibrate", NotificationDisplay.resolveNotificationChannelId("order.created", true, true));
         assertEquals("orders_new_order_sound_quiet", NotificationDisplay.resolveNotificationChannelId("order.created", true, false));
-        assertEquals("orders_alerts_sound_vibrate", NotificationDisplay.resolveNotificationChannelId("courier.arrived_at_store", true, true));
-        assertEquals("orders_alerts_sound_quiet", NotificationDisplay.resolveNotificationChannelId("order.canceled", true, false));
+        assertEquals("orders_courier_sound_vibrate", NotificationDisplay.resolveNotificationChannelId("courier.arrived_at_store", true, true));
+        assertEquals("orders_canceled_sound_quiet", NotificationDisplay.resolveNotificationChannelId("order.canceled", true, false));
+        assertEquals("orders_ready_sound_vibrate", NotificationDisplay.resolveNotificationChannelId("order.ready", true, true));
+        assertEquals("orders_delayed_sound_vibrate", NotificationDisplay.resolveNotificationChannelId("order.acceptance_delayed", true, true));
+        assertEquals("orders_degraded_sound_vibrate", NotificationDisplay.resolveNotificationChannelId("integration.degraded", true, true));
+        assertEquals("orders_recovered_sound_vibrate", NotificationDisplay.resolveNotificationChannelId("integration.recovered", true, true));
+        assertEquals("orders_inventory_sound_vibrate", NotificationDisplay.resolveNotificationChannelId("inventory.out_of_stock", true, true));
         assertEquals("orders_silent_vibrate", NotificationDisplay.resolveNotificationChannelId("order.created", false, true));
         assertEquals("orders_silent_quiet", NotificationDisplay.resolveNotificationChannelId("order.ready", false, false));
 
@@ -46,8 +51,19 @@ public class NotificationDisplayTest {
         assertEquals(900L, NotificationDisplay.backgroundVoiceDelayMs("courier.arrived_at_store", true));
         assertEquals(0L, NotificationDisplay.backgroundVoiceDelayMs("order.created", false));
 
+        // Never elevate lowered importance (LOW=2, DEFAULT=3) or re-enable muted/blocked legacy channels
         assertEquals(0, NotificationDisplay.resolveEffectiveChannelImportance(0, true, 4));
         assertEquals(2, NotificationDisplay.resolveEffectiveChannelImportance(4, false, 4));
+        assertEquals(2, NotificationDisplay.resolveEffectiveChannelImportance(2, true, 4));
+        assertEquals(3, NotificationDisplay.resolveEffectiveChannelImportance(3, true, 4));
         assertEquals(4, NotificationDisplay.resolveEffectiveChannelImportance(4, true, 4));
+
+        // Preserve user-selected custom ringtone URI vs app's own res/raw URI
+        assertTrue(NotificationDisplay.shouldPreserveLegacyCustomSound("content://media/internal/audio/media/42", "com.pedehub.gestor"));
+        assertFalse(NotificationDisplay.shouldPreserveLegacyCustomSound("android.resource://com.pedehub.gestor/2131689472", "com.pedehub.gestor"));
+
+        // Preserve user-disabled vibration
+        assertFalse(NotificationDisplay.resolveEffectiveVibration(true, false, true));
+        assertTrue(NotificationDisplay.resolveEffectiveVibration(true, true, true));
     }
 }

@@ -949,3 +949,152 @@ test('event-to-sound/voice routing: new_order.wav exclusively for order.created,
     }
   });
 });
+
+test('concurrent burst serializes [sound -> voice] pairs strictly without overlap and dispose prevents late TTS', async () => {
+  let activeAudioCount = 0;
+  let maxConcurrentAudio = 0;
+  const timeline: string[] = [];
+
+  class TrackedAudio {
+    src: string;
+    volume = 1;
+    onended: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    paused = false;
+    constructor(url: string) {
+      this.src = url;
+    }
+    async play() {
+      activeAudioCount += 1;
+      if (activeAudioCount > maxConcurrentAudio) maxConcurrentAudio = activeAudioCount;
+      timeline.push(`start:${this.src}`);
+      setTimeout(() => {
+        if (!this.paused) {
+          activeAudioCount -= 1;
+          timeline.push(`end:${this.src}`);
+          this.onended?.();
+        }
+      }, 20);
+    }
+    pause() {
+      if (!this.paused) {
+        this.paused = true;
+        if (activeAudioCount > 0) activeAudioCount -= 1;
+      }
+    }
+  }
+
+  const audioStub = {
+    Audio: TrackedAudio,
+    AudioContext: class {
+      state = 'running';
+      currentTime = 0;
+      destination = {};
+      async resume() {}
+      createOscillator() {
+        return {
+          type: 'sine',
+          frequency: { setValueAtTime() {} },
+          connect() {},
+          start() {},
+          stop() {},
+        };
+      }
+      createGain() {
+        return {
+          gain: { setValueAtTime() {}, linearRampToValueAtTime() {}, exponentialRampToValueAtTime() {} },
+          connect() {},
+        };
+      }
+      async close() {}
+    },
+  };
+
+  await withFakeWindow(audioStub, async () => {
+    const prevAudio = (globalThis as Record<string, unknown>).Audio;
+    (globalThis as Record<string, unknown>).Audio = TrackedAudio;
+    const ctrl = new OrderAlertController({
+      storage: createMemoryStorage(),
+      useSharedInTabDedupe: false,
+      speechAdapter: {
+        speak: async (text) => {
+          activeAudioCount += 1;
+          if (activeAudioCount > maxConcurrentAudio) maxConcurrentAudio = activeAudioCount;
+          timeline.push(`start:tts:${text}`);
+          await new Promise((r) => setTimeout(r, 15));
+          activeAudioCount -= 1;
+          timeline.push(`end:tts:${text}`);
+          return true;
+        },
+      },
+    });
+    try {
+      ctrl.syncOperationalPreferences({
+        soundEnabled: true,
+        voiceEnabled: true,
+        repeatNewOrderUntilAccepted: false,
+        eventModes: {
+          'order.created': 'sound_and_voice',
+          'order.ready': 'sound_and_voice',
+        },
+      });
+      const mk = (id: string, eventType: 'order.created' | 'order.ready') => ({
+        id,
+        tenantId: 't1',
+        storeId: 's1',
+        eventType,
+        origin: 'storefront' as const,
+        priority: 'high' as const,
+        orderId: eventType === 'order.created' ? `ord-${id}` : null,
+        orderNumber: 301,
+        connectionId: null,
+        provider: null,
+        title: 'T',
+        message: 'M',
+        targetPath: '/orders',
+        idempotencyKey: `k-${id}`,
+        dedupeScopeKey: null,
+        operationalState: 'active' as const,
+        requiresAcknowledgment: false,
+        acknowledgedAt: null,
+        acknowledgedByUserId: null,
+        resolvedAt: null,
+        resolvedReason: null,
+        isRead: false,
+        readAt: null,
+        metadataSanitized: null,
+        occurredAt: '2026-12-29T12:00:00.000Z',
+        expiresAt: null,
+        createdAt: '2026-12-29T12:00:00.000Z',
+        updatedAt: '2026-12-29T12:00:00.000Z',
+      });
+
+      // Fire 3 concurrent events simultaneously
+      await Promise.all([
+        ctrl.playOperationalNotificationAlert(mk('c1', 'order.created'), { tenantId: 't1', storeId: 's1' }),
+        ctrl.playOperationalNotificationAlert(mk('c2', 'order.created'), { tenantId: 't1', storeId: 's1' }),
+        ctrl.playOperationalNotificationAlert(mk('c3', 'order.ready'), { tenantId: 't1', storeId: 's1' }),
+      ]);
+
+      assert.equal(maxConcurrentAudio, 1, `Expected strict non-overlap (maxConcurrentAudio=1), got ${maxConcurrentAudio}`);
+      // c1 WAV must end before c1 voice starts, and c1 voice must end before c2 WAV starts
+      const endWav1 = timeline.indexOf('end:/sounds/new_order.wav');
+      const startVoice1 = timeline.indexOf('start:/sounds/merchant_audio_new_order.mp3');
+      const endVoice1 = timeline.indexOf('end:/sounds/merchant_audio_new_order.mp3');
+      const startWav2 = timeline.indexOf('start:/sounds/new_order.wav', endWav1 + 1);
+      assert.ok(endWav1 >= 0 && startVoice1 > endWav1 && endVoice1 > startVoice1 && startWav2 > endVoice1);
+
+      // Dispose mid-tone must prevent late TTS
+      const beforeCount = timeline.length;
+      const p4 = ctrl.playOperationalNotificationAlert(mk('c4', 'order.created'), { tenantId: 't1', storeId: 's1' });
+      ctrl.dispose();
+      await p4;
+      await new Promise((r) => setTimeout(r, 35));
+      const afterSlice = timeline.slice(beforeCount);
+      assert.equal(afterSlice.some((e) => e.includes('merchant_audio_new_order.mp3')), false);
+    } finally {
+      ctrl.dispose();
+      (globalThis as Record<string, unknown>).Audio = prevAudio;
+    }
+  });
+});

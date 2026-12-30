@@ -44,9 +44,10 @@ public class PedeHubSecurePlugin extends Plugin {
     private static final Handler FOREGROUND_HANDLER = new Handler(Looper.getMainLooper());
     private static final BackgroundVoiceQueue<ForegroundAlertRequest> FOREGROUND_ALERT_QUEUE =
         new BackgroundVoiceQueue<>();
-    private Runnable activeAlertWatchdog;
 
     private static final class ForegroundAlertRequest {
+        final String contextKey;
+        final String eventId;
         final String eventType;
         final boolean sound;
         final float soundVolume;
@@ -57,6 +58,8 @@ public class PedeHubSecurePlugin extends Plugin {
         final int revision;
 
         ForegroundAlertRequest(
+            String contextKey,
+            String eventId,
             String eventType,
             boolean sound,
             float soundVolume,
@@ -66,6 +69,8 @@ public class PedeHubSecurePlugin extends Plugin {
             boolean preview,
             int revision
         ) {
+            this.contextKey = contextKey;
+            this.eventId = eventId;
             this.eventType = eventType;
             this.sound = sound;
             this.soundVolume = soundVolume;
@@ -78,10 +83,27 @@ public class PedeHubSecurePlugin extends Plugin {
     }
 
     private void stopOperationalAudio() {
-        FOREGROUND_ALERT_QUEUE.cancelAll();
-        if (activeAlertWatchdog != null) {
-            FOREGROUND_HANDLER.removeCallbacks(activeAlertWatchdog);
-            activeAlertWatchdog = null;
+        stopOperationalAudio(false);
+    }
+
+    private void stopOperationalAudio(boolean releaseUnplayedPendingClaims) {
+        java.util.List<String> unplayed = FOREGROUND_ALERT_QUEUE.cancelAllAndCollectPending();
+        if (releaseUnplayedPendingClaims && vault != null && !unplayed.isEmpty()) {
+            synchronized (DISPLAY_LOCK) {
+                try {
+                    String alertRaw = vault.get("alert_binding");
+                    if (alertRaw != null) {
+                        String ctx = new JSONObject(alertRaw).optString("contextKey", "");
+                        if (!ctx.isEmpty()) {
+                            for (String pendingId : unplayed) {
+                                if (!pendingId.startsWith("preview:")) {
+                                    releaseClaim(vault, ctx, pendingId);
+                                }
+                            }
+                        }
+                    }
+                } catch (Exception ignored) {}
+            }
         }
         if (alertPlayer != null) {
             try { alertPlayer.release(); } catch (Exception ignored) {}
@@ -95,7 +117,7 @@ public class PedeHubSecurePlugin extends Plugin {
     private static float volume(Double value) {return value==null?0.8f:(float)Math.max(0,Math.min(1,value));}
 
     private static int toneRawResForEvent(String eventType) {
-        return "order.created".equals(eventType) ? R.raw.new_order : R.raw.alert_chime;
+        return PedeHubMessagingService.toneRawResForEvent(eventType);
     }
 
     private static int voiceRawResForEvent(String eventType) {
@@ -106,10 +128,6 @@ public class PedeHubSecurePlugin extends Plugin {
     }
 
     private void finishForegroundEntry(BackgroundVoiceQueue.Entry<ForegroundAlertRequest> entry) {
-        if (activeAlertWatchdog != null) {
-            FOREGROUND_HANDLER.removeCallbacks(activeAlertWatchdog);
-            activeAlertWatchdog = null;
-        }
         BackgroundVoiceQueue.Entry<ForegroundAlertRequest> next = FOREGROUND_ALERT_QUEUE.completeAndNext(entry.eventId, entry.contextEpoch);
         if (next != null) startForegroundEntry(next);
     }
@@ -118,8 +136,16 @@ public class PedeHubSecurePlugin extends Plugin {
         ForegroundAlertRequest req = entry.payload;
         final long capturedEpoch = entry.contextEpoch;
         final AtomicBoolean settled = new AtomicBoolean(false);
+        final Runnable[] entryWatchdog = new Runnable[1];
+        final Runnable clearEntryWatchdog = () -> {
+            if (entryWatchdog[0] != null) {
+                FOREGROUND_HANDLER.removeCallbacks(entryWatchdog[0]);
+                entryWatchdog[0] = null;
+            }
+        };
         final Runnable completeOnce = () -> {
             if (!settled.compareAndSet(false, true)) return;
+            clearEntryWatchdog.run();
             if (FOREGROUND_ALERT_QUEUE.isEpochValid(capturedEpoch)) {
                 finishForegroundEntry(entry);
             }
@@ -135,32 +161,34 @@ public class PedeHubSecurePlugin extends Plugin {
                 completeOnce.run();
                 return;
             }
-            if (activeAlertWatchdog != null) FOREGROUND_HANDLER.removeCallbacks(activeAlertWatchdog);
-            activeAlertWatchdog = () -> {
+            clearEntryWatchdog.run();
+            entryWatchdog[0] = () -> {
+                if (!FOREGROUND_ALERT_QUEUE.isEpochValid(capturedEpoch) || settled.get()) return;
                 if (alertPlayer != null) { try { alertPlayer.release(); } catch (Exception ignored) {} alertPlayer = null; }
                 if (speech != null) { try { speech.setOnUtteranceProgressListener(null); speech.stop(); } catch (Exception ignored) {} }
                 completeOnce.run();
             };
-            FOREGROUND_HANDLER.postDelayed(activeAlertWatchdog, FOREGROUND_VOICE_WATCHDOG_MS);
+            FOREGROUND_HANDLER.postDelayed(entryWatchdog[0], FOREGROUND_VOICE_WATCHDOG_MS);
 
             if (req.voiceRawRes != 0) {
                 try {
                     if (alertPlayer != null) { alertPlayer.release(); alertPlayer = null; }
-                    alertPlayer = MediaPlayer.create(getContext(), req.voiceRawRes);
-                    if (alertPlayer != null) {
-                        alertPlayer.setVolume(req.voiceVolume, req.voiceVolume);
-                        alertPlayer.setOnCompletionListener(player -> {
-                            if (alertPlayer == player) alertPlayer = null;
+                    final MediaPlayer voicePlayer = MediaPlayer.create(getContext(), req.voiceRawRes);
+                    if (voicePlayer != null) {
+                        alertPlayer = voicePlayer;
+                        voicePlayer.setVolume(req.voiceVolume, req.voiceVolume);
+                        voicePlayer.setOnCompletionListener(player -> {
+                            if (FOREGROUND_ALERT_QUEUE.isEpochValid(capturedEpoch) && alertPlayer == player) alertPlayer = null;
                             try { player.release(); } catch (Exception ignored) {}
                             completeOnce.run();
                         });
-                        alertPlayer.setOnErrorListener((player, what, extra) -> {
-                            if (alertPlayer == player) alertPlayer = null;
+                        voicePlayer.setOnErrorListener((player, what, extra) -> {
+                            if (FOREGROUND_ALERT_QUEUE.isEpochValid(capturedEpoch) && alertPlayer == player) alertPlayer = null;
                             try { player.release(); } catch (Exception ignored) {}
                             completeOnce.run();
                             return true;
                         });
-                        alertPlayer.start();
+                        voicePlayer.start();
                         return;
                     }
                 } catch (Exception ignored) {}
@@ -195,21 +223,20 @@ public class PedeHubSecurePlugin extends Plugin {
 
         try {
             if (alertPlayer != null) { alertPlayer.release(); alertPlayer = null; }
-            alertPlayer = MediaPlayer.create(getContext(), toneRawResForEvent(req.eventType));
-            if (alertPlayer != null) {
+            final MediaPlayer tonePlayer = MediaPlayer.create(getContext(), toneRawResForEvent(req.eventType));
+            if (tonePlayer != null) {
+                alertPlayer = tonePlayer;
                 final AtomicBoolean toneDone = new AtomicBoolean(false);
-                final MediaPlayer tonePlayer = alertPlayer;
                 final Runnable finishTone = () -> {
                     if (!toneDone.compareAndSet(false, true)) return;
-                    if (activeAlertWatchdog != null) {
-                        FOREGROUND_HANDLER.removeCallbacks(activeAlertWatchdog);
-                        activeAlertWatchdog = null;
-                    }
-                    if (alertPlayer == tonePlayer) alertPlayer = null;
+                    clearEntryWatchdog.run();
+                    if (FOREGROUND_ALERT_QUEUE.isEpochValid(capturedEpoch) && alertPlayer == tonePlayer) alertPlayer = null;
                     try { tonePlayer.release(); } catch (Exception ignored) {}
-                    playVoice.run();
+                    if (FOREGROUND_ALERT_QUEUE.isEpochValid(capturedEpoch)) {
+                        playVoice.run();
+                    }
                 };
-                activeAlertWatchdog = finishTone;
+                entryWatchdog[0] = finishTone;
                 FOREGROUND_HANDLER.postDelayed(finishTone, FOREGROUND_TONE_MAX_MS);
                 tonePlayer.setVolume(req.soundVolume, req.soundVolume);
                 tonePlayer.setOnCompletionListener(player -> finishTone.run());
@@ -227,16 +254,27 @@ public class PedeHubSecurePlugin extends Plugin {
                 try {
                     JSONObject binding=new JSONObject(vault.get("alert_binding"));
                     boolean preview=call.getBoolean("preview",false);
+                    String contextKey=call.getString("contextKey","");
                     if((!preview && (displayBlocked || !binding.optBoolean("foregroundEnabled"))) || !MainActivity.resumed
-                       || call.getInt("revision",-1)!=bindingRevision || !binding.optString("contextKey").equals(call.getString("contextKey"))) {if(preview)call.reject("Alert context unavailable");else call.resolve();return;}
+                       || call.getInt("revision",-1)!=bindingRevision || !binding.optString("contextKey").equals(contextKey)) {
+                        if(preview)call.reject("Alert context unavailable");
+                        else {
+                            JSObject dropped=new JSObject();dropped.put("accepted",false);dropped.put("status","dropped");
+                            call.resolve(dropped);
+                        }
+                        return;
+                    }
                     String phrase=call.getString("phrase","");
                     if(phrase.length()>160){call.reject("Invalid alert");return;}
                     String eventType=call.getString("eventType","");
                     if(preview && !phrase.isEmpty() && eventType.isEmpty()) eventType="order.created";
                     int voiceRawRes=phrase.isEmpty()?0:voiceRawResForEvent(eventType);
                     if(preview && !phrase.isEmpty() && voiceRawRes==0 && !speechReady){call.reject("Voice unavailable");return;}
-                    String queueKey=preview ? ("preview:" + UUID.randomUUID()) : call.getString("eventId", UUID.randomUUID().toString());
+                    String rawEventId=call.getString("eventId","");
+                    String queueKey=preview ? ("preview:" + UUID.randomUUID()) : (!rawEventId.isEmpty() ? rawEventId : UUID.randomUUID().toString());
                     ForegroundAlertRequest req = new ForegroundAlertRequest(
+                        contextKey,
+                        rawEventId,
                         eventType,
                         call.getBoolean("sound", false),
                         volume(call.getDouble("soundVolume")),
@@ -246,11 +284,16 @@ public class PedeHubSecurePlugin extends Plugin {
                         preview,
                         bindingRevision
                     );
-                    BackgroundVoiceQueue.Entry<ForegroundAlertRequest> readyEntry = FOREGROUND_ALERT_QUEUE.enqueue(queueKey, req);
-                    if (readyEntry != null) {
-                        startForegroundEntry(readyEntry);
+                    BackgroundVoiceQueue.EnqueueResult<ForegroundAlertRequest> enq = FOREGROUND_ALERT_QUEUE.enqueueWithResult(queueKey, req);
+                    if (enq.status == BackgroundVoiceQueue.EnqueueStatus.STARTED && enq.entry != null) {
+                        startForegroundEntry(enq.entry);
+                    } else if (enq.status == BackgroundVoiceQueue.EnqueueStatus.FULL && !preview && !rawEventId.isEmpty()) {
+                        releaseClaim(vault, contextKey, rawEventId);
                     }
-                    call.resolve();
+                    JSObject res = new JSObject();
+                    res.put("accepted", enq.status == BackgroundVoiceQueue.EnqueueStatus.STARTED || enq.status == BackgroundVoiceQueue.EnqueueStatus.QUEUED);
+                    res.put("status", enq.status.name().toLowerCase(Locale.ROOT));
+                    call.resolve(res);
                 }catch(Exception ignored){call.reject("Operational audio unavailable");}
             }
         });
@@ -258,7 +301,7 @@ public class PedeHubSecurePlugin extends Plugin {
     @Override public void load() { vault = new SecureVault(getContext()); instance=this; foregroundAlertsReady=false;
         speech=new TextToSpeech(getContext(),status->{if(status==TextToSpeech.SUCCESS && speech!=null){speechReady=speech.setLanguage(new Locale("pt","BR"))>=TextToSpeech.LANG_AVAILABLE;}});
         handleTap(getActivity().getIntent()); }
-    @Override protected void handleOnPause(){stopOperationalAudio();}
+    @Override protected void handleOnPause(){stopOperationalAudio(true);}
     @Override protected void handleOnDestroy() { if(instance==this){instance=null;foregroundAlertsReady=false;}stopOperationalAudio();if(speech!=null){speech.shutdown();speech=null;} }
     @PluginMethod public void get(PluginCall call) {
         try { JSObject result=new JSObject();String value=vault.get(call.getString("key"));result.put("value",value==null?JSONObject.NULL:value);call.resolve(result); }

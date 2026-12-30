@@ -31,4 +31,7 @@ export class AlertWindow {
       this.seen.delete(this.seen.values().next().value!);
     return Date.parse(n.createdAt) >= this.started;
   }
+  untrack(id: string) {
+    this.seen.delete(id);
+  }
 }

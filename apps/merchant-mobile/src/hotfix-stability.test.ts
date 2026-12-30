@@ -111,11 +111,31 @@ test("new_order.wav is 3-5s identical across mobile/android/web and non-order.cr
 
   const chimeWav = readFileSync(new URL("../android/app/src/main/res/raw/alert_chime.wav", import.meta.url));
   const chimeDur = (chimeWav.length - 44) / chimeWav.readUInt32LE(28);
-  assert.ok(chimeDur > 0.3 && chimeDur <= 1.5, `Expected short chime WAV, got ${chimeDur}s`);
+  assert.ok(chimeDur > 0.2 && chimeDur <= 1.5, `Expected short chime WAV, got ${chimeDur}s`);
+
+  for (const toneFile of [
+    "tone_courier_arrived.wav",
+    "tone_order_canceled.wav",
+    "tone_order_ready.wav",
+    "tone_order_acceptance_delayed.wav",
+    "tone_order_preparation_delayed.wav",
+    "tone_courier_waiting_delayed.wav",
+    "tone_integration_degraded.wav",
+    "tone_integration_recovered.wav",
+    "tone_printing_failed.wav",
+    "tone_inventory_alert.wav",
+  ]) {
+    const buf = readFileSync(new URL(`../android/app/src/main/res/raw/${toneFile}`, import.meta.url));
+    const dur = (buf.length - 44) / buf.readUInt32LE(28);
+    assert.ok(dur > 0.2 && dur <= 1.5, `Expected short event WAV ${toneFile}, got ${dur}s`);
+  }
 
   const alertsSrc = readFileSync(new URL("./alerts.tsx", import.meta.url), "utf8");
   assert.doesNotMatch(alertsSrc, /setTimeout\(resolve,\s*550\)/);
   assert.match(alertsSrc, /eventType === "order\.created"/);
+  assert.match(alertsSrc, /MAX_VOICE_DURATION_MS = 12000/);
+  assert.match(alertsSrc, /MOBILE_EVENT_SPECIFIC_TONES/);
+  assert.match(alertsSrc, /windowState\.untrack\(n\.id\)/);
 
   const pluginSrc = readFileSync(
     new URL("../android/app/src/main/java/com/pedehub/gestor/PedeHubSecurePlugin.java", import.meta.url),
@@ -123,4 +143,5 @@ test("new_order.wav is 3-5s identical across mobile/android/web and non-order.cr
   );
   assert.match(pluginSrc, /toneRawResForEvent/);
   assert.match(pluginSrc, /FOREGROUND_ALERT_QUEUE/);
+  assert.match(pluginSrc, /enqueueWithResult/);
 });

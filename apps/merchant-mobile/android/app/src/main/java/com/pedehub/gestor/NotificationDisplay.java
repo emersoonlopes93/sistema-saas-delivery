@@ -20,11 +20,33 @@ final class NotificationDisplay {
             return false;
         }
     }
+    static String resolveToneGroupForEvent(String eventType) {
+        if (eventType == null) return "alerts";
+        switch (eventType) {
+            case "order.created": return "new_order";
+            case "courier.arrived_at_store": return "courier";
+            case "order.canceled": return "canceled";
+            case "order.ready": return "ready";
+            case "order.acceptance_delayed":
+            case "order.preparation_delayed":
+            case "courier.waiting_pickup_delayed": return "delayed";
+            case "integration.degraded":
+            case "printing.job_failed": return "degraded";
+            case "integration.recovered": return "recovered";
+            case "inventory.low_stock":
+            case "inventory.out_of_stock":
+            case "inventory.negative_stock":
+            case "inventory.production_needed":
+            case "pricing.margin_below_target":
+            case "pricing.negative_contribution": return "inventory";
+            default: return "alerts";
+        }
+    }
+
     static String resolveNotificationChannelId(String eventType, boolean sound, boolean vibrate) {
         String vib = vibrate ? "vibrate" : "quiet";
         if (!sound) return "orders_silent_" + vib;
-        if ("order.created".equals(eventType)) return "orders_new_order_sound_" + vib;
-        return "orders_alerts_sound_" + vib;
+        return "orders_" + resolveToneGroupForEvent(eventType) + "_sound_" + vib;
     }
 
     static String resolveNotificationChannelId(boolean sound, boolean vibrate) {
@@ -41,9 +63,23 @@ final class NotificationDisplay {
         return "order.created".equals(eventType) ? 4_300L : 900L;
     }
 
+    /** Preserves user block (0), mute (sound == null -> <= LOW), and lowered importance (never elevates above legacy). */
     static int resolveEffectiveChannelImportance(int legacyImportance, boolean legacyHasSound, int defaultImportance) {
-        if (legacyImportance == 0) return 0; // IMPORTANCE_NONE: preserve user block
-        if (!legacyHasSound) return Math.min(defaultImportance, 2); // IMPORTANCE_LOW: preserve user mute
-        return defaultImportance;
+        if (legacyImportance <= 0) return 0; // IMPORTANCE_NONE: preserve user block
+        int capped = Math.min(defaultImportance, legacyImportance);
+        if (!legacyHasSound) return Math.min(capped, 2); // IMPORTANCE_LOW: preserve user mute
+        return capped;
+    }
+
+    /** Returns true when the legacy channel uses a user-selected system/custom sound rather than our app's own res/raw URI. */
+    static boolean shouldPreserveLegacyCustomSound(String legacySoundUri, String packageName) {
+        if (legacySoundUri == null || legacySoundUri.isEmpty()) return false;
+        if (packageName == null || packageName.isEmpty()) return true;
+        return !legacySoundUri.startsWith("android.resource://" + packageName + "/");
+    }
+
+    static boolean resolveEffectiveVibration(boolean legacyExists, boolean legacyShouldVibrate, boolean defaultVibrate) {
+        if (legacyExists && !legacyShouldVibrate) return false;
+        return defaultVibrate;
     }
 }
