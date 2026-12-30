@@ -7,6 +7,14 @@
       content="width=device-width, initial-scale=1.0, viewport-fit=cover"
     />
     <title>PedeHub Entregador</title>
+  <style>
+      body { margin: 0; }
+      html:has(#root:empty), body:has(#root:empty), #root:empty,
+      html:has(.splash-screen), body:has(.splash-screen), #root:has(.splash-screen) {
+        background: #111827;
+      }
+      #root:empty { min-height: 100vh; }
+    </style>
   </head>
   <body>
     <div id="root"></div>

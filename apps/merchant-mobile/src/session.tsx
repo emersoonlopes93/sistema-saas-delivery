@@ -8,7 +8,6 @@ import {
 } from "react";
 import type { Session } from "@supabase/supabase-js";
 import { App as CapacitorApp } from "@capacitor/app";
-import { SplashScreen } from "@capacitor/splash-screen";
 import { focusManager } from "@tanstack/react-query";
 import {
   classifyAuthError,
@@ -206,9 +205,6 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const handlers = useRef({ logout, select, reload });
   handlers.current = { logout, select, reload };
   useEffect(() => {
-    if (!browserTest) {
-      void SplashScreen.hide().catch(() => undefined);
-    }
     let active = true;
     const accept = (next: Session | null) => {
       if (!active || (next && !sessionWritesPermitted())) return;
