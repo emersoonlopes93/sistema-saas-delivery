@@ -20,4 +20,9 @@ final class NotificationDisplay {
             return false;
         }
     }
+    static String resolveNotificationChannelId(boolean sound, boolean vibrate) {
+        return sound
+            ? ("orders_sound_" + (vibrate ? "vibrate" : "quiet") + "_v2")
+            : ("orders_silent_" + (vibrate ? "vibrate" : "quiet"));
+    }
 }

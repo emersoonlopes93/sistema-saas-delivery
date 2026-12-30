@@ -34,4 +34,10 @@ public class NotificationDisplayTest {
         assertFalse(NotificationDisplay.post(()->true,event,()->{throw new SecurityException("permission revoked");}));
         assertTrue(event.acquire());
     }
+    @Test public void soundNotificationChannelsUseVersionedIdsForUpdatedRawAudio() {
+        assertEquals("orders_sound_vibrate_v2", NotificationDisplay.resolveNotificationChannelId(true, true));
+        assertEquals("orders_sound_quiet_v2", NotificationDisplay.resolveNotificationChannelId(true, false));
+        assertEquals("orders_silent_vibrate", NotificationDisplay.resolveNotificationChannelId(false, true));
+        assertEquals("orders_silent_quiet", NotificationDisplay.resolveNotificationChannelId(false, false));
+    }
 }

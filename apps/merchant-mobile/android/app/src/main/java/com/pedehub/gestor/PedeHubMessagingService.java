@@ -403,14 +403,19 @@ public class PedeHubMessagingService extends FirebaseMessagingService {
                 String eventType=data.get("eventType");
                 String origin=data.get("origin");
                 String channelId=data.get("channel");
-                if(channelId==null||!channelId.matches("orders_(sound|silent)_(vibrate|quiet)"))channelId="orders_silent_quiet";
+                if(channelId==null||!channelId.matches("orders_(sound|silent)_(vibrate|quiet)(_v2)?"))channelId="orders_silent_quiet";
                 boolean sound=data.containsKey("sound")?"1".equals(data.get("sound")):channelId.startsWith("orders_sound_");
-                boolean vibrate=data.containsKey("vibrate")?"1".equals(data.get("vibrate")):channelId.endsWith("_vibrate");
+                boolean vibrate=data.containsKey("vibrate")?"1".equals(data.get("vibrate")):channelId.contains("_vibrate");
                 boolean voice="1".equals(data.get("voice"));
-                channelId="orders_"+(sound?"sound":"silent")+"_"+(vibrate?"vibrate":"quiet");
+                channelId=NotificationDisplay.resolveNotificationChannelId(sound, vibrate);
 
                 NotificationManager manager=(NotificationManager)getSystemService(Context.NOTIFICATION_SERVICE);
                 if(manager==null)return;
+                if(sound){
+                    // Remove canais antigos com som em cache para aplicar o novo R.raw.new_order no Android 8+.
+                    manager.deleteNotificationChannel("orders_sound_vibrate");
+                    manager.deleteNotificationChannel("orders_sound_quiet");
+                }
                 NotificationChannel channel=new NotificationChannel(channelId,"Pedidos "+(sound?"com som":"silenciosos")+(vibrate?" e vibração":""),NotificationManager.IMPORTANCE_HIGH);
                 channel.enableVibration(vibrate);
                 channel.setVibrationPattern(vibrate?new long[]{0,180,100,180}:new long[]{0});
