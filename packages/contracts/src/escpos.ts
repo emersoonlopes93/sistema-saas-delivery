@@ -102,6 +102,8 @@ export type RenderPrintTemplateOptions = {
   copies?: number;
   isReprint?: boolean;
   reprintSequence?: number;
+  editRevision?: number | null;
+  editSummaryLines?: string[] | null;
   templateHeader?: string | null;
   templateFooter?: string | null;
   order?: PrintableOrderPayload;
@@ -255,7 +257,16 @@ function buildDocumentSegments(options: RenderPrintTemplateOptions): {
   const isReprint = Boolean(options.isReprint);
   const reprintNumber = Math.max(1, options.reprintSequence ?? 1);
 
-  if (isReprint) {
+  const editRev = options.editRevision && options.editRevision > 0 ? Math.trunc(options.editRevision) : null;
+  if (editRev) {
+    pushLines([`*** PEDIDO ALTERADO (REV #${editRev}) ***`], { align: 'center', bold: true });
+    if (options.editSummaryLines && options.editSummaryLines.length > 0) {
+      for (const sLine of options.editSummaryLines.slice(0, 8)) {
+        pushLines(wrapLine(normalizeEscPosText(sLine), columns));
+      }
+      pushLines([sep]);
+    }
+  } else if (isReprint) {
     pushLines(
       [
         `*** REIMPRESSAO / 2a VIA (#${reprintNumber}) ***`,

@@ -914,6 +914,8 @@ export class PrintingService {
     isReprint?: boolean;
     reprintOfJobId?: string | null;
     reprintSequence?: number;
+    editRevision?: number | null;
+    editSummaryLines?: string[] | null;
     copies?: number;
     idempotencyKey: string;
     actorUserId?: string | null;
@@ -931,6 +933,8 @@ export class PrintingService {
       copies: params.copies ?? params.printer.copies,
       isReprint: params.isReprint,
       reprintSequence: params.reprintSequence,
+      editRevision: params.editRevision,
+      editSummaryLines: params.editSummaryLines,
       templateHeader: params.printer.templateHeader,
       templateFooter: params.printer.templateFooter,
       order: params.orderPayload,
@@ -1444,6 +1448,65 @@ export class PrintingService {
         err instanceof Error ? err.message : String(err),
       );
     }
+  }
+
+
+  async enqueueOrderEditReprint(params: {
+    tenantId: string;
+    storeId: string;
+    orderId: string;
+    revisionNumber: number;
+    editSummaryLines?: string[];
+    actorUserId?: string | null;
+  }) {
+    const { data: printers, error } = await this.db
+      .from('store_printers')
+      .select('*')
+      .eq('tenant_id', params.tenantId)
+      .eq('store_id', params.storeId)
+      .eq('is_active', true);
+
+    if (error || !printers || printers.length === 0) {
+      return { queued: 0, jobs: [] };
+    }
+
+    const orderPayload = await this.loadOrderPrintablePayload(
+      params.tenantId,
+      params.storeId,
+      params.orderId,
+    );
+
+    const jobs: Array<{ jobId: string; printerId: string; printerName: string; replayed: boolean }> = [];
+    for (const row of printers) {
+      const printer = mapPrinterRow(row);
+      const documentType = DESTINATION_DEFAULT_DOCUMENT_TYPE[printer.destination];
+      const idempotencyKey = `order_edit:${params.orderId}:rev:${params.revisionNumber}:printer:${printer.id}`;
+      const res = await this.enqueueRenderedJob({
+        tenantId: params.tenantId,
+        storeId: params.storeId,
+        printer,
+        orderId: params.orderId,
+        cashSessionId: null,
+        documentType,
+        triggerSource: 'order_edit',
+        isReprint: true,
+        reprintSequence: params.revisionNumber,
+        editRevision: params.revisionNumber,
+        editSummaryLines: params.editSummaryLines,
+        copies: 1,
+        idempotencyKey,
+        actorUserId: params.actorUserId ?? null,
+        orderPayload,
+        eventDetails: { revisionNumber: params.revisionNumber, kind: 'order_edit_reprint' },
+      });
+      jobs.push({
+        jobId: res.jobId,
+        printerId: printer.id,
+        printerName: printer.name,
+        replayed: res.replayed,
+      });
+    }
+    return { queued: jobs.length, jobs };
   }
 
   async enqueueAutoPrintForCashClosureSafe(params: {

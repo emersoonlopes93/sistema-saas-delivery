@@ -6,10 +6,15 @@ import type {
 export interface Order {
   id: string;
   order_number: number;
+  commercial_version?: number;
   customer_name: string;
   customer_phone?: string;
   source?: "storefront" | "pos" | "99food" | "ifood";
-  external_provider?: string;
+  external_provider?: string | null;
+  external_order_id?: string | null;
+  external_display_id?: string | null;
+  has_unmapped_items?: boolean;
+  coupon_id?: string | null;
   operational_status: OrderOperationalStatus;
   fulfillment_type: OrderFulfillmentType;
   delivery_ownership?: DeliveryOwnership;
@@ -30,12 +35,18 @@ export interface Order {
   delivery_address?: Record<string, string | boolean | null>;
   order_items?: {
     id: string;
+    product_id?: string | null;
+    variant_id?: string | null;
     product_name: string;
     variant_name?: string;
     quantity: number;
+    unit_price_cents?: number;
+    extras_cents?: number;
     total_cents?: number;
     notes?: string;
     item_kind?: string;
+    is_unmapped?: boolean;
+    external_item_id?: string | null;
     composition_snapshot?: unknown;
     order_item_modifiers?: {
       id: string;

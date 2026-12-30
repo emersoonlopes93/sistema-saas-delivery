@@ -524,6 +524,25 @@ export class Nine9FoodAdapter {
     return null;
   }
 
+  private composeCustomerDialPhone(
+    rawPhone: string | null | undefined,
+    rawIdentifier?: string | null,
+  ): string | null {
+    if (!rawPhone || this.isPrivacyProtectedName(rawPhone)) return null;
+    const trimmed = rawPhone.trim();
+    if (!trimmed) return null;
+    const inlineMatch = trimmed.match(/^([^;,#]+)[;,#]\s*(\d{1,12})$/);
+    if (inlineMatch) {
+      return `${(inlineMatch[1] ?? '').trim()};${(inlineMatch[2] ?? '').trim()}`;
+    }
+    const idTrimmed = rawIdentifier && !this.isPrivacyProtectedName(rawIdentifier)
+      ? rawIdentifier.trim()
+      : '';
+    if (/^\d{1,12}$/.test(idTrimmed)) {
+      return `${trimmed};${idTrimmed}`;
+    }
+    return trimmed;
+  }
   private isPrivacyProtectedName(value: string): boolean {
     const normalized = value.trim().toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
     return normalized === 'privacy protection' || normalized === 'privacy protected';
@@ -2143,7 +2162,11 @@ export class Nine9FoodAdapter {
         externalPaymentStatus: payment.externalPaymentStatus,
         collectionResponsibility: payment.collectionResponsibility,
         customerName: rawCustomerName,
-        customerPhone: this.readString(phone, ['number']) ?? this.readString(customer, ['phoneNumber']),
+        customerPhone: this.composeCustomerDialPhone(
+          this.readString(phone, ['number']) ?? this.readString(customer, ['phoneNumber']),
+          this.readIdentifier(phone, ['localizer', 'extension', 'localizerCode', 'phoneExtension']) ??
+            this.readIdentifier(customer, ['phoneLocalizer', 'phoneExtension', 'localizer']),
+        ),
         deliveryAddressText: odStructuredAddr?.formatted ?? this.formatNativeAddress(deliveryAddr),
         deliveryAddressStructured: odStructuredAddr,
         notes: this.readString(order, ['extraInfo', 'remark', 'notes']),
@@ -2415,9 +2438,24 @@ export class Nine9FoodAdapter {
     const customerName = customerNameCandidates[0]?.trim() || 'Cliente 99Food';
     const rawPhone =
       this.readString(address, ['phone', 'virtual_phone_number', 'mobile']) ??
-      this.readString(customerObj, ['phone']);
-    const customerPhone =
-      rawPhone && !this.isPrivacyProtectedName(rawPhone) ? rawPhone : null;
+      this.readString(customerObj, ['phone', 'virtual_phone_number']);
+    const rawPhoneIdentifier =
+      this.readIdentifier(address, [
+        'phone_extension',
+        'virtual_phone_extension',
+        'extension',
+        'localizer',
+        'phone_localizer',
+        'secret_no_extension',
+      ]) ??
+      this.readIdentifier(customerObj, [
+        'phone_extension',
+        'virtual_phone_extension',
+        'extension',
+        'localizer',
+        'phone_localizer',
+      ]);
+    const customerPhone = this.composeCustomerDialPhone(rawPhone, rawPhoneIdentifier);
 
     const structuredAddr =
       fulfillmentType === 'delivery' ? this.extractStructuredNativeAddress(address) : null;

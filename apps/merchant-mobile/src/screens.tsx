@@ -16,6 +16,7 @@ import {
   CheckCircle2,
   ChevronRight,
   ClipboardList,
+  Copy,
   Clock,
   CreditCard,
   History,
@@ -26,6 +27,7 @@ import {
   Mail,
   MapPin,
   MoreHorizontal,
+  Pencil,
   Phone,
   Printer,
   QrCode,
@@ -50,7 +52,10 @@ import {
 } from "./shell-screens";
 import { DispatchDialog } from "@saas/ui";
 import {
+  buildCustomerDialTarget,
   canAssignDriverToOrder,
+  evaluateOrderEditability,
+  resolveOrderDisplayNumber,
   DELIVERY_AVAILABILITY_LABELS,
   getNextOrderStatus,
   isValidOrderTransition,
@@ -91,6 +96,8 @@ import { OperationalAlerts } from "./alerts";
 import { AlertsSettingsCard } from "./AlertsSettingsCard";
 import { applyTheme } from "./theme";
 import type { Order } from "./order-types";
+import { OrderEditSheet } from "./order-edit-sheet";
+import { ResolveUnmappedSheet } from "./resolve-unmapped-sheet";
 import { formatOrderDeliveryAddressLines } from "./order-address";
 import { App } from "@capacitor/app";
 import { PrintingScreen } from "./printing-screen";
@@ -789,8 +796,18 @@ function Dashboard() {
                     <ShoppingBag size={19} />
                   </span>
                   <div className="recent-order-body">
-                    <strong className="tabular">#{o.order_number}</strong>
-                    <span>{o.customer_name}</span>
+                    {(() => {
+                      const dn = resolveOrderDisplayNumber(o);
+                      return (
+                        <>
+                          <strong className="tabular">{dn.primary}</strong>
+                          <span>
+                            {dn.secondary ? `${dn.secondary} · ` : ""}
+                            {o.customer_name}
+                          </span>
+                        </>
+                      );
+                    })()}
                   </div>
                   <div className="recent-order-right">
                     <strong className="tabular">{money(o.total_cents)}</strong>
@@ -913,13 +930,19 @@ function OrderCard({
     <article className="order-card">
       <NavLink className="order-card-link" to={`/orders/${o.id}`}>
         <div className="order-card-top">
-          <div className="order-card-id">
-            <strong>#{o.order_number}</strong>
-            <ChannelBadge
-              source={o.source}
-              externalProvider={o.external_provider}
-            />
-          </div>
+          {(() => {
+            const dn = resolveOrderDisplayNumber(o);
+            return (
+              <div className="order-card-id" style={{ flexWrap: "wrap" }}>
+                <strong>{dn.primary}</strong>
+                {dn.secondary ? (
+                  <small className="muted" style={{ fontSize: 11.5 }}>{dn.secondary}</small>
+                ) : (
+                  <ChannelBadge source={o.source} externalProvider={o.external_provider} />
+                )}
+              </div>
+            );
+          })()}
           <StatusBadge tone={statusTone[o.operational_status]}>
             {singular[o.operational_status]}
           </StatusBadge>
@@ -1148,7 +1171,7 @@ function Orders() {
 
       <SearchInput
         ariaLabel="Buscar pedido ou cliente"
-        placeholder="Buscar pedido ou cliente"
+        placeholder="Buscar nº externo, PedeHub ou cliente"
         value={search}
         onChange={(v) => {
           setSearch(v);
@@ -1298,6 +1321,9 @@ function OrderDetail() {
   const [error, setError] = useState("");
   const [reason, setReason] = useState("");
   const [cancelOpen, setCancelOpen] = useState(false);
+  const [editOpen, setEditOpen] = useState(false);
+  const [resolveUnmappedOpen, setResolveUnmappedOpen] = useState(false);
+  const [copiedDial, setCopiedDial] = useState(false);
   const [notice, setNotice] = useState("");
   const [missingBtPrinter, setMissingBtPrinter] = useState(false);
   const o = q.data;
@@ -1419,7 +1445,7 @@ function OrderDetail() {
   return (
     <div className="detail-stack">
       <PageHeader
-        title={o ? `Pedido #${o.order_number}` : "Detalhes do pedido"}
+        title={o ? (() => { const dn = resolveOrderDisplayNumber(o); return dn.isMarketplace ? dn.primary : `Pedido ${dn.primary}`; })() : "Detalhes do pedido"}
         onBack={() => navigate(-1)}
         backLabel="Voltar aos pedidos"
         actions={
@@ -1461,7 +1487,12 @@ function OrderDetail() {
                   {singular[o.operational_status]}
                 </StatusBadge>
                 <span>
-                  {getOrderChannelMeta(o.source, o.external_provider).label} ·{" "}
+                  {(() => {
+                    const dn = resolveOrderDisplayNumber(o);
+                    return dn.secondary
+                      ? `${dn.secondary} · `
+                      : `${getOrderChannelMeta(o.source, o.external_provider).label} · `;
+                  })()}
                   {new Date(o.created_at).toLocaleTimeString("pt-BR", {
                     hour: "2-digit",
                     minute: "2-digit",
@@ -1517,15 +1548,37 @@ function OrderDetail() {
                     </div>
                   </div>
                 </div>
-                {o.customer_phone && (
-                  <a
-                    href={`tel:${o.customer_phone}`}
-                    className="ds-icon-btn ds-icon-btn-soft"
-                    aria-label={`Ligar para ${o.customer_name}`}
-                  >
-                    <Phone size={18} />
-                  </a>
-                )}
+                {(() => {
+                  const dial = buildCustomerDialTarget(o.customer_phone);
+                  if (!dial.telUri) return null;
+                  return (
+                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                      <a
+                        href={dial.telUri}
+                        className="ds-icon-btn ds-icon-btn-soft"
+                        aria-label={dial.combined ? `Ligar para ${o.customer_name} com identificador` : `Ligar para ${o.customer_name}`}
+                      >
+                        <Phone size={18} />
+                      </a>
+                      {dial.copyText && (
+                        <button
+                          type="button"
+                          className="ds-icon-btn ds-icon-btn-soft"
+                          aria-label="Copiar telefone para discagem"
+                          title={copiedDial ? "Copiado!" : `Copiar ${dial.copyText}`}
+                          onClick={() => {
+                            void navigator.clipboard?.writeText(dial.copyText!);
+                            setCopiedDial(true);
+                            showToast({ title: dial.combined ? "Telefone e identificador copiados." : "Telefone copiado.", tone: "success" });
+                            setTimeout(() => setCopiedDial(false), 1800);
+                          }}
+                        >
+                          <Copy size={16} />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
             </section>
 
@@ -1686,6 +1739,29 @@ function OrderDetail() {
                 </NavLink>
               )}
 
+              {can(Permissions.ORDERS_EDIT) &&
+                evaluateOrderEditability(o).editable && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={busy || !online}
+                    onClick={() => setEditOpen(true)}
+                  >
+                    <Pencil size={16} /> Editar pedido
+                  </Button>
+                )}
+
+              {o.has_unmapped_items && can(Permissions.INTEGRATIONS_MANAGE) && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={busy || !online}
+                  onClick={() => setResolveUnmappedOpen(true)}
+                >
+                  Associar item ao cardápio
+                </Button>
+              )}
+
               {can(Permissions.ORDERS_CANCEL) &&
                 isValidOrderTransition(
                   o.operational_status,
@@ -1827,6 +1903,29 @@ function OrderDetail() {
                 </div>
               )}
             </section>
+
+            <OrderEditSheet
+              open={editOpen}
+              order={o}
+              canPrint={can(Permissions.PRINTING_PRINT)}
+              onClose={() => setEditOpen(false)}
+              onSaved={async () => {
+                await queries.invalidateQueries({ queryKey: ["order", id] });
+                await queries.invalidateQueries({ queryKey: ["orders"] });
+                showToast({ title: "Pedido alterado com sucesso.", tone: "success" });
+              }}
+            />
+
+            <ResolveUnmappedSheet
+              open={resolveUnmappedOpen}
+              orderId={o.id}
+              onClose={() => setResolveUnmappedOpen(false)}
+              onResolved={async () => {
+                await queries.invalidateQueries({ queryKey: ["order", id] });
+                await queries.invalidateQueries({ queryKey: ["orders"] });
+                showToast({ title: "Item associado ao cardápio.", tone: "success" });
+              }}
+            />
 
             <ConfirmationDialog
               open={cancelOpen}

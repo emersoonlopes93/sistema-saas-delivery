@@ -31,6 +31,8 @@ export const Permissions = {
   ORDERS_CREATE: 'orders:create',
   ORDERS_UPDATE_STATUS: 'orders:update_status',
   ORDERS_CANCEL: 'orders:cancel',
+  /** Edição comercial de pedidos próprios já criados (itens, quantidades, observações); exige revisão e auditoria. */
+  ORDERS_EDIT: 'orders:edit',
 
   // PDV (Ponto de Venda)
   POS_ACCESS: 'pos:access',
@@ -123,6 +125,7 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     Permissions.ORDERS_CREATE,
     Permissions.ORDERS_UPDATE_STATUS,
     Permissions.ORDERS_CANCEL,
+    Permissions.ORDERS_EDIT,
     Permissions.POS_ACCESS,
     Permissions.POS_CREATE_ORDER,
     Permissions.KDS_VIEW,
@@ -178,6 +181,7 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     Permissions.ORDERS_CREATE,
     Permissions.ORDERS_UPDATE_STATUS,
     Permissions.ORDERS_CANCEL,
+    Permissions.ORDERS_EDIT,
     Permissions.POS_ACCESS,
     Permissions.POS_CREATE_ORDER,
     Permissions.KDS_VIEW,
@@ -220,6 +224,7 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     Permissions.ORDERS_CREATE,
     Permissions.ORDERS_UPDATE_STATUS,
     Permissions.ORDERS_CANCEL,
+    Permissions.ORDERS_EDIT,
     Permissions.POS_ACCESS,
     Permissions.POS_CREATE_ORDER,
     Permissions.KDS_VIEW,

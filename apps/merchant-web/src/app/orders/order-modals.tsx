@@ -3,7 +3,10 @@
 import * as React from 'react';
 import { Badge, Button, Input, Label, ModalForm } from '@saas/ui';
 import {
+  buildCustomerDialTarget,
   canAssignDriverToOrder,
+  evaluateOrderEditability,
+  resolveOrderDisplayNumber,
   getMarketplaceProviderLabel,
   parseComboCompositionSnapshot,
   pizzaHistoricalDescription,
@@ -12,7 +15,7 @@ import {
   type DeliveryDriverSummary,
   type OrderOperationalStatus,
 } from '@saas/contracts';
-import { ChevronDown, ChevronRight } from 'lucide-react';
+import { ChevronDown, ChevronRight, Copy, Pencil, Phone } from 'lucide-react';
 import { PrintActionButton } from '@/components/printing/print-trigger-button';
 import {
   canCancelOrder,
@@ -54,6 +57,7 @@ type OrderDetailModalProps = {
   busy: boolean;
   canUpdateStatus: boolean;
   canCancel: boolean;
+  canEdit?: boolean;
   canDispatchDeliveries?: boolean;
   canResolveUnmapped?: boolean;
   canViewFinance?: boolean;
@@ -64,6 +68,7 @@ type OrderDetailModalProps = {
   onClose: () => void;
   onTransition: (order: OrderRecord, nextStatus: OrderOperationalStatus) => void;
   onRequestCancel: (order: OrderRecord) => void;
+  onRequestEdit?: (order: OrderRecord) => void;
   onRequestAssignDriver?: (order: OrderRecord) => void;
   onRequestResolveUnmapped?: (order: OrderRecord) => void;
   onUpdateDeliveryOwnership?: (
@@ -77,6 +82,7 @@ export function OrderDetailModal({
   busy,
   canUpdateStatus,
   canCancel,
+  canEdit = false,
   canDispatchDeliveries = false,
   canResolveUnmapped = false,
   canViewFinance = false,
@@ -87,12 +93,14 @@ export function OrderDetailModal({
   onClose,
   onTransition,
   onRequestCancel,
+  onRequestEdit,
   onRequestAssignDriver,
   onRequestResolveUnmapped,
   onUpdateDeliveryOwnership,
 }: OrderDetailModalProps) {
   const [financeExpanded, setFinanceExpanded] = React.useState(false);
   const [historyExpanded, setHistoryExpanded] = React.useState(false);
+  const [copiedDial, setCopiedDial] = React.useState(false);
 
   React.useEffect(() => {
     setFinanceExpanded(false);
@@ -112,6 +120,9 @@ export function OrderDetailModal({
     : null;
   const providerLabel = getMarketplaceProviderLabel(providerOrigin);
   const isMarketplaceOrder = Boolean(providerOrigin);
+  const displayNum = detail ? resolveOrderDisplayNumber(detail) : null;
+  const dialTarget = detail ? buildCustomerDialTarget(detail.customer_phone) : null;
+  const editability = detail ? evaluateOrderEditability(detail) : null;
   const pendingCatalogLabel = detail ? formatPendingCatalogSummary(detail) : null;
   const paymentInfo = detail ? formatOperationalPaymentPresentation(detail) : null;
   const timeline = detail ? formatSimpleOrderTimeline(detail) : [];
@@ -133,7 +144,7 @@ export function OrderDetailModal({
       onOpenChange={(open) => {
         if (!open) onClose();
       }}
-      title={detail ? `Pedido #${detail.order_number}` : ''}
+      title={displayNum ? (displayNum.isMarketplace ? displayNum.primary : `Pedido ${displayNum.primary}`) : ''}
       submitLabel="Fechar"
       hideCancelButton
       disableDirtyGuard
@@ -166,12 +177,40 @@ export function OrderDetailModal({
 
           <div className="space-y-1.5 rounded-xl border border-border/80 bg-muted/30 p-3.5">
             <p className="font-semibold text-foreground">{detail.customer_name}</p>
-            <p className="text-xs text-muted-foreground">
-              Telefone:{' '}
-              <span className="text-foreground">
-                {detail.customer_phone ? detail.customer_phone : UNKNOWN_PLATFORM_LABEL}
+            <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+              <span>
+                Telefone:{' '}
+                <span className="text-foreground">
+                  {detail.customer_phone ? detail.customer_phone : UNKNOWN_PLATFORM_LABEL}
+                </span>
               </span>
-            </p>
+              {dialTarget?.telUri && (
+                <a
+                  href={dialTarget.telUri}
+                  className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-0.5 text-[11px] font-medium text-primary hover:bg-muted"
+                >
+                  <Phone className="h-3 w-3" />
+                  {dialTarget.combined ? 'Ligar (com ID)' : 'Ligar'}
+                </a>
+              )}
+              {dialTarget?.copyText && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(dialTarget.copyText!);
+                    setCopiedDial(true);
+                    setTimeout(() => setCopiedDial(false), 1800);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-0.5 text-[11px] font-medium text-foreground hover:bg-muted"
+                >
+                  <Copy className="h-3 w-3" />
+                  {copiedDial ? 'Copiado' : 'Copiar'}
+                </button>
+              )}
+            </div>
+            {displayNum?.secondary && (
+              <p className="text-[11px] text-muted-foreground">{displayNum.secondary}</p>
+            )}
             {detail.notes && (
               <p className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-950 dark:text-amber-200">
                 Obs. do cliente: {detail.notes}
@@ -440,7 +479,20 @@ export function OrderDetailModal({
                   />
                 </>
               )}
-              {nextAction && canUpdateStatus && (
+              {canEdit && editability?.editable && onRequestEdit && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={busy}
+                  data-testid="order-edit-button"
+                  onClick={() => onRequestEdit(detail)}
+                  className="w-full sm:w-auto"
+                >
+                  <Pencil className="mr-1.5 h-3.5 w-3.5" />
+                  Editar pedido
+                </Button>
+              )}              {nextAction && canUpdateStatus && (
                 <Button
                   type="button"
                   size="sm"

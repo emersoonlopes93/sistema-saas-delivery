@@ -89,6 +89,7 @@ export const PRINT_TRIGGER_SOURCES = [
   'auto_pos_order',
   'auto_cash_close',
   'reprint',
+  'order_edit',
 ] as const;
 export const printTriggerSourceEnum = z.enum(PRINT_TRIGGER_SOURCES);
 export type PrintTriggerSource = z.infer<typeof printTriggerSourceEnum>;

@@ -58,6 +58,7 @@ import {
   type AssignDriverTarget,
 } from './order-modals';
 import { ResolveUnmappedProductModal } from '@/components/integrations/resolve-unmapped-product-modal';
+import { OrderEditModal } from './order-edit-modal';
 import { ConsumerAfterSalesDrawer } from './after-sales-panel';
 
 type ViewMode = 'kanban' | 'list';
@@ -78,6 +79,7 @@ export default function OrdersPage() {
   const canViewOrders = can(Permissions.ORDERS_VIEW);
   const canUpdateStatus = can(Permissions.ORDERS_UPDATE_STATUS);
   const canCancel = can(Permissions.ORDERS_CANCEL);
+  const canEdit = can(Permissions.ORDERS_EDIT);
   const canDispatchDeliveries = can(Permissions.DELIVERIES_DISPATCH);
   const canResolveUnmapped = integrationsEnabled && can(Permissions.INTEGRATIONS_MANAGE);
   const canViewFinance = can(Permissions.FINANCE_VIEW);
@@ -118,6 +120,7 @@ export default function OrdersPage() {
   const [assignBusy, setAssignBusy] = React.useState(false);
   const [assignError, setAssignError] = React.useState('');
   const [resolveOrderId, setResolveOrderId] = React.useState<string | null>(null);
+  const [editingOrder, setEditingOrder] = React.useState<OrderRecord | null>(null);
   const [draggingOrder, setDraggingOrder] = React.useState<OrderRecord | null>(null);
   const [dragOverStage, setDragOverStage] = React.useState<OrderOperationalStatus | null>(null);
 
@@ -1179,6 +1182,7 @@ export default function OrdersPage() {
         busy={busyId === detail?.id}
         canUpdateStatus={canUpdateStatus}
         canCancel={canCancel}
+        canEdit={canEdit}
         canDispatchDeliveries={canDispatchDeliveries}
         canResolveUnmapped={canResolveUnmapped}
         canViewFinance={canViewFinance}
@@ -1189,6 +1193,10 @@ export default function OrdersPage() {
         onClose={closeDetail}
         onTransition={(target, next) => void transitionOrder(target, next)}
         onRequestCancel={requestCancel}
+        onRequestEdit={(target) => {
+          closeDetail();
+          setEditingOrder(target);
+        }}
         onRequestAssignDriver={requestAssignDriver}
         onRequestResolveUnmapped={(target) => {
           closeDetail();
@@ -1199,6 +1207,18 @@ export default function OrdersPage() {
         }
       />
 
+      {tenantId && storeId && (
+        <OrderEditModal
+          order={editingOrder}
+          tenantId={tenantId}
+          storeId={storeId}
+          canPrint={can(Permissions.PRINTING_PRINT)}
+          onClose={() => setEditingOrder(null)}
+          onSaved={async () => {
+            await loadOrders(true);
+          }}
+        />
+      )}
       <OrderCancelModal
         target={cancelTarget}
         reason={cancelReason}

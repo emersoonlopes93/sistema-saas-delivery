@@ -263,6 +263,26 @@ function createFakeDatabase() {
           filters.push((row) => values.includes(row[column]));
           return builder;
         },
+        or(expr: string) {
+          const clauses = expr.split(',').map((c) => c.trim()).filter(Boolean);
+          filters.push((row) =>
+            clauses.some((clause) => {
+              const eqMatch = clause.match(/^([a-z0-9_]+)\.eq\.(.+)$/i);
+              if (eqMatch) {
+                const [, col, val] = eqMatch;
+                return String(row[col!] ?? '') === val;
+              }
+              const ilikeMatch = clause.match(/^([a-z0-9_]+)\.ilike\.(.+)$/i);
+              if (ilikeMatch) {
+                const [, col, pat] = ilikeMatch;
+                const needle = pat!.replace(/%/g, '').toLowerCase();
+                return String(row[col!] ?? '').toLowerCase().includes(needle);
+              }
+              return false;
+            }),
+          );
+          return builder;
+        },
         ilike(column: string, pattern: string) {
           const needle = pattern.replace(/%/g, '').toLowerCase();
           filters.push((row) => String(row[column] ?? '').toLowerCase().includes(needle));

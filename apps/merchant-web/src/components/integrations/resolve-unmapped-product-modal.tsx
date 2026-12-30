@@ -56,92 +56,131 @@ export function ResolveUnmappedProductModal({
   const [variantsLoading, setVariantsLoading] = React.useState(false);
   const [saveAsFutureMapping, setSaveAsFutureMapping] = React.useState(true);
 
+  // Callbacks e estado de submissão ficam em refs: o pai usa callbacks inline e
+  // recebe polling de pedidos, e nada disso pode reiniciar o carregamento ou as seleções.
+  const onCloseRef = React.useRef(onClose);
+  const onResolvedRef = React.useRef(onResolved);
+  const busyRef = React.useRef(false);
+  const selectedProductRef = React.useRef('');
+  const loadSeqRef = React.useRef(0);
+  const variantsAbortRef = React.useRef<AbortController | null>(null);
+  React.useEffect(() => {
+    onCloseRef.current = onClose;
+    onResolvedRef.current = onResolved;
+  });
+  React.useEffect(() => {
+    busyRef.current = busy;
+  }, [busy]);
+  React.useEffect(() => {
+    selectedProductRef.current = selectedProductId;
+  }, [selectedProductId]);
+
   const loadVariants = React.useCallback(
-    async (targetProductId: string) => {
+    async (targetProductId: string, preferredVariantId?: string) => {
+      variantsAbortRef.current?.abort();
       if (!tenantId || !storeId || !targetProductId) {
         setVariants([]);
         setSelectedVariantId('');
+        setVariantsLoading(false);
         return;
       }
+      const controller = new AbortController();
+      variantsAbortRef.current = controller;
       setVariantsLoading(true);
       try {
         const res = await apiClient<{ items?: CatalogVariantOption[] } | CatalogVariantOption[]>(
           `/catalog/products/${targetProductId}/variants?limit=100`,
-          { tenantId, storeId },
+          { tenantId, storeId, signal: controller.signal },
         );
+        if (controller.signal.aborted) return;
         const list = (Array.isArray(res) ? res : res?.items ?? []).filter(
           (v) => v.active !== false,
         );
         setVariants(list);
-        setSelectedVariantId(list[0]?.id ?? '');
+        setSelectedVariantId(
+          preferredVariantId && list.some((v) => v.id === preferredVariantId)
+            ? preferredVariantId
+            : list[0]?.id ?? '',
+        );
       } catch {
+        if (controller.signal.aborted) return;
         setVariants([]);
         setSelectedVariantId('');
       } finally {
-        setVariantsLoading(false);
+        if (variantsAbortRef.current === controller) {
+          variantsAbortRef.current = null;
+          setVariantsLoading(false);
+        }
       }
     },
     [tenantId, storeId],
   );
 
-  const loadData = React.useCallback(async () => {
-    if (!tenantId || !storeId || !open) return;
+  // Carrega dados apenas quando o modal abre ou o contexto (loja/pedido) muda.
+  React.useEffect(() => {
+    if (!open || !tenantId || !storeId) return;
+    const seq = ++loadSeqRef.current;
+    const controller = new AbortController();
+    setFeedback('');
     setLoading(true);
     setErrorMsg('');
-    try {
-      const qs = orderId ? `?orderId=${encodeURIComponent(orderId)}` : '';
-      const [itemsRes, productsRes] = await Promise.all([
-        apiClient<UnmappedOrderItemRecord[]>(`/integrations/unmapped-items${qs}`, {
-          tenantId,
-          storeId,
-        }),
-        apiClient<{ items?: CatalogProductOption[] } | CatalogProductOption[]>(
-          '/catalog/products?status=active&limit=100',
-          { tenantId, storeId },
-        ),
-      ]);
-
-      const pendingList = Array.isArray(itemsRes) ? itemsRes : [];
-      const activeProducts = Array.isArray(productsRes)
-        ? productsRes
-        : productsRes?.items ?? [];
-
-      setUnmappedItems(pendingList);
-      setSelectedOrderItemId(pendingList[0]?.orderItemId ?? '');
-      setProducts(activeProducts);
-
-      const initialProductId = activeProducts[0]?.id ?? '';
-      setSelectedProductId(initialProductId);
-      if (initialProductId) {
+    (async () => {
+      try {
+        const qs = orderId ? `?orderId=${encodeURIComponent(orderId)}` : '';
+        const [itemsRes, productsRes] = await Promise.all([
+          apiClient<UnmappedOrderItemRecord[]>(`/integrations/unmapped-items${qs}`, {
+            tenantId,
+            storeId,
+            signal: controller.signal,
+          }),
+          apiClient<{ items?: CatalogProductOption[] } | CatalogProductOption[]>(
+            '/catalog/products?status=active&limit=100',
+            { tenantId, storeId, signal: controller.signal },
+          ),
+        ]);
+        if (controller.signal.aborted || seq !== loadSeqRef.current) return;
+        const pendingList = Array.isArray(itemsRes) ? itemsRes : [];
+        const activeProducts = Array.isArray(productsRes) ? productsRes : productsRes?.items ?? [];
+        setUnmappedItems(pendingList);
+        setSelectedOrderItemId((current) =>
+          pendingList.some((item) => item.orderItemId === current)
+            ? current
+            : pendingList[0]?.orderItemId ?? '',
+        );
+        setProducts(activeProducts);
+        const keep = selectedProductRef.current;
+        const initialProductId = activeProducts.some((p) => p.id === keep)
+          ? keep
+          : activeProducts[0]?.id ?? '';
+        setSelectedProductId(initialProductId);
+        setLoading(false);
         await loadVariants(initialProductId);
-      } else {
-        setVariants([]);
-        setSelectedVariantId('');
+      } catch (err) {
+        if (controller.signal.aborted || seq !== loadSeqRef.current) return;
+        setLoading(false);
+        setErrorMsg(
+          err instanceof Error ? err.message : 'Não foi possível carregar itens sem vínculo.',
+        );
       }
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'Não foi possível carregar itens sem vínculo.',
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, [tenantId, storeId, orderId, open, loadVariants]);
+    })();
+    return () => {
+      controller.abort();
+      variantsAbortRef.current?.abort();
+    };
+  }, [open, tenantId, storeId, orderId, loadVariants]);
 
+  // Listener de teclado independente do carregamento e do estado de submissão.
   React.useEffect(() => {
     if (!open) return;
-    setFeedback('');
-    void loadData();
-
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !busy) {
+      if (event.key === 'Escape' && !busyRef.current) {
         event.preventDefault();
-        onClose();
+        onCloseRef.current();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, busy, onClose, loadData]);
-
+  }, [open]);
   if (!open) return null;
 
   const activeItem =
@@ -180,9 +219,9 @@ export function ResolveUnmappedProductModal({
       setUnmappedItems(remaining);
       setSelectedOrderItemId(remaining[0]?.orderItemId ?? '');
       setFeedback('Item vinculado ao seu cardápio com sucesso.');
-      await onResolved();
+      await onResolvedRef.current();
       if (remaining.length === 0) {
-        onClose();
+        onCloseRef.current();
       }
     } catch (err) {
       setErrorMsg(

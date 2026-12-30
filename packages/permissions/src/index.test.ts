@@ -183,3 +183,13 @@ test('RBAC MVP-20/22 - driver não herda ORDERS_VIEW (pedidos gerais, pós-venda
     assert.equal(canUseOperationalNotifications(role), true);
   }
 });
+
+test('RBAC - ORDERS_EDIT restrito a owner/admin/manager', () => {
+  assert.equal(hasPermission('owner', Permissions.ORDERS_EDIT), true);
+  assert.equal(hasPermission('admin', Permissions.ORDERS_EDIT), true);
+  assert.equal(hasPermission('manager', Permissions.ORDERS_EDIT), true);
+  assert.equal(hasPermission('cashier', Permissions.ORDERS_EDIT), false);
+  assert.equal(hasPermission('attendant', Permissions.ORDERS_EDIT), false);
+  assert.equal(hasPermission('kitchen', Permissions.ORDERS_EDIT), false);
+  assert.equal(hasPermission('driver', Permissions.ORDERS_EDIT), false);
+});
