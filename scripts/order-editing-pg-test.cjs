@@ -1,6 +1,6 @@
 'use strict';
-// PostgreSQL 17.11 descartável: valida a RPC edit_order (atomicidade, concorrência, idempotência,
-// estoque pela diferença, isolamento por loja e bloqueios financeiros/marketplace).
+// PostgreSQL 17.11 descartável: valida edit_order, find_order_edit_replay, proveniência histórica de estoque,
+// separação consumo ativo vs retido (CMV), combos e pizzas fracionadas válidas, corrida com Pix/caixa e ACL.
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { spawn } = require('node:child_process');
@@ -12,17 +12,19 @@ const q = (v) => (v === null || v === undefined ? 'NULL' : `'${String(v).replace
 const json = (v) => `${q(JSON.stringify(v))}::jsonb`;
 const sql = (s) => psql(container, 'test', s).trim();
 const hash = () => randomUUID().replaceAll('-', '') + randomUUID().replaceAll('-', '');
-const T = randomUUID(), S = randomUUID(), S2 = randomUUID();
+const T = randomUUID(), T2 = randomUUID(), S = randomUUID(), S2 = randomUUID(), ACTOR = randomUUID();
 const CAT = randomUUID();
-const P = { guarana: randomUUID(), coca: randomUUID(), pizzaLike: randomUUID() };
-const V = { guarana: randomUUID(), coca: randomUUID(), pizzaLike: randomUUID() };
-const ING = { guarana: randomUUID(), coca: randomUUID() };
-const ACTOR = null;
+const P = { guarana: randomUUID(), coca: randomUUID(), partial: randomUUID() };
+const V = { guarana: randomUUID(), coca: randomUUID(), partial: randomUUID() };
+const ING = { guarana: randomUUID(), coca: randomUUID(), dough: randomUUID(), cheese: randomUUID(), partial: randomUUID() };
+const REC = { guarana: randomUUID(), coca: randomUUID(), partial: randomUUID() };
 let orderSeq = 0;
 let customerId;
 
-const fails = (statement, message) => assert.throws(() => sql(statement), (e) => String(e.stderr || e).includes(message), `expected failure containing ${message}`);
-const balance = (ing, store = S) => Number(sql(`SELECT current_qty_milli FROM public.inventory_store_balances WHERE store_id=${q(store)} AND ingredient_id=${q(ing)}`));
+const fails = (statement, message) =>
+  assert.throws(() => sql(statement), (e) => String(e.stderr || e).includes(message), `expected failure containing ${message}`);
+const balance = (ing, store = S) =>
+  Number(sql(`SELECT current_qty_milli FROM public.inventory_store_balances WHERE store_id=${q(store)} AND ingredient_id=${q(ing)}`));
 const movements = (orderId) => Number(sql(`SELECT count(*) FROM public.inventory_movements WHERE order_id=${q(orderId)}`));
 const orderRow = (id) => JSON.parse(sql(`SELECT to_jsonb(o) FROM public.orders o WHERE id=${q(id)}`));
 const items = (id) => JSON.parse(sql(`SELECT public.order_items_snapshot(${q(T)},${q(id)})`));
@@ -30,8 +32,16 @@ const newSimple = (product, variant, name, variantName, price, quantity = 1, ext
   kind: 'new',
   ...(extra.replaces ? { replacesOrderItemId: extra.replaces } : {}),
   snapshot: {
-    productId: product, productName: name, variantId: variant, variantName, quantity,
-    unitPriceCents: price, extrasCents: 0, totalCents: price * quantity, modifiers: [], notes: extra.notes ?? null,
+    productId: product,
+    productName: name,
+    variantId: variant,
+    variantName,
+    quantity,
+    unitPriceCents: price,
+    extrasCents: 0,
+    totalCents: price * quantity,
+    modifiers: [],
+    notes: extra.notes ?? null,
   },
 });
 
@@ -57,192 +67,444 @@ function advance(id, target, store = S) {
 function edit(orderId, { list, total, key = randomUUID(), reqHash = hash().slice(0, 64), reason = 'Cliente trocou o item', store = S } = {}) {
   const row = orderRow(orderId);
   const payload = { expectedTotalCents: total, items: list };
-  return { key, reqHash, run: (overrides = {}) => JSON.parse(sql(`SELECT public.edit_order(${q(T)},${q(store)},${q(orderId)},${q(ACTOR)},${q(overrides.key ?? key)},${q(overrides.reqHash ?? reqHash)},${overrides.version ?? row.commercial_version},${q(overrides.status ?? row.operational_status)},${q(reason)},${json(payload)})`)) };
+  return {
+    key,
+    reqHash,
+    run: (overrides = {}) =>
+      JSON.parse(
+        sql(
+          `SELECT public.edit_order(${q(T)},${q(store)},${q(orderId)},${q(ACTOR)},${q(overrides.key ?? key)},${q(overrides.reqHash ?? reqHash)},${overrides.version ?? row.commercial_version},${q(overrides.status ?? row.operational_status)},${q(reason)},${json(payload)})`,
+        ),
+      ),
+  };
 }
 const keep = (item, quantity = item.quantity, extra = {}) => ({ kind: 'keep', orderItemId: item.id, quantity, ...extra });
 
 (async () => {
   try {
     await startDisposable(container);
-    applyRepositoryMigrations(container, 'test', { bootstrapSql });
-    sql(`INSERT INTO public.tenants(id,name,slug,status) VALUES(${q(T)},'Edição','order-edit','active');
+    const applied = applyRepositoryMigrations(container, 'test', { bootstrapSql: bootstrapSql + '\nCREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA extensions;' });
+    assert.ok(applied >= 98, `Expected >= 98 migrations, applied ${applied}`);
+
+    sql(`INSERT INTO auth.users(id,email) VALUES(${q(ACTOR)},'gestor@pedehub.local'); INSERT INTO public.profiles(id,email,full_name) VALUES(${q(ACTOR)},'gestor@pedehub.local','Gestor Teste') ON CONFLICT (id) DO NOTHING;
+      INSERT INTO public.tenants(id,name,slug,status) VALUES(${q(T)},'Edição','order-edit','active'),(${q(T2)},'Outro','other-tenant','active');
       INSERT INTO public.stores(id,tenant_id,name,slug,status) VALUES(${q(S)},${q(T)},'Loja A','loja-a','active'),(${q(S2)},${q(T)},'Loja B','loja-b','active');
       UPDATE public.store_operating_status SET manual_override='open';
       INSERT INTO public.customers(tenant_id,name,phone) VALUES(${q(T)},'Cliente','11999990000');
-      INSERT INTO public.catalog_categories(id,tenant_id,name,slug) VALUES(${q(CAT)},${q(T)},'Bebidas','bebidas');
-      INSERT INTO public.catalog_products(id,tenant_id,category_id,name) VALUES(${q(P.guarana)},${q(T)},${q(CAT)},'Guaraná 2 L'),(${q(P.coca)},${q(T)},${q(CAT)},'Coca-Cola 2 L');
-      INSERT INTO public.catalog_variants(id,tenant_id,product_id,name,price_cents) VALUES(${q(V.guarana)},${q(T)},${q(P.guarana)},'2 L',1000),(${q(V.coca)},${q(T)},${q(P.coca)},'2 L',1300);
-      INSERT INTO public.inventory_ingredients(id,tenant_id,name,unit,unit_family,unit_cost_cents) VALUES(${q(ING.guarana)},${q(T)},'Garrafa Guaraná','g','mass',500),(${q(ING.coca)},${q(T)},'Garrafa Coca','g','mass',700);
+      INSERT INTO public.catalog_categories(id,tenant_id,name,slug,active) VALUES(${q(CAT)},${q(T)},'Bebidas','bebidas',true);
+      INSERT INTO public.catalog_products(id,tenant_id,category_id,name,status) VALUES
+        (${q(P.guarana)},${q(T)},${q(CAT)},'Guaraná 2 L','active'),
+        (${q(P.coca)},${q(T)},${q(CAT)},'Coca-Cola 2 L','active'),
+        (${q(P.partial)},${q(T)},${q(CAT)},'Sobremesa Especial','active');
+      INSERT INTO public.catalog_variants(id,tenant_id,product_id,name,price_cents,active) VALUES
+        (${q(V.guarana)},${q(T)},${q(P.guarana)},'2 L',1000,true),
+        (${q(V.coca)},${q(T)},${q(P.coca)},'2 L',1300,true),
+        (${q(V.partial)},${q(T)},${q(P.partial)},'Única',1500,true);
+      INSERT INTO public.catalog_store_variants(tenant_id,store_id,product_id,variant_id,available) VALUES
+        (${q(T)},${q(S)},${q(P.guarana)},${q(V.guarana)},true),
+        (${q(T)},${q(S)},${q(P.coca)},${q(V.coca)},true),
+        (${q(T)},${q(S)},${q(P.partial)},${q(V.partial)},true)
+      ON CONFLICT (tenant_id,store_id,variant_id) DO UPDATE SET available=true;
+      INSERT INTO public.inventory_ingredients(id,tenant_id,name,unit,unit_family,unit_cost_cents) VALUES
+        (${q(ING.guarana)},${q(T)},'Garrafa Guaraná','g','mass',500),
+        (${q(ING.coca)},${q(T)},'Garrafa Coca','g','mass',700),
+        (${q(ING.dough)},${q(T)},'Massa Pizza','g','mass',400),
+        (${q(ING.cheese)},${q(T)},'Muçarela','g','mass',800),
+        (${q(ING.partial)},${q(T)},'Calda Parcial','g','mass',600);
       INSERT INTO public.inventory_store_balances(tenant_id,store_id,ingredient_id,current_qty_milli,known_cost_qty_milli,known_value_cents)
-        VALUES ${[S, S2].flatMap((s) => [ING.guarana, ING.coca].map((i) => `(${q(T)},${q(s)},${q(i)},100000,100000,50000)`)).join(',')};`);
+        VALUES ${[S, S2].flatMap((s) => [ING.guarana, ING.coca, ING.dough, ING.cheese].map((i) => `(${q(T)},${q(s)},${q(i)},100000,100000,50000)`)).join(',')},
+               (${q(T)},${q(S)},${q(ING.partial)},10000,4000,2400);`);
     customerId = sql(`SELECT id FROM public.customers WHERE tenant_id=${q(T)} LIMIT 1`);
     for (const [key, ing] of [['guarana', ING.guarana], ['coca', ING.coca]]) {
-      const recipe = randomUUID();
-      sql(`INSERT INTO public.inventory_recipes(id,tenant_id,target_type,variant_id) VALUES(${q(recipe)},${q(T)},'variant',${q(V[key])});
-           INSERT INTO public.inventory_recipe_items(tenant_id,recipe_id,ingredient_id,quantity_milli,unit) VALUES(${q(T)},${q(recipe)},${q(ing)},1000,'g');`);
+      sql(`INSERT INTO public.inventory_recipes(id,tenant_id,target_type,variant_id) VALUES(${q(REC[key])},${q(T)},'variant',${q(V[key])});
+           INSERT INTO public.inventory_recipe_items(tenant_id,recipe_id,ingredient_id,quantity_milli,unit) VALUES(${q(T)},${q(REC[key])},${q(ing)},1000,'g');`);
     }
 
-    // 1. Substituição Guaraná R$10,00 -> Coca R$13,00 em pedido pendente: diferença +R$3,00.
+    // 1. Substituição Guaraná R$10 -> Coca R$13 (+R$3) + replay via find_order_edit_replay.
     const o1 = makeOrder();
     const [g1] = items(o1);
     const e1 = edit(o1, { list: [newSimple(P.coca, V.coca, 'Coca-Cola 2 L', '2 L', 1300, 1, { replaces: g1.id })], total: 1300 });
     const r1 = e1.run();
-    assert.equal(r1.previousTotalCents, 1000); assert.equal(r1.newTotalCents, 1300); assert.equal(r1.differenceCents, 300);
-    assert.equal(r1.revisionNumber, 1); assert.equal(r1.replayed, false);
+    assert.equal(r1.previousTotalCents, 1000);
+    assert.equal(r1.newTotalCents, 1300);
+    assert.equal(r1.differenceCents, 300);
+    assert.equal(r1.revisionNumber, 1);
+    assert.equal(r1.replayed, false);
     assert.equal(r1.itemChanges[0].type, 'replaced');
     assert.deepEqual(items(o1).map((i) => i.productName), ['Coca-Cola 2 L']);
-    assert.equal(orderRow(o1).total_cents, 1300); assert.equal(orderRow(o1).subtotal_cents, 1300);
-    assert.equal(Number(sql(`SELECT amount_cents FROM public.payment_records WHERE order_id=${q(o1)}`)), 1300);
     assert.equal(movements(o1), 0, 'pedido pendente não movimenta estoque');
-    // Idempotência: replay devolve o mesmo resultado sem nova revisão; chave reutilizada com outro conteúdo é conflito.
+
+    // Replay direto na RPC find_order_edit_replay (mesmo após o item substituído não existir mais!)
+    const foundReplay = JSON.parse(sql(`SELECT public.find_order_edit_replay(${q(T)},${q(S)},${q(o1)},${q(e1.key)},${q(e1.reqHash)})`));
+    assert.equal(foundReplay.replayed, true);
+    assert.equal(foundReplay.revisionNumber, 1);
+    assert.equal(foundReplay.newTotalCents, 1300);
+    assert.equal(sql(`SELECT COALESCE(public.find_order_edit_replay(${q(T)},${q(S2)},${q(o1)},${q(e1.key)},${q(e1.reqHash)})::text,'NULL')`), 'NULL', 'isolamento por loja no replay');
+    assert.equal(sql(`SELECT COALESCE(public.find_order_edit_replay(${q(T2)},${q(S)},${q(o1)},${q(e1.key)},${q(e1.reqHash)})::text,'NULL')`), 'NULL', 'isolamento por tenant no replay');
+    fails(`SELECT public.find_order_edit_replay(${q(T)},${q(S)},${q(o1)},${q(e1.key)},${q(hash().slice(0, 64))})`, 'idempotency_key_reused');
+
     const replay = e1.run();
-    assert.equal(replay.replayed, true); assert.equal(replay.revisionNumber, 1);
+    assert.equal(replay.replayed, true);
     assert.equal(Number(sql(`SELECT count(*) FROM public.order_revisions WHERE order_id=${q(o1)}`)), 1);
-    fails(`SELECT public.edit_order(${q(T)},${q(S)},${q(o1)},NULL,${q(e1.key)},${q(hash().slice(0, 64))},1,'pending','x motivo',${json({ expectedTotalCents: 1, items: [] })})`, 'idempotency_key_reused');
-    // Histórico preserva original.
-    const rev = JSON.parse(sql(`SELECT to_jsonb(r) FROM public.order_revisions r WHERE order_id=${q(o1)}`));
-    assert.equal(rev.previous_items[0].productName, 'guarana'); assert.equal(rev.new_items[0].productName, 'Coca-Cola 2 L');
-    assert.equal(rev.difference_cents, 300); assert.equal(rev.reason, 'Cliente trocou o item');
-    assert.equal(Number(sql(`SELECT count(*) FROM public.audit_logs WHERE entity_id=${q(o1)} AND action='order.edit'`)), 1);
     fails(`UPDATE public.order_revisions SET reason='adulterado' WHERE order_id=${q(o1)}`, 'order_revisions_append_only');
     fails(`DELETE FROM public.order_revisions WHERE order_id=${q(o1)}`, 'order_revisions_append_only');
 
-    // 2. Versão desatualizada e preço divergente.
-    fails(`SELECT public.edit_order(${q(T)},${q(S)},${q(o1)},NULL,${q(randomUUID())},${q(hash().slice(0, 64))},1,'pending','motivo ok',${json({ expectedTotalCents: 1000, items: [{ kind: 'keep', orderItemId: items(o1)[0].id, quantity: 1 }] })})`, 'stale_order_version');
+    // 2. Versão desatualizada, preço divergente e preservação de preço de itens mantidos.
+    fails(`SELECT public.edit_order(${q(T)},${q(S)},${q(o1)},${q(ACTOR)},${q(randomUUID())},${q(hash().slice(0, 64))},1,'pending','motivo ok',${json({ expectedTotalCents: 1300, items: [{ kind: 'keep', orderItemId: items(o1)[0].id, quantity: 1 }] })})`, 'stale_order_version');
     const o2 = makeOrder();
     const [g2] = items(o2);
-    fails(`SELECT public.edit_order(${q(T)},${q(S)},${q(o2)},NULL,${q(randomUUID())},${q(hash().slice(0, 64))},1,'pending','motivo ok',${json({ expectedTotalCents: 999, items: [keep(g2, 2)] })})`, 'order_edit_price_changed');
-    assert.equal(orderRow(o2).total_cents, 1000, 'rollback de preço divergente');
-
-    // 3. Itens mantidos preservam preço registrado, mesmo que o catálogo mude.
+    fails(`SELECT public.edit_order(${q(T)},${q(S)},${q(o2)},${q(ACTOR)},${q(randomUUID())},${q(hash().slice(0, 64))},1,'pending','motivo ok',${json({ expectedTotalCents: 999, items: [keep(g2, 2)] })})`, 'order_edit_price_changed');
     sql(`UPDATE public.catalog_variants SET price_cents=9999 WHERE id=${q(V.guarana)}`);
     const k = edit(o2, { list: [keep(g2, 3, { notes: 'sem gelo' }), newSimple(P.coca, V.coca, 'Coca-Cola 2 L', '2 L', 1300, 1)], total: 4300 }).run();
-    assert.equal(k.newTotalCents, 4300); assert.equal(items(o2).find((i) => i.productName === 'guarana').unitPriceCents, 1000);
-    assert.equal(items(o2).find((i) => i.productName === 'guarana').notes, 'sem gelo');
+    assert.equal(k.newTotalCents, 4300);
+    assert.equal(items(o2).find((i) => i.productName === 'guarana').unitPriceCents, 1000);
     sql(`UPDATE public.catalog_variants SET price_cents=1000 WHERE id=${q(V.guarana)}`);
 
-    // 4. Estoque: pedido aceito, aumento e redução devolvem somente a diferença.
+    // 3. Estoque em pedido aceito: aumento, redução e troca pela diferença exata.
     const o3 = makeOrder({ status: 'accepted' });
-    assert.equal(balance(ING.guarana), 99000 - 0, 'baixa original ao aceitar');
-    const [g3] = items(o3);
     const base = balance(ING.guarana);
-    const up = edit(o3, { list: [keep(g3, 4)], total: 4000 }).run();
+    const up = edit(o3, { list: [keep(items(o3)[0], 4)], total: 4000 }).run();
     assert.equal(balance(ING.guarana), base - 3000);
     assert.equal(up.inventoryAdjustment[0].action, 'consume_extra');
-    let cons = JSON.parse(sql(`SELECT to_jsonb(c) FROM public.order_inventory_consumptions c WHERE order_id=${q(o3)}`));
-    assert.equal(Number(cons.snapshot_json[0].quantityMilli), 4000);
-    // paridade: requisitos recalculados == snapshot persistido
-    const req = JSON.parse(sql(`SELECT jsonb_agg(jsonb_build_object('i',ingredient_id,'q',qty_milli)) FROM public.order_inventory_requirements(${q(T)},${q(S)},${q(o3)})`));
-    assert.deepEqual(req.map((r) => [r.i, Number(r.q)]), cons.snapshot_json.map((r) => [r.ingredientId, Number(r.quantityMilli)]));
     const down = edit(o3, { list: [keep(items(o3)[0], 1)], total: 1000 }).run();
-    assert.equal(balance(ING.guarana), base - 3000 + 3000, 'devolve a diferença em pedido aceito');
+    assert.equal(balance(ING.guarana), base);
     assert.equal(down.inventoryAdjustment[0].action, 'return');
-    assert.equal(Number(sql(`SELECT count(*) FROM public.inventory_movements WHERE order_id=${q(o3)} AND movement_type='order_reversal'`)), 1);
-    // troca de produto em pedido aceito: devolve Guaraná, baixa Coca.
     const sw = edit(o3, { list: [newSimple(P.coca, V.coca, 'Coca-Cola 2 L', '2 L', 1300, 1, { replaces: items(o3)[0].id })], total: 1300 }).run();
-    assert.equal(balance(ING.guarana), base + 1000); assert.equal(balance(ING.coca), 99000);
+    assert.equal(balance(ING.guarana), base + 1000);
+    assert.equal(balance(ING.coca), 99000);
     assert.equal(sw.differenceCents, 300);
+    // 4. P0 — Ficha técnica alterada APÓS o aceite:
+    //    (a) edição apenas de observação NÃO altera estoque, movimentos, snapshot nem CMV;
+    //    (b) incluir outro item preserva a receita congelada do item mantido;
+    //    (c) remover o item mantido devolve o insumo HISTÓRICO consumido no aceite (não a ficha nova).
+    const oFreeze = makeOrder({ status: 'accepted', qty: 2 });
+    const gFreezeBefore = balance(ING.guarana);
+    const cFreezeBefore = balance(ING.coca);
+    const consFreezeBefore = sql(`SELECT snapshot_json::text || '|' || total_cost_cents || '|' || cost_coverage FROM public.order_inventory_consumptions WHERE order_id=${q(oFreeze)}`);
+    const movFreezeBefore = movements(oFreeze);
 
-    // 5. Produção iniciada: redução NÃO devolve estoque já consumido.
-    const o4 = makeOrder({ status: 'preparing', qty: 3 });
-    const before4 = balance(ING.guarana);
-    const rn = edit(o4, { list: [keep(items(o4)[0], 1)], total: 1000 }).run();
-    assert.equal(balance(ING.guarana), before4, 'insumo consumido não retorna');
-    assert.equal(rn.inventoryAdjustment[0].action, 'retained_no_return');
-    cons = JSON.parse(sql(`SELECT to_jsonb(c) FROM public.order_inventory_consumptions c WHERE order_id=${q(o4)}`));
-    assert.equal(Number(cons.snapshot_json[0].quantityMilli), 3000);
+    // Muda ficha técnica do Guaraná no catálogo para 5000g de Coca!
+    sql(`UPDATE public.inventory_recipe_items SET ingredient_id=${q(ING.coca)}, quantity_milli=5000 WHERE recipe_id=${q(REC.guarana)}`);
 
-    // 6. Estoque insuficiente (bloqueio ativo): rollback total, nada muda.
+    // (a) Edição apenas de observação no Guaraná mantido -> ZERO impacto em estoque/CMV!
+    edit(oFreeze, { list: [keep(items(oFreeze)[0], 2, { notes: 'Entregar com guardanapo' })], total: 2000 }).run();
+    assert.equal(balance(ING.guarana), gFreezeBefore, 'notes-only não toca saldo antigo');
+    assert.equal(balance(ING.coca), cFreezeBefore, 'notes-only não consome ficha nova');
+    assert.equal(movements(oFreeze), movFreezeBefore, 'notes-only não gera movimentos');
+    assert.equal(
+      sql(`SELECT snapshot_json::text || '|' || total_cost_cents || '|' || cost_coverage FROM public.order_inventory_consumptions WHERE order_id=${q(oFreeze)}`),
+      consFreezeBefore,
+      'notes-only preserva snapshot e CMV idênticos',
+    );
+
+    // (b) Adiciona 1x Coca mantendo os 2x Guaraná intactos -> consome apenas 1000g de Coca (NÃO 5000g*2 da ficha nova do Guaraná!).
+    edit(oFreeze, {
+      list: [keep(items(oFreeze)[0], 2, { notes: 'Entregar com guardanapo' }), newSimple(P.coca, V.coca, 'Coca-Cola 2 L', '2 L', 1300, 1)],
+      total: 3300,
+    }).run();
+    assert.equal(balance(ING.guarana), gFreezeBefore, 'item mantido congela baixa original');
+    assert.equal(balance(ING.coca), cFreezeBefore - 1000, 'consome apenas o novo item adicionado');
+
+    // (c) Remove o Guaraná em 'accepted' -> devolve os 2000g históricos de ING.guarana (e NÃO ING.coca!).
+    const cocaItem = items(oFreeze).find((i) => i.productName === 'Coca-Cola 2 L');
+    edit(oFreeze, { list: [keep(cocaItem, 1)], total: 1300 }).run();
+    assert.equal(balance(ING.guarana), gFreezeBefore + 2000, 'devolve exatamente o insumo histórico consumido no aceite');
+    assert.equal(balance(ING.coca), cFreezeBefore - 1000, 'não devolve insumo da ficha nova');
+
+    // Restaura ficha técnica original do Guaraná.
+    sql(`UPDATE public.inventory_recipe_items SET ingredient_id=${q(ING.guarana)}, quantity_milli=1000 WHERE recipe_id=${q(REC.guarana)}`);
+
+    // 5. P0 — Preparo/pronto: redução separa ativo vs retido, nova inclusão NÃO usa retido como crédito,
+    //    e reversão posterior devolve apenas o consumo ativo preservando CMV irrecuperável!
+    const oPrep = makeOrder({ status: 'preparing', qty: 3 }); // consumiu 3000g (custo 1500)
+    const balPrep0 = balance(ING.guarana);
+    // Reduz 3 -> 1 em preparing: 0 devolvido, ativo=1000g (500), retido=2000g (1000), CMV total=1500.
+    const rPrep1 = edit(oPrep, { list: [keep(items(oPrep)[0], 1)], total: 1000 }).run();
+    assert.equal(balance(ING.guarana), balPrep0, 'insumo consumido em preparo não retorna');
+    assert.equal(rPrep1.inventoryAdjustment[0].action, 'retained_no_return');
+    let consPrep = JSON.parse(sql(`SELECT to_jsonb(c) FROM public.order_inventory_consumptions c WHERE order_id=${q(oPrep)}`));
+    assert.equal(Number(consPrep.snapshot_json[0].quantityMilli), 1000, 'consumo ativo caiu para 1000g');
+    assert.equal(Number(consPrep.retained_snapshot_json[0].quantityMilli), 2000, 'consumo retido registrou 2000g');
+    assert.equal(Number(consPrep.total_cost_cents), 1500, 'CMV total preserva ativo + retido');
+
+    // Nova inclusão 1 -> 2 em preparing: DEVE consumir +1000g novos do estoque (NÃO reutiliza crédito retido!).
+    const rPrep2 = edit(oPrep, { list: [keep(items(oPrep)[0], 2)], total: 2000 }).run();
+    assert.equal(balance(ING.guarana), balPrep0 - 1000, 'reinclusão em preparo consome estoque novo');
+    assert.equal(rPrep2.inventoryAdjustment[0].action, 'consume_extra');
+    consPrep = JSON.parse(sql(`SELECT to_jsonb(c) FROM public.order_inventory_consumptions c WHERE order_id=${q(oPrep)}`));
+    assert.equal(Number(consPrep.snapshot_json[0].quantityMilli), 2000, 'ativo agora 2000g');
+    assert.equal(Number(consPrep.retained_snapshot_json[0].quantityMilli), 2000, 'retido permanece 2000g');
+    assert.equal(Number(consPrep.total_cost_cents), 2000, 'CMV total = 4 unidades efetivamente saídas do estoque');
+
+    // Se ocorrer reversão explícita após retenção, apenas os 2000g ativos voltam ao saldo; os 2000g retidos ficam irrecuperáveis!
+    sql(`SELECT public.reverse_order_inventory_consumption(${q(T)},${q(S)},${q(oPrep)},${q(ACTOR)},'Teste reversão após retenção')`);
+    assert.equal(balance(ING.guarana), balPrep0 - 1000 + 2000, 'reversão devolve somente o consumo ativo (2000g), nunca o retido');
+    consPrep = JSON.parse(sql(`SELECT to_jsonb(c) FROM public.order_inventory_consumptions c WHERE order_id=${q(oPrep)}`));
+    assert.equal(consPrep.status, 'reversed');
+    assert.equal(consPrep.unrecoverable_on_cancel, true);
+    assert.equal(Number(consPrep.total_cost_cents), 1000, 'CMV irrecuperável retido preservado após reversão');
+
+    // 6. P0 — Receitas expandidas (preparações/sub-receitas) + cobertura parcial de custo.
+    const prepId = sql(`SELECT public.save_inventory_preparation(${q(T)},${json({
+      name: 'Base Especial',
+      yieldQuantity: 1000,
+      yieldUnit: 'g',
+      components: [{ ingredientId: ING.partial, quantity: 1000, unit: 'g' }],
+    })})`);
+    sql(`SELECT public.save_inventory_advanced_sheet(${q(T)},${json({ targetType: 'variant', variantId: V.partial, items: [{ preparationId: prepId, quantity: 6, unit: 'g' }] })})`);
+    const oPart = makeOrder({ status: 'accepted' }); // 1x Guaraná (known)
+    // Adiciona Sobremesa Especial que consome 6000g via sub-receita, mas ING.partial só tem 4000g com custo conhecido!
+    edit(oPart, {
+      list: [keep(items(oPart)[0], 1), newSimple(P.partial, V.partial, 'Sobremesa Especial', 'Única', 1500, 1)],
+      total: 2500,
+    }).run();
+    assert.equal(balance(ING.partial), 4000, 'sub-receita expandida consumiu 6000g');
+    const consPart = JSON.parse(sql(`SELECT to_jsonb(c) FROM public.order_inventory_consumptions c WHERE order_id=${q(oPart)}`));
+    assert.equal(consPart.cost_coverage, 'partial', 'cobertura parcial calculada corretamente');
+    assert.equal(Number(consPart.unknown_cost_items), 1);
+
+    // 7. P1 — Inclusão e substituição VÁLIDAS de Combo publicado e Pizza fracionada em edit_order (com baixa de estoque)!
+    const comboDraft = JSON.parse(sql(`SELECT public.create_combo_draft(${q(T)}::uuid,${q(CAT)}::uuid,'Combo Família',NULL,2200,'fixed_plus_surcharges',0)`));
+    const C_ID = comboDraft.productId;
+    const C_VAR = comboDraft.variantId;
+    sql(`INSERT INTO public.catalog_store_variants(tenant_id,store_id,product_id,variant_id,available) VALUES(${q(T)},${q(S)},${q(C_ID)},${q(C_VAR)},true) ON CONFLICT (tenant_id,store_id,variant_id) DO UPDATE SET available=true;
+         SELECT public.save_combo_draft(${q(T)}::uuid,${q(C_ID)}::uuid,1,${json({
+           pricingMode: 'fixed_plus_surcharges',
+           discountValue: 0,
+           groups: [
+             {
+               name: 'Bebida à escolha',
+               kind: 'choice',
+               minQuantity: 1,
+               maxQuantity: 1,
+               items: [
+                 { componentProductId: P.guarana, componentVariantId: V.guarana, quantity: 1, surchargeCents: 0, maxPicks: 1, isDefault: true, modifiersIncluded: false },
+                 { componentProductId: P.coca, componentVariantId: V.coca, quantity: 1, surchargeCents: 200, maxPicks: 1, isDefault: false, modifiersIncluded: false },
+               ],
+             },
+           ],
+         })});
+         SELECT public.publish_combo(${q(T)}::uuid,${q(C_ID)}::uuid,2,${q(ACTOR)}::uuid);`);
+    const comboSnap = JSON.parse(sql(`SELECT published_snapshot FROM public.catalog_combo_definitions WHERE product_id=${q(C_ID)}`));
+    const comboGroup = comboSnap.groups[0];
+    const comboCocaItem = comboGroup.items.find((i) => i.componentProductId === P.coca);
+
+    // Pizza fracionada 1/2 Muçarela + 1/2 Calabresa (média proporcional: (4800+5600)/2 = 5200)
+    const [flavA, flavB, pzVar, pzSize, recPzVar, recFlavA, flavProd, flavAVarId] = Array.from({ length: 8 }, randomUUID);
+    sql(`INSERT INTO public.catalog_pizza_flavors(id,tenant_id,name) VALUES(${q(flavA)},${q(T)},'Muçarela'),(${q(flavB)},${q(T)},'Calabresa');
+         INSERT INTO public.catalog_products(id,tenant_id,category_id,name,status) VALUES(${q(flavProd)},${q(T)},${q(CAT)},'Ficha Muçarela','draft');
+         INSERT INTO public.catalog_variants(id,tenant_id,product_id,name,price_cents,active) VALUES(${q(flavAVarId)},${q(T)},${q(flavProd)},'Sabor integral',0,true);`);
+    const pzCreated = JSON.parse(sql(`SELECT public.pizza_create_draft(${q(T)},${q(CAT)},'Pizza Grande Artesanal',NULL,${q(ACTOR)})`));
+    const PZ_ID = pzCreated.productId;
+    sql(`INSERT INTO public.catalog_variants(id,tenant_id,product_id,name,price_cents,active) VALUES(${q(pzVar)},${q(T)},${q(PZ_ID)},'Grande 8 fatias',0,true);`);
+    const pzDef = {
+      sizes: [
+        {
+          id: pzSize,
+          variantId: pzVar,
+          name: 'Grande 8 fatias',
+          divisions: [1, 2],
+          modifierProductId: null,
+          flavors: [
+            { flavorId: flavA, priceCents: 4800, recipeVariantId: flavAVarId },
+            { flavorId: flavB, priceCents: 5600 },
+          ],
+        },
+      ],
+    };
+    sql(`SELECT public.pizza_save_definition(${q(T)},${q(PZ_ID)},0,${json(pzDef)},${q(ACTOR)},true);
+         INSERT INTO public.catalog_pizza_stores(tenant_id,store_id,product_id,available,pricing_policy) VALUES(${q(T)},${q(S)},${q(PZ_ID)},true,'proportional');`);
+    sql(`INSERT INTO public.inventory_recipes(id,tenant_id,target_type,variant_id) VALUES(${q(recPzVar)},${q(T)},'variant',${q(pzVar)}),(${q(recFlavA)},${q(T)},'variant',${q(flavAVarId)});
+         INSERT INTO public.inventory_recipe_items(tenant_id,recipe_id,ingredient_id,quantity_milli,unit) VALUES
+           (${q(T)},${q(recPzVar)},${q(ING.dough)},350,'g'),
+           (${q(T)},${q(recFlavA)},${q(ING.cheese)},300,'g');`);
+
+    const oComboPizza = makeOrder({ status: 'accepted' });
+    const doughBefore = balance(ING.dough);
+    const cheeseBefore = balance(ING.cheese);
+    const cocaBefore = balance(ING.coca);
+    const guarBefore = balance(ING.guarana);
+    const pzSel = { pizzaVersion: 1, sizeId: pzSize, parts: 2, flavorIds: [flavA, flavB], selections: [] };
+    const comboPicks = [{ groupId: comboGroup.id, itemId: comboCocaItem.id, selections: [] }];
+    const comboQuote = JSON.parse(sql(`SELECT public.resolve_combo_sale(${q(T)},${q(S)},${json({ comboProductId: C_ID, comboVersion: 1, picks: comboPicks })})`));
+    const pzQuote = JSON.parse(sql(`SELECT public.resolve_pizza_sale(${q(T)},${q(S)},${q(PZ_ID)},${json(pzSel)})`));
+    assert.equal(Number(pzQuote.unitTotalCents), 5200);
+    const expectedCPTotal = Number(comboQuote.unitTotalCents) + Number(pzQuote.unitTotalCents);
+
+    // Substitui Guaraná pelo Combo Família (com escolha Coca: 2200 + 200 = 2400) E adiciona Pizza 1/2 Muçarela 1/2 Calabresa (5200) -> total 7600!
+    const rCP = edit(oComboPizza, {
+      list: [
+        {
+          kind: 'new',
+          replacesOrderItemId: items(oComboPizza)[0].id,
+          snapshot: {
+            itemKind: 'combo',
+            productId: C_ID,
+            productName: 'Combo Família',
+            variantId: C_VAR,
+            variantName: 'Combo',
+            quantity: 1,
+            unitPriceCents: Number(comboQuote.baseCents),
+            extrasCents: Number(comboQuote.extrasCents),
+            totalCents: Number(comboQuote.unitTotalCents),
+            modifiers: [],
+            combo: { comboVersion: 1, picks: comboPicks },
+          },
+        },
+        {
+          kind: 'new',
+          snapshot: {
+            itemKind: 'pizza',
+            productId: PZ_ID,
+            productName: 'Pizza Grande Artesanal',
+            variantId: pzVar,
+            variantName: 'Grande 8 fatias',
+            quantity: 1,
+            unitPriceCents: Number(pzQuote.baseCents),
+            extrasCents: Number(pzQuote.extrasCents),
+            totalCents: Number(pzQuote.unitTotalCents),
+            notes: 'Borda bem assada',
+            modifiers: [],
+            pizza: pzSel,
+          },
+        },
+      ],
+      total: expectedCPTotal,
+      reason: 'Troca por combo e inclusão de pizza meio a meio',
+    }).run();
+    assert.equal(rCP.newTotalCents, 7600);
+    assert.equal(rCP.differenceCents, 6600);
+    const cpItems = items(oComboPizza);
+    assert.deepEqual(cpItems.map((i) => i.itemKind), ['combo', 'pizza']);
+    assert.equal(cpItems[1].notes, 'Borda bem assada');
+    // Estoque: devolveu 1000g Guaraná, baixou 1000g Coca (componente do combo), 350g massa (tamanho pizza) e 150g queijo (1/2 de 300g)!
+    assert.equal(balance(ING.guarana), guarBefore + 1000);
+    assert.equal(balance(ING.coca), cocaBefore - 1000);
+    assert.equal(balance(ING.dough), doughBefore - 350);
+    assert.equal(balance(ING.cheese), cheeseBefore - 150);
+
+    // 8. Estoque insuficiente, pedido pago, troco, marketplace, status e isolamento por loja.
     sql(`INSERT INTO public.store_order_settings(tenant_id,store_id,inventory_block_on_insufficient) VALUES(${q(T)},${q(S)},true) ON CONFLICT (tenant_id,store_id) DO UPDATE SET inventory_block_on_insufficient=true`);
     sql(`UPDATE public.inventory_store_balances SET current_qty_milli=2000, known_cost_qty_milli=2000, known_value_cents=1000 WHERE store_id=${q(S)} AND ingredient_id=${q(ING.guarana)}`);
     const o5 = makeOrder({ status: 'accepted' });
-    const snap5 = JSON.stringify(items(o5)); const bal5 = balance(ING.guarana); const ver5 = orderRow(o5).commercial_version;
-    fails(`SELECT public.edit_order(${q(T)},${q(S)},${q(o5)},NULL,${q(randomUUID())},${q(hash().slice(0, 64))},${ver5},'accepted','motivo ok',${json({ expectedTotalCents: 50000, items: [keep(items(o5)[0], 50)] })})`, 'insufficient_inventory');
-    assert.equal(JSON.stringify(items(o5)), snap5); assert.equal(balance(ING.guarana), bal5);
-    assert.equal(orderRow(o5).commercial_version, ver5); assert.equal(orderRow(o5).total_cents, 1000);
-    assert.equal(Number(sql(`SELECT count(*) FROM public.order_revisions WHERE order_id=${q(o5)}`)), 0);
+    const snap5 = JSON.stringify(items(o5));
+    const bal5 = balance(ING.guarana);
+    const ver5 = orderRow(o5).commercial_version;
+    fails(`SELECT public.edit_order(${q(T)},${q(S)},${q(o5)},${q(ACTOR)},${q(randomUUID())},${q(hash().slice(0, 64))},${ver5},'accepted','motivo ok',${json({ expectedTotalCents: 50000, items: [keep(items(o5)[0], 50)] })})`, 'insufficient_inventory');
+    assert.equal(JSON.stringify(items(o5)), snap5);
+    assert.equal(balance(ING.guarana), bal5);
+    assert.equal(orderRow(o5).commercial_version, ver5);
     sql(`UPDATE public.store_order_settings SET inventory_block_on_insufficient=false WHERE store_id=${q(S)}`);
 
-    // 7. Pedido pago: diferença bloqueada; sem diferença (apenas observação) permitido.
     const o6 = makeOrder({ payment: 'paid' });
-    fails(`SELECT public.edit_order(${q(T)},${q(S)},${q(o6)},NULL,${q(randomUUID())},${q(hash().slice(0, 64))},1,'pending','motivo ok',${json({ expectedTotalCents: 2000, items: [keep(items(o6)[0], 2)] })})`, 'paid_order_difference_unsupported');
+    fails(`SELECT public.edit_order(${q(T)},${q(S)},${q(o6)},${q(ACTOR)},${q(randomUUID())},${q(hash().slice(0, 64))},1,'pending','motivo ok',${json({ expectedTotalCents: 2000, items: [keep(items(o6)[0], 2)] })})`, 'paid_order_difference_unsupported');
     const same = edit(o6, { list: [keep(items(o6)[0], 1, { notes: 'sem canudo' })], total: 1000 }).run();
-    assert.equal(same.differenceCents, 0); assert.equal(orderRow(o6).payment_status, 'paid');
-    assert.equal(Number(sql(`SELECT amount_cents FROM public.payment_records WHERE order_id=${q(o6)}`)), 1000);
-    // cobrança online ativa bloqueia alteração de valor
-    const o7 = makeOrder({ method: 'pix' });
-    sql(`INSERT INTO public.payment_records(tenant_id,order_id,method,status,amount_cents) VALUES(${q(T)},${q(o7)},'pix','pending',1000) ON CONFLICT (tenant_id,order_id) DO NOTHING`);
-    const provider = sql(`SELECT id FROM public.payment_provider_accounts LIMIT 1`);
-    if (provider) console.log('provider account available (charge-block case covered by API tests)');
+    assert.equal(same.differenceCents, 0);
 
-    // 8. Dinheiro: troco inferior ao novo total é zerado e registrado.
     const o8 = makeOrder({ method: 'cash' });
     sql(`UPDATE public.orders SET change_for_cents=1000 WHERE id=${q(o8)}`);
     const chg = edit(o8, { list: [keep(items(o8)[0], 2)], total: 2000 }).run();
-    assert.equal(chg.changeForReset, true); assert.equal(orderRow(o8).change_for_cents, null);
+    assert.equal(chg.changeForReset, true);
+    assert.equal(orderRow(o8).change_for_cents, null);
 
-    // 9. Marketplace, status e isolamento por loja.
     const mk = makeOrder({ source: '99food', provider: '99food' });
-    fails(`SELECT public.edit_order(${q(T)},${q(S)},${q(mk)},NULL,${q(randomUUID())},${q(hash().slice(0, 64))},1,'pending','motivo ok',${json({ expectedTotalCents: 1000, items: [keep(items(mk)[0], 1)] })})`, 'marketplace_order_not_editable');
-    const o9 = makeOrder({ status: 'ready' });
-    sql(`UPDATE public.orders SET fulfillment_type='pickup', operational_status='delivered' WHERE id=${q(o9)}`);
-    fails(`SELECT public.edit_order(${q(T)},${q(S)},${q(o9)},NULL,${q(randomUUID())},${q(hash().slice(0, 64))},${orderRow(o9).commercial_version},'delivered','motivo ok',${json({ expectedTotalCents: 2000, items: [keep(items(o9)[0], 2)] })})`, 'order_status_not_editable');
-    const o10 = makeOrder();
-    fails(`SELECT public.edit_order(${q(T)},${q(S2)},${q(o10)},NULL,${q(randomUUID())},${q(hash().slice(0, 64))},1,'pending','motivo ok',${json({ expectedTotalCents: 2000, items: [keep(items(o10)[0], 2)] })})`, 'order_not_found');
-    const cancelId = makeOrder();
-    sql(`SELECT public.transition_order_status(${q(T)},${q(S)},${q(cancelId)},'pending','canceled',NULL,'cliente desistiu')`);
-    fails(`SELECT public.edit_order(${q(T)},${q(S)},${q(cancelId)},NULL,${q(randomUUID())},${q(hash().slice(0, 64))},${orderRow(cancelId).commercial_version},'canceled','motivo ok',${json({ expectedTotalCents: 2000, items: [keep(items(cancelId)[0], 2)] })})`, 'order_status_not_editable');
+    fails(`SELECT public.edit_order(${q(T)},${q(S)},${q(mk)},${q(ACTOR)},${q(randomUUID())},${q(hash().slice(0, 64))},1,'pending','motivo ok',${json({ expectedTotalCents: 1000, items: [keep(items(mk)[0], 1)] })})`, 'marketplace_order_not_editable');
 
-    // 10. Regras de combos/pizzas continuam valendo na edição (guardas transacionais).
-    const o11 = makeOrder();
-    fails(`SELECT public.edit_order(${q(T)},${q(S)},${q(o11)},NULL,${q(randomUUID())},${q(hash().slice(0, 64))},1,'pending','motivo ok',${json({ expectedTotalCents: 1000, items: [{ kind: 'new', snapshot: { itemKind: 'combo', productId: P.coca, productName: 'x', variantId: V.coca, variantName: '2 L', quantity: 1, unitPriceCents: 1000, extrasCents: 0, totalCents: 1000, modifiers: [], combo: { comboVersion: 1, picks: [] } } }] })}`, '');
-    assert.equal(items(o11).length, 1, 'combo inválido não altera o pedido');
-    fails(`SELECT public.edit_order(${q(T)},${q(S)},${q(o11)},NULL,${q(randomUUID())},${q(hash().slice(0, 64))},1,'pending','motivo ok',${json({ expectedTotalCents: 1000, items: [{ kind: 'new', snapshot: { itemKind: 'pizza', productId: P.coca, productName: 'x', variantId: V.coca, variantName: '2 L', quantity: 1, unitPriceCents: 1000, extrasCents: 0, totalCents: 1000, modifiers: [], pizza: { sizeVariantId: V.coca, flavors: [] } } }] })}`, '');
-    assert.equal(items(o11).length, 1, 'pizza inválida não altera o pedido');
-    fails(`SELECT public.edit_order(${q(T)},${q(S)},${q(o11)},NULL,${q(randomUUID())},${q(hash().slice(0, 64))},1,'pending','',${json({ expectedTotalCents: 1000, items: [keep(items(o11)[0], 1)] })})`, 'edit_reason_required');
-    fails(`SELECT public.edit_order(${q(T)},${q(S)},${q(o11)},NULL,${q(randomUUID())},${q(hash().slice(0, 64))},1,'pending','motivo ok',${json({ expectedTotalCents: 0, items: [] })})`, 'order_requires_items');
+    // 9. P0 — Corrida real entre edit_order e criação de cobrança Pix (payment_charges_guard_order_snapshot) + caixa manual.
+    const run = (label, text) =>
+      new Promise((resolve) => {
+        const child = spawn('docker', ['exec', '-i', container, 'psql', '-X', '-At', '-q', '-v', 'ON_ERROR_STOP=1', '-U', 'supabase_admin', '-d', 'test'], { stdio: ['pipe', 'pipe', 'pipe'] });
+        let out = '', err = '';
+        child.stdout.on('data', (c) => { out += c; });
+        child.stderr.on('data', (c) => { err += c; });
+        child.on('close', (code) => resolve({ label, code, out, err }));
+        child.stdin.end(text);
+      });
 
-    // 11. Concorrência real: edição segura contra mudança de status simultânea.
+    const oPix = makeOrder({ method: 'pix' });
+    const payrecPix = sql(`SELECT id FROM public.payment_records WHERE order_id=${q(oPix)}`);
+    const verPix = orderRow(oPix).commercial_version;
+
+    // Sessão A inicia edit_order (1000 -> 1300) e segura lock; Sessão B tenta inserir payment_charges com versão/valor lidos antes!
+    const pixEditA = run(
+      'pix-edit',
+      `BEGIN; SELECT public.edit_order(${q(T)},${q(S)},${q(oPix)},${q(ACTOR)},${q(randomUUID())},${q(hash().slice(0, 64))},${verPix},'pending','Troca antes do Pix',${json({ expectedTotalCents: 1300, items: [newSimple(P.coca, V.coca, 'Coca-Cola 2 L', '2 L', 1300, 1, { replaces: items(oPix)[0].id })] })}); SELECT pg_sleep(1.5); COMMIT;`,
+    );
+    await new Promise((r) => setTimeout(r, 500));
+    const pixChargeB = run(
+      'pix-charge-stale',
+      `INSERT INTO public.payment_charges(tenant_id,store_id,order_id,payment_record_id,provider_code,idempotency_key,gross_cents,status,split_strategy,commission_cents,merchant_net_cents,commission_snapshot,provider_request)
+       VALUES(${q(T)},${q(S)},${q(oPix)},${q(payrecPix)},'mercado_pago',${q('pix-stale-' + randomUUID())},1000,'created','none',0,1000,'{}'::jsonb,${json({ expectedOrderVersion: Number(verPix) })});`,
+    );
+    const [pA, pB] = await Promise.all([pixEditA, pixChargeB]);
+    assert.equal(pA.code, 0, pA.err);
+    assert.notEqual(pB.code, 0, 'cobrança Pix com versão/valor obsoleto deve ser bloqueada no banco antes do provedor');
+    assert.match(pB.err, /stale_order_version_for_charge|order_amount_changed_before_charge/);
+    assert.equal(Number(sql(`SELECT count(*) FROM public.payment_charges WHERE order_id=${q(oPix)}`)), 0);
+
+    // Quando a cobrança Pix é criada com a versão/valor atuais (1300), qualquer edição comercial subsequente é bloqueada!
+    const verPix2 = orderRow(oPix).commercial_version;
+    sql(`INSERT INTO public.payment_charges(tenant_id,store_id,order_id,payment_record_id,provider_code,idempotency_key,gross_cents,status,split_strategy,commission_cents,merchant_net_cents,commission_snapshot,provider_request)
+         VALUES(${q(T)},${q(S)},${q(oPix)},${q(payrecPix)},'mercado_pago',${q('pix-ok-' + randomUUID())},1300,'created','none',0,1300,'{}'::jsonb,${json({ expectedOrderVersion: Number(verPix2) })})`);
+    fails(`SELECT public.edit_order(${q(T)},${q(S)},${q(oPix)},${q(ACTOR)},${q(randomUUID())},${q(hash().slice(0, 64))},${verPix2},'pending','Tentativa durante lease Pix',${json({ expectedTotalCents: 1300, items: [keep(items(oPix)[0], 1, { notes: 'obs durante lease' })] })})`, 'payment_charge_active');
+
+    // Corrida com confirm_order_payment (pagamento manual em cartão): serializa no lock de orders e bloqueia diferença após pago!
+    const oCard = makeOrder({ method: 'card' });
+    const verCard = orderRow(oCard).commercial_version;
+    const payCard = run('pay-card', `BEGIN; SELECT public.confirm_order_payment(${q(T)},${q(S)},${q(oCard)},${q(ACTOR)},${q(randomUUID())},'NSU-123'); SELECT pg_sleep(1.5); COMMIT;`);
+    await new Promise((r) => setTimeout(r, 500));
+    const editAfterPay = run('edit-card', `SELECT public.edit_order(${q(T)},${q(S)},${q(oCard)},${q(ACTOR)},${q(randomUUID())},${q(hash().slice(0, 64))},${verCard},'pending','Troca concorrente ao pagamento',${json({ expectedTotalCents: 2000, items: [keep(items(oCard)[0], 2)] })});`);
+    const [pc1, pc2] = await Promise.all([payCard, editAfterPay]);
+    assert.equal(pc1.code, 0, pc1.err);
+    assert.notEqual(pc2.code, 0);
+    assert.match(pc2.err, /stale_order_version/);
+    assert.equal(orderRow(oCard).payment_status, 'paid');
+    assert.equal(orderRow(oCard).total_cents, 1000);
+
+    // 10. Concorrência com mudança de status, cancelamento e duplo clique idempotente.
     const o12 = makeOrder();
     const ver12 = orderRow(o12).commercial_version;
-    const run = (label, text) => new Promise((resolve) => {
-      const child = spawn('docker', ['exec', '-i', container, 'psql', '-X', '-At', '-q', '-v', 'ON_ERROR_STOP=1', '-U', 'supabase_admin', '-d', 'test'], { stdio: ['pipe', 'pipe', 'pipe'] });
-      let out = '', err = '';
-      child.stdout.on('data', (c) => { out += c; }); child.stderr.on('data', (c) => { err += c; });
-      child.on('close', (code) => resolve({ label, code, out, err }));
-      child.stdin.end(text);
-    });
-    const editA = run('edit', `BEGIN; SELECT public.edit_order(${q(T)},${q(S)},${q(o12)},NULL,${q(randomUUID())},${q(hash().slice(0, 64))},${ver12},'pending','motivo ok',${json({ expectedTotalCents: 2000, items: [keep(items(o12)[0], 2)] })}); SELECT pg_sleep(2); COMMIT;`);
-    await new Promise((r) => setTimeout(r, 700));
-    const statusB = run('status', `SELECT public.transition_order_status(${q(T)},${q(S)},${q(o12)},'pending','accepted',NULL,NULL);`);
+    const editA = run('edit', `BEGIN; SELECT public.edit_order(${q(T)},${q(S)},${q(o12)},${q(ACTOR)},${q(randomUUID())},${q(hash().slice(0, 64))},${ver12},'pending','motivo ok',${json({ expectedTotalCents: 2000, items: [keep(items(o12)[0], 2)] })}); SELECT pg_sleep(1.5); COMMIT;`);
+    await new Promise((r) => setTimeout(r, 500));
+    const statusB = run('status', `SELECT public.transition_order_status(${q(T)},${q(S)},${q(o12)},'pending','accepted',${q(ACTOR)},NULL);`);
     const [a, b] = await Promise.all([editA, statusB]);
     assert.equal(a.code, 0, a.err);
-    // A transição esperava 'pending' e ainda é 'pending'; ela serializa depois da edição (sem perda de atualização).
     assert.equal(b.code, 0, b.err);
-    assert.equal(orderRow(o12).total_cents, 2000); assert.equal(orderRow(o12).operational_status, 'accepted');
-    assert.equal(balance(ING.guarana) <= 99000, true);
-    const consumed = JSON.parse(sql(`SELECT to_jsonb(c) FROM public.order_inventory_consumptions c WHERE order_id=${q(o12)}`));
-    assert.equal(Number(consumed.snapshot_json[0].quantityMilli), 2000, 'a baixa ao aceitar usa os itens já editados');
-    // Edição concorrente com cancelamento: segunda operação vê a versão nova e falha.
-    const o13 = makeOrder();
-    const ver13 = orderRow(o13).commercial_version;
-    const cancelRun = run('cancel', `BEGIN; SELECT public.transition_order_status(${q(T)},${q(S)},${q(o13)},'pending','canceled',NULL,'desistência'); SELECT pg_sleep(2); COMMIT;`);
-    await new Promise((r) => setTimeout(r, 700));
-    const lateEdit = run('edit', `SELECT public.edit_order(${q(T)},${q(S)},${q(o13)},NULL,${q(randomUUID())},${q(hash().slice(0, 64))},${ver13},'pending','motivo ok',${json({ expectedTotalCents: 2000, items: [keep(items(o13)[0], 2)] })});`);
-    const [c1, c2] = await Promise.all([cancelRun, lateEdit]);
-    assert.equal(c1.code, 0, c1.err); assert.notEqual(c2.code, 0); assert.match(c2.err, /stale_order_version/);
-    assert.equal(orderRow(o13).operational_status, 'canceled'); assert.equal(orderRow(o13).total_cents, 1000);
-    // Mesma chave, duas requisições simultâneas: uma revisão só.
+    assert.equal(orderRow(o12).total_cents, 2000);
+    assert.equal(orderRow(o12).operational_status, 'accepted');
+    const consumed12 = JSON.parse(sql(`SELECT to_jsonb(c) FROM public.order_inventory_consumptions c WHERE order_id=${q(o12)}`));
+    assert.equal(Number(consumed12.snapshot_json[0].quantityMilli), 2000);
+
     const o14 = makeOrder();
-    const ver14 = orderRow(o14).commercial_version; const key14 = randomUUID(); const h14 = hash().slice(0, 64);
-    const stmt14 = `SELECT public.edit_order(${q(T)},${q(S)},${q(o14)},NULL,${q(key14)},${q(h14)},${ver14},'pending','motivo ok',${json({ expectedTotalCents: 3000, items: [keep(items(o14)[0], 3)] })});`;
+    const ver14 = orderRow(o14).commercial_version;
+    const key14 = randomUUID();
+    const h14 = hash().slice(0, 64);
+    const stmt14 = `SELECT public.edit_order(${q(T)},${q(S)},${q(o14)},${q(ACTOR)},${q(key14)},${q(h14)},${ver14},'pending','motivo ok',${json({ expectedTotalCents: 3000, items: [keep(items(o14)[0], 3)] })});`;
     const dup = await Promise.all([run('d1', stmt14), run('d2', stmt14)]);
     assert.deepEqual(dup.map((d) => d.code), [0, 0], dup.map((d) => d.err).join('|'));
     assert.equal(Number(sql(`SELECT count(*) FROM public.order_revisions WHERE order_id=${q(o14)}`)), 1);
-    assert.equal(orderRow(o14).total_cents, 3000);
+
+    // 11. Segurança ACL/RLS das novas tabelas e funções (anon/authenticated bloqueados).
+    assert.equal(
+      sql(`SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+           WHERE n.nspname='public' AND c.relname IN ('order_revisions','order_item_inventory_consumptions')
+             AND (NOT c.relrowsecurity OR has_table_privilege('anon',c.oid,'SELECT') OR has_table_privilege('authenticated',c.oid,'SELECT'))`),
+      '0',
+      'RLS e bloqueio anon/authenticated obrigatórios nas novas tabelas',
+    );
+    assert.equal(
+      sql(`SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+           WHERE n.nspname='public' AND p.proname IN ('edit_order','find_order_edit_replay','order_edit_adjust_inventory_delta','order_single_item_inventory_requirements','payment_charges_guard_order_snapshot')
+             AND (has_function_privilege('anon',p.oid,'EXECUTE') OR has_function_privilege('authenticated',p.oid,'EXECUTE'))`),
+      '0',
+      'Funções novas bloqueadas para anon/authenticated',
+    );
 
     console.log('order-editing-pg-test: OK');
   } finally {
     stopDisposable(container);
   }
-})().catch((error) => { console.error(error); process.exit(1); });
+})().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

@@ -48,7 +48,11 @@ function checkLines(lines: OrderEditLine[], ctx: z.RefinementCtx) {
 }
 
 export const orderEditPreviewInputSchema = z
-  .object({ items: z.array(orderEditLineSchema).min(1).max(50) })
+  .object({
+    expectedVersion: z.number().int().min(1),
+    expectedStatus: orderOperationalStatusSchema,
+    items: z.array(orderEditLineSchema).min(1).max(50),
+  })
   .strict()
   .superRefine((value, ctx) => checkLines(value.items, ctx));
 export type OrderEditPreviewInput = z.infer<typeof orderEditPreviewInputSchema>;
@@ -134,6 +138,10 @@ export const ORDER_EDIT_ERROR_MESSAGES = {
   order_not_found: 'Pedido não encontrado.',
   order_item_not_found: 'Um dos itens não pertence mais a este pedido. Atualize a tela.',
   item_unavailable: 'Um dos itens escolhidos não está disponível.',
+  inventory_provenance_unavailable:
+    'A ficha técnica deste pedido mudou após o aceite em versão anterior e não pode ser reconciliada automaticamente com segurança.',
+  revision_superseded:
+    'Esta revisão já foi superada por uma alteração mais recente do pedido. Reimprima a revisão atual.',
 } as const;
 export type OrderEditErrorCode = keyof typeof ORDER_EDIT_ERROR_MESSAGES;
 
@@ -307,6 +315,9 @@ export function buildCustomerDialTarget(phone: string | null | undefined, identi
 export interface OrderEditDraftLine {
   key: string;
   orderItemId: string | null;
+  productId?: string | null;
+  variantId?: string | null;
+  itemKind?: 'simple' | 'combo' | 'pizza';
   productName: string;
   variantName: string | null;
   quantity: number;
@@ -322,6 +333,9 @@ export interface OrderEditDraftLine {
 
 export interface OrderEditSourceItem {
   id: string;
+  product_id?: string | null;
+  variant_id?: string | null;
+  item_kind?: string | null;
   product_name: string;
   variant_name?: string | null;
   quantity: number;
@@ -329,7 +343,7 @@ export interface OrderEditSourceItem {
   extras_cents?: number | null;
   total_cents?: number | null;
   notes?: string | null;
-  order_item_modifiers?: { option_name?: string | null; quantity?: number | null }[] | null;
+  order_item_modifiers?: { option_id?: string | null; option_name?: string | null; quantity?: number | null }[] | null;
 }
 
 export function draftFromOrderItems(items: OrderEditSourceItem[]): OrderEditDraftLine[] {
@@ -341,6 +355,9 @@ export function draftFromOrderItems(items: OrderEditSourceItem[]): OrderEditDraf
     return {
       key: item.id,
       orderItemId: item.id,
+      productId: item.product_id ?? null,
+      variantId: item.variant_id ?? null,
+      itemKind: item.item_kind === 'combo' || item.item_kind === 'pizza' ? item.item_kind : 'simple',
       productName: item.product_name,
       variantName: item.variant_name ?? null,
       quantity: item.quantity,
@@ -423,4 +440,20 @@ export function evaluateOrderEditability(order: OrderOriginInput & {
     return { editable: false, code: 'discount_recalculation_unsupported', message: ORDER_EDIT_ERROR_MESSAGES.discount_recalculation_unsupported };
   }
   return { editable: true };
+}
+/** Assinatura determinística do rascunho para amarrar o preview exatamente ao conteúdo e versão vigentes. */
+export function computeDraftSignature(
+  lines: OrderEditDraftLine[],
+  expectedVersion: number,
+  expectedStatus: string,
+): string {
+  try {
+    return JSON.stringify({
+      v: expectedVersion,
+      s: expectedStatus,
+      lines: draftToEditLines(lines),
+    });
+  } catch {
+    return `invalid:${lines.length}:${expectedVersion}:${expectedStatus}`;
+  }
 }

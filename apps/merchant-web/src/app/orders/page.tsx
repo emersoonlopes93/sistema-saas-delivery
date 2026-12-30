@@ -1210,6 +1210,7 @@ export default function OrdersPage() {
       {tenantId && storeId && (
         <OrderEditModal
           order={editingOrder}
+          liveOrder={editingOrder ? items.find((o) => o.id === editingOrder.id) ?? null : null}
           tenantId={tenantId}
           storeId={storeId}
           canPrint={can(Permissions.PRINTING_PRINT)}

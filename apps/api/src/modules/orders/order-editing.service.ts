@@ -13,12 +13,16 @@ import {
   evaluateOrderEditability,
   ORDER_EDIT_ERROR_MESSAGES,
   type CheckoutItemInput,
+  type ComboQuoteRequest,
   type OrderEditBlocker,
   type OrderEditInput,
   type OrderEditLine,
   type OrderEditPreview,
   type OrderEditPreviewInput,
   type OrderEditPreviewLine,
+  type PizzaSelection,
+  type PrintDestination,
+  type PrintDocumentType,
 } from '@saas/contracts';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { CatalogService } from '../catalog/catalog.service.js';
@@ -78,6 +82,97 @@ export class OrderEditingService {
 
   private get db() {
     return this.supabase.getAdminClient();
+  }
+
+  // --- Catálogo autenticado para edição de pedidos (simples + combos + pizzas) ---
+
+  async listEditCatalog(tenantId: string, storeId: string) {
+    const [prodRes, comboSummaryRes, pizzaList] = await Promise.all([
+      this.catalog.searchProducts(tenantId, storeId, {
+        limit: 100,
+        offset: 0,
+        status: 'active',
+        search: '',
+        availability: 'available',
+      }),
+      Promise.resolve(this.db.rpc('combo_storefront_summary', { p_tenant_id: tenantId, p_store_id: storeId })).catch(
+        () => ({ data: [], error: null }),
+      ),
+      this.pizzas ? this.pizzas.publicMenu(tenantId, storeId).catch(() => []) : Promise.resolve([]),
+    ]);
+
+    const rawProducts: any[] = Array.isArray(prodRes) ? prodRes : (prodRes as any)?.items ?? [];
+    const comboSummaries: any[] = Array.isArray(comboSummaryRes?.data) ? comboSummaryRes.data : [];
+    const items: Array<{
+      id: string;
+      name: string;
+      product_kind: 'simple' | 'combo' | 'pizza';
+      minPriceCents?: number | null;
+    }> = [];
+    const seen = new Set<string>();
+
+    for (const p of rawProducts) {
+      if (p.product_kind === 'combo' || p.product_kind === 'pizza') continue;
+      seen.add(String(p.id));
+      items.push({
+        id: String(p.id),
+        name: String(p.name),
+        product_kind: 'simple',
+        minPriceCents: typeof p.min_price_cents === 'number' ? p.min_price_cents : null,
+      });
+    }
+
+    for (const cb of comboSummaries) {
+      const id = String(cb.productId ?? cb.id ?? '');
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      items.push({
+        id,
+        name: String(cb.name ?? 'Combo'),
+        product_kind: 'combo',
+        minPriceCents: typeof cb.minPriceCents === 'number' ? cb.minPriceCents : null,
+      });
+    }
+
+    for (const pz of pizzaList ?? []) {
+      const id = String(pz.id);
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      items.push({
+        id,
+        name: String(pz.name),
+        product_kind: 'pizza',
+        minPriceCents: typeof pz.minPriceCents === 'number' ? pz.minPriceCents : null,
+      });
+    }
+
+    return { items };
+  }
+
+  async getEditPizzaDetail(tenantId: string, storeId: string, productId: string) {
+    if (!this.pizzas) throw new ServiceUnavailableException('Pizzas indisponíveis no momento.');
+    const rows = await this.pizzas.publicMenu(tenantId, storeId, productId);
+    if (!rows[0]) throw new NotFoundException('Pizza indisponível nesta unidade.');
+    return rows[0];
+  }
+
+  async quoteEditPizza(tenantId: string, storeId: string, productId: string, selection: PizzaSelection) {
+    if (!this.pizzas) throw new ServiceUnavailableException('Pizzas indisponíveis no momento.');
+    return this.pizzas.quote(tenantId, storeId, productId, selection);
+  }
+
+  async getEditComboDetail(tenantId: string, storeId: string, productId: string) {
+    if (!this.combos) throw new ServiceUnavailableException('Combos indisponíveis no momento.');
+    return this.combos.getPublicDetail(tenantId, storeId, productId);
+  }
+
+  async quoteEditCombo(tenantId: string, storeId: string, productId: string, input: ComboQuoteRequest) {
+    if (!this.combos) throw new ServiceUnavailableException('Combos indisponíveis no momento.');
+    return this.combos.quote(tenantId, storeId, {
+      comboProductId: productId,
+      comboVersion: input.comboVersion,
+      picks: input.picks,
+    });
   }
 
   private async resolveCatalogItem(
@@ -202,7 +297,6 @@ export class OrderEditingService {
       }),
     };
   }
-
   private async loadOrderContext(tenantId: string, storeId: string, orderId: string) {
     const { data: order, error } = await this.db
       .from('orders')
@@ -255,6 +349,7 @@ export class OrderEditingService {
     rpcItems: Array<Record<string, unknown>>;
     newSubtotalCents: number;
     hasQuantityReduction: boolean;
+    hasItemMutation: boolean;
   }> {
     const existingById = new Map<string, any>(
       (order.order_items ?? []).map((it: any) => [String(it.id), it]),
@@ -263,6 +358,7 @@ export class OrderEditingService {
     const rpcItems: Array<Record<string, unknown>> = [];
     let newSubtotalCents = 0;
     let hasQuantityReduction = false;
+    let hasItemMutation = false;
     const keptIds = new Set<string>();
 
     for (const line of lines) {
@@ -271,6 +367,7 @@ export class OrderEditingService {
         if (!existing) throw new BadRequestException(ORDER_EDIT_ERROR_MESSAGES.order_item_not_found);
         keptIds.add(line.orderItemId);
         if (line.quantity < Number(existing.quantity)) hasQuantityReduction = true;
+        if (line.quantity !== Number(existing.quantity)) hasItemMutation = true;
         const unitTotalCents = Number(existing.unit_price_cents) + Number(existing.extras_cents ?? 0);
         const totalCents = unitTotalCents * line.quantity;
         newSubtotalCents += totalCents;
@@ -295,6 +392,7 @@ export class OrderEditingService {
           ...(line.notes !== undefined ? { notes: effectiveNotes } : {}),
         });
       } else {
+        hasItemMutation = true;
         if (line.replacesOrderItemId && !existingById.has(line.replacesOrderItemId)) {
           throw new BadRequestException(ORDER_EDIT_ERROR_MESSAGES.order_item_not_found);
         }
@@ -321,10 +419,13 @@ export class OrderEditingService {
     }
 
     for (const existing of existingById.values()) {
-      if (!keptIds.has(String(existing.id))) hasQuantityReduction = true;
+      if (!keptIds.has(String(existing.id))) {
+        hasQuantityReduction = true;
+        hasItemMutation = true;
+      }
     }
 
-    return { previewLines, rpcItems, newSubtotalCents, hasQuantityReduction };
+    return { previewLines, rpcItems, newSubtotalCents, hasQuantityReduction, hasItemMutation };
   }
 
   async previewEdit(
@@ -338,12 +439,39 @@ export class OrderEditingService {
       storeId,
       orderId,
     );
-    const { previewLines, newSubtotalCents, hasQuantityReduction } = await this.resolveEditLines(
-      tenantId,
-      storeId,
-      order,
-      input.items,
-    );
+
+    const currentVersion = Number(order.commercial_version ?? 1);
+    const currentStatus = String(order.operational_status);
+    const blockers: OrderEditBlocker[] = [];
+    const pushBlocker = (code: keyof typeof ORDER_EDIT_ERROR_MESSAGES) => {
+      if (!blockers.some((b) => b.code === code)) {
+        blockers.push({ code, message: ORDER_EDIT_ERROR_MESSAGES[code] });
+      }
+    };
+
+    if (currentVersion !== input.expectedVersion || currentStatus !== input.expectedStatus) {
+      pushBlocker('stale_order_version');
+    }
+
+    let previewLines: OrderEditPreviewLine[] = [];
+    let newSubtotalCents = Number(order.subtotal_cents ?? 0);
+    let hasQuantityReduction = false;
+    let hasItemMutation = false;
+
+    try {
+      const resolved = await this.resolveEditLines(tenantId, storeId, order, input.items);
+      previewLines = resolved.previewLines;
+      newSubtotalCents = resolved.newSubtotalCents;
+      hasQuantityReduction = resolved.hasQuantityReduction;
+      hasItemMutation = resolved.hasItemMutation;
+    } catch (err) {
+      if (blockers.some((b) => b.code === 'stale_order_version')) {
+        // Quando o pedido já mudou por outro operador, reporta stale_order_version no preview sem mascarar com item_not_found.
+        previewLines = [];
+      } else {
+        throw err;
+      }
+    }
 
     const deliveryFeeCents = Number(order.delivery_fee_cents ?? 0);
     const discountCents = Number(order.discount_cents ?? 0);
@@ -352,19 +480,16 @@ export class OrderEditingService {
     const newTotalCents = newSubtotalCents + deliveryFeeCents - discountCents;
     const differenceCents = newTotalCents - previousTotalCents;
 
-    const blockers: OrderEditBlocker[] = [];
-    const pushBlocker = (code: keyof typeof ORDER_EDIT_ERROR_MESSAGES) => {
-      if (!blockers.some((b) => b.code === code)) {
-        blockers.push({ code, message: ORDER_EDIT_ERROR_MESSAGES[code] });
-      }
-    };
-
     const baseCheck = evaluateOrderEditability(order);
     if (!baseCheck.editable && baseCheck.code) pushBlocker(baseCheck.code);
     if (Number(order.cashback_redeemed_cents ?? 0) > 0 || Number(order.points_redeemed ?? 0) > 0) {
       pushBlocker('discount_recalculation_unsupported');
     }
     if (activeDeliveryRuns.length > 0) pushBlocker('delivery_already_in_progress');
+
+    const hasInFlightCharge = activeCharges.some((c: any) => ['created', 'unknown'].includes(String(c.status)));
+    if (hasInFlightCharge) pushBlocker('payment_charge_active');
+    if (hasItemMutation && activeCharges.length > 0) pushBlocker('payment_charge_active');
 
     if (differenceCents !== 0) {
       if (newTotalCents <= 0) pushBlocker('order_total_must_be_positive');
@@ -385,7 +510,7 @@ export class OrderEditingService {
       (order.operational_status === 'preparing' || order.operational_status === 'ready')
     ) {
       warnings.push(
-        'O pedido já está em preparo ou pronto: insumos de itens removidos ou reduzidos não serão devolvidos automaticamente ao estoque.',
+        'O pedido já está em preparo ou pronto: insumos de itens removidos ou reduzidos serão registrados como consumo retido e não voltarão automaticamente ao estoque.',
       );
     }
     if (
@@ -400,8 +525,8 @@ export class OrderEditingService {
 
     return {
       orderId: String(order.id),
-      version: Number(order.commercial_version ?? 1),
-      operationalStatus: String(order.operational_status),
+      version: currentVersion,
+      operationalStatus: currentStatus,
       paymentStatus: String(order.payment_status),
       previousSubtotalCents,
       newSubtotalCents,
@@ -416,6 +541,29 @@ export class OrderEditingService {
     };
   }
 
+  private async tryFindEditReplay(
+    tenantId: string,
+    storeId: string,
+    orderId: string,
+    idempotencyKey: string,
+    requestHash: string,
+  ) {
+    const replayRes = await this.db.rpc('find_order_edit_replay', {
+      p_tenant_id: tenantId,
+      p_store_id: storeId,
+      p_order_id: orderId,
+      p_idempotency_key: idempotencyKey,
+      p_request_hash: requestHash,
+    });
+    if (replayRes.error) {
+      if (String(replayRes.error.message ?? '').includes('idempotency_key_reused')) {
+        throw new ConflictException(ORDER_EDIT_ERROR_MESSAGES.idempotency_key_reused);
+      }
+      throw new InternalServerErrorException('Não foi possível verificar a idempotência da edição do pedido.');
+    }
+    return replayRes.data ?? null;
+  }
+
   async editOrder(
     tenantId: string,
     storeId: string,
@@ -423,9 +571,6 @@ export class OrderEditingService {
     actorId: string,
     input: OrderEditInput,
   ) {
-    const { order } = await this.loadOrderContext(tenantId, storeId, orderId);
-    const { rpcItems } = await this.resolveEditLines(tenantId, storeId, order, input.items);
-
     const requestHash = fingerprint({
       orderId,
       expectedVersion: input.expectedVersion,
@@ -434,6 +579,38 @@ export class OrderEditingService {
       reason: input.reason.trim(),
       items: input.items,
     });
+
+    // 1. Consulta replay ANTES de resolver itens/catálogo (permite replay após substituição ou pausa posterior de produto).
+    const existingReplay = await this.tryFindEditReplay(
+      tenantId,
+      storeId,
+      orderId,
+      input.idempotencyKey,
+      requestHash,
+    );
+    if (existingReplay) {
+      return existingReplay;
+    }
+
+    let rpcItems: Array<Record<string, unknown>> = [];
+    try {
+      const { order } = await this.loadOrderContext(tenantId, storeId, orderId);
+      const resolved = await this.resolveEditLines(tenantId, storeId, order, input.items);
+      rpcItems = resolved.rpcItems;
+    } catch (err) {
+      // Se um retry concorrente ocorreu logo após o commit da primeira requisição, devolve o replay autorizado.
+      const racedReplay = await this.tryFindEditReplay(
+        tenantId,
+        storeId,
+        orderId,
+        input.idempotencyKey,
+        requestHash,
+      );
+      if (racedReplay) {
+        return racedReplay;
+      }
+      throw err;
+    }
 
     const { data, error } = await this.db.rpc('edit_order', {
       p_tenant_id: tenantId,
@@ -462,7 +639,11 @@ export class OrderEditingService {
     if (error.code === 'PT409' || msg.includes('stale_order_version')) {
       throw new ConflictException(ORDER_EDIT_ERROR_MESSAGES.stale_order_version);
     }
-    if (msg.includes('order_edit_price_changed') || msg.includes('pizza_price_changed')) {
+    if (
+      msg.includes('order_edit_price_changed') ||
+      msg.includes('pizza_price_changed') ||
+      msg.includes('combo_price_changed')
+    ) {
       throw new ConflictException(ORDER_EDIT_ERROR_MESSAGES.order_edit_price_changed);
     }
     if (msg.includes('idempotency_key_reused')) {
@@ -523,27 +704,50 @@ export class OrderEditingService {
     storeId: string,
     orderId: string,
     actorId: string,
-    revisionNumber?: number,
+    options?: {
+      revisionNumber?: number;
+      destination?: PrintDestination;
+      documentType?: PrintDocumentType;
+      printerId?: string;
+    },
   ) {
     if (!this.printing) {
       throw new ServiceUnavailableException('Serviço de impressão indisponível.');
     }
-    let query = this.db
+    if (options?.documentType === 'cash_closure' || options?.destination === 'cashier') {
+      throw new BadRequestException('Destino ou documento de fechamento de caixa não é permitido para pedido alterado.');
+    }
+
+    const { data: revisions, error: revErr } = await this.db
       .from('order_revisions')
-      .select('revision_number,reason,item_changes,difference_cents')
+      .select('revision_number,reason,item_changes,new_items,new_subtotal_cents,new_total_cents')
       .eq('tenant_id', tenantId)
       .eq('store_id', storeId)
       .eq('order_id', orderId)
-      .order('revision_number', { ascending: false })
-      .limit(1);
-    if (revisionNumber && revisionNumber > 0) {
-      query = query.eq('revision_number', revisionNumber);
+      .order('revision_number', { ascending: false });
+
+    if (revErr) {
+      throw new InternalServerErrorException('Não foi possível consultar as revisões do pedido para reimpressão.');
     }
-    const { data: rev } = await query.maybeSingle();
-    if (!rev) {
+    const list: any[] = revisions ?? [];
+    const latest = list[0];
+    if (!latest) {
       throw new BadRequestException('Este pedido não possui alterações registradas para reimpressão.');
     }
-    const changes = Array.isArray((rev as any).item_changes) ? (rev as any).item_changes : [];
+
+    const requestedNum = options?.revisionNumber && options.revisionNumber > 0
+      ? options.revisionNumber
+      : Number(latest.revision_number);
+
+    const target = list.find((r) => Number(r.revision_number) === requestedNum);
+    if (!target) {
+      throw new NotFoundException('Revisão solicitada não encontrada para este pedido.');
+    }
+    if (Number(target.revision_number) < Number(latest.revision_number)) {
+      throw new ConflictException(ORDER_EDIT_ERROR_MESSAGES.revision_superseded);
+    }
+
+    const changes = Array.isArray(target.item_changes) ? target.item_changes : [];
     const summaryLines: string[] = [];
     for (const ch of changes) {
       if (ch.type === 'added') summaryLines.push(`+ ${ch.quantity}x ${ch.productName}`);
@@ -552,14 +756,22 @@ export class OrderEditingService {
       else if (ch.type === 'quantity_changed') summaryLines.push(`QTD: ${ch.productName} (${ch.fromQuantity}x -> ${ch.toQuantity}x)`);
       else if (ch.type === 'notes_changed') summaryLines.push(`OBS: ${ch.productName}`);
     }
-    if ((rev as any).reason) summaryLines.push(`Motivo: ${(rev as any).reason}`);
+    if (target.reason) summaryLines.push(`Motivo: ${target.reason}`);
 
     return this.printing.enqueueOrderEditReprint({
       tenantId,
       storeId,
       orderId,
-      revisionNumber: Number((rev as any).revision_number),
+      revisionNumber: Number(target.revision_number),
+      revisionSnapshot: {
+        items: Array.isArray(target.new_items) ? target.new_items : [],
+        subtotalCents: Number(target.new_subtotal_cents ?? 0),
+        totalCents: Number(target.new_total_cents ?? 0),
+      },
       editSummaryLines: summaryLines,
+      destination: options?.destination,
+      documentType: options?.documentType,
+      printerId: options?.printerId,
       actorUserId: actorId,
     });
   }

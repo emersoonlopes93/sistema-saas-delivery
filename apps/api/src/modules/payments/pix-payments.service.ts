@@ -1138,7 +1138,7 @@ export class PixPaymentsService {
 
     const { data: order, error: orderErr } = await this.db
       .from('orders')
-      .select('id, order_number, total_cents, payment_method, payment_status, operational_status, source, external_provider, order_items(id, product_id, product_name, quantity, unit_price_cents, extras_cents)')
+      .select('id, order_number, commercial_version, total_cents, payment_method, payment_status, operational_status, source, external_provider, order_items(id, product_id, product_name, quantity, unit_price_cents, extras_cents)')
       .eq('tenant_id', tenantId)
       .eq('store_id', storeId)
       .eq('id', input.orderId)
@@ -1224,7 +1224,13 @@ export class PixPaymentsService {
       throw new BadRequestException(invalidEmailMessage);
     }
 
-    const grossCents = Number(existingCharge?.gross_cents ?? payrec.amount_cents);
+    if (existingCharge && Number(existingCharge.gross_cents) !== Number(order.total_cents)) {
+      throw new ConflictException('O valor do pedido foi alterado. Gere uma nova cobrança Pix.');
+    }
+    if (!existingCharge && Number(payrec.amount_cents) !== Number(order.total_cents)) {
+      throw new ConflictException('O valor do pedido mudou durante a geração do Pix. Atualize e tente novamente.');
+    }
+    const grossCents = Number(existingCharge?.gross_cents ?? order.total_cents);
     const fullSnapshot = existingCharge?.commission_snapshot ?? await this.resolveEffectiveCommissionSnapshot(tenantId);
 
     const splitBreakdown = computePixSplit({
@@ -1260,6 +1266,7 @@ export class PixPaymentsService {
         commission_snapshot: fullSnapshot,
         receiving_account_id: account.external_account_id,
         provider_request: {
+          ...(order.commercial_version != null ? { expectedOrderVersion: Number(order.commercial_version) } : {}),
           payerEmail,
           ...(splitHomologation && dbSplitStrategy === 'native_split' ? { splitHomologation: true } : {}),
           ...(deviceSessionId ? { deviceSessionId } : {}),

@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {
   addDraftLine,
   buildCustomerDialTarget,
+  computeDraftSignature,
+  orderEditPreviewInputSchema,
   classifyOrderSearchTerm,
   draftFromOrderItems,
   draftToEditLines,
@@ -136,4 +138,46 @@ test('evaluateOrderEditability bloqueia marketplace, despachados/concluídos/can
   assert.equal(evaluateOrderEditability({ source: 'storefront', operational_status: 'delivered' }).code, 'order_status_not_editable');
   assert.equal(evaluateOrderEditability({ source: 'storefront', operational_status: 'canceled' }).code, 'order_status_not_editable');
   assert.equal(evaluateOrderEditability({ source: 'storefront', operational_status: 'pending', discount_cents: 500 }).code, 'discount_recalculation_unsupported');
+});
+test('computeDraftSignature e orderEditPreviewInputSchema amarram preview à versão, status e itens exatos (mesmo com total igual)', () => {
+  const lineCoca = addDraftLine(
+    [],
+    {
+      orderItemId: null,
+      productName: 'Coca 2 L',
+      variantName: '2 L',
+      quantity: 1,
+      notes: null,
+      unitTotalCents: 1300,
+      modifiers: [],
+      item: { itemKind: 'simple', productId: U2, variantId: U3, quantity: 1, selections: [] },
+    },
+    'k1',
+  );
+  const linePepsi = addDraftLine(
+    [],
+    {
+      orderItemId: null,
+      productName: 'Pepsi 2 L',
+      variantName: '2 L',
+      quantity: 1,
+      notes: null,
+      unitTotalCents: 1300,
+      modifiers: [],
+      item: { itemKind: 'simple', productId: U1, variantId: U4, quantity: 1, selections: [] },
+    },
+    'k1',
+  );
+  // Mesmo total (1300), mas produtos diferentes -> assinaturas distintas!
+  assert.notEqual(computeDraftSignature(lineCoca, 1, 'pending'), computeDraftSignature(linePepsi, 1, 'pending'));
+  assert.notEqual(computeDraftSignature(lineCoca, 1, 'pending'), computeDraftSignature(lineCoca, 2, 'pending'));
+  assert.equal(
+    orderEditPreviewInputSchema.safeParse({
+      expectedVersion: 1,
+      expectedStatus: 'pending',
+      items: draftToEditLines(lineCoca),
+    }).success,
+    true,
+  );
+  assert.equal(orderEditPreviewInputSchema.safeParse({ items: draftToEditLines(lineCoca) }).success, false);
 });

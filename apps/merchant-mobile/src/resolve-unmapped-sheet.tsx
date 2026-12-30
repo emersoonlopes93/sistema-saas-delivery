@@ -116,13 +116,13 @@ export function ResolveUnmappedSheet({ open, orderId, onClose, onResolved }: Pro
     try {
       await api("/integrations/unmapped-items/resolve", {
         method: "POST",
-        body: JSON.stringify({
+        body: {
           orderItemId: activeItem.orderItemId,
           productId: selectedProductId,
           variantId: selectedVariantId,
           saveMapping: Boolean(activeItem.externalItemId && saveMapping),
           updateVariantSku: false,
-        }),
+        },
       });
       const remaining = items.filter((i) => i.orderItemId !== activeItem.orderItemId);
       setItems(remaining);

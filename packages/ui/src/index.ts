@@ -18,3 +18,5 @@ export * from './catalog-organization.js';
 export * from './catalog-product-bulk.js';
 
 export * from './storefront-cover.js';
+
+export * from './combo-configurator-dialog.js';

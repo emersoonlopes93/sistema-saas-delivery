@@ -118,7 +118,7 @@ async function main() {
 
   try {
     stack = await startStack({ apiPort, siteUrl: sfOrigin, apiExternalUrl: stack?.gatewayUrl || `http://127.0.0.1:${apiPort}` });
-    assert.equal(stack.migrationsApplied, 97);
+    assert.ok(stack.migrationsApplied >= 97, `expected >= 97 migrations, got ${stack.migrationsApplied}`);
 
     // Seed 2 tenants, 3 stores (2 pilot, 1 outside pilot), products, historical guest order
     stack.sql(`

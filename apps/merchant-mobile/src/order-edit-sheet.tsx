@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowLeftRight,
@@ -8,15 +8,28 @@ import {
   Pencil,
   Plus,
   Printer,
+  RefreshCw,
+  SlidersHorizontal,
   Trash2,
   X,
 } from "lucide-react";
 import {
+  ComboConfiguratorDialog,
+  PizzaConfiguratorDialog,
+  type ComboConfiguratorDetail,
+  type ComboConfiguratorPick,
+  type ComboConfiguratorQuote,
+  type PizzaConfiguration,
+} from "@saas/ui";
+import {
   addDraftLine,
+  computeDraftSignature,
   draftFromOrderItems,
   draftToEditLines,
   estimateDraftSubtotalCents,
   isDraftChanged,
+  ORDER_EDIT_ERROR_MESSAGES,
+  pizzaCompositionLines,
   removeDraftLine,
   replaceDraftLine,
   setDraftNotes,
@@ -24,6 +37,9 @@ import {
   type OrderEditDraftLine,
   type OrderEditPreview,
   type OrderEditSourceItem,
+  type OrderOperationalStatus,
+  type PizzaPublicDetail,
+  type PizzaSnapshot,
 } from "@saas/contracts";
 import { api } from "./client";
 import type { Order } from "./order-types";
@@ -33,6 +49,7 @@ interface CatalogProduct {
   id: string;
   name: string;
   product_kind?: "simple" | "combo" | "pizza";
+  minPriceCents?: number | null;
 }
 interface CatalogVariant {
   id: string;
@@ -65,6 +82,26 @@ function makeUuid(): string {
   });
 }
 
+function buildSourceItems(source: Order): OrderEditSourceItem[] {
+  return (source.order_items ?? []).map((it) => ({
+    id: it.id,
+    product_id: it.product_id ?? null,
+    variant_id: it.variant_id ?? null,
+    item_kind: it.item_kind ?? "simple",
+    product_name: it.product_name,
+    variant_name: it.variant_name ?? null,
+    quantity: it.quantity,
+    unit_price_cents: it.unit_price_cents ?? null,
+    extras_cents: it.extras_cents ?? null,
+    total_cents: it.total_cents ?? null,
+    notes: it.notes ?? null,
+    order_item_modifiers: (it.order_item_modifiers ?? []).map((m) => ({
+      option_name: m.modifier_name ?? m.option_name ?? "",
+      quantity: m.quantity ?? 1,
+    })),
+  }));
+}
+
 interface Props {
   open: boolean;
   order: Order | null;
@@ -74,12 +111,21 @@ interface Props {
 }
 
 export function OrderEditSheet({ open, order, canPrint = false, onClose, onSaved }: Props) {
+  const [openedSnapshot, setOpenedSnapshot] = useState<{
+    id: string;
+    version: number;
+    status: OrderOperationalStatus;
+    deliveryFeeCents: number;
+    discountCents: number;
+    totalCents: number;
+  } | null>(null);
   const [originalDraft, setOriginalDraft] = useState<OrderEditDraftLine[]>([]);
   const [draft, setDraft] = useState<OrderEditDraftLine[]>([]);
   const [reason, setReason] = useState("");
-  const [preview, setPreview] = useState<OrderEditPreview | null>(null);
+  const [previewEntry, setPreviewEntry] = useState<{ signature: string; preview: OrderEditPreview } | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState("");
+  const [reloadingOrder, setReloadingOrder] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState("");
   const [confirmStep, setConfirmStep] = useState(false);
@@ -91,7 +137,9 @@ export function OrderEditSheet({ open, order, canPrint = false, onClose, onSaved
   } | null>(null);
   const [reprinting, setReprinting] = useState(false);
   const [reprintFeedback, setReprintFeedback] = useState("");
-  const idempotencyKeyRef = useRef(makeUuid());
+
+  const previewAbortRef = useRef<AbortController | null>(null);
+  const idempotencyRef = useRef<{ intentKey: string; uuid: string }>({ intentKey: "", uuid: makeUuid() });
 
   const [pickerMode, setPickerMode] = useState<{ type: "add" } | { type: "replace"; key: string } | null>(null);
   const [products, setProducts] = useState<CatalogProduct[]>([]);
@@ -106,74 +154,153 @@ export function OrderEditSheet({ open, order, canPrint = false, onClose, onSaved
   const [pickerNotes, setPickerNotes] = useState("");
   const [pickerLoading, setPickerLoading] = useState(false);
 
-  useEffect(() => {
-    if (!open || !order) return;
-    const sourceItems: OrderEditSourceItem[] = (order.order_items ?? []).map((it) => ({
-      id: it.id,
-      product_name: it.product_name,
-      variant_name: it.variant_name ?? null,
-      quantity: it.quantity,
-      unit_price_cents: it.unit_price_cents ?? null,
-      extras_cents: it.extras_cents ?? null,
-      total_cents: it.total_cents ?? null,
-      notes: it.notes ?? null,
-      order_item_modifiers: (it.order_item_modifiers ?? []).map((m) => ({
-        option_name: m.modifier_name ?? m.option_name ?? "",
-        quantity: m.quantity ?? 1,
-      })),
-    }));
-    const initial = draftFromOrderItems(sourceItems);
+  const [activePizza, setActivePizza] = useState<{
+    mode: { type: "add" } | { type: "replace"; key: string };
+    detail: PizzaPublicDetail;
+    initial?: PizzaConfiguration;
+    initialQty: number;
+    initialNotes: string;
+  } | null>(null);
+
+  const [activeCombo, setActiveCombo] = useState<{
+    mode: { type: "add" } | { type: "replace"; key: string };
+    detail: ComboConfiguratorDetail;
+    initialPicks?: ComboConfiguratorPick[];
+    initialQty: number;
+    initialNotes: string;
+  } | null>(null);
+
+  const initFromOrder = useCallback((source: Order) => {
+    const initial = draftFromOrderItems(buildSourceItems(source));
+    setOpenedSnapshot({
+      id: source.id,
+      version: Number(source.commercial_version ?? 1),
+      status: source.operational_status,
+      deliveryFeeCents: Number(source.delivery_fee_cents ?? 0),
+      discountCents: Number(source.discount_cents ?? 0),
+      totalCents: Number(source.total_cents ?? 0),
+    });
     setOriginalDraft(initial);
     setDraft(initial);
     setReason("");
-    setPreview(null);
+    setPreviewEntry(null);
     setPreviewError("");
     setSubmitError("");
     setSavedResult(null);
     setReprintFeedback("");
     setConfirmStep(false);
     setPickerMode(null);
-    idempotencyKeyRef.current = makeUuid();
-  }, [open, order?.id]);
+    setSelectedProduct(null);
+    setActivePizza(null);
+    setActiveCombo(null);
+  }, []);
 
   useEffect(() => {
-    idempotencyKeyRef.current = makeUuid();
+    if (!open || !order) {
+      setOpenedSnapshot(null);
+      previewAbortRef.current?.abort();
+      return;
+    }
+    initFromOrder(order);
+    return () => {
+      previewAbortRef.current?.abort();
+    };
+  }, [open, order?.id, initFromOrder]);
+
+  const currentSignature = useMemo(
+    () => (openedSnapshot ? computeDraftSignature(draft, openedSnapshot.version, openedSnapshot.status) : ""),
+    [draft, openedSnapshot],
+  );
+
+  const intentKey = `${currentSignature}::${reason.trim()}`;
+  if (idempotencyRef.current.intentKey !== intentKey) {
+    idempotencyRef.current = { intentKey, uuid: makeUuid() };
+  }
+
+  useEffect(() => {
     setConfirmStep(false);
-  }, [draft, reason]);
+  }, [currentSignature, reason]);
+
+  const externalConflict = useMemo(() => {
+    if (!openedSnapshot) return false;
+    if (
+      order &&
+      order.id === openedSnapshot.id &&
+      ((order.commercial_version != null && Number(order.commercial_version) !== openedSnapshot.version) ||
+        order.operational_status !== openedSnapshot.status)
+    ) {
+      return true;
+    }
+    if (
+      previewEntry?.signature === currentSignature &&
+      previewEntry.preview.blockers.some((b) => b.code === "stale_order_version")
+    ) {
+      return true;
+    }
+    return false;
+  }, [openedSnapshot, order, previewEntry, currentSignature]);
+
+  const handleReloadCurrentOrder = async () => {
+    if (!order || submitting) return;
+    setReloadingOrder(true);
+    setPreviewError("");
+    setSubmitError("");
+    try {
+      const fresh = await api<Order>(`/orders/${order.id}`);
+      initFromOrder(fresh);
+    } catch (err) {
+      setPreviewError(err instanceof Error ? err.message : "Não foi possível recarregar o pedido.");
+    } finally {
+      setReloadingOrder(false);
+    }
+  };
 
   useEffect(() => {
-    if (!open || !order || draft.length === 0 || savedResult) return;
-    let active = true;
+    previewAbortRef.current?.abort();
+    if (!open || !order || !openedSnapshot || draft.length === 0 || savedResult) {
+      setPreviewLoading(false);
+      return;
+    }
+    const sig = currentSignature;
+    const controller = new AbortController();
+    previewAbortRef.current = controller;
+    setPreviewLoading(true);
+    setPreviewError("");
     const timer = setTimeout(async () => {
-      setPreviewLoading(true);
-      setPreviewError("");
       try {
         const res = await api<OrderEditPreview>(`/orders/${order.id}/edit/preview`, {
           method: "POST",
-          body: JSON.stringify({ items: draftToEditLines(draft) }),
+          signal: controller.signal,
+          body: {
+            expectedVersion: openedSnapshot.version,
+            expectedStatus: openedSnapshot.status,
+            items: draftToEditLines(draft),
+          },
         });
-        if (active) setPreview(res);
+        if (!controller.signal.aborted) {
+          setPreviewEntry({ signature: sig, preview: res });
+        }
       } catch (err) {
-        if (active) setPreviewError(err instanceof Error ? err.message : "Erro ao calcular total.");
+        if (controller.signal.aborted || (err as { name?: string })?.name === "AbortError") return;
+        setPreviewError(err instanceof Error ? err.message : "Erro ao calcular total.");
       } finally {
-        if (active) setPreviewLoading(false);
+        if (!controller.signal.aborted) setPreviewLoading(false);
       }
     }, 250);
     return () => {
-      active = false;
+      controller.abort();
       clearTimeout(timer);
     };
-  }, [open, order?.id, draft, savedResult]);
+  }, [open, order?.id, openedSnapshot, draft, currentSignature, savedResult]);
 
   useEffect(() => {
     if (!pickerMode || products.length > 0) return;
     let active = true;
     setProductsLoading(true);
-    api<{ items?: CatalogProduct[] } | CatalogProduct[]>("/catalog/products?status=active&limit=100")
+    api<{ items?: CatalogProduct[] } | CatalogProduct[]>("/orders/edit-catalog")
       .then((res) => {
         if (!active) return;
-        const list = Array.isArray(res) ? res : res?.items ?? [];
-        setProducts(list.filter((p) => p.product_kind !== "combo" && p.product_kind !== "pizza"));
+        setProducts(Array.isArray(res) ? res : res?.items ?? []);
       })
       .catch(() => {
         if (active) setProducts([]);
@@ -186,16 +313,59 @@ export function OrderEditSheet({ open, order, canPrint = false, onClose, onSaved
     };
   }, [pickerMode, products.length]);
 
-  const handleSelectProduct = async (product: CatalogProduct) => {
-    setSelectedProduct(product);
-    setVariants([]);
-    setSelectedVariantId("");
-    setModifierGroups([]);
-    setSelectedMods({});
-    setPickerQty(1);
-    setPickerNotes("");
+  const openConfiguratorForProduct = async (
+    product: CatalogProduct,
+    mode: { type: "add" } | { type: "replace"; key: string },
+    existingLine?: OrderEditDraftLine,
+  ) => {
+    if (submitting) return;
+    setSubmitError("");
     setPickerLoading(true);
     try {
+      if (product.product_kind === "pizza") {
+        const detail = await api<PizzaPublicDetail>(`/orders/edit-catalog/pizzas/${product.id}`);
+        const initialPizza =
+          existingLine?.item && "itemKind" in existingLine.item && existingLine.item.itemKind === "pizza"
+            ? (existingLine.item.pizza as PizzaConfiguration)
+            : undefined;
+        setActivePizza({
+          mode,
+          detail,
+          initial: initialPizza,
+          initialQty: existingLine?.quantity ?? 1,
+          initialNotes: existingLine?.notes ?? "",
+        });
+        setPickerMode(null);
+        setSelectedProduct(null);
+        return;
+      }
+      if (product.product_kind === "combo") {
+        const detail = await api<ComboConfiguratorDetail>(`/orders/edit-catalog/combos/${product.id}`);
+        const initialPicks =
+          existingLine?.item && "itemKind" in existingLine.item && existingLine.item.itemKind === "combo"
+            ? (existingLine.item.combo.picks as ComboConfiguratorPick[])
+            : undefined;
+        setActiveCombo({
+          mode,
+          detail,
+          initialPicks,
+          initialQty: existingLine?.quantity ?? 1,
+          initialNotes: existingLine?.notes ?? "",
+        });
+        setPickerMode(null);
+        setSelectedProduct(null);
+        return;
+      }
+
+      setPickerMode(mode);
+      setSelectedProduct(product);
+      setVariants([]);
+      setSelectedVariantId("");
+      setModifierGroups([]);
+      setSelectedMods({});
+      setPickerQty(existingLine?.quantity ?? 1);
+      setPickerNotes(existingLine?.notes ?? "");
+
       const [vRes, mRes] = await Promise.all([
         api<{ items?: CatalogVariant[] } | CatalogVariant[]>(`/catalog/products/${product.id}/variants?limit=100`),
         api<{ items?: ModifierGroup[] } | ModifierGroup[]>(`/catalog/products/${product.id}/modifiers`).catch(() => []),
@@ -204,14 +374,29 @@ export function OrderEditSheet({ open, order, canPrint = false, onClose, onSaved
         (v) => v.active !== false && v.availability?.available !== false,
       );
       setVariants(vList);
-      setSelectedVariantId(vList[0]?.id ?? "");
+      const preferredVar =
+        existingLine?.variantId && vList.some((v) => v.id === existingLine.variantId)
+          ? existingLine.variantId
+          : vList[0]?.id ?? "";
+      setSelectedVariantId(preferredVar);
       setModifierGroups(Array.isArray(mRes) ? mRes : mRes?.items ?? []);
+      if (
+        existingLine?.item &&
+        (!("itemKind" in existingLine.item) || existingLine.item.itemKind === "simple" || existingLine.item.itemKind === undefined) &&
+        "selections" in existingLine.item
+      ) {
+        const initMods: Record<string, number> = {};
+        for (const s of existingLine.item.selections) initMods[s.optionId] = s.quantity;
+        setSelectedMods(initMods);
+      }
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : "Não foi possível abrir opções do item.");
     } finally {
       setPickerLoading(false);
     }
   };
-  const handleConfirmPicker = () => {
-    if (!pickerMode || !selectedProduct || !selectedVariantId) return;
+  const handleConfirmSimplePicker = () => {
+    if (!pickerMode || !selectedProduct || !selectedVariantId || submitting) return;
     const variant = variants.find((v) => v.id === selectedVariantId);
     if (!variant) return;
     const selections = Object.entries(selectedMods)
@@ -234,6 +419,9 @@ export function OrderEditSheet({ open, order, canPrint = false, onClose, onSaved
 
     const payload = {
       orderItemId: null,
+      productId: selectedProduct.id,
+      variantId: variant.id,
+      itemKind: "simple" as const,
       productName: selectedProduct.name,
       variantName: variant.name,
       quantity: pickerQty,
@@ -258,8 +446,11 @@ export function OrderEditSheet({ open, order, canPrint = false, onClose, onSaved
     setProductQuery("");
   };
 
+  const matchedPreview =
+    previewEntry && previewEntry.signature === currentSignature ? previewEntry.preview : null;
+
   const handleConfirmSave = async () => {
-    if (!order || !preview) return;
+    if (!order || !openedSnapshot || !matchedPreview || submitting || externalConflict) return;
     const trimmed = reason.trim();
     if (trimmed.length < 3) {
       setSubmitError("Informe o motivo da alteração (mínimo 3 caracteres).");
@@ -275,14 +466,14 @@ export function OrderEditSheet({ open, order, canPrint = false, onClose, onSaved
         differenceCents: number;
       }>(`/orders/${order.id}/edit`, {
         method: "POST",
-        body: JSON.stringify({
-          idempotencyKey: idempotencyKeyRef.current,
-          expectedVersion: preview.version,
-          expectedStatus: preview.operationalStatus,
-          expectedTotalCents: preview.newTotalCents,
+        body: {
+          idempotencyKey: idempotencyRef.current.uuid,
+          expectedVersion: openedSnapshot.version,
+          expectedStatus: openedSnapshot.status,
+          expectedTotalCents: matchedPreview.newTotalCents,
           reason: trimmed,
           items: draftToEditLines(draft),
-        }),
+        },
       });
       setSavedResult(res);
       await onSaved();
@@ -300,7 +491,7 @@ export function OrderEditSheet({ open, order, canPrint = false, onClose, onSaved
     try {
       const res = await api<{ queued: number }>(`/orders/${order.id}/reprint-edit`, {
         method: "POST",
-        body: JSON.stringify({ revisionNumber: savedResult.revisionNumber }),
+        body: { revisionNumber: savedResult.revisionNumber },
       });
       setReprintFeedback(
         res.queued > 0
@@ -314,273 +505,464 @@ export function OrderEditSheet({ open, order, canPrint = false, onClose, onSaved
     }
   };
 
-  if (!open || !order) return null;
+  if (!open || !order || !openedSnapshot) return null;
 
   const changed = isDraftChanged(originalDraft, draft);
-  const prevTotal = preview?.previousTotalCents ?? order.total_cents;
+  const prevTotal = matchedPreview?.previousTotalCents ?? openedSnapshot.totalCents;
   const newTotal =
-    preview?.newTotalCents ??
-    estimateDraftSubtotalCents(draft) + Number(order.delivery_fee_cents ?? 0) - Number(order.discount_cents ?? 0);
-  const diff = preview?.differenceCents ?? newTotal - prevTotal;
-  const hasBlockers = (preview?.blockers.length ?? 0) > 0;
+    matchedPreview?.newTotalCents ??
+    estimateDraftSubtotalCents(draft) + openedSnapshot.deliveryFeeCents - openedSnapshot.discountCents;
+  const diff = matchedPreview?.differenceCents ?? newTotal - prevTotal;
+  const hasBlockers = (matchedPreview?.blockers.length ?? 0) > 0;
+  const controlsLocked = submitting || reloadingOrder;
   const canSubmit =
-    changed && draft.length > 0 && !previewLoading && !previewError && Boolean(preview) && !hasBlockers && reason.trim().length >= 3 && !submitting;
+    changed &&
+    draft.length > 0 &&
+    !previewLoading &&
+    !previewError &&
+    Boolean(matchedPreview) &&
+    !hasBlockers &&
+    !externalConflict &&
+    reason.trim().length >= 3 &&
+    !controlsLocked;
   const filtered = products.filter((p) => p.name.toLowerCase().includes(productQuery.trim().toLowerCase()));
-
+  const kindLabel = (kind?: string) => (kind === "combo" ? "Combo" : kind === "pizza" ? "Pizza" : null);
   return (
-    <div
-      style={{
-        position: "fixed",
-        inset: 0,
-        zIndex: 70,
-        background: "rgba(0,0,0,0.58)",
-        display: "flex",
-        alignItems: "flex-end",
-        justifyContent: "center",
-      }}
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !submitting) onClose();
-      }}
-    >
-      <section
-        role="dialog"
-        aria-modal="true"
-        aria-label={`Editar pedido #${order.order_number}`}
+    <>
+      <div
         style={{
-          width: "100%",
-          maxWidth: 560,
-          maxHeight: "92dvh",
-          overflowY: "auto",
-          background: "var(--surface)",
-          color: "var(--ink)",
-          borderRadius: "20px 20px 0 0",
-          padding: 16,
+          position: "fixed",
+          inset: 0,
+          zIndex: 70,
+          background: "rgba(0,0,0,0.58)",
           display: "flex",
-          flexDirection: "column",
-          gap: 12,
+          alignItems: "flex-end",
+          justifyContent: "center",
+        }}
+        onClick={(e) => {
+          if (e.target === e.currentTarget && !controlsLocked) onClose();
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <Pencil size={17} />
-            <strong>Editar pedido #{order.order_number}</strong>
+        <section
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Editar pedido #${order.order_number}`}
+          style={{
+            width: "100%",
+            maxWidth: 560,
+            maxHeight: "92dvh",
+            overflowY: "auto",
+            background: "var(--surface)",
+            color: "var(--ink)",
+            borderRadius: "20px 20px 0 0",
+            padding: 16,
+            display: "flex",
+            flexDirection: "column",
+            gap: 12,
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <Pencil size={17} />
+              <div>
+                <strong>Editar pedido #{order.order_number}</strong>
+                <div className="muted" style={{ fontSize: 11.5 }}>
+                  Versão #{openedSnapshot.version}
+                </div>
+              </div>
+            </div>
+            <button type="button" disabled={controlsLocked} onClick={onClose} aria-label="Fechar" className="ds-icon-btn">
+              <X size={18} />
+            </button>
           </div>
-          <button type="button" disabled={submitting} onClick={onClose} aria-label="Fechar" className="ds-icon-btn">
-            <X size={18} />
-          </button>
-        </div>
 
-        {savedResult ? (
-          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-            <Message>
-              <CheckCircle2 size={16} /> Pedido alterado (Revisão #{savedResult.revisionNumber}) · Anterior:{" "}
-              {money(savedResult.previousTotalCents)} · Novo: {money(savedResult.newTotalCents)}
+          {externalConflict && !savedResult && (
+            <Message error>
+              <div style={{ display: "flex", flexDirection: "column", gap: 8, width: "100%" }}>
+                <span>
+                  <AlertTriangle size={14} /> {ORDER_EDIT_ERROR_MESSAGES.stale_order_version}
+                </span>
+                <button
+                  type="button"
+                  className="compact-btn primary"
+                  disabled={controlsLocked}
+                  onClick={() => void handleReloadCurrentOrder()}
+                >
+                  <RefreshCw size={13} /> {reloadingOrder ? "Recarregando..." : "Recarregar pedido atual"}
+                </button>
+              </div>
             </Message>
-            {reprintFeedback && <Message>{reprintFeedback}</Message>}
-            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              {canPrint && (
-                <Button type="button" variant="outline" disabled={reprinting} onClick={() => void handleReprint()}>
-                  <Printer size={16} /> {reprinting ? "Enviando..." : "Reimprimir (Pedido alterado)"}
-                </Button>
-              )}
-              <Button type="button" onClick={onClose}>Concluir</Button>
-            </div>
-          </div>
-        ) : pickerMode ? (
-          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-              <strong>{pickerMode.type === "replace" ? "Substituir produto" : "Adicionar produto"}</strong>
-              <button type="button" className="text-button" onClick={() => { setPickerMode(null); setSelectedProduct(null); }}>
-                Voltar
-              </button>
-            </div>
+          )}
 
-            {!selectedProduct ? (
-              <>
-                <input
-                  type="search"
-                  className="ds-input"
-                  value={productQuery}
-                  onChange={(e) => setProductQuery(e.target.value)}
-                  placeholder="Buscar produto..."
-                />
-                {productsLoading ? (
-                  <p className="muted">Carregando cardápio...</p>
-                ) : (
-                  <div style={{ maxHeight: 260, overflowY: "auto", display: "flex", flexDirection: "column", gap: 6 }}>
-                    {filtered.map((p) => (
-                      <button
-                        key={p.id}
-                        type="button"
-                        className="section-card"
-                        style={{ padding: "10px 12px", textAlign: "left", display: "flex", justifyContent: "space-between" }}
-                        onClick={() => void handleSelectProduct(p)}
-                      >
-                        <span>{p.name}</span>
-                        <span style={{ color: "var(--accent)", fontSize: 12 }}>Selecionar</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </>
-            ) : (
-              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                <strong>{selectedProduct.name}</strong>
-                {pickerLoading ? (
-                  <p className="muted">Carregando opções...</p>
-                ) : (
-                  <>
-                    <select className="ds-input" value={selectedVariantId} onChange={(e) => setSelectedVariantId(e.target.value)}>
-                      {variants.map((v) => (
-                        <option key={v.id} value={v.id}>
-                          {v.name} — {money(v.price_cents)}
-                        </option>
-                      ))}
-                    </select>
-                    {modifierGroups.map((g) => (
-                      <div key={g.id} className="section-card" style={{ padding: 10 }}>
-                        <strong style={{ fontSize: 12.5 }}>{g.name}</strong>
-                        {(g.options ?? []).map((opt) => {
-                          const q = selectedMods[opt.id] ?? 0;
-                          return (
-                            <div key={opt.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 6, fontSize: 12.5 }}>
-                              <span>{opt.name}{opt.price_cents > 0 ? ` (+${money(opt.price_cents)})` : ""}</span>
-                              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                                <button type="button" className="compact-btn" onClick={() => setSelectedMods((p) => ({ ...p, [opt.id]: Math.max(0, (p[opt.id] ?? 0) - 1) }))}>-</button>
-                                <span>{q}</span>
-                                <button type="button" className="compact-btn" onClick={() => setSelectedMods((p) => ({ ...p, [opt.id]: Math.min(g.max_quantity ?? 10, (p[opt.id] ?? 0) + 1) }))}>+</button>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    ))}
-                    <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                      <span style={{ fontSize: 13 }}>Qtd:</span>
-                      <button type="button" className="compact-btn" onClick={() => setPickerQty((q) => Math.max(1, q - 1))}><Minus size={14} /></button>
-                      <strong>{pickerQty}</strong>
-                      <button type="button" className="compact-btn" onClick={() => setPickerQty((q) => Math.min(50, q + 1))}><Plus size={14} /></button>
-                    </div>
-                    <input
-                      className="ds-input"
-                      value={pickerNotes}
-                      onChange={(e) => setPickerNotes(e.target.value)}
-                      placeholder="Observação do item (opcional)"
-                      maxLength={500}
-                    />
-                    <div style={{ display: "flex", gap: 8 }}>
-                      <Button type="button" variant="outline" onClick={() => setSelectedProduct(null)}>Trocar</Button>
-                      <Button type="button" disabled={!selectedVariantId} onClick={handleConfirmPicker}>
-                        {pickerMode.type === "replace" ? "Substituir" : "Adicionar"}
-                      </Button>
-                    </div>
-                  </>
-                )}
-              </div>
-            )}
-          </div>
-        ) : (
-          <>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <span style={{ fontSize: 13, fontWeight: 600 }}>Itens ({draft.length})</span>
-              <button
-                type="button"
-                className="compact-btn primary"
-                onClick={() => { setPickerMode({ type: "add" }); setSelectedProduct(null); }}
-              >
-                <Plus size={14} /> Adicionar produto
-              </button>
-            </div>
-
-            {draft.map((line) => (
-              <div key={line.key} className="section-card" style={{ padding: 10, display: "flex", flexDirection: "column", gap: 8 }}>
-                <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
-                  <div>
-                    <strong style={{ fontSize: 13.5 }}>{line.productName}</strong>
-                    {line.variantName && <span className="muted" style={{ fontSize: 12 }}> · {line.variantName}</span>}
-                    <div className="muted" style={{ fontSize: 12 }}>
-                      {money(line.unitTotalCents)} un. · <strong style={{ color: "var(--ink)" }}>{money(line.unitTotalCents * line.quantity)}</strong>
-                    </div>
-                  </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                    <button type="button" className="compact-btn" disabled={line.quantity <= 1} onClick={() => setDraft((p) => setDraftQuantity(p, line.key, line.quantity - 1))}><Minus size={13} /></button>
-                    <strong style={{ minWidth: 20, textAlign: "center" }}>{line.quantity}</strong>
-                    <button type="button" className="compact-btn" disabled={line.quantity >= 50} onClick={() => setDraft((p) => setDraftQuantity(p, line.key, line.quantity + 1))}><Plus size={13} /></button>
-                  </div>
-                </div>
-                <div style={{ display: "flex", gap: 6 }}>
-                  <button
-                    type="button"
-                    className="compact-btn"
-                    onClick={() => { setPickerMode({ type: "replace", key: line.key }); setSelectedProduct(null); }}
-                  >
-                    <ArrowLeftRight size={13} /> Substituir
-                  </button>
-                  <button
-                    type="button"
-                    className="compact-btn"
-                    onClick={() => setDraft((p) => removeDraftLine(p, line.key))}
-                  >
-                    <Trash2 size={13} /> Remover
-                  </button>
-                </div>
-                <input
-                  className="ds-input"
-                  style={{ fontSize: 12, padding: "6px 10px" }}
-                  value={line.notes ?? ""}
-                  onChange={(e) => setDraft((p) => setDraftNotes(p, line.key, e.target.value))}
-                  placeholder="Observação do item"
-                  maxLength={500}
-                />
-              </div>
-            ))}
-
-            <div className="section-card" style={{ padding: 12, display: "flex", flexDirection: "column", gap: 6, fontSize: 13 }}>
-              <div style={{ display: "flex", justifyContent: "space-between" }}>
-                <span className="muted">Total anterior</span>
-                <span>{money(prevTotal)}</span>
-              </div>
-              <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 700 }}>
-                <span>Novo total</span>
-                <span>{previewLoading ? <Loader2 size={14} className="spin" /> : money(newTotal)}</span>
-              </div>
-              <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 700, borderTop: "1px solid var(--line)", paddingTop: 6 }}>
-                <span>{diff > 0 ? "Diferença a cobrar" : diff < 0 ? "Diferença a devolver" : "Diferença"}</span>
-                <span>{diff > 0 ? `+${money(diff)}` : diff < 0 ? `-${money(Math.abs(diff))}` : money(0)}</span>
-              </div>
-            </div>
-
-            {preview?.blockers.map((b) => (
-              <Message key={b.code} error>
-                <AlertTriangle size={14} /> {b.message}
+          {savedResult ? (
+            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <Message>
+                <CheckCircle2 size={16} /> Pedido alterado (Revisão #{savedResult.revisionNumber}) · Anterior:{" "}
+                {money(savedResult.previousTotalCents)} · Novo: {money(savedResult.newTotalCents)}
               </Message>
-            ))}
-            {preview?.warnings.map((w, i) => (
-              <Message key={i}>{w}</Message>
-            ))}
-            {(previewError || submitError) && <Message error>{submitError || previewError}</Message>}
+              {reprintFeedback && <Message>{reprintFeedback}</Message>}
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                {canPrint && (
+                  <Button type="button" variant="outline" disabled={reprinting} onClick={() => void handleReprint()}>
+                    <Printer size={16} /> {reprinting ? "Enviando..." : "Reimprimir (Pedido alterado)"}
+                  </Button>
+                )}
+                <Button type="button" onClick={onClose}>Concluir</Button>
+              </div>
+            </div>
+          ) : pickerMode ? (
+            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+                <strong>{pickerMode.type === "replace" ? "Escolher produto, combo ou pizza" : "Adicionar produto, combo ou pizza"}</strong>
+                <button
+                  type="button"
+                  className="text-button"
+                  disabled={controlsLocked}
+                  onClick={() => {
+                    setPickerMode(null);
+                    setSelectedProduct(null);
+                  }}
+                >
+                  Voltar
+                </button>
+              </div>
 
-            <input
-              className="ds-input"
-              value={reason}
-              onChange={(e) => setReason(e.target.value)}
-              placeholder="Motivo da alteração (obrigatório)"
-              maxLength={500}
-            />
-
-            <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
-              <Button type="button" variant="outline" disabled={submitting} onClick={onClose}>Cancelar</Button>
-              {!confirmStep ? (
-                <Button type="button" disabled={!canSubmit} onClick={() => setConfirmStep(true)}>Revisar alteração</Button>
+              {!selectedProduct ? (
+                <>
+                  <input
+                    type="search"
+                    className="ds-input"
+                    value={productQuery}
+                    onChange={(e) => setProductQuery(e.target.value)}
+                    placeholder="Buscar produto, combo ou pizza..."
+                  />
+                  {productsLoading || pickerLoading ? (
+                    <p className="muted">Carregando cardápio...</p>
+                  ) : (
+                    <div style={{ maxHeight: 260, overflowY: "auto", display: "flex", flexDirection: "column", gap: 6 }}>
+                      {filtered.map((p) => (
+                        <button
+                          key={p.id}
+                          type="button"
+                          disabled={controlsLocked}
+                          className="section-card"
+                          style={{ padding: "10px 12px", textAlign: "left", display: "flex", justifyContent: "space-between", alignItems: "center" }}
+                          onClick={() => void openConfiguratorForProduct(p, pickerMode)}
+                        >
+                          <span>
+                            {p.name}
+                            {kindLabel(p.product_kind) ? ` (${kindLabel(p.product_kind)})` : ""}
+                          </span>
+                          <span style={{ color: "var(--accent)", fontSize: 12 }}>Selecionar</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </>
               ) : (
-                <Button type="button" disabled={!canSubmit} onClick={() => void handleConfirmSave()}>
-                  {submitting ? "Salvando..." : "Confirmar alteração"}
-                </Button>
+                <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                  <strong>{selectedProduct.name}</strong>
+                  {pickerLoading ? (
+                    <p className="muted">Carregando opções...</p>
+                  ) : (
+                    <>
+                      <select aria-label="Tamanho / variação" className="ds-input" value={selectedVariantId} onChange={(e) => setSelectedVariantId(e.target.value)}>
+                        {variants.map((v) => (
+                          <option key={v.id} value={v.id}>
+                            {v.name} — {money(v.price_cents)}
+                          </option>
+                        ))}
+                      </select>
+                      {modifierGroups.map((g) => (
+                        <div key={g.id} className="section-card" style={{ padding: 10 }}>
+                          <strong style={{ fontSize: 12.5 }}>{g.name}</strong>
+                          {(g.options ?? []).map((opt) => {
+                            const q = selectedMods[opt.id] ?? 0;
+                            return (
+                              <div key={opt.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 6, fontSize: 12.5 }}>
+                                <span>{opt.name}{opt.price_cents > 0 ? ` (+${money(opt.price_cents)})` : ""}</span>
+                                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                                  <button type="button" className="compact-btn" onClick={() => setSelectedMods((p) => ({ ...p, [opt.id]: Math.max(0, (p[opt.id] ?? 0) - 1) }))}>-</button>
+                                  <span>{q}</span>
+                                  <button type="button" className="compact-btn" onClick={() => setSelectedMods((p) => ({ ...p, [opt.id]: Math.min(g.max_quantity ?? 10, (p[opt.id] ?? 0) + 1) }))}>+</button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ))}
+                      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                        <span style={{ fontSize: 13 }}>Qtd:</span>
+                        <button type="button" className="compact-btn" onClick={() => setPickerQty((q) => Math.max(1, q - 1))}><Minus size={14} /></button>
+                        <strong>{pickerQty}</strong>
+                        <button type="button" className="compact-btn" onClick={() => setPickerQty((q) => Math.min(50, q + 1))}><Plus size={14} /></button>
+                      </div>
+                      <input
+                        className="ds-input"
+                        value={pickerNotes}
+                        onChange={(e) => setPickerNotes(e.target.value)}
+                        placeholder="Observação do item (opcional)"
+                        maxLength={500}
+                      />
+                      <div style={{ display: "flex", gap: 8 }}>
+                        <Button type="button" variant="outline" onClick={() => setSelectedProduct(null)}>Trocar</Button>
+                        <Button type="button" disabled={!selectedVariantId} onClick={handleConfirmSimplePicker}>
+                          {pickerMode.type === "replace" ? "Confirmar alteração" : "Adicionar"}
+                        </Button>
+                      </div>
+                    </>
+                  )}
+                </div>
               )}
             </div>
-          </>
-        )}
-      </section>
-    </div>
+          ) : (
+            <>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <span style={{ fontSize: 13, fontWeight: 600 }}>Itens ({draft.length})</span>
+                <button
+                  type="button"
+                  className="compact-btn primary"
+                  disabled={controlsLocked || externalConflict}
+                  onClick={() => {
+                    setPickerMode({ type: "add" });
+                    setSelectedProduct(null);
+                  }}
+                >
+                  <Plus size={14} /> Adicionar produto
+                </button>
+              </div>
+
+              {draft.map((line) => (
+                <div key={line.key} className="section-card" style={{ padding: 10, display: "flex", flexDirection: "column", gap: 8 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+                    <div>
+                      <strong style={{ fontSize: 13.5 }}>{line.productName}</strong>
+                      {line.variantName && <span className="muted" style={{ fontSize: 12 }}> · {line.variantName}</span>}
+                      {line.modifiers.length > 0 && (
+                        <div className="muted" style={{ fontSize: 11.5 }}>{line.modifiers.join(", ")}</div>
+                      )}
+                      <div className="muted" style={{ fontSize: 12 }}>
+                        {money(line.unitTotalCents)} un. · <strong style={{ color: "var(--ink)" }}>{money(line.unitTotalCents * line.quantity)}</strong>
+                      </div>
+                    </div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                      <button
+                        type="button"
+                        className="compact-btn"
+                        aria-label={`Diminuir quantidade de ${line.productName}`}
+                        disabled={controlsLocked || externalConflict || line.quantity <= 1}
+                        onClick={() => setDraft((p) => setDraftQuantity(p, line.key, line.quantity - 1))}
+                      >
+                        <Minus size={13} />
+                      </button>
+                      <strong style={{ minWidth: 20, textAlign: "center" }}>{line.quantity}</strong>
+                      <button
+                        type="button"
+                        className="compact-btn"
+                        aria-label={`Aumentar quantidade de ${line.productName}`}
+                        disabled={controlsLocked || externalConflict || line.quantity >= 50}
+                        onClick={() => setDraft((p) => setDraftQuantity(p, line.key, line.quantity + 1))}
+                      >
+                        <Plus size={13} />
+                      </button>
+                    </div>
+                  </div>
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                    {line.productId && (
+                      <button
+                        type="button"
+                        className="compact-btn"
+                        disabled={controlsLocked || externalConflict || pickerLoading}
+                        onClick={() =>
+                          void openConfiguratorForProduct(
+                            {
+                              id: line.productId!,
+                              name: line.productName,
+                              product_kind: line.itemKind ?? "simple",
+                            },
+                            { type: "replace", key: line.key },
+                            line,
+                          )
+                        }
+                      >
+                        <SlidersHorizontal size={13} /> Opções
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="compact-btn"
+                      disabled={controlsLocked || externalConflict}
+                      onClick={() => {
+                        setPickerMode({ type: "replace", key: line.key });
+                        setSelectedProduct(null);
+                      }}
+                    >
+                      <ArrowLeftRight size={13} /> Substituir
+                    </button>
+                    <button
+                      type="button"
+                      className="compact-btn"
+                      disabled={controlsLocked || externalConflict}
+                      onClick={() => setDraft((p) => removeDraftLine(p, line.key))}
+                    >
+                      <Trash2 size={13} /> Remover
+                    </button>
+                  </div>
+                  <input
+                    className="ds-input"
+                    style={{ fontSize: 12, padding: "6px 10px" }}
+                    disabled={controlsLocked || externalConflict}
+                    value={line.notes ?? ""}
+                    onChange={(e) => setDraft((p) => setDraftNotes(p, line.key, e.target.value))}
+                    placeholder="Observação do item"
+                    maxLength={500}
+                  />
+                </div>
+              ))}
+
+              <div className="section-card" style={{ padding: 12, display: "flex", flexDirection: "column", gap: 6, fontSize: 13 }}>
+                <div style={{ display: "flex", justifyContent: "space-between" }}>
+                  <span className="muted">Total anterior</span>
+                  <span>{money(prevTotal)}</span>
+                </div>
+                <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 700 }}>
+                  <span>Novo total</span>
+                  <span>{previewLoading || !matchedPreview ? <Loader2 size={14} className="spin" /> : money(newTotal)}</span>
+                </div>
+                <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 700, borderTop: "1px solid var(--line)", paddingTop: 6 }}>
+                  <span>{diff > 0 ? "Diferença a cobrar" : diff < 0 ? "Diferença a devolver" : "Diferença"}</span>
+                  <span>{diff > 0 ? `+${money(diff)}` : diff < 0 ? `-${money(Math.abs(diff))}` : money(0)}</span>
+                </div>
+              </div>
+
+              {matchedPreview?.blockers
+                .filter((b) => b.code !== "stale_order_version")
+                .map((b) => (
+                  <Message key={b.code} error>
+                    <AlertTriangle size={14} /> {b.message}
+                  </Message>
+                ))}
+              {matchedPreview?.warnings.map((w, i) => (
+                <Message key={i}>{w}</Message>
+              ))}
+              {(previewError || submitError) && <Message error>{submitError || previewError}</Message>}
+
+              <input
+                className="ds-input"
+                disabled={controlsLocked || externalConflict}
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+                placeholder="Motivo da alteração (obrigatório)"
+                maxLength={500}
+              />
+
+              <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+                <Button type="button" variant="outline" disabled={controlsLocked} onClick={onClose}>Cancelar</Button>
+                {!confirmStep ? (
+                  <Button type="button" disabled={!canSubmit} onClick={() => setConfirmStep(true)}>Revisar alteração</Button>
+                ) : (
+                  <Button type="button" disabled={!canSubmit} onClick={() => void handleConfirmSave()}>
+                    {submitting ? "Salvando..." : "Confirmar alteração"}
+                  </Button>
+                )}
+              </div>
+            </>
+          )}
+        </section>
+      </div>
+
+      {activePizza && (
+        <PizzaConfiguratorDialog<PizzaSnapshot>
+          detail={activePizza.detail}
+          initial={activePizza.initial}
+          initialQuantity={activePizza.initialQty}
+          initialNotes={activePizza.initialNotes}
+          isEditing={activePizza.mode.type === "replace"}
+          mode="pos"
+          quote={(selection) =>
+            api<PizzaSnapshot>(`/orders/edit-catalog/pizzas/${activePizza.detail.id}/quote`, {
+              method: "POST",
+              body: selection,
+            })
+          }
+          onClose={() => setActivePizza(null)}
+          onConfirm={(pizza, priced, quantity, notes) => {
+            const payload = {
+              orderItemId: null,
+              productId: activePizza.detail.id,
+              variantId: priced.variantId,
+              itemKind: "pizza" as const,
+              productName: activePizza.detail.name,
+              variantName: pizzaCompositionLines(priced).join(" · "),
+              quantity,
+              notes: notes.trim() || null,
+              unitTotalCents: priced.unitTotalCents,
+              modifiers: [],
+              item: {
+                itemKind: "pizza" as const,
+                productId: activePizza.detail.id,
+                variantId: priced.variantId,
+                quantity,
+                ...(notes.trim() ? { notes: notes.trim() } : {}),
+                pizza,
+              },
+            };
+            const mode = activePizza.mode;
+            if (mode.type === "replace") {
+              setDraft((prev) => replaceDraftLine(prev, mode.key, payload));
+            } else {
+              setDraft((prev) => addDraftLine(prev, payload, `new-pz-${Date.now()}-${prev.length}`));
+            }
+            setActivePizza(null);
+          }}
+        />
+      )}
+
+      {activeCombo && (
+        <ComboConfiguratorDialog
+          detail={activeCombo.detail}
+          initialPicks={activeCombo.initialPicks}
+          initialQuantity={activeCombo.initialQty}
+          initialNotes={activeCombo.initialNotes}
+          isEditing={activeCombo.mode.type === "replace"}
+          quote={(comboPayload) =>
+            api<ComboConfiguratorQuote>(`/orders/edit-catalog/combos/${activeCombo.detail.id}/quote`, {
+              method: "POST",
+              body: comboPayload,
+            })
+          }
+          onClose={() => setActiveCombo(null)}
+          onConfirm={(picks, priced, quantity, notes, summary) => {
+            const variantId = priced.comboVariantId ?? activeCombo.detail.comboVariantId;
+            const payload = {
+              orderItemId: null,
+              productId: activeCombo.detail.id,
+              variantId,
+              itemKind: "combo" as const,
+              productName: activeCombo.detail.name,
+              variantName: priced.comboVariantName ?? "Combo",
+              quantity,
+              notes: notes.trim() || null,
+              unitTotalCents: Number(priced.unitTotalCents),
+              modifiers: summary,
+              item: {
+                itemKind: "combo" as const,
+                productId: activeCombo.detail.id,
+                variantId,
+                quantity,
+                combo: { comboVersion: activeCombo.detail.version, picks },
+              },
+            };
+            const mode = activeCombo.mode;
+            if (mode.type === "replace") {
+              setDraft((prev) => replaceDraftLine(prev, mode.key, payload));
+            } else {
+              setDraft((prev) => addDraftLine(prev, payload, `new-cb-${Date.now()}-${prev.length}`));
+            }
+            setActiveCombo(null);
+          }}
+        />
+      )}
+    </>
   );
 }

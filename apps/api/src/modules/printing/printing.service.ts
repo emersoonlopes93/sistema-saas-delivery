@@ -1451,36 +1451,119 @@ export class PrintingService {
   }
 
 
+  private mapRevisionSnapshotItems(snapshotItems: any[]): PrintableOrderPayload['items'] {
+    return snapshotItems.map((item: any) => {
+      const composition = item.composition ?? item.composition_snapshot ?? null;
+      const itemKind = item.itemKind ?? item.item_kind ?? 'simple';
+      const parsedCombo = itemKind === 'combo' ? parseComboCompositionSnapshot(composition) : null;
+      const rawMods = Array.isArray(item.modifiers)
+        ? item.modifiers
+        : Array.isArray(item.order_item_modifiers)
+          ? item.order_item_modifiers
+          : [];
+      return {
+        productName: String(item.productName ?? item.product_name ?? ''),
+        ...(itemKind === 'pizza' ? { itemKind: 'pizza' as const } : {}),
+        variantName:
+          itemKind === 'pizza'
+            ? pizzaHistoricalDescription(composition)
+            : (item.variantName ?? item.variant_name ?? null),
+        quantity: Number(item.quantity ?? 1),
+        unitPriceCents: Number(item.unitPriceCents ?? item.unit_price_cents ?? 0),
+        totalPriceCents: Number(item.totalCents ?? item.total_cents ?? 0),
+        notes: item.notes ?? null,
+        modifiers: rawMods.map((mod: any) => ({
+          groupName: String(mod.groupName ?? mod.group_name ?? ''),
+          optionName: String(mod.optionName ?? mod.option_name ?? ''),
+          quantity: Number(mod.quantity ?? 1),
+          unitPriceCents: Number(mod.unitPriceCents ?? mod.unit_price_cents ?? 0),
+        })),
+        ...(parsedCombo
+          ? {
+              itemKind: 'combo' as const,
+              comboComponents: parsedCombo.components.map((c) => ({
+                groupName: c.groupName,
+                productName: c.productName,
+                variantName: c.variantName,
+                ...(c.pizza?.flavors?.length
+                  ? {
+                      pizzaFlavors: c.pizza.flavors.map(
+                        (f) => `${f.numerator}/${f.denominator} ${f.name}`,
+                      ),
+                    }
+                  : {}),
+                modifiers: c.modifiers.map((m) => ({
+                  optionName: m.optionName,
+                  quantity: m.quantity,
+                })),
+              })),
+            }
+          : {}),
+      };
+    });
+  }
+
   async enqueueOrderEditReprint(params: {
     tenantId: string;
     storeId: string;
     orderId: string;
     revisionNumber: number;
+    revisionSnapshot?: {
+      items: any[];
+      subtotalCents: number;
+      totalCents: number;
+    };
     editSummaryLines?: string[];
+    destination?: PrintDestination;
+    documentType?: PrintDocumentType;
+    printerId?: string;
     actorUserId?: string | null;
   }) {
-    const { data: printers, error } = await this.db
+    if (params.documentType === 'cash_closure' || params.destination === 'cashier') {
+      throw new BadRequestException('Destino ou documento de fechamento de caixa não se aplica a pedidos.');
+    }
+
+    let query = this.db
       .from('store_printers')
       .select('*')
       .eq('tenant_id', params.tenantId)
       .eq('store_id', params.storeId)
       .eq('is_active', true);
 
+    if (params.printerId) {
+      query = query.eq('id', params.printerId);
+    } else if (params.destination) {
+      query = query.eq('destination', params.destination);
+    } else {
+      query = query.in('destination', ['kitchen', 'dispatch', 'counter']);
+    }
+
+    const { data: printers, error } = await query;
     if (error || !printers || printers.length === 0) {
       return { queued: 0, jobs: [] };
     }
 
-    const orderPayload = await this.loadOrderPrintablePayload(
+    const basePayload = await this.loadOrderPrintablePayload(
       params.tenantId,
       params.storeId,
       params.orderId,
     );
+    const orderPayload: PrintableOrderPayload = params.revisionSnapshot
+      ? {
+          ...basePayload,
+          subtotalCents: params.revisionSnapshot.subtotalCents,
+          totalCents: params.revisionSnapshot.totalCents,
+          items: this.mapRevisionSnapshotItems(params.revisionSnapshot.items),
+        }
+      : basePayload;
 
     const jobs: Array<{ jobId: string; printerId: string; printerName: string; replayed: boolean }> = [];
     for (const row of printers) {
       const printer = mapPrinterRow(row);
-      const documentType = DESTINATION_DEFAULT_DOCUMENT_TYPE[printer.destination];
-      const idempotencyKey = `order_edit:${params.orderId}:rev:${params.revisionNumber}:printer:${printer.id}`;
+      if (printer.destination === 'cashier') continue;
+      const documentType = params.documentType ?? DESTINATION_DEFAULT_DOCUMENT_TYPE[printer.destination];
+      if (documentType === 'cash_closure') continue;
+      const idempotencyKey = `order_edit:${params.orderId}:rev:${params.revisionNumber}:printer:${printer.id}:doc:${documentType}`;
       const res = await this.enqueueRenderedJob({
         tenantId: params.tenantId,
         storeId: params.storeId,
@@ -1497,7 +1580,7 @@ export class PrintingService {
         idempotencyKey,
         actorUserId: params.actorUserId ?? null,
         orderPayload,
-        eventDetails: { revisionNumber: params.revisionNumber, kind: 'order_edit_reprint' },
+        eventDetails: { revisionNumber: params.revisionNumber, documentType, kind: 'order_edit_reprint' },
       });
       jobs.push({
         jobId: res.jobId,

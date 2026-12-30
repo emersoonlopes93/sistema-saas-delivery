@@ -20,6 +20,7 @@ function createDbMock(options: {
   charges?: unknown[];
   allocations?: unknown[];
   rpcResult?: { data?: unknown; error?: { code?: string; message?: string } | null };
+  replayHandler?: (args: Record<string, unknown>) => { data?: unknown; error?: { code?: string; message?: string } | null };
   revisions?: unknown[];
   capturedOr?: string[];
 }) {
@@ -60,6 +61,10 @@ function createDbMock(options: {
         from: (table: string) => makeQuery(table),
         rpc: async (fn: string, args: Record<string, unknown>) => {
           rpcCalls.push({ fn, args });
+          if (fn === 'find_order_edit_replay') {
+            if (options.replayHandler) return options.replayHandler(args);
+            return { data: null, error: null };
+          }
           return options.rpcResult ?? { data: { orderId: O, revisionNumber: 1, replayed: false }, error: null };
         },
       }),
@@ -67,17 +72,19 @@ function createDbMock(options: {
   };
 }
 
-function createCatalogMock() {
+function createCatalogMock(opts?: { unavailable?: boolean }) {
   return {
-    get: async (_table: string, _tenant: string, id: string) => ({
-      id,
-      name: 'Coca-Cola 2 L',
-      product_kind: 'simple',
-    }),
+    get: async (_table: string, _tenant: string, id: string) => {
+      if (opts?.unavailable) throw new BadRequestException('Produto indisponível');
+      return { id, name: 'Coca-Cola 2 L', product_kind: 'simple' };
+    },
     variantsForStore: async () => ({
-      items: [{ id: V_COCA, name: '2 L', active: true, availability: { available: true } }],
+      items: opts?.unavailable
+        ? []
+        : [{ id: V_COCA, name: '2 L', active: true, availability: { available: true } }],
     }),
     price: async () => ({ baseCents: 1300, extrasCents: 0, totalCents: 1300 }),
+    searchProducts: async () => ({ items: [{ id: P_COCA, name: 'Coca-Cola 2 L', product_kind: 'simple' }] }),
   };
 }
 
@@ -120,11 +127,13 @@ const baseOrder = {
   ],
 };
 
-test('OrderEditingService.previewEdit calcula substituição Guaraná R$10 -> Coca R$13 com diferença +R$3', async () => {
+test('OrderEditingService.previewEdit calcula substituição Guaraná R$10 -> Coca R$13 (+R$3) e exige versão da abertura', async () => {
   const { supabase } = createDbMock({ order: baseOrder });
   const svc = new OrderEditingService(supabase as any, createCatalogMock() as any);
 
   const preview = await svc.previewEdit(T, S, O, {
+    expectedVersion: 2,
+    expectedStatus: 'pending',
     items: [
       {
         kind: 'new',
@@ -139,6 +148,14 @@ test('OrderEditingService.previewEdit calcula substituição Guaraná R$10 -> Co
   assert.equal(preview.differenceCents, 300);
   assert.equal(preview.blockers.length, 0);
   assert.equal(preview.lines[0]?.productName, 'Coca-Cola 2 L');
+
+  // Se outro gestor já incluiu item e a versão subiu para 3, o preview do rascunho antigo v1/v2 bloqueia com stale_order_version!
+  const stalePreview = await svc.previewEdit(T, S, O, {
+    expectedVersion: 1,
+    expectedStatus: 'pending',
+    items: [{ kind: 'keep', orderItemId: OI1, quantity: 1 }],
+  });
+  assert.equal(stalePreview.blockers.some((b) => b.code === 'stale_order_version'), true);
 });
 
 test('OrderEditingService.previewEdit bloqueia diferença em pedido pago, mas permite editar observação com diferença zero', async () => {
@@ -147,6 +164,8 @@ test('OrderEditingService.previewEdit bloqueia diferença em pedido pago, mas pe
   const svc = new OrderEditingService(supabase as any, createCatalogMock() as any);
 
   const blocked = await svc.previewEdit(T, S, O, {
+    expectedVersion: 2,
+    expectedStatus: 'pending',
     items: [
       {
         kind: 'new',
@@ -158,16 +177,20 @@ test('OrderEditingService.previewEdit bloqueia diferença em pedido pago, mas pe
   assert.equal(blocked.blockers.some((b) => b.code === 'paid_order_difference_unsupported'), true);
 
   const allowed = await svc.previewEdit(T, S, O, {
+    expectedVersion: 2,
+    expectedStatus: 'pending',
     items: [{ kind: 'keep', orderItemId: OI1, quantity: 1, notes: 'Bem gelado' }],
   });
   assert.equal(allowed.differenceCents, 0);
   assert.equal(allowed.blockers.length, 0);
 });
 
-test('OrderEditingService.previewEdit bloqueia pedido de marketplace e alerta sobre estoque em preparo', async () => {
+test('OrderEditingService.previewEdit bloqueia pedido de marketplace e alerta sobre estoque retido em preparo', async () => {
   const mkOrder = { ...baseOrder, source: '99food', external_provider: '99food', external_order_id: 'EXT-99' };
   const mkSvc = new OrderEditingService(createDbMock({ order: mkOrder }).supabase as any, createCatalogMock() as any);
   const mkPreview = await mkSvc.previewEdit(T, S, O, {
+    expectedVersion: 2,
+    expectedStatus: 'pending',
     items: [{ kind: 'keep', orderItemId: OI1, quantity: 1 }],
   });
   assert.equal(mkPreview.blockers.some((b) => b.code === 'marketplace_order_not_editable'), true);
@@ -181,12 +204,136 @@ test('OrderEditingService.previewEdit bloqueia pedido de marketplace e alerta so
   };
   const prepSvc = new OrderEditingService(createDbMock({ order: prepOrder }).supabase as any, createCatalogMock() as any);
   const prepPreview = await prepSvc.previewEdit(T, S, O, {
+    expectedVersion: 2,
+    expectedStatus: 'preparing',
     items: [{ kind: 'keep', orderItemId: OI1, quantity: 1 }],
   });
   assert.equal(prepPreview.warnings.length > 0, true);
 });
 
-test('OrderEditingService.editOrder mapeia conflito de versão e estoque insuficiente corretamente', async () => {
+test('OrderEditingService.editOrder suporta replay após substituição (item antigo excluído e catálogo pausado) e rejeita reuso com 409', async () => {
+  let savedHash = '';
+  // Pedido já está com o item antigo OI1 excluído e catálogo indisponível, mas o replay encontra a revisão!
+  const postCommitOrder = { ...baseOrder, commercial_version: 3, order_items: [] };
+  const db = createDbMock({
+    order: postCommitOrder,
+    replayHandler: (args) => {
+      if (savedHash && args.p_request_hash !== savedHash) {
+        return { error: { message: 'idempotency_key_reused' } };
+      }
+      if (!savedHash) {
+        savedHash = String(args.p_request_hash);
+      }
+      return {
+        data: {
+          orderId: O,
+          revisionNumber: 1,
+          previousTotalCents: 1500,
+          newTotalCents: 1800,
+          differenceCents: 300,
+          replayed: true,
+        },
+        error: null,
+      };
+    },
+  });
+  const svc = new OrderEditingService(db.supabase as any, createCatalogMock({ unavailable: true }) as any);
+
+  const replayed = await svc.editOrder(T, S, O, ACTOR, {
+    idempotencyKey: KEY,
+    expectedVersion: 2,
+    expectedStatus: 'pending',
+    expectedTotalCents: 1800,
+    reason: 'Cliente trocou bebida',
+    items: [
+      {
+        kind: 'new',
+        replacesOrderItemId: OI1,
+        item: { itemKind: 'simple', productId: P_COCA, variantId: V_COCA, quantity: 1, selections: [] },
+      },
+    ],
+  });
+  assert.equal((replayed as any).replayed, true);
+  assert.equal((replayed as any).newTotalCents, 1800);
+  // NUNCA chamou edit_order porque find_order_edit_replay resolveu antes de revalidar o catálogo!
+  assert.deepEqual(db.rpcCalls.map((c) => c.fn), ['find_order_edit_replay']);
+
+  // Mesma chave com payload diferente -> 409 ConflictException!
+  await assert.rejects(
+    () =>
+      svc.editOrder(T, S, O, ACTOR, {
+        idempotencyKey: KEY,
+        expectedVersion: 2,
+        expectedStatus: 'pending',
+        expectedTotalCents: 1500,
+        reason: 'Outro motivo diferente',
+        items: [{ kind: 'keep', orderItemId: OI1, quantity: 1 }],
+      }),
+    ConflictException,
+  );
+});
+
+test('OrderEditingService.reprintEditedOrder usa snapshot imutável da revisão atual e bloqueia revisão superada ou destino de caixa', async () => {
+  const capturedPrintCalls: any[] = [];
+  const printingMock = {
+    enqueueOrderEditReprint: async (params: any) => {
+      capturedPrintCalls.push(params);
+      return { queued: 1, jobs: [{ jobId: 'j1', printerId: 'p1', printerName: 'Cozinha', replayed: false }] };
+    },
+  };
+  const revisions = [
+    {
+      revision_number: 2,
+      reason: 'Adicionou sobremesa',
+      item_changes: [{ type: 'added', productName: 'Pudim', quantity: 1, totalCents: 1200 }],
+      new_items: [
+        { productName: 'Coca-Cola 2 L', variantName: '2 L', quantity: 1, unitPriceCents: 1300, totalCents: 1300, itemKind: 'simple', modifiers: [] },
+        { productName: 'Pudim', variantName: 'Fatia', quantity: 1, unitPriceCents: 1200, totalCents: 1200, itemKind: 'simple', modifiers: [] },
+      ],
+      new_subtotal_cents: 2500,
+      new_total_cents: 3000,
+    },
+    {
+      revision_number: 1,
+      reason: 'Trocou Guaraná por Coca',
+      item_changes: [{ type: 'replaced', fromProductName: 'Guaraná 2 L', toProductName: 'Coca-Cola 2 L' }],
+      new_items: [
+        { productName: 'Coca-Cola 2 L', variantName: '2 L', quantity: 1, unitPriceCents: 1300, totalCents: 1300, itemKind: 'simple', modifiers: [] },
+      ],
+      new_subtotal_cents: 1300,
+      new_total_cents: 1800,
+    },
+  ];
+  const { supabase } = createDbMock({ order: baseOrder, revisions });
+  const svc = new OrderEditingService(supabase as any, createCatalogMock() as any, undefined, undefined, printingMock as any);
+
+  // Tentar reimprimir rev1 após rev2 -> bloqueia com ConflictException (revision_superseded)!
+  await assert.rejects(
+    () => svc.reprintEditedOrder(T, S, O, ACTOR, { revisionNumber: 1 }),
+    ConflictException,
+  );
+
+  // Tentar destino cashier / documento cash_closure -> BadRequestException!
+  await assert.rejects(
+    () => svc.reprintEditedOrder(T, S, O, ACTOR, { destination: 'cashier' }),
+    BadRequestException,
+  );
+  await assert.rejects(
+    () => svc.reprintEditedOrder(T, S, O, ACTOR, { documentType: 'cash_closure' }),
+    BadRequestException,
+  );
+
+  // Reimprimir revisão atual (rev2) envia o snapshot imutável da rev2!
+  const res = await svc.reprintEditedOrder(T, S, O, ACTOR, { revisionNumber: 2, destination: 'kitchen' });
+  assert.equal(res.queued, 1);
+  assert.equal(capturedPrintCalls.length, 1);
+  assert.equal(capturedPrintCalls[0].revisionNumber, 2);
+  assert.equal(capturedPrintCalls[0].destination, 'kitchen');
+  assert.equal(capturedPrintCalls[0].revisionSnapshot.totalCents, 3000);
+  assert.equal(capturedPrintCalls[0].revisionSnapshot.items.length, 2);
+});
+
+test('OrderEditingService.editOrder mapeia conflito de versão e erros de domínio corretamente', async () => {
   const conflictDb = createDbMock({
     order: baseOrder,
     rpcResult: { error: { code: 'PT409', message: 'stale_order_version' } },
@@ -268,7 +415,6 @@ test('Nine9FoodAdapter compõe telefone virtual + identificador oficial preserva
   assert.equal(withExt.displayId, '07284');
   assert.equal(withExt.customerPhone, '11999990000;012345');
 
-  // Sem identificador oficial, NUNCA inventa usando order_index
   const withoutExt = parse({
     order_id: '5764607523034234880123457',
     order_index: '07285',
@@ -283,7 +429,6 @@ test('Nine9FoodAdapter compõe telefone virtual + identificador oficial preserva
   });
   assert.equal(withoutExt.customerPhone, '11988887777');
 
-  // Telefone protegido por privacidade permanece nulo
   const masked = parse({
     order_id: '5764607523034234880123458',
     order_index: '07286',
