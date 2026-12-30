@@ -69,3 +69,27 @@ body {
     background: hsl(var(--primary) / 0.2);
   }
 }
+
+/* Match the browser-owned PWA splash while the initial session is loading.
+   In a normal tab, retain the inline status in the administrative shell. */
+.pwa-launch-status {
+  display: none;
+}
+
+@media (display-mode: standalone) {
+  .pwa-launch-status {
+    position: fixed;
+    inset: 0;
+    z-index: 100;
+    display: grid;
+    place-items: center;
+    padding: 1.5rem;
+    background: #111827;
+    color: #f9fafb;
+    text-align: center;
+  }
+
+  .pwa-launch-status + .pwa-admin-shell {
+    display: none;
+  }
+}

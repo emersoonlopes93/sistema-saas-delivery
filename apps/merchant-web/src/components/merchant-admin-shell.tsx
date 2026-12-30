@@ -161,6 +161,10 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
   const [integrationsEnabled, setIntegrationsEnabled] = React.useState(false);
   const [loading, setLoading] = React.useState(true); const [error, setError] = React.useState('');
   const [revalidationError, setRevalidationError] = React.useState('');
+  const [hasFinishedInitialLoad, setHasFinishedInitialLoad] = React.useState(false);
+  React.useEffect(() => {
+    if (!loading) setHasFinishedInitialLoad(true);
+  }, [loading]);
   const authIdentity = React.useRef<string | null>(null);
   const authToken = React.useRef<string | null>(null);
   const verifiedContext = React.useRef(false);
@@ -825,7 +829,8 @@ export function MerchantAdminShell({ children }: { children: React.ReactNode }) 
   }, [loading, role, isRoleRouteAllowed, driverOnly, router]);
 
   return <Context.Provider value={{ assisted, assistedEdit, tenantName, tenantSlug, tenantId, storeId, userId, stores, role, catalogEnabled, posEnabled, kdsEnabled, inventoryEnabled, financeEnabled, employeesEnabled, crmLoyaltyEnabled, integrationsEnabled, loading, error, operatingState, operatingStatusState, refreshOperatingStatus, can, changeStore, reload }}>
-    <div className="min-h-screen bg-muted/30 text-foreground">
+    {loading && !hasFinishedInitialLoad && <p role="status" className="pwa-launch-status">Carregando contexto administrativo…</p>}
+    <div className="pwa-admin-shell min-h-screen bg-muted/30 text-foreground">
       <aside className={`fixed inset-y-0 left-0 z-40 hidden border-r border-border transition-[width] md:block ${collapsed ? 'w-20' : 'w-20 lg:w-64'}`}><div className="hidden h-full lg:block">{sidebar(collapsed)}</div><div className="h-full lg:hidden">{sidebar(true)}</div></aside>
       <dialog ref={dialogRef} onClose={() => setDrawer(false)} onCancel={() => setDrawer(false)} onClick={event => { if (event.target === event.currentTarget) setDrawer(false); }} className="m-0 h-full max-h-none w-72 max-w-[85vw] border-0 bg-transparent p-0 shadow-2xl backdrop:bg-black/50 md:hidden"><div className="relative h-full">{sidebar(false)}<button aria-label="Fechar navegação" onClick={() => setDrawer(false)} className="absolute right-4 top-7 rounded-md p-1 text-muted-foreground"><X className="h-5 w-5" /></button></div></dialog>
       <div className={`min-w-0 overflow-x-clip md:pl-20 ${collapsed ? '' : 'lg:pl-64'} transition-[padding]`}>

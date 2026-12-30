@@ -64,6 +64,10 @@ async function main() {
     assert.equal(mManifest.short_name, 'PedeHub');
     assert.equal(mManifest.display, 'standalone');
     assert.equal(mManifest.start_url, '/dashboard');
+    assert.equal(mManifest.id, '/pedehub-merchant');
+    assert.equal(mManifest.scope, '/');
+    assert.equal(mManifest.background_color, '#111827');
+    assert.equal(mManifest.theme_color, '#111827');
     assert.ok(mManifest.icons.some((i) => i.sizes === '192x192'));
     assert.ok(mManifest.icons.some((i) => i.sizes === '512x512' && i.purpose === 'maskable'));
 

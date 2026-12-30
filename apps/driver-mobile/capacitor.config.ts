@@ -5,7 +5,7 @@ const config: CapacitorConfig = {
   appName: 'PedeHub Entregador',
   webDir: 'dist',
   server: { hostname: 'localhost', androidScheme: 'https', cleartext: false },
-  android: { allowMixedContent: false, webContentsDebuggingEnabled: false, minWebViewVersion: 109 },
+  android: { allowMixedContent: false, webContentsDebuggingEnabled: false, minWebViewVersion: 109, backgroundColor: '#111827' },
   cordova: {
     accessOrigins: [
       'https://localhost',
@@ -15,8 +15,11 @@ const config: CapacitorConfig = {
   },
   plugins: {
     SplashScreen: {
-      launchAutoHide: false,
+      launchAutoHide: true,
+      launchShowDuration: 0,
+      launchFadeOutDuration: 0,
       backgroundColor: '#111827',
+      androidSplashResourceName: 'launch_background',
       showSpinner: false,
     },
     Keyboard: { resize: 'body' },
