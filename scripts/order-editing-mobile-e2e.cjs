@@ -497,20 +497,28 @@ async function main() {
       if (p === `/orders/${ORD_OWN}/edit` && req.method() === 'POST') {
         const body = req.postDataJSON();
         editCalls.push(body);
-        const prev = ownOrder.total_cents;
-        ownOrder.commercial_version += 1;
-        ownOrder.subtotal_cents = body.expectedTotalCents;
-        ownOrder.total_cents = body.expectedTotalCents;
+        if (editCalls.length === 1) {
+          // Simula commit real no servidor seguido de perda de resposta (502)!
+          ownOrder.commercial_version += 1;
+          ownOrder.subtotal_cents = body.expectedTotalCents;
+          ownOrder.total_cents = body.expectedTotalCents;
+          return route.fulfill({
+            status: 502,
+            json: { message: 'Falha de conexão após o envio' },
+          });
+        }
+        assert.equal(body.idempotencyKey, editCalls[0].idempotencyKey, 'retry deve reutilizar a mesma idempotencyKey');
+        assert.equal(body.expectedVersion, editCalls[0].expectedVersion, 'retry deve manter expectedVersion congelado');
         return route.fulfill({
           json: {
             orderId: ORD_OWN,
             orderNumber: 218,
-            revisionNumber: editCalls.length,
+            revisionNumber: 1,
             version: ownOrder.commercial_version,
-            previousTotalCents: prev,
+            previousTotalCents: 2300,
             newTotalCents: body.expectedTotalCents,
-            differenceCents: body.expectedTotalCents - prev,
-            replayed: false,
+            differenceCents: body.expectedTotalCents - 2300,
+            replayed: true,
           },
         });
       }
@@ -626,8 +634,16 @@ async function main() {
     await editDialog.getByRole('button', { name: 'Revisar alteração' }).click();
     await editDialog.getByRole('button', { name: 'Confirmar alteração' }).click();
 
-    await editDialog.getByText(/Pedido alterado \(Revisão #1\)/).waitFor();
-    assert.equal(editCalls.length, 1);
+    // Primeira resposta 502 pós-commit: deve exibir banner de resultado incerto mesmo após polling de v3!
+    await editDialog.getByTestId('order-edit-uncertain-banner').waitFor();
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await page.waitForTimeout(800);
+    await editDialog.getByTestId('order-edit-uncertain-banner').waitFor();
+    await editDialog.getByRole('button', { name: 'Confirmar status da alteração' }).click();
+
+    await editDialog.getByText(/Pedido alterado \(Revisão #1\) · já aplicada/).waitFor();
+    assert.equal(editCalls.length, 2);
+    assert.equal(editCalls[1].idempotencyKey, editCalls[0].idempotencyKey);
     assert.equal(editCalls[0].expectedVersion, 2);
     assert.equal(editCalls[0].expectedTotalCents, 8900);
     assert.deepEqual(

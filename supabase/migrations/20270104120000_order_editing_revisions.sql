@@ -254,6 +254,8 @@ CREATE TABLE IF NOT EXISTS public.order_item_inventory_consumptions (
   order_id uuid NOT NULL,
   order_item_id uuid NOT NULL,
   quantity integer NOT NULL CHECK (quantity >= 1),
+  consumed_quantity integer NOT NULL DEFAULT 0 CHECK (consumed_quantity >= 0),
+  provenance_status text NOT NULL DEFAULT 'recorded' CHECK (provenance_status IN ('recorded', 'none', 'unknown')),
   requirements_json jsonb NOT NULL DEFAULT '[]'::jsonb,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
@@ -363,9 +365,12 @@ SECURITY DEFINER
 SET search_path = ''
 AS $$
 BEGIN
+  IF current_setting('pedehub.skip_item_provenance_trigger', true) = 'true' THEN
+    RETURN NEW;
+  END IF;
   IF NEW.status = 'consumed' THEN
     INSERT INTO public.order_item_inventory_consumptions (
-      tenant_id, store_id, order_id, order_item_id, quantity, requirements_json
+      tenant_id, store_id, order_id, order_item_id, quantity, consumed_quantity, provenance_status, requirements_json
     )
     SELECT
       NEW.tenant_id,
@@ -373,6 +378,8 @@ BEGIN
       NEW.order_id,
       oi.id,
       oi.quantity,
+      oi.quantity,
+      'recorded',
       public.order_single_item_inventory_requirements(NEW.tenant_id, NEW.store_id, oi.id, oi.quantity)
     FROM public.order_items oi
     WHERE oi.tenant_id = NEW.tenant_id AND oi.order_id = NEW.order_id
@@ -724,6 +731,7 @@ BEGIN
         unknown_cost_items = v_unknown + v_partial
     WHERE id = v_cons.id;
   ELSIF (jsonb_array_length(v_active_snap) + jsonb_array_length(v_retained_snap)) > 0 THEN
+    PERFORM set_config('pedehub.skip_item_provenance_trigger', 'true', true);
     INSERT INTO public.order_inventory_consumptions (
       tenant_id, store_id, order_id, status, consumed_at,
       snapshot_json, retained_snapshot_json, retained_cost_cents,
@@ -739,6 +747,7 @@ BEGIN
       END,
       v_unknown + v_partial
     );
+    PERFORM set_config('pedehub.skip_item_provenance_trigger', 'false', true);
   END IF;
 
   RETURN v_log;
@@ -804,7 +813,9 @@ DECLARE
   v_replaced_ids uuid[] := '{}';
   v_removed_ids uuid[];
   v_has_item_mutation boolean := false;
-  v_legacy_drift boolean := false;
+  v_has_any_cons boolean := false;
+  v_cons_non_empty boolean := false;
+  v_release_exceeds boolean := false;
   v_change_for integer;
   v_change_reset boolean := false;
   v_pending_alloc integer;
@@ -1004,55 +1015,61 @@ BEGIN
   END IF;
 
   -- 7. Preparação de proveniência histórica de estoque ANTES de alterar order_items.
+  -- Nunca fabrica histórico a partir de receitas atuais nem de igualdade de agregados.
   IF v_has_item_mutation AND v_order.operational_status IN ('accepted', 'preparing', 'ready') THEN
     SELECT * INTO v_cons FROM public.order_inventory_consumptions
     WHERE tenant_id = p_tenant_id AND store_id = p_store_id AND order_id = p_order_id AND status = 'consumed';
+    v_has_any_cons := FOUND;
+    v_cons_non_empty := v_has_any_cons AND (
+      jsonb_array_length(COALESCE(v_cons.snapshot_json, '[]'::jsonb)) > 0
+      OR jsonb_array_length(COALESCE(v_cons.retained_snapshot_json, '[]'::jsonb)) > 0
+    );
 
-    IF FOUND AND NOT EXISTS (
-      SELECT 1 FROM public.order_item_inventory_consumptions
-      WHERE tenant_id = p_tenant_id AND order_id = p_order_id
-    ) THEN
-      -- Pedido legado aceito antes da migration #98: só reconcilia se a ficha técnica não divergiu do snapshot original.
-      WITH cur_items AS (
-        SELECT oi.id AS order_item_id, oi.quantity,
-               public.order_single_item_inventory_requirements(p_tenant_id, p_store_id, oi.id, oi.quantity) AS reqs
-        FROM public.order_items oi
-        WHERE oi.tenant_id = p_tenant_id AND oi.order_id = p_order_id
-      ),
-      cur_sum AS (
-        SELECT (e->>'ingredientId')::uuid AS ingredient_id, SUM((e->>'quantityMilli')::bigint)::bigint AS qty_milli
-        FROM cur_items ci, LATERAL jsonb_array_elements(ci.reqs) e
-        GROUP BY (e->>'ingredientId')::uuid
-      ),
-      snap_sum AS (
-        SELECT (e->>'ingredientId')::uuid AS ingredient_id, (e->>'quantityMilli')::bigint AS qty_milli
-        FROM jsonb_array_elements(v_cons.snapshot_json) e
-      )
-      SELECT EXISTS (
-        SELECT 1 FROM cur_sum c FULL JOIN snap_sum s USING (ingredient_id)
-        WHERE COALESCE(c.qty_milli, 0) <> COALESCE(s.qty_milli, 0)
-      ) INTO v_legacy_drift;
-
-      IF v_legacy_drift THEN
-        RAISE EXCEPTION 'inventory_provenance_unavailable' USING ERRCODE = 'P0001';
-      END IF;
-
+    IF NOT v_has_any_cons THEN
+      -- Pedido aceito sem nenhuma baixa prévia: registra explicitamente 'none' para os itens existentes
+      -- antes de qualquer possível INSERT em order_inventory_consumptions.
       INSERT INTO public.order_item_inventory_consumptions (
-        tenant_id, store_id, order_id, order_item_id, quantity, requirements_json
+        tenant_id, store_id, order_id, order_item_id, quantity, consumed_quantity, provenance_status, requirements_json
       )
-      SELECT p_tenant_id, p_store_id, p_order_id, oi.id, oi.quantity,
-             public.order_single_item_inventory_requirements(p_tenant_id, p_store_id, oi.id, oi.quantity)
+      SELECT p_tenant_id, p_store_id, p_order_id, oi.id, oi.quantity, 0, 'none', '[]'::jsonb
       FROM public.order_items oi
       WHERE oi.tenant_id = p_tenant_id AND oi.order_id = p_order_id
       ON CONFLICT (tenant_id, order_id, order_item_id) DO NOTHING;
+    ELSIF v_cons_non_empty THEN
+      -- Pedido com baixa prévia: nunca reconstrói por igualdade de agregado.
+      -- Bloqueia remoção/substituição ou alteração de quantidade de qualquer item sem proveniência comprovável.
+      IF cardinality(v_removed_ids) > 0 AND EXISTS (
+        SELECT 1 FROM unnest(v_removed_ids) rid
+        WHERE NOT EXISTS (
+          SELECT 1 FROM public.order_item_inventory_consumptions oiic
+          WHERE oiic.tenant_id = p_tenant_id AND oiic.order_id = p_order_id
+            AND oiic.order_item_id = rid AND oiic.provenance_status IN ('recorded', 'none')
+        )
+      ) THEN
+        RAISE EXCEPTION 'inventory_provenance_unavailable' USING ERRCODE = 'P0001';
+      END IF;
+
+      FOR v_entry IN SELECT value FROM jsonb_array_elements(v_keeps) LOOP
+        IF (v_entry->>'quantity')::integer <> (v_entry->>'oldQuantity')::integer THEN
+          IF NOT EXISTS (
+            SELECT 1 FROM public.order_item_inventory_consumptions oiic
+            WHERE oiic.tenant_id = p_tenant_id AND oiic.order_id = p_order_id
+              AND oiic.order_item_id = (v_entry->>'id')::uuid AND oiic.provenance_status IN ('recorded', 'none')
+          ) THEN
+            RAISE EXCEPTION 'inventory_provenance_unavailable' USING ERRCODE = 'P0001';
+          END IF;
+        END IF;
+      END LOOP;
     END IF;
 
-    -- Liberações a partir da proveniência congelada dos itens removidos/substituídos.
+    -- Liberações a partir da proveniência comprovada dos itens removidos/substituídos.
     IF cardinality(v_removed_ids) > 0 THEN
       SELECT COALESCE(jsonb_agg(e), '[]'::jsonb) INTO v_inc_reqs
       FROM public.order_item_inventory_consumptions oiic,
            LATERAL jsonb_array_elements(oiic.requirements_json) e
-      WHERE oiic.tenant_id = p_tenant_id AND oiic.order_id = p_order_id AND oiic.order_item_id = ANY(v_removed_ids);
+      WHERE oiic.tenant_id = p_tenant_id AND oiic.order_id = p_order_id
+        AND oiic.order_item_id = ANY(v_removed_ids)
+        AND oiic.provenance_status = 'recorded';
       v_releases := v_releases || COALESCE(v_inc_reqs, '[]'::jsonb);
 
       DELETE FROM public.order_item_inventory_consumptions
@@ -1066,29 +1083,62 @@ BEGIN
         WHERE tenant_id = p_tenant_id AND order_id = p_order_id AND order_item_id = (v_entry->>'id')::uuid
         FOR UPDATE;
         IF FOUND THEN
-          WITH split AS (
-            SELECT e->>'ingredientId' AS ing_id,
-                   e->>'ingredientName' AS ing_name,
-                   e->>'unit' AS ing_unit,
-                   (e->>'quantityMilli')::bigint AS old_milli,
-                   ROUND((e->>'quantityMilli')::numeric * ((v_entry->>'oldQuantity')::integer - (v_entry->>'quantity')::integer) / (v_entry->>'oldQuantity')::integer)::bigint AS rel_milli
-            FROM jsonb_array_elements(v_oiic.requirements_json) e
-          )
-          SELECT
-            COALESCE(jsonb_agg(jsonb_build_object('ingredientId', ing_id, 'ingredientName', ing_name, 'unit', ing_unit, 'quantityMilli', rel_milli)) FILTER (WHERE rel_milli > 0), '[]'::jsonb),
-            COALESCE(jsonb_agg(jsonb_build_object('ingredientId', ing_id, 'ingredientName', ing_name, 'unit', ing_unit, 'quantityMilli', GREATEST(old_milli - rel_milli, 0))) FILTER (WHERE old_milli - rel_milli > 0), '[]'::jsonb)
-          INTO v_inc_reqs, v_merged_reqs
-          FROM split;
+          IF v_oiic.provenance_status = 'unknown' THEN
+            RAISE EXCEPTION 'inventory_provenance_unavailable' USING ERRCODE = 'P0001';
+          ELSIF v_oiic.provenance_status = 'recorded' AND v_oiic.consumed_quantity > 0 THEN
+            IF v_oiic.consumed_quantity < v_oiic.quantity THEN
+              RAISE EXCEPTION 'inventory_provenance_unavailable' USING ERRCODE = 'P0001';
+            END IF;
+            WITH split AS (
+              SELECT e->>'ingredientId' AS ing_id,
+                     e->>'ingredientName' AS ing_name,
+                     e->>'unit' AS ing_unit,
+                     (e->>'quantityMilli')::bigint AS old_milli,
+                     ROUND((e->>'quantityMilli')::numeric * ((v_entry->>'oldQuantity')::integer - (v_entry->>'quantity')::integer) / (v_entry->>'oldQuantity')::integer)::bigint AS rel_milli
+              FROM jsonb_array_elements(v_oiic.requirements_json) e
+            )
+            SELECT
+              COALESCE(jsonb_agg(jsonb_build_object('ingredientId', ing_id, 'ingredientName', ing_name, 'unit', ing_unit, 'quantityMilli', rel_milli)) FILTER (WHERE rel_milli > 0), '[]'::jsonb),
+              COALESCE(jsonb_agg(jsonb_build_object('ingredientId', ing_id, 'ingredientName', ing_name, 'unit', ing_unit, 'quantityMilli', GREATEST(old_milli - rel_milli, 0))) FILTER (WHERE old_milli - rel_milli > 0), '[]'::jsonb)
+            INTO v_inc_reqs, v_merged_reqs
+            FROM split;
 
-          v_releases := v_releases || COALESCE(v_inc_reqs, '[]'::jsonb);
-          UPDATE public.order_item_inventory_consumptions
-          SET quantity = (v_entry->>'quantity')::integer,
-              requirements_json = COALESCE(v_merged_reqs, '[]'::jsonb),
-              updated_at = now()
-          WHERE tenant_id = p_tenant_id AND order_id = p_order_id AND order_item_id = v_oiic.order_item_id;
+            v_releases := v_releases || COALESCE(v_inc_reqs, '[]'::jsonb);
+            UPDATE public.order_item_inventory_consumptions
+            SET quantity = (v_entry->>'quantity')::integer,
+                consumed_quantity = (v_entry->>'quantity')::integer,
+                requirements_json = COALESCE(v_merged_reqs, '[]'::jsonb),
+                updated_at = now()
+            WHERE tenant_id = p_tenant_id AND order_id = p_order_id AND order_item_id = v_oiic.order_item_id;
+          ELSE
+            UPDATE public.order_item_inventory_consumptions
+            SET quantity = (v_entry->>'quantity')::integer,
+                updated_at = now()
+            WHERE tenant_id = p_tenant_id AND order_id = p_order_id AND order_item_id = v_oiic.order_item_id;
+          END IF;
         END IF;
       END IF;
     END LOOP;
+
+    -- Invariante: devolução solicitada jamais pode exceder o consumo ativo registrado no snapshot.
+    IF v_has_any_cons AND jsonb_array_length(v_releases) > 0 THEN
+      WITH rel_sum AS (
+        SELECT (e->>'ingredientId')::uuid AS ingredient_id, SUM((e->>'quantityMilli')::bigint)::bigint AS qty_milli
+        FROM jsonb_array_elements(v_releases) e
+        GROUP BY (e->>'ingredientId')::uuid
+      ),
+      act_sum AS (
+        SELECT (e->>'ingredientId')::uuid AS ingredient_id, (e->>'quantityMilli')::bigint AS qty_milli
+        FROM jsonb_array_elements(COALESCE(v_cons.snapshot_json, '[]'::jsonb)) e
+      )
+      SELECT EXISTS (
+        SELECT 1 FROM rel_sum r LEFT JOIN act_sum a USING (ingredient_id)
+        WHERE r.qty_milli > COALESCE(a.qty_milli, 0)
+      ) INTO v_release_exceeds;
+      IF v_release_exceeds THEN
+        RAISE EXCEPTION 'inventory_provenance_unavailable' USING ERRCODE = 'P0001';
+      END IF;
+    END IF;
   END IF;
 
   v_prev_items := public.order_items_snapshot(p_tenant_id, p_order_id);
@@ -1214,14 +1264,19 @@ BEGIN
 
           UPDATE public.order_item_inventory_consumptions
           SET quantity = (v_entry->>'quantity')::integer,
+              consumed_quantity = v_oiic.consumed_quantity + ((v_entry->>'quantity')::integer - (v_entry->>'oldQuantity')::integer),
+              provenance_status = CASE WHEN jsonb_array_length(v_merged_reqs) > 0 THEN 'recorded' ELSE v_oiic.provenance_status END,
               requirements_json = v_merged_reqs,
               updated_at = now()
           WHERE tenant_id = p_tenant_id AND order_id = p_order_id AND order_item_id = v_oiic.order_item_id;
         ELSE
           INSERT INTO public.order_item_inventory_consumptions (
-            tenant_id, store_id, order_id, order_item_id, quantity, requirements_json
+            tenant_id, store_id, order_id, order_item_id, quantity, consumed_quantity, provenance_status, requirements_json
           ) VALUES (
-            p_tenant_id, p_store_id, p_order_id, (v_entry->>'id')::uuid, (v_entry->>'quantity')::integer, COALESCE(v_inc_reqs, '[]'::jsonb)
+            p_tenant_id, p_store_id, p_order_id, (v_entry->>'id')::uuid, (v_entry->>'quantity')::integer,
+            (v_entry->>'quantity')::integer - (v_entry->>'oldQuantity')::integer,
+            CASE WHEN jsonb_array_length(COALESCE(v_inc_reqs, '[]'::jsonb)) > 0 THEN 'recorded' ELSE 'none' END,
+            COALESCE(v_inc_reqs, '[]'::jsonb)
           );
         END IF;
       END IF;
@@ -1233,12 +1288,18 @@ BEGIN
       v_inc_reqs := public.order_single_item_inventory_requirements(p_tenant_id, p_store_id, v_item_id, v_oi.quantity);
       v_additions := v_additions || COALESCE(v_inc_reqs, '[]'::jsonb);
       INSERT INTO public.order_item_inventory_consumptions (
-        tenant_id, store_id, order_id, order_item_id, quantity, requirements_json
+        tenant_id, store_id, order_id, order_item_id, quantity, consumed_quantity, provenance_status, requirements_json
       ) VALUES (
-        p_tenant_id, p_store_id, p_order_id, v_item_id, v_oi.quantity, COALESCE(v_inc_reqs, '[]'::jsonb)
+        p_tenant_id, p_store_id, p_order_id, v_item_id, v_oi.quantity, v_oi.quantity,
+        CASE WHEN jsonb_array_length(COALESCE(v_inc_reqs, '[]'::jsonb)) > 0 THEN 'recorded' ELSE 'none' END,
+        COALESCE(v_inc_reqs, '[]'::jsonb)
       )
       ON CONFLICT (tenant_id, order_id, order_item_id) DO UPDATE
-      SET quantity = EXCLUDED.quantity, requirements_json = EXCLUDED.requirements_json, updated_at = now();
+      SET quantity = EXCLUDED.quantity,
+          consumed_quantity = EXCLUDED.consumed_quantity,
+          provenance_status = EXCLUDED.provenance_status,
+          requirements_json = EXCLUDED.requirements_json,
+          updated_at = now();
     END LOOP;
 
     IF jsonb_array_length(v_releases) > 0 OR jsonb_array_length(v_additions) > 0 THEN

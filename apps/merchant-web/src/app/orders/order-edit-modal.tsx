@@ -92,6 +92,22 @@ interface OrderEditModalProps {
   onSaved: (orderId: string) => Promise<void> | void;
 }
 
+type PendingEditAttempt = {
+  idempotencyKey: string;
+  expectedVersion: number;
+  expectedStatus: OrderOperationalStatus;
+  expectedTotalCents: number;
+  reason: string;
+  items: ReturnType<typeof draftToEditLines>;
+  lastError: string;
+};
+
+function isUncertainEditError(err: unknown): boolean {
+  const status = (err as { status?: number })?.status;
+  if (typeof status !== 'number' || status === 0) return true;
+  return status === 408 || status === 429 || status >= 500;
+}
+
 function makeUuid(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();
@@ -154,11 +170,13 @@ export function OrderEditModal({
   const [reloadingOrder, setReloadingOrder] = React.useState(false);
   const [submitting, setSubmitting] = React.useState(false);
   const [submitError, setSubmitError] = React.useState('');
+  const [pendingAttempt, setPendingAttempt] = React.useState<PendingEditAttempt | null>(null);
   const [savedResult, setSavedResult] = React.useState<{
     revisionNumber: number;
     previousTotalCents: number;
     newTotalCents: number;
     differenceCents: number;
+    replayed?: boolean;
   } | null>(null);
   const [reprinting, setReprinting] = React.useState(false);
   const [reprintFeedback, setReprintFeedback] = React.useState('');
@@ -216,6 +234,7 @@ export function OrderEditModal({
     setPreviewEntry(null);
     setPreviewError('');
     setSubmitError('');
+    setPendingAttempt(null);
     setSavedResult(null);
     setReprintFeedback('');
     setConfirmStep(false);
@@ -292,7 +311,7 @@ export function OrderEditModal({
   // Authoritative server preview bound to openedSnapshot + currentSignature
   React.useEffect(() => {
     previewAbortRef.current?.abort();
-    if (!order || !openedSnapshot || !tenantId || !storeId || draft.length === 0 || savedResult) {
+    if (!order || !openedSnapshot || !tenantId || !storeId || draft.length === 0 || savedResult || pendingAttempt) {
       setPreviewLoading(false);
       return;
     }
@@ -330,7 +349,7 @@ export function OrderEditModal({
       controller.abort();
       clearTimeout(timer);
     };
-  }, [order?.id, openedSnapshot, tenantId, storeId, draft, currentSignature, savedResult]);
+  }, [order?.id, openedSnapshot, tenantId, storeId, draft, currentSignature, savedResult, pendingAttempt]);
 
   // Load unified edit catalog (simple + combo + pizza)
   React.useEffect(() => {
@@ -507,13 +526,8 @@ export function OrderEditModal({
   const matchedPreview =
     previewEntry && previewEntry.signature === currentSignature ? previewEntry.preview : null;
 
-  const handleConfirmSave = async () => {
-    if (!order || !openedSnapshot || !matchedPreview || submitting || externalConflict) return;
-    const trimmedReason = reason.trim();
-    if (trimmedReason.length < 3) {
-      setSubmitError('Informe o motivo da alteração (mínimo 3 caracteres).');
-      return;
-    }
+  const executeEditRequest = async (attempt: PendingEditAttempt) => {
+    if (!order || submitting) return;
     setSubmitting(true);
     setSubmitError('');
     try {
@@ -522,26 +536,59 @@ export function OrderEditModal({
         previousTotalCents: number;
         newTotalCents: number;
         differenceCents: number;
+        replayed?: boolean;
       }>(`/orders/${order.id}/edit`, {
         method: 'POST',
         tenantId,
         storeId,
         body: JSON.stringify({
-          idempotencyKey: idempotencyRef.current.uuid,
-          expectedVersion: openedSnapshot.version,
-          expectedStatus: openedSnapshot.status,
-          expectedTotalCents: matchedPreview.newTotalCents,
-          reason: trimmedReason,
-          items: draftToEditLines(draft),
+          idempotencyKey: attempt.idempotencyKey,
+          expectedVersion: attempt.expectedVersion,
+          expectedStatus: attempt.expectedStatus,
+          expectedTotalCents: attempt.expectedTotalCents,
+          reason: attempt.reason,
+          items: attempt.items,
         }),
       });
+      setPendingAttempt(null);
       setSavedResult(res);
       await onSaved(order.id);
     } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : 'Não foi possível salvar a alteração.');
+      const msg = err instanceof Error ? err.message : 'Não foi possível salvar a alteração.';
+      if (isUncertainEditError(err)) {
+        setPendingAttempt({ ...attempt, lastError: msg });
+        setSubmitError('');
+      } else {
+        setPendingAttempt(null);
+        setSubmitError(msg);
+      }
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleConfirmSave = async () => {
+    if (!order || !openedSnapshot || !matchedPreview || submitting || externalConflict || pendingAttempt) return;
+    const trimmedReason = reason.trim();
+    if (trimmedReason.length < 3) {
+      setSubmitError('Informe o motivo da alteração (mínimo 3 caracteres).');
+      return;
+    }
+    const attempt: PendingEditAttempt = {
+      idempotencyKey: idempotencyRef.current.uuid,
+      expectedVersion: openedSnapshot.version,
+      expectedStatus: openedSnapshot.status,
+      expectedTotalCents: matchedPreview.newTotalCents,
+      reason: trimmedReason,
+      items: draftToEditLines(draft),
+      lastError: '',
+    };
+    await executeEditRequest(attempt);
+  };
+
+  const handleReconcilePendingAttempt = async () => {
+    if (!pendingAttempt || submitting) return;
+    await executeEditRequest(pendingAttempt);
   };
 
   const handleReprintEdit = async () => {
@@ -576,7 +623,7 @@ export function OrderEditModal({
     estimateDraftSubtotalCents(draft) + openedSnapshot.deliveryFeeCents - openedSnapshot.discountCents;
   const diffCents = matchedPreview?.differenceCents ?? newTotalCents - prevTotalCents;
   const hasBlockers = (matchedPreview?.blockers.length ?? 0) > 0;
-  const controlsLocked = submitting || reloadingOrder;
+  const controlsLocked = submitting || reloadingOrder || Boolean(pendingAttempt);
   const canSubmit =
     changed &&
     draft.length > 0 &&
@@ -633,7 +680,36 @@ export function OrderEditModal({
           </header>
 
           <div className="flex-1 space-y-4 overflow-y-auto p-5">
-            {externalConflict && !savedResult && (
+            {pendingAttempt && !savedResult && (
+              <div
+                role="alert"
+                data-testid="order-edit-uncertain-banner"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/50 bg-amber-500/10 p-3.5 text-xs text-amber-950 dark:text-amber-200"
+              >
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <div className="space-y-0.5">
+                    <p className="font-semibold">
+                      Resultado incerto: não foi possível confirmar se a alteração foi aplicada.
+                    </p>
+                    <p className="text-muted-foreground">
+                      {pendingAttempt.lastError || 'Falha de conexão durante o envio.'} Verifique o status da mesma alteração antes de editar novamente.
+                    </p>
+                  </div>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={submitting}
+                  onClick={() => void handleReconcilePendingAttempt()}
+                >
+                  {submitting && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
+                  Confirmar status da alteração
+                </Button>
+              </div>
+            )}
+
+            {externalConflict && !pendingAttempt && !savedResult && (
               <div
                 role="alert"
                 data-testid="order-edit-conflict-banner"
@@ -666,7 +742,7 @@ export function OrderEditModal({
                   <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600 dark:text-emerald-400" />
                   <div className="space-y-1 text-sm">
                     <p className="font-semibold text-emerald-900 dark:text-emerald-200">
-                      Pedido alterado com sucesso (Revisão #{savedResult.revisionNumber})
+                      Pedido alterado com sucesso (Revisão #{savedResult.revisionNumber}){savedResult.replayed ? ' · já aplicada anteriormente' : ''}
                     </p>
                     <p className="text-xs text-muted-foreground">
                       Total anterior: <b>{formatMoney(savedResult.previousTotalCents)}</b> · Novo total:{' '}
@@ -1096,7 +1172,7 @@ export function OrderEditModal({
 
           {!savedResult && !pickerMode && (
             <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-card px-5 py-3.5">
-              <Button type="button" variant="outline" disabled={controlsLocked} onClick={onClose}>
+              <Button type="button" variant="outline" disabled={submitting || reloadingOrder} onClick={onClose}>
                 Cancelar
               </Button>
               {!confirmStep ? (

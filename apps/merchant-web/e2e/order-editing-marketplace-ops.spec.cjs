@@ -700,3 +700,89 @@ test('Gestor Web: marketplace (99Food · #07284 + PedeHub #153), busca, discagem
   await resolveModal.getByRole('button', { name: 'Vincular item' }).click();
   await expect(resolveModal).toHaveCount(0);
 });
+test('Gestor Web: recuperação idempotente após falha de conexão (502 pós-commit) + polling sem duplicar revisão', async ({ page }) => {
+  const state = await setupHarness(page);
+  let committedRevisions = 0;
+  let committedKey = null;
+  let attempt = 0;
+
+  await page.route('**/api/orders/' + ORD_OWN + '/edit', async (route) => {
+    const body = route.request().postDataJSON();
+    state.editCalls.push(body);
+    attempt += 1;
+    if (attempt === 1) {
+      // Simula commit real no backend antes da resposta se perder (502)!
+      committedRevisions = 1;
+      committedKey = body.idempotencyKey;
+      state.ownOrder.commercial_version = 2;
+      state.ownOrder.subtotal_cents = body.expectedTotalCents;
+      state.ownOrder.total_cents = body.expectedTotalCents;
+      state.ownOrder.order_items = [
+        {
+          id: ITEM_GUARANA,
+          product_id: PROD_COCA,
+          variant_id: VAR_COCA,
+          item_kind: 'simple',
+          product_name: 'Coca-Cola 2 L',
+          variant_name: '2 L',
+          quantity: 1,
+          unit_price_cents: 1300,
+          extras_cents: 0,
+          total_cents: 1300,
+          order_item_modifiers: [],
+        },
+      ];
+      return route.fulfill({
+        status: 502,
+        json: { message: 'Falha de conexão após o envio' },
+      });
+    }
+    expect(body.idempotencyKey).toBe(committedKey);
+    expect(body.expectedVersion).toBe(1);
+    return route.fulfill({
+      json: {
+        orderId: ORD_OWN,
+        orderNumber: 218,
+        revisionNumber: committedRevisions,
+        version: 2,
+        previousTotalCents: 1000,
+        newTotalCents: body.expectedTotalCents,
+        differenceCents: body.expectedTotalCents - 1000,
+        replayed: true,
+      },
+    });
+  });
+
+  await page.goto('/orders');
+  await page.getByTestId('order-card-218').click();
+  await page.getByTestId('order-edit-button').click();
+
+  const dialog = page.getByRole('dialog', { name: 'Editar pedido #218' });
+  await expect(dialog).toBeVisible();
+
+  await dialog.getByRole('button', { name: 'Substituir' }).click();
+  await dialog.getByRole('button', { name: /Coca-Cola 2 L/ }).click();
+  await dialog.getByRole('button', { name: 'Confirmar alteração' }).click();
+
+  await dialog.locator('#order-edit-reason').fill('Troca com queda de rede');
+  await dialog.getByRole('button', { name: 'Revisar alteração' }).click();
+  await dialog.getByRole('button', { name: 'Confirmar alteração' }).click();
+
+  // Resultado incerto exibido; força polling que detecta a própria versão v2!
+  await expect(dialog.getByTestId('order-edit-uncertain-banner')).toBeVisible();
+  await expect(dialog.getByTestId('order-edit-conflict-banner')).toHaveCount(0);
+  const pollsBefore = state.ordersListCalls;
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect.poll(() => state.ordersListCalls, { timeout: 15000 }).toBeGreaterThan(pollsBefore);
+
+  // Banner incerto permanece ativo e controles de edição permanecem bloqueados
+  await expect(dialog.getByTestId('order-edit-uncertain-banner')).toBeVisible();
+  await expect(dialog.locator('#order-edit-reason')).toBeDisabled();
+
+  // Reconciliação idempotente envia a MESMA chave epayload congelados -> sucesso replayed:true
+  await dialog.getByRole('button', { name: 'Confirmar status da alteração' }).click();
+  await expect(dialog.getByText(/Revisão #1.*já aplicada anteriormente/)).toBeVisible();
+  expect(state.editCalls.length).toBe(2);
+  expect(state.editCalls[1].idempotencyKey).toBe(state.editCalls[0].idempotencyKey);
+  expect(committedRevisions).toBe(1);
+});

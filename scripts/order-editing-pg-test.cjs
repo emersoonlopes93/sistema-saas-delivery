@@ -484,6 +484,90 @@ const keep = (item, quantity = item.quantity, extra = {}) => ({ kind: 'keep', or
     assert.deepEqual(dup.map((d) => d.code), [0, 0], dup.map((d) => d.err).join('|'));
     assert.equal(Number(sql(`SELECT count(*) FROM public.order_revisions WHERE order_id=${q(o14)}`)), 1);
 
+    // 10b. P0 residual — (1) Pedido aceito SEM receita (nenhum consumption), ficha cadastrada depois,
+    //      inclusão de item B consumindo X, e remoção de A mantendo B NÃO pode devolver X de B!
+    const [pNoRec, vNoRec, recNoRec] = Array.from({ length: 3 }, randomUUID);
+    sql(`INSERT INTO public.catalog_products(id,tenant_id,category_id,name,status) VALUES(${q(pNoRec)},${q(T)},${q(CAT)},'Item Sem Ficha','active');
+         INSERT INTO public.catalog_variants(id,tenant_id,product_id,name,price_cents,active) VALUES(${q(vNoRec)},${q(T)},${q(pNoRec)},'Unica',900,true);`);
+    const oNoRec = randomUUID();
+    const itNoRec = randomUUID();
+    sql(`INSERT INTO public.orders(id,tenant_id,store_id,order_number,customer_name,customer_phone,fulfillment_type,operational_status,payment_method,payment_status,subtotal_cents,delivery_fee_cents,discount_cents,total_cents,source)
+         VALUES(${q(oNoRec)},${q(T)},${q(S)},9901,'Cliente Sem Ficha','11999990001','pickup','accepted','pix','pending',900,0,0,900,'storefront');
+         INSERT INTO public.order_items(id,tenant_id,order_id,product_id,product_name,variant_id,variant_name,quantity,unit_price_cents,extras_cents,total_cents,item_kind,checkout_line_index)
+         VALUES(${q(itNoRec)},${q(T)},${q(oNoRec)},${q(pNoRec)},'Item Sem Ficha',${q(vNoRec)},'Unica',1,900,0,900,'simple',0);`);
+    assert.equal(sql(`SELECT count(*) FROM public.order_inventory_consumptions WHERE order_id=${q(oNoRec)}`), '0', 'nenhum consumo inicial');
+    // Agora cadastra receita para Item A apontando para o MESMO ingrediente X (ING.coca)!
+    sql(`INSERT INTO public.inventory_recipes(id,tenant_id,target_type,variant_id) VALUES(${q(recNoRec)},${q(T)},'variant',${q(vNoRec)});
+         INSERT INTO public.inventory_recipe_items(tenant_id,recipe_id,ingredient_id,quantity_milli,unit) VALUES(${q(T)},${q(recNoRec)},${q(ING.coca)},2000,'g');`);
+    const cocaNoRec0 = balance(ING.coca);
+    // Adiciona Item B (Coca-Cola 2 L -> 1000g de ING.coca) mantendo Item A intacto.
+    edit(oNoRec, {
+      list: [keep(items(oNoRec)[0], 1), newSimple(P.coca, V.coca, 'Coca-Cola 2 L', '2 L', 1300, 1)],
+      total: 2200,
+      reason: 'Adicionar Coca mantendo item sem ficha',
+    }).run();
+    assert.equal(balance(ING.coca), cocaNoRec0 - 1000, 'baixou SOMENTE B (1000g), nunca A');
+    const provA = JSON.parse(sql(`SELECT to_jsonb(p) FROM public.order_item_inventory_consumptions p WHERE order_id=${q(oNoRec)} AND order_item_id=${q(itNoRec)}`));
+    assert.equal(provA.provenance_status, 'none', 'item A registrado explicitamente como sem consumo');
+    assert.equal(Number(provA.consumed_quantity), 0);
+    assert.deepEqual(provA.requirements_json, []);
+    // Remove A mantendo B: saldo de ING.coca NÃO pode mudar (não pode devolver o consumo de B!).
+    const itemBNoRec = items(oNoRec).find((i) => i.productName === 'Coca-Cola 2 L');
+    edit(oNoRec, {
+      list: [keep(itemBNoRec, 1)],
+      total: 1300,
+      reason: 'Remover item sem ficha mantendo Coca',
+    }).run();
+    assert.equal(balance(ING.coca), cocaNoRec0 - 1000, 'remover A não devolve estoque de B');
+    const consNoRec = JSON.parse(sql(`SELECT to_jsonb(c) FROM public.order_inventory_consumptions c WHERE order_id=${q(oNoRec)}`));
+    assert.equal(Number(consNoRec.snapshot_json[0].quantityMilli), 1000, 'snapshot ativo preserva B (1000g)');
+
+    // 10c. P0 residual — (2) Pedido legado com receitas PERMUTADAS mantendo agregado EXATAMENTE igual!
+    const oLeg = randomUUID();
+    const itLegA = randomUUID();
+    const itLegB = randomUUID();
+    sql(`INSERT INTO public.orders(id,tenant_id,store_id,order_number,customer_name,customer_phone,fulfillment_type,operational_status,payment_method,payment_status,subtotal_cents,delivery_fee_cents,discount_cents,total_cents,source)
+         VALUES(${q(oLeg)},${q(T)},${q(S)},9902,'Cliente Legado','11999990002','pickup','pending','pix','pending',2300,0,0,2300,'storefront');
+         INSERT INTO public.order_items(id,tenant_id,order_id,product_id,product_name,variant_id,variant_name,quantity,unit_price_cents,extras_cents,total_cents,item_kind,checkout_line_index)
+         VALUES(${q(itLegA)},${q(T)},${q(oLeg)},${q(P.guarana)},'Guaraná 2 L',${q(V.guarana)},'2 L',1,1000,0,1000,'simple',0),
+               (${q(itLegB)},${q(T)},${q(oLeg)},${q(P.coca)},'Coca-Cola 2 L',${q(V.coca)},'2 L',1,1300,0,1300,'simple',1);`);
+    sql(`SELECT public.transition_order_status(${q(T)},${q(S)},${q(oLeg)},${q(ACTOR)},'pending','accepted',NULL)`);
+    // Simula pedido legado pré-#98 apagando apenas as linhas de proveniência por item.
+    sql(`DELETE FROM public.order_item_inventory_consumptions WHERE order_id=${q(oLeg)}`);
+    // Permuta as receitas de Guaraná (X=1000g) e Coca (Y=1000g) no catálogo -> AGREGADO DO PEDIDO CONTINUA IDÊNTICO (X=1000g, Y=1000g)!
+    sql(`UPDATE public.inventory_recipe_items SET ingredient_id=${q(ING.coca)} WHERE recipe_id=${q(REC.guarana)};
+         UPDATE public.inventory_recipe_items SET ingredient_id=${q(ING.guarana)} WHERE recipe_id=${q(REC.coca)};`);
+    const legGuar0 = balance(ING.guarana);
+    const legCoca0 = balance(ING.coca);
+    const legMov0 = movements(oLeg);
+    // Edição somente de observação no legado: PERMITIDA.
+    edit(oLeg, {
+      list: [keep(items(oLeg)[0], 1, { notes: 'bem gelado' }), keep(items(oLeg)[1], 1)],
+      total: 2300,
+      reason: 'Apenas observação em legado',
+    }).run();
+    // Remover item legado OU alterar quantidade de item legado: BLOQUEADO (nunca reconstrói por agregado)!
+    const legVer = orderRow(oLeg).commercial_version;
+    fails(`SELECT public.edit_order(${q(T)},${q(S)},${q(oLeg)},${q(ACTOR)},${q(randomUUID())},${q(hash().slice(0, 64))},${legVer},'accepted','tentativa remover legado',${json({ expectedTotalCents: 1300, items: [keep(items(oLeg)[1], 1)] })})`, 'inventory_provenance_unavailable');
+    fails(`SELECT public.edit_order(${q(T)},${q(S)},${q(oLeg)},${q(ACTOR)},${q(randomUUID())},${q(hash().slice(0, 64))},${legVer},'accepted','tentativa qtd legado',${json({ expectedTotalCents: 3300, items: [keep(items(oLeg)[0], 2), keep(items(oLeg)[1], 1)] })})`, 'inventory_provenance_unavailable');
+    assert.equal(balance(ING.guarana), legGuar0, 'rollback preserva saldo guarana');
+    assert.equal(balance(ING.coca), legCoca0, 'rollback preserva saldo coca');
+    assert.equal(movements(oLeg), legMov0, 'rollback não gera movimentos');
+    assert.equal(sql(`SELECT count(*) FROM public.order_item_inventory_consumptions WHERE order_id=${q(oLeg)}`), '0', 'não fabrica histórico legado');
+    // Restaura receitas originais.
+    sql(`UPDATE public.inventory_recipe_items SET ingredient_id=${q(ING.guarana)} WHERE recipe_id=${q(REC.guarana)};
+         UPDATE public.inventory_recipe_items SET ingredient_id=${q(ING.coca)} WHERE recipe_id=${q(REC.coca)};`);
+
+    // 10d. P0 residual — Invariante de arredondamento fracionário na redução de pizza 1/2 (150g * 2 = 300g -> 1/2 = 150g).
+    const oFrac = makeOrder({ status: 'accepted', qty: 3 });
+    const fracG0 = balance(ING.guarana);
+    edit(oFrac, { list: [keep(items(oFrac)[0], 2)], total: 2000, reason: 'Redução fracionária 3->2' }).run();
+    edit(oFrac, { list: [keep(items(oFrac)[0], 1)], total: 1000, reason: 'Redução fracionária 2->1' }).run();
+    const fracRem = JSON.parse(sql(`SELECT to_jsonb(p) FROM public.order_item_inventory_consumptions p WHERE order_id=${q(oFrac)}`));
+    const fracSnap = JSON.parse(sql(`SELECT to_jsonb(c) FROM public.order_inventory_consumptions c WHERE order_id=${q(oFrac)}`));
+    assert.equal(Number(fracRem.requirements_json[0].quantityMilli), Number(fracSnap.snapshot_json[0].quantityMilli), 'soma ativa = proveniência');
+    assert.equal(balance(ING.guarana), fracG0 + 2000, 'devolução exata sem deriva');
+
     // 11. Segurança ACL/RLS das novas tabelas e funções (anon/authenticated bloqueados).
     assert.equal(
       sql(`SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace

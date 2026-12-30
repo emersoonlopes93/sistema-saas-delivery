@@ -71,6 +71,22 @@ interface ModifierGroup {
   options?: ModifierOption[];
 }
 
+type PendingEditAttempt = {
+  idempotencyKey: string;
+  expectedVersion: number;
+  expectedStatus: OrderOperationalStatus;
+  expectedTotalCents: number;
+  reason: string;
+  items: ReturnType<typeof draftToEditLines>;
+  lastError: string;
+};
+
+function isUncertainEditError(err: unknown): boolean {
+  const status = (err as { status?: number })?.status;
+  if (typeof status !== "number" || status === 0) return true;
+  return status === 408 || status === 429 || status >= 500;
+}
+
 function makeUuid(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
     return crypto.randomUUID();
@@ -129,11 +145,13 @@ export function OrderEditSheet({ open, order, canPrint = false, onClose, onSaved
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState("");
   const [confirmStep, setConfirmStep] = useState(false);
+  const [pendingAttempt, setPendingAttempt] = useState<PendingEditAttempt | null>(null);
   const [savedResult, setSavedResult] = useState<{
     revisionNumber: number;
     previousTotalCents: number;
     newTotalCents: number;
     differenceCents: number;
+    replayed?: boolean;
   } | null>(null);
   const [reprinting, setReprinting] = useState(false);
   const [reprintFeedback, setReprintFeedback] = useState("");
@@ -186,6 +204,7 @@ export function OrderEditSheet({ open, order, canPrint = false, onClose, onSaved
     setPreviewEntry(null);
     setPreviewError("");
     setSubmitError("");
+    setPendingAttempt(null);
     setSavedResult(null);
     setReprintFeedback("");
     setConfirmStep(false);
@@ -257,7 +276,7 @@ export function OrderEditSheet({ open, order, canPrint = false, onClose, onSaved
 
   useEffect(() => {
     previewAbortRef.current?.abort();
-    if (!open || !order || !openedSnapshot || draft.length === 0 || savedResult) {
+    if (!open || !order || !openedSnapshot || draft.length === 0 || savedResult || pendingAttempt) {
       setPreviewLoading(false);
       return;
     }
@@ -291,7 +310,7 @@ export function OrderEditSheet({ open, order, canPrint = false, onClose, onSaved
       controller.abort();
       clearTimeout(timer);
     };
-  }, [open, order?.id, openedSnapshot, draft, currentSignature, savedResult]);
+  }, [open, order?.id, openedSnapshot, draft, currentSignature, savedResult, pendingAttempt]);
 
   useEffect(() => {
     if (!pickerMode || products.length > 0) return;
@@ -449,13 +468,8 @@ export function OrderEditSheet({ open, order, canPrint = false, onClose, onSaved
   const matchedPreview =
     previewEntry && previewEntry.signature === currentSignature ? previewEntry.preview : null;
 
-  const handleConfirmSave = async () => {
-    if (!order || !openedSnapshot || !matchedPreview || submitting || externalConflict) return;
-    const trimmed = reason.trim();
-    if (trimmed.length < 3) {
-      setSubmitError("Informe o motivo da alteração (mínimo 3 caracteres).");
-      return;
-    }
+  const executeEditRequest = async (attempt: PendingEditAttempt) => {
+    if (!order || submitting) return;
     setSubmitting(true);
     setSubmitError("");
     try {
@@ -464,24 +478,57 @@ export function OrderEditSheet({ open, order, canPrint = false, onClose, onSaved
         previousTotalCents: number;
         newTotalCents: number;
         differenceCents: number;
+        replayed?: boolean;
       }>(`/orders/${order.id}/edit`, {
         method: "POST",
         body: {
-          idempotencyKey: idempotencyRef.current.uuid,
-          expectedVersion: openedSnapshot.version,
-          expectedStatus: openedSnapshot.status,
-          expectedTotalCents: matchedPreview.newTotalCents,
-          reason: trimmed,
-          items: draftToEditLines(draft),
+          idempotencyKey: attempt.idempotencyKey,
+          expectedVersion: attempt.expectedVersion,
+          expectedStatus: attempt.expectedStatus,
+          expectedTotalCents: attempt.expectedTotalCents,
+          reason: attempt.reason,
+          items: attempt.items,
         },
       });
+      setPendingAttempt(null);
       setSavedResult(res);
       await onSaved();
     } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : "Não foi possível salvar a alteração.");
+      const msg = err instanceof Error ? err.message : "Não foi possível salvar a alteração.";
+      if (isUncertainEditError(err)) {
+        setPendingAttempt({ ...attempt, lastError: msg });
+        setSubmitError("");
+      } else {
+        setPendingAttempt(null);
+        setSubmitError(msg);
+      }
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleConfirmSave = async () => {
+    if (!order || !openedSnapshot || !matchedPreview || submitting || externalConflict || pendingAttempt) return;
+    const trimmed = reason.trim();
+    if (trimmed.length < 3) {
+      setSubmitError("Informe o motivo da alteração (mínimo 3 caracteres).");
+      return;
+    }
+    const attempt: PendingEditAttempt = {
+      idempotencyKey: idempotencyRef.current.uuid,
+      expectedVersion: openedSnapshot.version,
+      expectedStatus: openedSnapshot.status,
+      expectedTotalCents: matchedPreview.newTotalCents,
+      reason: trimmed,
+      items: draftToEditLines(draft),
+      lastError: "",
+    };
+    await executeEditRequest(attempt);
+  };
+
+  const handleReconcilePendingAttempt = async () => {
+    if (!pendingAttempt || submitting) return;
+    await executeEditRequest(pendingAttempt);
   };
 
   const handleReprint = async () => {
@@ -514,7 +561,7 @@ export function OrderEditSheet({ open, order, canPrint = false, onClose, onSaved
     estimateDraftSubtotalCents(draft) + openedSnapshot.deliveryFeeCents - openedSnapshot.discountCents;
   const diff = matchedPreview?.differenceCents ?? newTotal - prevTotal;
   const hasBlockers = (matchedPreview?.blockers.length ?? 0) > 0;
-  const controlsLocked = submitting || reloadingOrder;
+  const controlsLocked = submitting || reloadingOrder || Boolean(pendingAttempt);
   const canSubmit =
     changed &&
     draft.length > 0 &&
@@ -571,12 +618,34 @@ export function OrderEditSheet({ open, order, canPrint = false, onClose, onSaved
                 </div>
               </div>
             </div>
-            <button type="button" disabled={controlsLocked} onClick={onClose} aria-label="Fechar" className="ds-icon-btn">
+            <button type="button" disabled={submitting || reloadingOrder} onClick={onClose} aria-label="Fechar" className="ds-icon-btn">
               <X size={18} />
             </button>
           </div>
 
-          {externalConflict && !savedResult && (
+          {pendingAttempt && !savedResult && (
+            <Message>
+              <div
+                data-testid="order-edit-uncertain-banner"
+                style={{ display: "flex", flexDirection: "column", gap: 8, width: "100%" }}
+              >
+                <span>
+                  <AlertTriangle size={14} /> <strong>Resultado incerto:</strong> não foi possível confirmar se a alteração foi aplicada.{" "}
+                  {pendingAttempt.lastError || "Falha de conexão durante o envio."}
+                </span>
+                <button
+                  type="button"
+                  className="compact-btn primary"
+                  disabled={submitting}
+                  onClick={() => void handleReconcilePendingAttempt()}
+                >
+                  {submitting ? "Verificando..." : "Confirmar status da alteração"}
+                </button>
+              </div>
+            </Message>
+          )}
+
+          {externalConflict && !pendingAttempt && !savedResult && (
             <Message error>
               <div style={{ display: "flex", flexDirection: "column", gap: 8, width: "100%" }}>
                 <span>
@@ -597,7 +666,7 @@ export function OrderEditSheet({ open, order, canPrint = false, onClose, onSaved
           {savedResult ? (
             <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
               <Message>
-                <CheckCircle2 size={16} /> Pedido alterado (Revisão #{savedResult.revisionNumber}) · Anterior:{" "}
+                <CheckCircle2 size={16} /> Pedido alterado (Revisão #{savedResult.revisionNumber}){savedResult.replayed ? " · já aplicada" : ""} · Anterior:{" "}
                 {money(savedResult.previousTotalCents)} · Novo: {money(savedResult.newTotalCents)}
               </Message>
               {reprintFeedback && <Message>{reprintFeedback}</Message>}
