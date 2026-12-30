@@ -1098,3 +1098,206 @@ test('concurrent burst serializes [sound -> voice] pairs strictly without overla
     }
   });
 });
+
+test('multi-controller mixed burst (OrdersPage.playNewOrderAlertForOrders + NotificationCenter.playOperationalNotificationAlert + playNewOrderAlert) shares tab serialization without overlap', async () => {
+  clearSharedInTabDedupeForTesting();
+  let activePhases = 0;
+  let maxConcurrentPhases = 0;
+  const timeline: string[] = [];
+
+  class SharedTrackedAudio {
+    src: string;
+    volume = 1;
+    onended: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    paused = false;
+    constructor(url: string) {
+      this.src = url;
+    }
+    async play() {
+      activePhases += 1;
+      if (activePhases > maxConcurrentPhases) maxConcurrentPhases = activePhases;
+      timeline.push(`start:${this.src}`);
+      setTimeout(() => {
+        if (!this.paused) {
+          activePhases -= 1;
+          timeline.push(`end:${this.src}`);
+          this.onended?.();
+        }
+      }, 25);
+    }
+    pause() {
+      if (!this.paused) {
+        this.paused = true;
+        if (activePhases > 0) activePhases -= 1;
+      }
+    }
+  }
+
+  let oscBatchTimer: ReturnType<typeof setTimeout> | null = null;
+  let oscBatchMaxEndSec = 0;
+
+  const audioStub = {
+    Audio: SharedTrackedAudio,
+    AudioContext: class {
+      state = 'running';
+      currentTime = 0;
+      destination = {};
+      async resume() {}
+      createOscillator() {
+        return {
+          type: 'sine',
+          frequency: { setValueAtTime() {} },
+          connect() {},
+          start: () => {
+            if (!oscBatchTimer) {
+              activePhases += 1;
+              if (activePhases > maxConcurrentPhases) maxConcurrentPhases = activePhases;
+              timeline.push('start:osc-sequence');
+            }
+          },
+          stop: (whenSec: number) => {
+            if (whenSec > oscBatchMaxEndSec) oscBatchMaxEndSec = whenSec;
+            if (oscBatchTimer) clearTimeout(oscBatchTimer);
+            const waitMs = Math.max(5, Math.floor(oscBatchMaxEndSec * 1000) - 5);
+            oscBatchTimer = setTimeout(() => {
+              oscBatchTimer = null;
+              oscBatchMaxEndSec = 0;
+              if (activePhases > 0) activePhases -= 1;
+              timeline.push('end:osc-sequence');
+            }, waitMs);
+          },
+        };
+      }
+      createGain() {
+        return {
+          gain: { setValueAtTime() {}, linearRampToValueAtTime() {}, exponentialRampToValueAtTime() {} },
+          connect() {},
+        };
+      }
+      async close() {}
+    },
+  };
+
+  await withFakeWindow(audioStub, async () => {
+    const prevAudio = (globalThis as Record<string, unknown>).Audio;
+    (globalThis as Record<string, unknown>).Audio = SharedTrackedAudio;
+    const sharedStorage = createMemoryStorage();
+    // Default useSharedInTabDedupe=true mirrors OrdersPage (orders/page.tsx) + NotificationCenter (notification-center.tsx)
+    const ordersPageCtrl = new OrderAlertController({
+      storage: sharedStorage,
+      speechAdapter: {
+        speak: async (text) => {
+          activePhases += 1;
+          if (activePhases > maxConcurrentPhases) maxConcurrentPhases = activePhases;
+          timeline.push(`start:tts:${text}`);
+          await new Promise((r) => setTimeout(r, 15));
+          activePhases -= 1;
+          timeline.push(`end:tts:${text}`);
+          return true;
+        },
+      },
+    });
+    const bellCtrl = new OrderAlertController({
+      storage: sharedStorage,
+      speechAdapter: {
+        speak: async (text) => {
+          activePhases += 1;
+          if (activePhases > maxConcurrentPhases) maxConcurrentPhases = activePhases;
+          timeline.push(`start:tts:${text}`);
+          await new Promise((r) => setTimeout(r, 15));
+          activePhases -= 1;
+          timeline.push(`end:tts:${text}`);
+          return true;
+        },
+      },
+    });
+
+    try {
+      const prefs = {
+        soundEnabled: true,
+        voiceEnabled: true,
+        repeatNewOrderUntilAccepted: false,
+        eventModes: {
+          'order.created': 'sound_and_voice' as const,
+          'courier.arrived_at_store': 'sound_and_voice' as const,
+        },
+      };
+      ordersPageCtrl.syncOperationalPreferences(prefs);
+      bellCtrl.syncOperationalPreferences(prefs);
+
+      const courierNotification = {
+        id: 'notif-courier-1',
+        tenantId: 't1',
+        storeId: 's1',
+        eventType: 'courier.arrived_at_store' as const,
+        origin: '99food' as const,
+        priority: 'high' as const,
+        orderId: null,
+        orderNumber: 410,
+        connectionId: null,
+        provider: null,
+        title: 'Entregador',
+        message: 'Chegou',
+        targetPath: '/orders',
+        idempotencyKey: 'idem-c1',
+        dedupeScopeKey: null,
+        operationalState: 'active' as const,
+        requiresAcknowledgment: false,
+        acknowledgedAt: null,
+        acknowledgedByUserId: null,
+        resolvedAt: null,
+        resolvedReason: null,
+        isRead: false,
+        readAt: null,
+        metadataSanitized: null,
+        occurredAt: '2026-12-30T01:00:00.000Z',
+        expiresAt: null,
+        createdAt: '2026-12-30T01:00:00.000Z',
+        updatedAt: '2026-12-30T01:00:00.000Z',
+      };
+      const duplicateOrderNotification = {
+        ...courierNotification,
+        id: 'notif-ord-77',
+        eventType: 'order.created' as const,
+        orderId: 'ord-77',
+        idempotencyKey: 'idem-o77',
+      };
+
+      // Concurrent mixed burst across BOTH controllers and ALL 3 entrypoints
+      const [resOrdersPage, resBellCourier, resBellDup, resLegacy] = await Promise.all([
+        ordersPageCtrl.playNewOrderAlertForOrders('t1', 's1', ['ord-77']),
+        bellCtrl.playOperationalNotificationAlert(courierNotification, { tenantId: 't1', storeId: 's1' }),
+        bellCtrl.playOperationalNotificationAlert(duplicateOrderNotification, { tenantId: 't1', storeId: 's1' }),
+        ordersPageCtrl.playNewOrderAlert('manual-order-88'),
+      ]);
+
+      assert.equal(resOrdersPage.played, true);
+      assert.equal(resBellCourier.played, true);
+      assert.equal(resBellCourier.spoke, true);
+      assert.equal(resBellDup.deduplicated, true);
+      assert.equal(resLegacy.played, true);
+      assert.equal(
+        maxConcurrentPhases,
+        1,
+        `Expected shared tab serialization across controllers (maxConcurrentPhases=1), got ${maxConcurrentPhases} (${timeline.join(', ')})`,
+      );
+
+      // Disposing ordersPageCtrl mid-playback cancels ONLY ordersPageCtrl without breaking bellCtrl
+      const pDisposed = ordersPageCtrl.playNewOrderAlertForOrders('t1', 's1', ['ord-99']);
+      ordersPageCtrl.dispose();
+      const pSurviving = bellCtrl.playOperationalNotificationAlert(
+        { ...courierNotification, id: 'notif-courier-2', idempotencyKey: 'idem-c2' },
+        { tenantId: 't1', storeId: 's1' },
+      );
+      const [, survivingRes] = await Promise.all([pDisposed, pSurviving]);
+      assert.equal(survivingRes.played, true);
+      assert.equal(survivingRes.spoke, true);
+    } finally {
+      ordersPageCtrl.dispose();
+      bellCtrl.dispose();
+      clearSharedInTabDedupeForTesting();
+      (globalThis as Record<string, unknown>).Audio = prevAudio;
+    }
+  });
+});

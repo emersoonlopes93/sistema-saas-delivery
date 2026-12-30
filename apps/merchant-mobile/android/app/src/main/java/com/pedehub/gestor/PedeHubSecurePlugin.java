@@ -44,6 +44,8 @@ public class PedeHubSecurePlugin extends Plugin {
     private static final Handler FOREGROUND_HANDLER = new Handler(Looper.getMainLooper());
     private static final BackgroundVoiceQueue<ForegroundAlertRequest> FOREGROUND_ALERT_QUEUE =
         new BackgroundVoiceQueue<>();
+    private String pausedReleasedContextKey = "";
+    private final java.util.Set<String> pausedReleasedEventIds = new java.util.LinkedHashSet<>();
 
     private static final class ForegroundAlertRequest {
         final String contextKey;
@@ -88,21 +90,27 @@ public class PedeHubSecurePlugin extends Plugin {
 
     private void stopOperationalAudio(boolean releaseUnplayedPendingClaims) {
         java.util.List<String> unplayed = FOREGROUND_ALERT_QUEUE.cancelAllAndCollectPending();
-        if (releaseUnplayedPendingClaims && vault != null && !unplayed.isEmpty()) {
-            synchronized (DISPLAY_LOCK) {
+        synchronized (DISPLAY_LOCK) {
+            if (releaseUnplayedPendingClaims && vault != null) {
                 try {
                     String alertRaw = vault.get("alert_binding");
-                    if (alertRaw != null) {
-                        String ctx = new JSONObject(alertRaw).optString("contextKey", "");
-                        if (!ctx.isEmpty()) {
-                            for (String pendingId : unplayed) {
-                                if (!pendingId.startsWith("preview:")) {
-                                    releaseClaim(vault, ctx, pendingId);
-                                }
+                    String ctx = alertRaw != null ? new JSONObject(alertRaw).optString("contextKey", "") : "";
+                    if (!ctx.isEmpty()) {
+                        if (!ctx.equals(pausedReleasedContextKey)) {
+                            pausedReleasedEventIds.clear();
+                            pausedReleasedContextKey = ctx;
+                        }
+                        for (String pendingId : unplayed) {
+                            if (pendingId != null && !pendingId.isEmpty() && !pendingId.startsWith("preview:")) {
+                                releaseClaim(vault, ctx, pendingId);
+                                pausedReleasedEventIds.add(pendingId);
                             }
                         }
                     }
                 } catch (Exception ignored) {}
+            } else {
+                pausedReleasedEventIds.clear();
+                pausedReleasedContextKey = "";
             }
         }
         if (alertPlayer != null) {
@@ -251,12 +259,16 @@ public class PedeHubSecurePlugin extends Plugin {
     @PluginMethod public void playOperationalAlert(PluginCall call) {
         getActivity().runOnUiThread(()->{
             synchronized(DISPLAY_LOCK){
+                boolean preview=call.getBoolean("preview",false);
+                String contextKey=call.getString("contextKey","");
+                String rawEventId=call.getString("eventId","");
                 try {
                     JSONObject binding=new JSONObject(vault.get("alert_binding"));
-                    boolean preview=call.getBoolean("preview",false);
-                    String contextKey=call.getString("contextKey","");
                     if((!preview && (displayBlocked || !binding.optBoolean("foregroundEnabled"))) || !MainActivity.resumed
                        || call.getInt("revision",-1)!=bindingRevision || !binding.optString("contextKey").equals(contextKey)) {
+                        if(!preview && !rawEventId.isEmpty() && !contextKey.isEmpty()){
+                            try { releaseClaim(vault, contextKey, rawEventId); } catch (Exception ignored) {}
+                        }
                         if(preview)call.reject("Alert context unavailable");
                         else {
                             JSObject dropped=new JSObject();dropped.put("accepted",false);dropped.put("status","dropped");
@@ -265,12 +277,14 @@ public class PedeHubSecurePlugin extends Plugin {
                         return;
                     }
                     String phrase=call.getString("phrase","");
-                    if(phrase.length()>160){call.reject("Invalid alert");return;}
+                    if(phrase.length()>160){
+                        if(!preview && !rawEventId.isEmpty() && !contextKey.isEmpty()){try{releaseClaim(vault,contextKey,rawEventId);}catch(Exception ignored){}}
+                        call.reject("Invalid alert");return;
+                    }
                     String eventType=call.getString("eventType","");
                     if(preview && !phrase.isEmpty() && eventType.isEmpty()) eventType="order.created";
                     int voiceRawRes=phrase.isEmpty()?0:voiceRawResForEvent(eventType);
                     if(preview && !phrase.isEmpty() && voiceRawRes==0 && !speechReady){call.reject("Voice unavailable");return;}
-                    String rawEventId=call.getString("eventId","");
                     String queueKey=preview ? ("preview:" + UUID.randomUUID()) : (!rawEventId.isEmpty() ? rawEventId : UUID.randomUUID().toString());
                     ForegroundAlertRequest req = new ForegroundAlertRequest(
                         contextKey,
@@ -294,7 +308,12 @@ public class PedeHubSecurePlugin extends Plugin {
                     res.put("accepted", enq.status == BackgroundVoiceQueue.EnqueueStatus.STARTED || enq.status == BackgroundVoiceQueue.EnqueueStatus.QUEUED);
                     res.put("status", enq.status.name().toLowerCase(Locale.ROOT));
                     call.resolve(res);
-                }catch(Exception ignored){call.reject("Operational audio unavailable");}
+                }catch(Exception ignored){
+                    if(!preview && !rawEventId.isEmpty() && !contextKey.isEmpty()){
+                        try { releaseClaim(vault, contextKey, rawEventId); } catch (Exception ignoredRelease) {}
+                    }
+                    call.reject("Operational audio unavailable");
+                }
             }
         });
     }
@@ -312,11 +331,22 @@ public class PedeHubSecurePlugin extends Plugin {
         catch(Exception e) { call.reject("Secure storage write failed"); }
     }
     @PluginMethod public void remove(PluginCall call) { try {vault.remove(call.getString("key"));call.resolve();}catch(Exception e){call.reject("Secure storage delete failed");} }
-    @PluginMethod public void clear(PluginCall call) { try {vault.clear();call.resolve();}catch(Exception e){call.reject("Secure storage clear failed");} }
+    @PluginMethod public void clear(PluginCall call) {
+        synchronized(DISPLAY_LOCK) {
+            pausedReleasedEventIds.clear();
+            pausedReleasedContextKey = "";
+        }
+        try {vault.clear();call.resolve();}catch(Exception e){call.reject("Secure storage clear failed");}
+    }
     @PluginMethod public void configureAlerts(PluginCall call) {
         synchronized(DISPLAY_LOCK) {
             try {
-                int revision=call.getInt("revision",0);if(revision<bindingRevision){call.resolve();return;}bindingRevision=revision;
+                int revision=call.getInt("revision",0);
+                if(revision<bindingRevision){
+                    JSObject stale=new JSObject();stale.put("releasedEventIds",new com.getcapacitor.JSArray());
+                    call.resolve(stale);return;
+                }
+                bindingRevision=revision;
                 boolean enabled=call.getBoolean("enabled",false);
                 if(!enabled) displayBlocked=true;
                 String context=call.getString("contextKey","");
@@ -324,9 +354,25 @@ public class PedeHubSecurePlugin extends Plugin {
                 boolean foregroundEnabled=enabled && call.getBoolean("foregroundEnabled",false);
                 JSONObject next=new JSONObject().put("contextKey",context).put("enabled",enabled).put("foregroundEnabled",foregroundEnabled);
                 vault.put("alert_binding",next.toString());
-                if(previous==null || !new JSONObject(previous).optString("contextKey").equals(context) || !enabled)
-                    { PedeHubMessagingService.cancelPendingVoice(); cancelOrderNotificationsOnly(); getActivity().runOnUiThread(this::stopOperationalAudio); }
-                foregroundAlertsReady=foregroundEnabled;displayBlocked=!enabled;call.resolve();
+                boolean switchedOrDisabled = previous==null || !new JSONObject(previous).optString("contextKey").equals(context) || !enabled;
+                if(switchedOrDisabled) {
+                    pausedReleasedEventIds.clear();
+                    pausedReleasedContextKey = "";
+                    PedeHubMessagingService.cancelPendingVoice();
+                    cancelOrderNotificationsOnly();
+                    getActivity().runOnUiThread(this::stopOperationalAudio);
+                }
+                foregroundAlertsReady=foregroundEnabled;displayBlocked=!enabled;
+                com.getcapacitor.JSArray releasedArr = new com.getcapacitor.JSArray();
+                if (!switchedOrDisabled && foregroundEnabled && MainActivity.resumed && !context.isEmpty() && context.equals(pausedReleasedContextKey)) {
+                    for (String releasedId : pausedReleasedEventIds) {
+                        releasedArr.put(releasedId);
+                    }
+                    pausedReleasedEventIds.clear();
+                }
+                JSObject res = new JSObject();
+                res.put("releasedEventIds", releasedArr);
+                call.resolve(res);
             }catch(Exception e){displayBlocked=true;foregroundAlertsReady=false;call.reject("Alert binding unavailable");}
         }
     }
@@ -334,6 +380,13 @@ public class PedeHubSecurePlugin extends Plugin {
         synchronized(DISPLAY_LOCK) {try {
             boolean claimed=claim(vault,call.getString("contextKey"),call.getString("eventId"));
             JSObject result=new JSObject();result.put("claimed",claimed);call.resolve(result);
+        }catch(Exception e){call.reject("Alert storage unavailable");}}
+    }
+    @PluginMethod public void releaseEventClaim(PluginCall call) {
+        synchronized(DISPLAY_LOCK) {try {
+            String ctx=call.getString("contextKey",""),ev=call.getString("eventId","");
+            if(!ctx.isEmpty() && !ev.isEmpty()) releaseClaim(vault,ctx,ev);
+            call.resolve();
         }catch(Exception e){call.reject("Alert storage unavailable");}}
     }
     static boolean claim(SecureVault vault,String context,String event) throws Exception {

@@ -1,18 +1,13 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Haptics } from "@capacitor/haptics";
 import { App } from "@capacitor/app";
-import {
-  DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES,
-  getOperationalVoiceAnnouncement,
-  resolveEventAlertBehavior,
-  type OperationalNotificationsFeedResponse,
-} from "@saas/contracts";
+import type { OperationalNotificationsFeedResponse } from "@saas/contracts";
 import { api, epoch } from "./client";
 import { browserTest, Native } from "./native";
 import { useSession } from "./session";
 import { getDevicePreferences, type DevicePreferences } from "./push";
-import { alertAllowed, AlertWindow } from "./alert-policy";
+import { AlertWindow, processForegroundAlertFeed } from "./alert-policy";
 
 let audio: AudioContext | undefined;
 function unlockSound() {
@@ -203,6 +198,8 @@ export function OperationalAlerts() {
   const windowState = useMemo(() => new AlertWindow(), [contextKey]);
   const [prefs, setPrefs] = useState<DevicePreferences>(),
     [foreground, setForeground] = useState(true);
+  const foregroundRef = useRef(true);
+  foregroundRef.current = foreground;
   useEffect(() => {
     let active = true;
     const captured = epoch.generation;
@@ -216,9 +213,10 @@ export function OperationalAlerts() {
     window.addEventListener("device-preferences-changed", load);
     const lifecycle = browserTest
       ? null
-      : App.addListener("appStateChange", ({ isActive }) =>
-          setForeground(isActive),
-        );
+      : App.addListener("appStateChange", ({ isActive }) => {
+          foregroundRef.current = isActive;
+          setForeground(isActive);
+        });
     return () => {
       active = false;
       window.removeEventListener("device-preferences-changed", load);
@@ -239,59 +237,25 @@ export function OperationalAlerts() {
   useEffect(() => {
     if (!prefs) return;
     const captured = epoch.generation;
-    const configure = browserTest
-      ? Promise.resolve()
-      : Native.configureAlerts({
-          contextKey,
-          enabled: prefs.alertsEnabled || prefs.consent,
-          foregroundEnabled: prefs.alertsEnabled,
-          revision: captured,
-        });
-    void configure
-      .then(async () => {
-        if (captured !== epoch.generation || !foreground || !feed.data) return;
-        const serverPrefs = {
-          ...DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES,
-          ...feed.data.preferences,
-        };
-        for (const n of [...feed.data.items].reverse()) {
-          if (
-            !windowState.take(n) ||
-            !prefs.alertsEnabled ||
-            !alertAllowed(n, serverPrefs)
-          )
-            continue;
-          const claimed = browserTest
-            ? true
-            : (await Native.claimEvent({ contextKey, eventId: n.id })).claimed;
-          if (!claimed || captured !== epoch.generation) continue;
-          const behavior = resolveEventAlertBehavior(n.eventType, serverPrefs);
-          const hasExplicitEventMode = Boolean(serverPrefs.eventModes?.[n.eventType]);
-          // Explicit per-event modes decouple sound and voice completely (voice_only never blocked by sound=false).
-          const sound = hasExplicitEventMode
-            ? behavior.sound
-            : prefs.sound && behavior.sound;
-          const phrase = behavior.voice
-            ? getOperationalVoiceAnnouncement(n.eventType, n.origin)
-            : null;
-          if (browserTest) {
-            if (sound) testAlertSound(serverPrefs.soundVolume, n.eventType);
-            if (phrase) testAlertVoice(phrase, serverPrefs.voiceVolume, n.eventType);
-          } else if (sound || phrase) {
-            const playRes = await Native.playOperationalAlert({contextKey, revision: captured, sound,
-              soundVolume: serverPrefs.soundVolume, phrase: phrase ?? "", voiceVolume: serverPrefs.voiceVolume, eventType: n.eventType, eventId: n.id}).catch(() => ({ accepted: false, status: "dropped" }));
-            if (playRes && !playRes.accepted && (playRes.status === "full" || playRes.status === "dropped")) {
-              windowState.untrack(n.id);
-              continue;
-            }
-          }
-          if (prefs.vibration) {
-            if (browserTest) navigator.vibrate?.(180);
-            else void Haptics.vibrate({ duration: 180 });
-          }
-        }
-      })
-      .catch(() => undefined);
+    void processForegroundAlertFeed({
+      contextKey,
+      capturedGeneration: captured,
+      getCurrentGeneration: () => epoch.generation,
+      isForeground: () => foregroundRef.current,
+      browserTest,
+      prefs,
+      feedData: feed.data,
+      windowState,
+      nativeBridge: Native,
+      onBrowserPlay: ({ sound, soundVolume, phrase, voiceVolume, eventType }) => {
+        if (sound) testAlertSound(soundVolume, eventType);
+        if (phrase) testAlertVoice(phrase, voiceVolume, eventType);
+      },
+      onVibrate: () => {
+        if (browserTest) navigator.vibrate?.(180);
+        else void Haptics.vibrate({ duration: 180 });
+      },
+    }).catch(() => undefined);
   }, [feed.data, prefs, foreground, contextKey, windowState]);
   return null;
 }

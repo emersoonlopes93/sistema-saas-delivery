@@ -82,24 +82,18 @@ public class PedeHubMessagingService extends FirebaseMessagingService {
     }
 
     static int toneRawResForEvent(String eventType) {
-        if (eventType == null) return R.raw.alert_chime;
-        switch (eventType) {
-            case "order.created": return R.raw.new_order;
-            case "courier.arrived_at_store": return R.raw.tone_courier_arrived;
-            case "order.canceled": return R.raw.tone_order_canceled;
-            case "order.ready": return R.raw.tone_order_ready;
-            case "order.acceptance_delayed": return R.raw.tone_order_acceptance_delayed;
-            case "order.preparation_delayed": return R.raw.tone_order_preparation_delayed;
-            case "courier.waiting_pickup_delayed": return R.raw.tone_courier_waiting_delayed;
-            case "integration.degraded": return R.raw.tone_integration_degraded;
-            case "integration.recovered": return R.raw.tone_integration_recovered;
-            case "printing.job_failed": return R.raw.tone_printing_failed;
-            case "inventory.low_stock":
-            case "inventory.out_of_stock":
-            case "inventory.negative_stock":
-            case "inventory.production_needed":
-            case "pricing.margin_below_target":
-            case "pricing.negative_contribution": return R.raw.tone_inventory_alert;
+        switch (NotificationDisplay.resolveToneResourceNameForEvent(eventType)) {
+            case "new_order": return R.raw.new_order;
+            case "tone_courier_arrived": return R.raw.tone_courier_arrived;
+            case "tone_order_canceled": return R.raw.tone_order_canceled;
+            case "tone_order_ready": return R.raw.tone_order_ready;
+            case "tone_order_acceptance_delayed": return R.raw.tone_order_acceptance_delayed;
+            case "tone_order_preparation_delayed": return R.raw.tone_order_preparation_delayed;
+            case "tone_courier_waiting_delayed": return R.raw.tone_courier_waiting_delayed;
+            case "tone_integration_degraded": return R.raw.tone_integration_degraded;
+            case "tone_integration_recovered": return R.raw.tone_integration_recovered;
+            case "tone_printing_failed": return R.raw.tone_printing_failed;
+            case "tone_inventory_alert": return R.raw.tone_inventory_alert;
             default: return R.raw.alert_chime;
         }
     }
@@ -424,7 +418,7 @@ public class PedeHubMessagingService extends FirebaseMessagingService {
                     return;
                 }
                 String channelId=data.get("channel");
-                if(channelId==null||!channelId.matches("orders_((new_order|courier|canceled|ready|delayed|degraded|recovered|inventory|alerts)_)?(sound|silent)_(vibrate|quiet)(_v2)?"))channelId="orders_silent_quiet";
+                if(channelId==null||!channelId.matches("orders_([a-z0-9_]+_)?(sound|silent)_(vibrate|quiet)(_v2)?"))channelId="orders_silent_quiet";
                 boolean sound=data.containsKey("sound")?"1".equals(data.get("sound")):channelId.contains("_sound_");
                 boolean vibrate=data.containsKey("vibrate")?"1".equals(data.get("vibrate")):channelId.contains("_vibrate");
                 boolean voice="1".equals(data.get("voice"));
@@ -440,7 +434,7 @@ public class PedeHubMessagingService extends FirebaseMessagingService {
                     boolean targetVibrate=vibrate;
                     Uri preservedCustomSound=null;
                     if(sound){
-                        for(String legacyId:NotificationDisplay.legacySoundChannelIds(vibrate)){
+                        for(String legacyId:NotificationDisplay.legacySoundChannelIds(eventType,vibrate)){
                             NotificationChannel legacy=manager.getNotificationChannel(legacyId);
                             if(legacy!=null){
                                 Uri legacySound=legacy.getSound();

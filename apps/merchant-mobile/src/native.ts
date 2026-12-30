@@ -10,12 +10,16 @@ export const Native = registerPlugin<{
     enabled: boolean;
     foregroundEnabled?: boolean;
     revision: number;
-  }): Promise<void>;
+  }): Promise<{ releasedEventIds?: string[] } | void>;
   playOperationalAlert(options: {contextKey:string; revision:number; sound:boolean; soundVolume:number; phrase:string; voiceVolume:number; eventType?:string; eventId?:string; preview?:boolean}): Promise<{ accepted?: boolean; status?: string } | void>;
   claimEvent(options: {
     contextKey: string;
     eventId: string;
   }): Promise<{ claimed: boolean }>;
+  releaseEventClaim(options: {
+    contextKey: string;
+    eventId: string;
+  }): Promise<void>;
   theme(options: { dark: boolean }): Promise<void>;
   pushEnable(): Promise<{ token: string }>;
   pushRefresh(): Promise<{ token: string }>;

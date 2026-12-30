@@ -222,11 +222,13 @@ export type OrderAlertControllerOptions = {
   repeatIntervalMsOverride?: number;
 };
 
-// Coordena dedupe imediato entre instâncias na mesma aba (OrdersPage + NotificationCenter)
+// Coordena dedupe imediato e fila única de reprodução entre instâncias na mesma aba (OrdersPage + NotificationCenter)
 const sharedInTabPlayedKeys = new Map<string, number>();
+let sharedInTabPlaybackChain: Promise<void> = Promise.resolve();
 
 export function clearSharedInTabDedupeForTesting(): void {
   sharedInTabPlayedKeys.clear();
+  sharedInTabPlaybackChain = Promise.resolve();
 }
 
 export function clampSoundVolume(value: unknown, fallback = DEFAULT_ORDER_CENTER_PREFERENCES.soundVolume): number {
@@ -1037,6 +1039,7 @@ export class OrderAlertController {
   private readonly tabId: string;
   private readonly storageOverride: StorageLike | null | undefined;
   private readonly inTabPlayedKeys: Map<string, number> | null;
+  private readonly useSharedPlayback: boolean;
   private readonly nowFn: () => number;
   private readonly repeatIntervalMsOverride?: number;
   private speechAdapter: SpeechPlaybackAdapter | null;
@@ -1059,6 +1062,7 @@ export class OrderAlertController {
       options?.useSharedInTabDedupe === false
         ? new Map<string, number>()
         : sharedInTabPlayedKeys;
+    this.useSharedPlayback = options?.useSharedInTabDedupe !== false;
     this.nowFn = options?.nowMs ?? (() => Date.now());
     this.repeatIntervalMsOverride = options?.repeatIntervalMsOverride;
     this.speechAdapter =
@@ -1251,7 +1255,11 @@ export class OrderAlertController {
         resolveResult(cancelledValue);
       }
     };
-    this.playbackChain = this.playbackChain.then(run, run);
+    if (this.useSharedPlayback) {
+      sharedInTabPlaybackChain = sharedInTabPlaybackChain.then(run, run);
+    } else {
+      this.playbackChain = this.playbackChain.then(run, run);
+    }
     return out;
   }
 
@@ -1403,11 +1411,12 @@ export class OrderAlertController {
     return { played: true, state: 'ready' };
   }
 
-  async playEventTone(
+  private async playEventToneDirect(
     eventType: OperationalNotificationEventType,
     profileOverride?: AlertSoundProfile,
+    capturedEpoch = this.playbackEpoch,
   ): Promise<{ played: boolean; state: OrderAlertAudioState }> {
-    if (!this.enabled) {
+    if (!this.enabled || this.disposed || this.playbackEpoch !== capturedEpoch) {
       return { played: false, state: this.getAudioState() };
     }
     if (
@@ -1428,8 +1437,29 @@ export class OrderAlertController {
     if (!unlocked) {
       return { played: false, state: 'blocked' };
     }
-    await this.playToneSequence(ctx, eventType, profileOverride ?? this.operationalPrefs.soundProfile);
-    return { played: true, state: 'ready' };
+    if (this.disposed || this.playbackEpoch !== capturedEpoch) {
+      return { played: false, state: this.getAudioState() };
+    }
+    await this.playToneSequence(
+      ctx,
+      eventType,
+      profileOverride ?? this.operationalPrefs.soundProfile,
+      capturedEpoch,
+    );
+    return { played: !this.disposed && this.playbackEpoch === capturedEpoch, state: 'ready' };
+  }
+
+  async playEventTone(
+    eventType: OperationalNotificationEventType,
+    profileOverride?: AlertSoundProfile,
+  ): Promise<{ played: boolean; state: OrderAlertAudioState }> {
+    if (!this.enabled) {
+      return { played: false, state: this.getAudioState() };
+    }
+    return this.runSerializedPlayback(
+      (capturedEpoch) => this.playEventToneDirect(eventType, profileOverride, capturedEpoch),
+      { played: false, state: this.getAudioState() },
+    );
   }
 
   disable(): { enabled: false; state: OrderAlertAudioState } {
@@ -1523,8 +1553,8 @@ export class OrderAlertController {
           }
         }
         let fallbackPlayed = false;
-        if (!spoke && next.fallbackEventType && this.enabled) {
-          const fallbackTone = await this.playEventTone(next.fallbackEventType);
+        if (!spoke && next.fallbackEventType && this.enabled && !this.disposed) {
+          const fallbackTone = await this.playEventToneDirect(next.fallbackEventType);
           fallbackPlayed = fallbackTone.played;
         }
         next.resolve({ spoke, fallbackPlayed });
@@ -1593,9 +1623,9 @@ export class OrderAlertController {
           return;
         }
         void this.runSerializedPlayback(
-          async () => {
+          async (capturedEpoch) => {
             if (!this.enabled || isAlertSnoozed(this.operationalPrefs.snoozedUntil, this.nowFn())) return;
-            await this.playEventTone('order.created', this.operationalPrefs.soundProfile);
+            await this.playEventToneDirect('order.created', this.operationalPrefs.soundProfile, capturedEpoch);
           },
           undefined,
         );
@@ -1666,14 +1696,36 @@ export class OrderAlertController {
     if (!this.tryClaimCrossTabDedupe(dedupeKey)) {
       return { played: false, state: 'ready', deduplicated: true };
     }
-    await this.playToneSequence(ctx, 'order.created', this.operationalPrefs.soundProfile);
-    if (this.operationalPrefs.voiceEnabled) {
-      const phrase = getOperationalVoiceAnnouncement('order.created');
-      if (phrase) {
-        void this.enqueueVoiceAnnouncement(phrase, { eventType: 'order.created' });
-      }
-    }
-    return { played: true, state: 'ready', deduplicated: false };
+    return this.runSerializedPlayback(
+      async (capturedEpoch) => {
+        if (
+          this.disposed ||
+          this.playbackEpoch !== capturedEpoch ||
+          !this.enabled ||
+          !this.operationalPrefs.newOrderSoundEnabled ||
+          isAlertSnoozed(this.operationalPrefs.snoozedUntil, this.nowFn())
+        ) {
+          return { played: false, state: this.getAudioState(), deduplicated: false };
+        }
+        const toneRes = await this.playEventToneDirect(
+          'order.created',
+          this.operationalPrefs.soundProfile,
+          capturedEpoch,
+        );
+        if (
+          this.operationalPrefs.voiceEnabled &&
+          !this.disposed &&
+          this.playbackEpoch === capturedEpoch
+        ) {
+          const phrase = getOperationalVoiceAnnouncement('order.created');
+          if (phrase) {
+            await this.enqueueVoiceAnnouncement(phrase, { eventType: 'order.created' });
+          }
+        }
+        return { played: toneRes.played, state: toneRes.state, deduplicated: false };
+      },
+      { played: false, state: this.getAudioState(), deduplicated: false },
+    );
   }
 
   async playNewOrderAlertForOrders(
@@ -1696,40 +1748,57 @@ export class OrderAlertController {
       return { played: false, state: this.getAudioState(), deduplicated: true };
     }
 
-    const behavior = resolveEventAlertBehavior('order.created', this.operationalPrefs);
-    const hasExplicit = Boolean(this.operationalPrefs.eventModes?.['order.created']);
-    const soundAllowed = hasExplicit
-      ? behavior.sound
-      : this.enabled && behavior.sound;
-    const voiceAllowed = hasExplicit
-      ? behavior.voice
-      : this.operationalPrefs.voiceEnabled && behavior.voice;
-
-    let played = false;
-    let currentState = this.getAudioState();
-
-    if (soundAllowed) {
-      const toneResult = await this.playEventTone('order.created', this.operationalPrefs.soundProfile);
-      played = toneResult.played;
-      currentState = toneResult.state;
-      if (this.operationalPrefs.repeatNewOrderUntilAccepted) {
-        for (const orderId of unclaimedOrderIds) {
-          this.scheduleOrderRepeat(orderId);
+    return this.runSerializedPlayback(
+      async (capturedEpoch) => {
+        if (
+          this.disposed ||
+          this.playbackEpoch !== capturedEpoch ||
+          isAlertSnoozed(this.operationalPrefs.snoozedUntil, this.nowFn())
+        ) {
+          return { played: false, state: this.getAudioState(), deduplicated: false };
         }
-      }
-    }
+        const behavior = resolveEventAlertBehavior('order.created', this.operationalPrefs);
+        const hasExplicit = Boolean(this.operationalPrefs.eventModes?.['order.created']);
+        const soundAllowed = hasExplicit ? behavior.sound : this.enabled && behavior.sound;
+        const voiceAllowed = hasExplicit
+          ? behavior.voice
+          : this.operationalPrefs.voiceEnabled && behavior.voice;
 
-    if (voiceAllowed) {
-      const phrase = getOperationalVoiceAnnouncement('order.created');
-      if (phrase) {
-        await this.enqueueVoiceAnnouncement(phrase, {
-          eventType: 'order.created',
-          fallbackEventType: !played && soundAllowed ? 'order.created' : undefined,
-        });
-      }
-    }
+        let played = false;
+        let currentState = this.getAudioState();
 
-    return { played, state: currentState, deduplicated: false };
+        if (soundAllowed) {
+          const toneResult = await this.playEventToneDirect(
+            'order.created',
+            this.operationalPrefs.soundProfile,
+            capturedEpoch,
+          );
+          played = toneResult.played;
+          currentState = toneResult.state;
+          if (this.disposed || this.playbackEpoch !== capturedEpoch) {
+            return { played, state: currentState, deduplicated: false };
+          }
+          if (this.operationalPrefs.repeatNewOrderUntilAccepted) {
+            for (const orderId of unclaimedOrderIds) {
+              this.scheduleOrderRepeat(orderId);
+            }
+          }
+        }
+
+        if (voiceAllowed && !this.disposed && this.playbackEpoch === capturedEpoch) {
+          const phrase = getOperationalVoiceAnnouncement('order.created');
+          if (phrase) {
+            await this.enqueueVoiceAnnouncement(phrase, {
+              eventType: 'order.created',
+              fallbackEventType: !played && soundAllowed ? 'order.created' : undefined,
+            });
+          }
+        }
+
+        return { played, state: currentState, deduplicated: false };
+      },
+      { played: false, state: this.getAudioState(), deduplicated: false },
+    );
   }
 
   async playOperationalNotificationAlert(
@@ -1792,9 +1861,10 @@ export class OrderAlertController {
         let played = false;
         let state = this.getAudioState();
         if (liveSoundAllowed) {
-          const toneResult = await this.playEventTone(
+          const toneResult = await this.playEventToneDirect(
             notification.eventType,
             this.operationalPrefs.soundProfile,
+            capturedEpoch,
           );
           played = toneResult.played;
           state = toneResult.state;

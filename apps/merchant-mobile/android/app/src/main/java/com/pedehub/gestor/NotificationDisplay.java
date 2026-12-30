@@ -20,27 +20,35 @@ final class NotificationDisplay {
             return false;
         }
     }
-    static String resolveToneGroupForEvent(String eventType) {
-        if (eventType == null) return "alerts";
+    /** Canonical 1-to-1 sound resource basename per event. Two events share a channel iff they share this exact resource. */
+    static String resolveToneResourceNameForEvent(String eventType) {
+        if (eventType == null) return "alert_chime";
         switch (eventType) {
             case "order.created": return "new_order";
-            case "courier.arrived_at_store": return "courier";
-            case "order.canceled": return "canceled";
-            case "order.ready": return "ready";
-            case "order.acceptance_delayed":
-            case "order.preparation_delayed":
-            case "courier.waiting_pickup_delayed": return "delayed";
-            case "integration.degraded":
-            case "printing.job_failed": return "degraded";
-            case "integration.recovered": return "recovered";
+            case "courier.arrived_at_store": return "tone_courier_arrived";
+            case "order.canceled": return "tone_order_canceled";
+            case "order.ready": return "tone_order_ready";
+            case "order.acceptance_delayed": return "tone_order_acceptance_delayed";
+            case "order.preparation_delayed": return "tone_order_preparation_delayed";
+            case "courier.waiting_pickup_delayed": return "tone_courier_waiting_delayed";
+            case "integration.degraded": return "tone_integration_degraded";
+            case "integration.recovered": return "tone_integration_recovered";
+            case "printing.job_failed": return "tone_printing_failed";
             case "inventory.low_stock":
             case "inventory.out_of_stock":
             case "inventory.negative_stock":
             case "inventory.production_needed":
             case "pricing.margin_below_target":
-            case "pricing.negative_contribution": return "inventory";
-            default: return "alerts";
+            case "pricing.negative_contribution": return "tone_inventory_alert";
+            default: return "alert_chime";
         }
+    }
+
+    static String resolveToneGroupForEvent(String eventType) {
+        String res = resolveToneResourceNameForEvent(eventType);
+        if ("new_order".equals(res)) return "new_order";
+        if ("alert_chime".equals(res)) return "alerts";
+        return res.startsWith("tone_") ? res.substring(5) : res;
     }
 
     static String resolveNotificationChannelId(String eventType, boolean sound, boolean vibrate) {
@@ -53,9 +61,35 @@ final class NotificationDisplay {
         return resolveNotificationChannelId("order.created", sound, vibrate);
     }
 
-    static String[] legacySoundChannelIds(boolean vibrate) {
+    static String[] legacySoundChannelIds(String eventType, boolean vibrate) {
         String vib = vibrate ? "vibrate" : "quiet";
-        return new String[] { "orders_sound_" + vib + "_v2", "orders_sound_" + vib };
+        if ("order.acceptance_delayed".equals(eventType)
+            || "order.preparation_delayed".equals(eventType)
+            || "courier.waiting_pickup_delayed".equals(eventType)) {
+            return new String[] {
+                "orders_delayed_sound_" + vib,
+                "orders_alerts_sound_" + vib,
+                "orders_sound_" + vib + "_v2",
+                "orders_sound_" + vib
+            };
+        }
+        if ("integration.degraded".equals(eventType) || "printing.job_failed".equals(eventType)) {
+            return new String[] {
+                "orders_degraded_sound_" + vib,
+                "orders_alerts_sound_" + vib,
+                "orders_sound_" + vib + "_v2",
+                "orders_sound_" + vib
+            };
+        }
+        return new String[] {
+            "orders_alerts_sound_" + vib,
+            "orders_sound_" + vib + "_v2",
+            "orders_sound_" + vib
+        };
+    }
+
+    static String[] legacySoundChannelIds(boolean vibrate) {
+        return legacySoundChannelIds(null, vibrate);
     }
 
     static long backgroundVoiceDelayMs(String eventType, boolean afterTone) {
