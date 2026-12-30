@@ -90,4 +90,41 @@ public class BackgroundVoiceQueueTest {
         assertNotNull(third);
         assertEquals("ev-3", third.eventId);
     }
+
+    @Test
+    public void distinguishesStartedQueuedDedupedAndFullOnBurstOfTenPlusEventsAndPauseRecovery() {
+        BackgroundVoiceQueue<String> queue = new BackgroundVoiceQueue<>();
+
+        BackgroundVoiceQueue.EnqueueResult<String> r0 = queue.enqueueWithResult("ev-0", "0");
+        assertEquals(BackgroundVoiceQueue.EnqueueStatus.STARTED, r0.status);
+        assertNotNull(r0.entry);
+
+        // Duplicate of active event
+        BackgroundVoiceQueue.EnqueueResult<String> dup = queue.enqueueWithResult("ev-0", "0");
+        assertEquals(BackgroundVoiceQueue.EnqueueStatus.DEDUPED, dup.status);
+
+        // Fill all 8 pending slots (items 1..8 -> QUEUED)
+        for (int i = 1; i <= BackgroundVoiceQueue.MAX_QUEUE_SIZE; i++) {
+            BackgroundVoiceQueue.EnqueueResult<String> ri = queue.enqueueWithResult("ev-" + i, String.valueOf(i));
+            assertEquals(BackgroundVoiceQueue.EnqueueStatus.QUEUED, ri.status);
+            assertNull(ri.entry);
+        }
+
+        // Items 9 and 10 (10th and 11th simultaneous events) must report FULL so caller releases claim!
+        assertEquals(BackgroundVoiceQueue.EnqueueStatus.FULL, queue.enqueueWithResult("ev-9", "9").status);
+        assertEquals(BackgroundVoiceQueue.EnqueueStatus.FULL, queue.enqueueWithResult("ev-10", "10").status);
+
+        // Pause cancels queue and returns ONLY unplayed pending IDs (ev-1..ev-8), NOT ev-0 which already started
+        java.util.List<String> unplayed = queue.cancelAllAndCollectPending();
+        assertEquals(BackgroundVoiceQueue.MAX_QUEUE_SIZE, unplayed.size());
+        assertFalse(unplayed.contains("ev-0"));
+        assertTrue(unplayed.contains("ev-1"));
+        assertTrue(unplayed.contains("ev-8"));
+
+        // Re-entering foreground starts a fresh epoch; late completion of ev-0 must NOT touch new active item
+        BackgroundVoiceQueue.EnqueueResult<String> resumed = queue.enqueueWithResult("ev-1", "1");
+        assertEquals(BackgroundVoiceQueue.EnqueueStatus.STARTED, resumed.status);
+        assertNull(queue.completeAndNext("ev-0", r0.entry.contextEpoch));
+        assertTrue(queue.isPlaying());
+    }
 }

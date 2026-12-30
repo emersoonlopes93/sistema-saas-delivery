@@ -81,6 +81,23 @@ public class PedeHubMessagingService extends FirebaseMessagingService {
         });
     }
 
+    static int toneRawResForEvent(String eventType) {
+        switch (NotificationDisplay.resolveToneResourceNameForEvent(eventType)) {
+            case "new_order": return R.raw.new_order;
+            case "tone_courier_arrived": return R.raw.tone_courier_arrived;
+            case "tone_order_canceled": return R.raw.tone_order_canceled;
+            case "tone_order_ready": return R.raw.tone_order_ready;
+            case "tone_order_acceptance_delayed": return R.raw.tone_order_acceptance_delayed;
+            case "tone_order_preparation_delayed": return R.raw.tone_order_preparation_delayed;
+            case "tone_courier_waiting_delayed": return R.raw.tone_courier_waiting_delayed;
+            case "tone_integration_degraded": return R.raw.tone_integration_degraded;
+            case "tone_integration_recovered": return R.raw.tone_integration_recovered;
+            case "tone_printing_failed": return R.raw.tone_printing_failed;
+            case "tone_inventory_alert": return R.raw.tone_inventory_alert;
+            default: return R.raw.alert_chime;
+        }
+    }
+
     static int voiceRawResForEvent(String eventType) {
         if ("order.created".equals(eventType)) return R.raw.merchant_audio_new_order;
         if ("order.acceptance_delayed".equals(eventType)) return R.raw.merchant_audio_new_order_need_confirm;
@@ -224,7 +241,7 @@ public class PedeHubMessagingService extends FirebaseMessagingService {
             completeOnce.run();
         };
         watchdogHolder[0] = watchdog;
-        long delayMs = req.afterTone ? 600L : 0L;
+        long delayMs = NotificationDisplay.backgroundVoiceDelayMs(req.eventType, req.afterTone);
         MAIN_HANDLER.postDelayed(watchdog, delayMs + VOICE_WATCHDOG_MS);
         MAIN_HANDLER.postDelayed(() -> {
             synchronized (PedeHubSecurePlugin.DISPLAY_LOCK) {
@@ -400,22 +417,49 @@ public class PedeHubMessagingService extends FirebaseMessagingService {
                     PedeHubSecurePlugin.instance.emit(event,generation,installation,false);
                     return;
                 }
+                String channelId=data.get("channel");
+                if(channelId==null||!channelId.matches("orders_([a-z0-9_]+_)?(sound|silent)_(vibrate|quiet)(_v2)?"))channelId="orders_silent_quiet";
+                boolean sound=data.containsKey("sound")?"1".equals(data.get("sound")):channelId.contains("_sound_");
+                boolean vibrate=data.containsKey("vibrate")?"1".equals(data.get("vibrate")):channelId.contains("_vibrate");
+                boolean voice="1".equals(data.get("voice"));
                 String eventType=data.get("eventType");
                 String origin=data.get("origin");
-                String channelId=data.get("channel");
-                if(channelId==null||!channelId.matches("orders_(sound|silent)_(vibrate|quiet)"))channelId="orders_silent_quiet";
-                boolean sound=data.containsKey("sound")?"1".equals(data.get("sound")):channelId.startsWith("orders_sound_");
-                boolean vibrate=data.containsKey("vibrate")?"1".equals(data.get("vibrate")):channelId.endsWith("_vibrate");
-                boolean voice="1".equals(data.get("voice"));
-                channelId="orders_"+(sound?"sound":"silent")+"_"+(vibrate?"vibrate":"quiet");
+                channelId=NotificationDisplay.resolveNotificationChannelId(eventType, sound, vibrate);
 
                 NotificationManager manager=(NotificationManager)getSystemService(Context.NOTIFICATION_SERVICE);
                 if(manager==null)return;
-                NotificationChannel channel=new NotificationChannel(channelId,"Pedidos "+(sound?"com som":"silenciosos")+(vibrate?" e vibração":""),NotificationManager.IMPORTANCE_HIGH);
-                channel.enableVibration(vibrate);
-                channel.setVibrationPattern(vibrate?new long[]{0,180,100,180}:new long[]{0});
-                channel.setSound(sound?Uri.parse("android.resource://"+getPackageName()+"/"+R.raw.new_order):null,new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION).build());
-                manager.createNotificationChannel(channel);
+                if(manager.getNotificationChannel(channelId)==null){
+                    int targetImportance=NotificationManager.IMPORTANCE_HIGH;
+                    boolean targetHasSound=sound;
+                    boolean targetVibrate=vibrate;
+                    Uri preservedCustomSound=null;
+                    if(sound){
+                        for(String legacyId:NotificationDisplay.legacySoundChannelIds(eventType,vibrate)){
+                            NotificationChannel legacy=manager.getNotificationChannel(legacyId);
+                            if(legacy!=null){
+                                Uri legacySound=legacy.getSound();
+                                int effective=NotificationDisplay.resolveEffectiveChannelImportance(legacy.getImportance(),legacySound!=null,NotificationManager.IMPORTANCE_HIGH);
+                                targetImportance=Math.min(targetImportance,effective);
+                                if(effective==NotificationManager.IMPORTANCE_NONE || legacySound==null){
+                                    targetHasSound=false;
+                                } else if(preservedCustomSound==null && NotificationDisplay.shouldPreserveLegacyCustomSound(legacySound.toString(),getPackageName())){
+                                    preservedCustomSound=legacySound;
+                                }
+                                targetVibrate=NotificationDisplay.resolveEffectiveVibration(true,legacy.shouldVibrate(),targetVibrate);
+                            }
+                        }
+                    }
+                    String channelLabel=sound
+                        ?("order.created".equals(eventType)?"Novos pedidos com som":"Alertas de "+genericTitleForEvent(eventType))
+                        :"Pedidos silenciosos";
+                    NotificationChannel channel=new NotificationChannel(channelId,channelLabel+(targetVibrate?" e vibração":""),targetImportance);
+                    channel.enableVibration(targetVibrate);
+                    channel.setVibrationPattern(targetVibrate?new long[]{0,180,100,180}:new long[]{0});
+                    int soundRes=toneRawResForEvent(eventType);
+                    Uri finalSound=!targetHasSound?null:(preservedCustomSound!=null?preservedCustomSound:Uri.parse("android.resource://"+getPackageName()+"/"+soundRes));
+                    channel.setSound(finalSound,new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION).build());
+                    manager.createNotificationChannel(channel);
+                }
 
                 Intent intent=new Intent(this,MainActivity.class)
                     .putExtra("eventId",event)

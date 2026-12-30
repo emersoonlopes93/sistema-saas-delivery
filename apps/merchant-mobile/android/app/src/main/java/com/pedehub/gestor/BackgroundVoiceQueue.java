@@ -38,22 +38,45 @@ final class BackgroundVoiceQueue<T> {
         return contextEpoch == capturedEpoch;
     }
 
-    /** Enqueues a voice alert without invalidating already queued/playing events. Returns item to start immediately, or null if queued/deduped. */
-    synchronized Entry<T> enqueue(String eventId, T payload) {
+    enum EnqueueStatus {
+        STARTED,
+        QUEUED,
+        DEDUPED,
+        FULL
+    }
+
+    static final class EnqueueResult<T> {
+        final EnqueueStatus status;
+        final Entry<T> entry;
+
+        EnqueueResult(EnqueueStatus status, Entry<T> entry) {
+            this.status = status;
+            this.entry = entry;
+        }
+    }
+
+    /** Enqueues an alert distinguishing STARTED, QUEUED, DEDUPED, and FULL (overflow). */
+    synchronized EnqueueResult<T> enqueueWithResult(String eventId, T payload) {
         if (eventId == null || eventId.isEmpty() || activeOrQueuedIds.contains(eventId)) {
-            return null;
+            return new EnqueueResult<>(EnqueueStatus.DEDUPED, null);
         }
         if (pending.size() >= MAX_QUEUE_SIZE) {
-            return null;
+            return new EnqueueResult<>(EnqueueStatus.FULL, null);
         }
         Entry<T> entry = new Entry<>(eventId, contextEpoch, payload);
         activeOrQueuedIds.add(eventId);
         if (current == null) {
             current = entry;
-            return entry;
+            return new EnqueueResult<>(EnqueueStatus.STARTED, entry);
         }
         pending.addLast(entry);
-        return null;
+        return new EnqueueResult<>(EnqueueStatus.QUEUED, null);
+    }
+
+    /** Enqueues a voice alert without invalidating already queued/playing events. Returns item to start immediately, or null if queued/deduped/full. */
+    synchronized Entry<T> enqueue(String eventId, T payload) {
+        EnqueueResult<T> res = enqueueWithResult(eventId, payload);
+        return res.status == EnqueueStatus.STARTED ? res.entry : null;
     }
 
     /** Completes the active alert and returns the next queued alert to start, or null if idle. */
@@ -76,12 +99,22 @@ final class BackgroundVoiceQueue<T> {
         return null;
     }
 
-    /** Invalidates the active context (logout, store switch, revoked binding, token rotation) and clears all pending alerts. */
-    synchronized long cancelAll() {
+    /** Invalidates the active context (logout, store switch, revoked binding, token rotation) and returns unplayed pending event IDs. */
+    synchronized java.util.List<String> cancelAllAndCollectPending() {
         contextEpoch++;
+        java.util.List<String> unplayed = new java.util.ArrayList<>(pending.size());
+        for (Entry<T> item : pending) {
+            unplayed.add(item.eventId);
+        }
         pending.clear();
         activeOrQueuedIds.clear();
         current = null;
+        return unplayed;
+    }
+
+    /** Invalidates the active context (logout, store switch, revoked binding, token rotation) and clears all pending alerts. */
+    synchronized long cancelAll() {
+        cancelAllAndCollectPending();
         return contextEpoch;
     }
 

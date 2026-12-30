@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { classifyAuthError, isInvalidSessionError, isSessionExpiringSoon } from "./runtime.ts";
-import { alertAllowed } from "./alert-policy.ts";
+import { AlertWindow, alertAllowed, processForegroundAlertFeed, type ForegroundAlertNativeBridge } from "./alert-policy.ts";
 import { formatCep } from "./settings/settings-logic.ts";
 import {
   DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES,
@@ -96,4 +96,339 @@ test("client.ts keeps renewed session on mutation 401 without replaying or loggi
   assert.match(src, /refreshFlight = new SingleFlight<SessionRefreshResult>\(\)/);
   assert.match(src, /return force \? refreshFlight\.run\(runCheck\) : runCheck\(\)/);
   assert.match(src, /"session_refreshed"/);
+});
+
+test("new_order.wav is 3-5s identical across mobile/android/web and non-order.created events do not route to R.raw.new_order", async () => {
+  const { readFileSync } = await import("node:fs");
+  const mobileWav = readFileSync(new URL("../public/sounds/new_order.wav", import.meta.url));
+  const rawWav = readFileSync(new URL("../android/app/src/main/res/raw/new_order.wav", import.meta.url));
+  const webWav = readFileSync(new URL("../../merchant-web/public/sounds/new_order.wav", import.meta.url));
+  assert.equal(mobileWav.equals(rawWav), true);
+  assert.equal(mobileWav.equals(webWav), true);
+  const byteRate = mobileWav.readUInt32LE(28);
+  const durSec = (mobileWav.length - 44) / byteRate;
+  assert.ok(durSec >= 3.0 && durSec <= 5.0, `Expected 3-5s WAV, got ${durSec}s`);
+
+  const chimeWav = readFileSync(new URL("../android/app/src/main/res/raw/alert_chime.wav", import.meta.url));
+  const chimeDur = (chimeWav.length - 44) / chimeWav.readUInt32LE(28);
+  assert.ok(chimeDur > 0.2 && chimeDur <= 1.5, `Expected short chime WAV, got ${chimeDur}s`);
+
+  for (const toneFile of [
+    "tone_courier_arrived.wav",
+    "tone_order_canceled.wav",
+    "tone_order_ready.wav",
+    "tone_order_acceptance_delayed.wav",
+    "tone_order_preparation_delayed.wav",
+    "tone_courier_waiting_delayed.wav",
+    "tone_integration_degraded.wav",
+    "tone_integration_recovered.wav",
+    "tone_printing_failed.wav",
+    "tone_inventory_alert.wav",
+  ]) {
+    const buf = readFileSync(new URL(`../android/app/src/main/res/raw/${toneFile}`, import.meta.url));
+    const dur = (buf.length - 44) / buf.readUInt32LE(28);
+    assert.ok(dur > 0.2 && dur <= 1.5, `Expected short event WAV ${toneFile}, got ${dur}s`);
+  }
+
+  const alertsSrc = readFileSync(new URL("./alerts.tsx", import.meta.url), "utf8");
+  const policySrc = readFileSync(new URL("./alert-policy.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(alertsSrc, /setTimeout\(resolve,\s*550\)/);
+  assert.match(alertsSrc, /eventType === "order\.created"/);
+  assert.match(alertsSrc, /MAX_VOICE_DURATION_MS = 12000/);
+  assert.match(alertsSrc, /MOBILE_EVENT_SPECIFIC_TONES/);
+  assert.match(policySrc, /windowState\.untrack\(n\.id\)/);
+
+  const pluginSrc = readFileSync(
+    new URL("../android/app/src/main/java/com/pedehub/gestor/PedeHubSecurePlugin.java", import.meta.url),
+    "utf8",
+  );
+  assert.match(pluginSrc, /toneRawResForEvent/);
+  assert.match(pluginSrc, /FOREGROUND_ALERT_QUEUE/);
+  assert.match(pluginSrc, /enqueueWithResult/);
+});
+
+test("integrated foreground flow recovers unplayed queued/dropped/full alerts across pause/resume without replaying started item or leaking across contexts", async () => {
+  const MAX_PENDING = 8;
+  const nativeSeen = new Set<string>();
+  let activeContext = "";
+  let bindingEnabled = false;
+  let foregroundReady = false;
+  let revision = 0;
+  let currentPlaying: string | null = null;
+  const pendingQueue: string[] = [];
+  let pausedContext = "";
+  const pausedReleased = new Set<string>();
+  const startedHistory: string[] = [];
+  let forceDropNextPlay = false;
+
+  const mockNative: ForegroundAlertNativeBridge & {
+    simulatePause: () => void;
+    drainAllActive: () => void;
+  } = {
+    async configureAlerts(opts) {
+      if (opts.revision < revision) return { releasedEventIds: [] };
+      revision = opts.revision;
+      const switchedOrDisabled = !activeContext || activeContext !== opts.contextKey || !opts.enabled;
+      activeContext = opts.contextKey;
+      bindingEnabled = opts.enabled;
+      foregroundReady = Boolean(opts.enabled && opts.foregroundEnabled);
+      if (switchedOrDisabled) {
+        pausedReleased.clear();
+        pausedContext = "";
+        currentPlaying = null;
+        pendingQueue.length = 0;
+      }
+      const releasedEventIds: string[] = [];
+      if (!switchedOrDisabled && foregroundReady && activeContext && activeContext === pausedContext) {
+        for (const id of pausedReleased) releasedEventIds.push(id);
+        pausedReleased.clear();
+      }
+      return { releasedEventIds };
+    },
+    async claimEvent({ contextKey, eventId }) {
+      if (!bindingEnabled || contextKey !== activeContext) return { claimed: false };
+      const key = `${contextKey}:${eventId}`;
+      if (nativeSeen.has(key)) return { claimed: false };
+      nativeSeen.add(key);
+      return { claimed: true };
+    },
+    async releaseEventClaim({ contextKey, eventId }) {
+      nativeSeen.delete(`${contextKey}:${eventId}`);
+    },
+    async playOperationalAlert(opts) {
+      const id = opts.eventId ?? "";
+      if (
+        forceDropNextPlay ||
+        !foregroundReady ||
+        opts.revision !== revision ||
+        opts.contextKey !== activeContext
+      ) {
+        forceDropNextPlay = false;
+        if (id && opts.contextKey) nativeSeen.delete(`${opts.contextKey}:${id}`);
+        return { accepted: false, status: "dropped" };
+      }
+      if (currentPlaying === id || pendingQueue.includes(id)) {
+        return { accepted: false, status: "deduped" };
+      }
+      if (currentPlaying === null) {
+        currentPlaying = id;
+        startedHistory.push(`${opts.contextKey}:${id}`);
+        return { accepted: true, status: "started" };
+      }
+      if (pendingQueue.length >= MAX_PENDING) {
+        nativeSeen.delete(`${opts.contextKey}:${id}`);
+        return { accepted: false, status: "full" };
+      }
+      pendingQueue.push(id);
+      return { accepted: true, status: "queued" };
+    },
+    simulatePause() {
+      foregroundReady = false;
+      if (activeContext) {
+        if (pausedContext !== activeContext) {
+          pausedReleased.clear();
+          pausedContext = activeContext;
+        }
+        for (const pendingId of pendingQueue) {
+          nativeSeen.delete(`${activeContext}:${pendingId}`);
+          pausedReleased.add(pendingId);
+        }
+      }
+      currentPlaying = null;
+      pendingQueue.length = 0;
+    },
+    drainAllActive() {
+      while (pendingQueue.length > 0) {
+        const nextId = pendingQueue.shift()!;
+        currentPlaying = nextId;
+        startedHistory.push(`${activeContext}:${nextId}`);
+      }
+      currentPlaying = null;
+    },
+  };
+
+  const baseTs = Date.parse("2026-12-30T01:00:00.000Z");
+  const mkItem = (id: string, offsetMs: number): OperationalNotificationRecord => ({
+    id,
+    tenantId: "t1",
+    storeId: "s1",
+    eventType: "order.created",
+    origin: "storefront",
+    priority: "high",
+    orderId: `ord-${id}`,
+    orderNumber: 1,
+    connectionId: null,
+    provider: null,
+    title: "Novo pedido",
+    message: "Pedido",
+    targetPath: "/orders",
+    idempotencyKey: `idem-${id}`,
+    dedupeScopeKey: null,
+    operationalState: "active",
+    requiresAcknowledgment: false,
+    acknowledgedAt: null,
+    acknowledgedByUserId: null,
+    resolvedAt: null,
+    resolvedReason: null,
+    isRead: false,
+    readAt: null,
+    metadataSanitized: null,
+    occurredAt: new Date(baseTs + offsetMs).toISOString(),
+    expiresAt: null,
+    createdAt: new Date(baseTs + offsetMs).toISOString(),
+    updatedAt: new Date(baseTs + offsetMs).toISOString(),
+  });
+
+  const prefs = { alertsEnabled: true, consent: true, sound: true, vibration: false };
+  let isFg = true;
+  let gen = 1;
+  const winS1 = new AlertWindow(baseTs);
+
+  const activeServerPrefs = {
+    ...DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES,
+    soundEnabled: true,
+    voiceEnabled: true,
+  };
+
+  // 1. Pause/resume recovery: 4 events arrive (ev-0 starts, ev-1..ev-3 queue), then pause!
+  const feed4 = {
+    items: [mkItem("ev-3", 300), mkItem("ev-2", 200), mkItem("ev-1", 100), mkItem("ev-0", 10)],
+    preferences: activeServerPrefs,
+  };
+  await processForegroundAlertFeed({
+    contextKey: "u1:t1:s1",
+    capturedGeneration: gen,
+    getCurrentGeneration: () => gen,
+    isForeground: () => isFg,
+    browserTest: false,
+    prefs,
+    feedData: feed4,
+    windowState: winS1,
+    nativeBridge: mockNative,
+  });
+  assert.deepEqual(startedHistory, ["u1:t1:s1:ev-0"]);
+
+  // Simulate app pause before ev-1..ev-3 could start
+  isFg = false;
+  mockNative.simulatePause();
+
+  // Simulate app resume in same store context u1:t1:s1 -> ev-0 NOT replayed, ev-1..ev-3 recovered!
+  isFg = true;
+  await processForegroundAlertFeed({
+    contextKey: "u1:t1:s1",
+    capturedGeneration: gen,
+    getCurrentGeneration: () => gen,
+    isForeground: () => isFg,
+    browserTest: false,
+    prefs,
+    feedData: feed4,
+    windowState: winS1,
+    nativeBridge: mockNative,
+  });
+  mockNative.drainAllActive();
+  assert.deepEqual(startedHistory, [
+    "u1:t1:s1:ev-0",
+    "u1:t1:s1:ev-1",
+    "u1:t1:s1:ev-2",
+    "u1:t1:s1:ev-3",
+  ]);
+
+  // 2. Rejection (dropped) right after claimEvent releases BOTH native claim and AlertWindow so next poll plays it
+  forceDropNextPlay = true;
+  const feedRace = {
+    items: [mkItem("ev-race", 500), ...feed4.items],
+    preferences: activeServerPrefs,
+  };
+  await processForegroundAlertFeed({
+    contextKey: "u1:t1:s1",
+    capturedGeneration: gen,
+    getCurrentGeneration: () => gen,
+    isForeground: () => isFg,
+    browserTest: false,
+    prefs,
+    feedData: feedRace,
+    windowState: winS1,
+    nativeBridge: mockNative,
+  });
+  assert.equal(winS1.has("ev-race"), false);
+  assert.equal(nativeSeen.has("u1:t1:s1:ev-race"), false);
+
+  await processForegroundAlertFeed({
+    contextKey: "u1:t1:s1",
+    capturedGeneration: gen,
+    getCurrentGeneration: () => gen,
+    isForeground: () => isFg,
+    browserTest: false,
+    prefs,
+    feedData: feedRace,
+    windowState: winS1,
+    nativeBridge: mockNative,
+  });
+  mockNative.drainAllActive();
+  assert.equal(startedHistory.includes("u1:t1:s1:ev-race"), true);
+
+  // 3. Burst of 11 simultaneous new events (b0..b10): b9 & b10 hit FULL, then recover on next poll
+  const burst11 = Array.from({ length: 11 }, (_, idx) => mkItem(`b-${idx}`, 1000 + idx * 10)).reverse();
+  const feed11 = { items: burst11, preferences: activeServerPrefs };
+  await processForegroundAlertFeed({
+    contextKey: "u1:t1:s1",
+    capturedGeneration: gen,
+    getCurrentGeneration: () => gen,
+    isForeground: () => isFg,
+    browserTest: false,
+    prefs,
+    feedData: feed11,
+    windowState: winS1,
+    nativeBridge: mockNative,
+  });
+  assert.equal(winS1.has("b-9"), false);
+  assert.equal(winS1.has("b-10"), false);
+  mockNative.drainAllActive();
+  await processForegroundAlertFeed({
+    contextKey: "u1:t1:s1",
+    capturedGeneration: gen,
+    getCurrentGeneration: () => gen,
+    isForeground: () => isFg,
+    browserTest: false,
+    prefs,
+    feedData: feed11,
+    windowState: winS1,
+    nativeBridge: mockNative,
+  });
+  mockNative.drainAllActive();
+  for (let idx = 0; idx < 11; idx++) {
+    assert.equal(
+      startedHistory.filter((x) => x === `u1:t1:s1:b-${idx}`).length,
+      1,
+      `Expected b-${idx} to play exactly once`,
+    );
+  }
+
+  // 4. Context switch after pause does NOT leak paused IDs from s1 into s2
+  const feedLeak = {
+    items: [mkItem("leak-1", 3000), mkItem("leak-0", 2900)],
+    preferences: activeServerPrefs,
+  };
+  await processForegroundAlertFeed({
+    contextKey: "u1:t1:s1",
+    capturedGeneration: gen,
+    getCurrentGeneration: () => gen,
+    isForeground: () => isFg,
+    browserTest: false,
+    prefs,
+    feedData: feedLeak,
+    windowState: winS1,
+    nativeBridge: mockNative,
+  });
+  mockNative.simulatePause();
+  gen += 1;
+  const winS2 = new AlertWindow(baseTs + 5000);
+  const cfgS2 = await mockNative.configureAlerts({
+    contextKey: "u1:t1:s2",
+    enabled: true,
+    foregroundEnabled: true,
+    revision: gen,
+  });
+  assert.deepEqual(cfgS2?.releasedEventIds ?? [], []);
+  assert.equal(winS2.has("leak-1"), false);
 });

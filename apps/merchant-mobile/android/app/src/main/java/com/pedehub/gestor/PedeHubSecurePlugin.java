@@ -7,10 +7,15 @@ import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
 import android.media.MediaPlayer;
+import android.os.Handler;
+import android.os.Looper;
 import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
 import androidx.core.app.ActivityCompat;
 import androidx.core.app.NotificationManagerCompat;
 import java.util.Locale;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
@@ -34,73 +39,288 @@ public class PedeHubSecurePlugin extends Plugin {
     private TextToSpeech speech;
     private boolean speechReady;
     static volatile boolean foregroundAlertsReady;
+    private static final long FOREGROUND_TONE_MAX_MS = 5_000L;
+    private static final long FOREGROUND_VOICE_WATCHDOG_MS = 12_000L;
+    private static final Handler FOREGROUND_HANDLER = new Handler(Looper.getMainLooper());
+    private static final BackgroundVoiceQueue<ForegroundAlertRequest> FOREGROUND_ALERT_QUEUE =
+        new BackgroundVoiceQueue<>();
+    private String pausedReleasedContextKey = "";
+    private final java.util.Set<String> pausedReleasedEventIds = new java.util.LinkedHashSet<>();
+
+    private static final class ForegroundAlertRequest {
+        final String contextKey;
+        final String eventId;
+        final String eventType;
+        final boolean sound;
+        final float soundVolume;
+        final String phrase;
+        final int voiceRawRes;
+        final float voiceVolume;
+        final boolean preview;
+        final int revision;
+
+        ForegroundAlertRequest(
+            String contextKey,
+            String eventId,
+            String eventType,
+            boolean sound,
+            float soundVolume,
+            String phrase,
+            int voiceRawRes,
+            float voiceVolume,
+            boolean preview,
+            int revision
+        ) {
+            this.contextKey = contextKey;
+            this.eventId = eventId;
+            this.eventType = eventType;
+            this.sound = sound;
+            this.soundVolume = soundVolume;
+            this.phrase = phrase;
+            this.voiceRawRes = voiceRawRes;
+            this.voiceVolume = voiceVolume;
+            this.preview = preview;
+            this.revision = revision;
+        }
+    }
+
     private void stopOperationalAudio() {
-        if(alertPlayer!=null){alertPlayer.release();alertPlayer=null;}
-        if(speech!=null)speech.stop();
+        stopOperationalAudio(false);
     }
-    private void speakAlert(String phrase, float volume, boolean preview) {
-        if(!speechReady || phrase.isEmpty() || speech==null || !MainActivity.resumed || (!preview && !foregroundAlertsReady))return;
-        android.os.Bundle params=new android.os.Bundle();
-        params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME,volume);
-        speech.speak(phrase,TextToSpeech.QUEUE_ADD,params,java.util.UUID.randomUUID().toString());
+
+    private void stopOperationalAudio(boolean releaseUnplayedPendingClaims) {
+        java.util.List<String> unplayed = FOREGROUND_ALERT_QUEUE.cancelAllAndCollectPending();
+        synchronized (DISPLAY_LOCK) {
+            if (releaseUnplayedPendingClaims && vault != null) {
+                try {
+                    String alertRaw = vault.get("alert_binding");
+                    String ctx = alertRaw != null ? new JSONObject(alertRaw).optString("contextKey", "") : "";
+                    if (!ctx.isEmpty()) {
+                        if (!ctx.equals(pausedReleasedContextKey)) {
+                            pausedReleasedEventIds.clear();
+                            pausedReleasedContextKey = ctx;
+                        }
+                        for (String pendingId : unplayed) {
+                            if (pendingId != null && !pendingId.isEmpty() && !pendingId.startsWith("preview:")) {
+                                releaseClaim(vault, ctx, pendingId);
+                                pausedReleasedEventIds.add(pendingId);
+                            }
+                        }
+                    }
+                } catch (Exception ignored) {}
+            } else {
+                pausedReleasedEventIds.clear();
+                pausedReleasedContextKey = "";
+            }
+        }
+        if (alertPlayer != null) {
+            try { alertPlayer.release(); } catch (Exception ignored) {}
+            alertPlayer = null;
+        }
+        if (speech != null) {
+            try { speech.setOnUtteranceProgressListener(null); speech.stop(); } catch (Exception ignored) {}
+        }
     }
+
     private static float volume(Double value) {return value==null?0.8f:(float)Math.max(0,Math.min(1,value));}
+
+    private static int toneRawResForEvent(String eventType) {
+        return PedeHubMessagingService.toneRawResForEvent(eventType);
+    }
+
     private static int voiceRawResForEvent(String eventType) {
         if ("order.created".equals(eventType)) return R.raw.merchant_audio_new_order;
         if ("order.acceptance_delayed".equals(eventType)) return R.raw.merchant_audio_new_order_need_confirm;
         if ("courier.arrived_at_store".equals(eventType)) return R.raw.merchant_audio_courier_arrived_online_payment;
         return 0;
     }
-    private void playVoiceAfterTone(int voiceRawRes, String phrase, float voiceVolume, boolean preview, int revision) {
-        if (revision != bindingRevision || !MainActivity.resumed || (!preview && !foregroundAlertsReady)) return;
-        if (voiceRawRes != 0) {
-            if (alertPlayer != null) { alertPlayer.release(); alertPlayer = null; }
-            alertPlayer = MediaPlayer.create(getContext(), voiceRawRes);
-            if (alertPlayer != null) {
-                alertPlayer.setVolume(voiceVolume, voiceVolume);
-                alertPlayer.setOnCompletionListener(player -> {
-                    if (alertPlayer == player) { player.release(); alertPlayer = null; }
-                });
-                alertPlayer.start();
+
+    private void finishForegroundEntry(BackgroundVoiceQueue.Entry<ForegroundAlertRequest> entry) {
+        BackgroundVoiceQueue.Entry<ForegroundAlertRequest> next = FOREGROUND_ALERT_QUEUE.completeAndNext(entry.eventId, entry.contextEpoch);
+        if (next != null) startForegroundEntry(next);
+    }
+
+    private void startForegroundEntry(BackgroundVoiceQueue.Entry<ForegroundAlertRequest> entry) {
+        ForegroundAlertRequest req = entry.payload;
+        final long capturedEpoch = entry.contextEpoch;
+        final AtomicBoolean settled = new AtomicBoolean(false);
+        final Runnable[] entryWatchdog = new Runnable[1];
+        final Runnable clearEntryWatchdog = () -> {
+            if (entryWatchdog[0] != null) {
+                FOREGROUND_HANDLER.removeCallbacks(entryWatchdog[0]);
+                entryWatchdog[0] = null;
+            }
+        };
+        final Runnable completeOnce = () -> {
+            if (!settled.compareAndSet(false, true)) return;
+            clearEntryWatchdog.run();
+            if (FOREGROUND_ALERT_QUEUE.isEpochValid(capturedEpoch)) {
+                finishForegroundEntry(entry);
+            }
+        };
+
+        Runnable playVoice = () -> {
+            if (settled.get() || !FOREGROUND_ALERT_QUEUE.isEpochValid(capturedEpoch)
+                || req.revision != bindingRevision || !MainActivity.resumed || (!req.preview && !foregroundAlertsReady)) {
+                completeOnce.run();
                 return;
             }
+            if (req.phrase.isEmpty()) {
+                completeOnce.run();
+                return;
+            }
+            clearEntryWatchdog.run();
+            entryWatchdog[0] = () -> {
+                if (!FOREGROUND_ALERT_QUEUE.isEpochValid(capturedEpoch) || settled.get()) return;
+                if (alertPlayer != null) { try { alertPlayer.release(); } catch (Exception ignored) {} alertPlayer = null; }
+                if (speech != null) { try { speech.setOnUtteranceProgressListener(null); speech.stop(); } catch (Exception ignored) {} }
+                completeOnce.run();
+            };
+            FOREGROUND_HANDLER.postDelayed(entryWatchdog[0], FOREGROUND_VOICE_WATCHDOG_MS);
+
+            if (req.voiceRawRes != 0) {
+                try {
+                    if (alertPlayer != null) { alertPlayer.release(); alertPlayer = null; }
+                    final MediaPlayer voicePlayer = MediaPlayer.create(getContext(), req.voiceRawRes);
+                    if (voicePlayer != null) {
+                        alertPlayer = voicePlayer;
+                        voicePlayer.setVolume(req.voiceVolume, req.voiceVolume);
+                        voicePlayer.setOnCompletionListener(player -> {
+                            if (FOREGROUND_ALERT_QUEUE.isEpochValid(capturedEpoch) && alertPlayer == player) alertPlayer = null;
+                            try { player.release(); } catch (Exception ignored) {}
+                            completeOnce.run();
+                        });
+                        voicePlayer.setOnErrorListener((player, what, extra) -> {
+                            if (FOREGROUND_ALERT_QUEUE.isEpochValid(capturedEpoch) && alertPlayer == player) alertPlayer = null;
+                            try { player.release(); } catch (Exception ignored) {}
+                            completeOnce.run();
+                            return true;
+                        });
+                        voicePlayer.start();
+                        return;
+                    }
+                } catch (Exception ignored) {}
+            }
+
+            if (!speechReady || speech == null) {
+                completeOnce.run();
+                return;
+            }
+            final String utteranceId = UUID.randomUUID().toString();
+            speech.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                @Override public void onStart(String id) {}
+                @Override public void onDone(String id) {
+                    if (utteranceId.equals(id)) FOREGROUND_HANDLER.post(completeOnce);
+                }
+                @Override public void onError(String id) {
+                    if (utteranceId.equals(id)) FOREGROUND_HANDLER.post(completeOnce);
+                }
+            });
+            android.os.Bundle params = new android.os.Bundle();
+            params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, req.voiceVolume);
+            int speakRes = speech.speak(req.phrase, TextToSpeech.QUEUE_FLUSH, params, utteranceId);
+            if (speakRes != TextToSpeech.SUCCESS) {
+                completeOnce.run();
+            }
+        };
+
+        if (!req.sound) {
+            playVoice.run();
+            return;
         }
-        speakAlert(phrase, voiceVolume, preview);
+
+        try {
+            if (alertPlayer != null) { alertPlayer.release(); alertPlayer = null; }
+            final MediaPlayer tonePlayer = MediaPlayer.create(getContext(), toneRawResForEvent(req.eventType));
+            if (tonePlayer != null) {
+                alertPlayer = tonePlayer;
+                final AtomicBoolean toneDone = new AtomicBoolean(false);
+                final Runnable finishTone = () -> {
+                    if (!toneDone.compareAndSet(false, true)) return;
+                    clearEntryWatchdog.run();
+                    if (FOREGROUND_ALERT_QUEUE.isEpochValid(capturedEpoch) && alertPlayer == tonePlayer) alertPlayer = null;
+                    try { tonePlayer.release(); } catch (Exception ignored) {}
+                    if (FOREGROUND_ALERT_QUEUE.isEpochValid(capturedEpoch)) {
+                        playVoice.run();
+                    }
+                };
+                entryWatchdog[0] = finishTone;
+                FOREGROUND_HANDLER.postDelayed(finishTone, FOREGROUND_TONE_MAX_MS);
+                tonePlayer.setVolume(req.soundVolume, req.soundVolume);
+                tonePlayer.setOnCompletionListener(player -> finishTone.run());
+                tonePlayer.setOnErrorListener((player, what, extra) -> { finishTone.run(); return true; });
+                tonePlayer.start();
+                return;
+            }
+        } catch (Exception ignored) {}
+        playVoice.run();
     }
+
     @PluginMethod public void playOperationalAlert(PluginCall call) {
         getActivity().runOnUiThread(()->{
             synchronized(DISPLAY_LOCK){
+                boolean preview=call.getBoolean("preview",false);
+                String contextKey=call.getString("contextKey","");
+                String rawEventId=call.getString("eventId","");
                 try {
                     JSONObject binding=new JSONObject(vault.get("alert_binding"));
-                    boolean preview=call.getBoolean("preview",false);
                     if((!preview && (displayBlocked || !binding.optBoolean("foregroundEnabled"))) || !MainActivity.resumed
-                       || call.getInt("revision",-1)!=bindingRevision || !binding.optString("contextKey").equals(call.getString("contextKey"))) {if(preview)call.reject("Alert context unavailable");else call.resolve();return;}
+                       || call.getInt("revision",-1)!=bindingRevision || !binding.optString("contextKey").equals(contextKey)) {
+                        if(!preview && !rawEventId.isEmpty() && !contextKey.isEmpty()){
+                            try { releaseClaim(vault, contextKey, rawEventId); } catch (Exception ignored) {}
+                        }
+                        if(preview)call.reject("Alert context unavailable");
+                        else {
+                            JSObject dropped=new JSObject();dropped.put("accepted",false);dropped.put("status","dropped");
+                            call.resolve(dropped);
+                        }
+                        return;
+                    }
                     String phrase=call.getString("phrase","");
-                    if(phrase.length()>160){call.reject("Invalid alert");return;}
+                    if(phrase.length()>160){
+                        if(!preview && !rawEventId.isEmpty() && !contextKey.isEmpty()){try{releaseClaim(vault,contextKey,rawEventId);}catch(Exception ignored){}}
+                        call.reject("Invalid alert");return;
+                    }
                     String eventType=call.getString("eventType","");
                     if(preview && !phrase.isEmpty() && eventType.isEmpty()) eventType="order.created";
                     int voiceRawRes=phrase.isEmpty()?0:voiceRawResForEvent(eventType);
                     if(preview && !phrase.isEmpty() && voiceRawRes==0 && !speechReady){call.reject("Voice unavailable");return;}
-                    final int revision=bindingRevision;
-                    float voiceVolume=volume(call.getDouble("voiceVolume"));
-                    if(call.getBoolean("sound",false)) {
-                        if(alertPlayer!=null){alertPlayer.release();alertPlayer=null;}
-                        alertPlayer=MediaPlayer.create(getContext(),R.raw.new_order);
-                        if(alertPlayer!=null){
-                            float soundVolume=volume(call.getDouble("soundVolume"));alertPlayer.setVolume(soundVolume,soundVolume);
-                            alertPlayer.setOnCompletionListener(player->{if(alertPlayer==player){player.release();alertPlayer=null;playVoiceAfterTone(voiceRawRes,phrase,voiceVolume,preview,revision);}});
-                            alertPlayer.start();
-                        } else playVoiceAfterTone(voiceRawRes,phrase,voiceVolume,preview,revision);
-                    } else playVoiceAfterTone(voiceRawRes,phrase,voiceVolume,preview,revision);
-                    call.resolve();
-                }catch(Exception ignored){call.reject("Operational audio unavailable");}
+                    String queueKey=preview ? ("preview:" + UUID.randomUUID()) : (!rawEventId.isEmpty() ? rawEventId : UUID.randomUUID().toString());
+                    ForegroundAlertRequest req = new ForegroundAlertRequest(
+                        contextKey,
+                        rawEventId,
+                        eventType,
+                        call.getBoolean("sound", false),
+                        volume(call.getDouble("soundVolume")),
+                        phrase,
+                        voiceRawRes,
+                        volume(call.getDouble("voiceVolume")),
+                        preview,
+                        bindingRevision
+                    );
+                    BackgroundVoiceQueue.EnqueueResult<ForegroundAlertRequest> enq = FOREGROUND_ALERT_QUEUE.enqueueWithResult(queueKey, req);
+                    if (enq.status == BackgroundVoiceQueue.EnqueueStatus.STARTED && enq.entry != null) {
+                        startForegroundEntry(enq.entry);
+                    } else if (enq.status == BackgroundVoiceQueue.EnqueueStatus.FULL && !preview && !rawEventId.isEmpty()) {
+                        releaseClaim(vault, contextKey, rawEventId);
+                    }
+                    JSObject res = new JSObject();
+                    res.put("accepted", enq.status == BackgroundVoiceQueue.EnqueueStatus.STARTED || enq.status == BackgroundVoiceQueue.EnqueueStatus.QUEUED);
+                    res.put("status", enq.status.name().toLowerCase(Locale.ROOT));
+                    call.resolve(res);
+                }catch(Exception ignored){
+                    if(!preview && !rawEventId.isEmpty() && !contextKey.isEmpty()){
+                        try { releaseClaim(vault, contextKey, rawEventId); } catch (Exception ignoredRelease) {}
+                    }
+                    call.reject("Operational audio unavailable");
+                }
             }
         });
     }
     @Override public void load() { vault = new SecureVault(getContext()); instance=this; foregroundAlertsReady=false;
         speech=new TextToSpeech(getContext(),status->{if(status==TextToSpeech.SUCCESS && speech!=null){speechReady=speech.setLanguage(new Locale("pt","BR"))>=TextToSpeech.LANG_AVAILABLE;}});
         handleTap(getActivity().getIntent()); }
-    @Override protected void handleOnPause(){stopOperationalAudio();}
+    @Override protected void handleOnPause(){stopOperationalAudio(true);}
     @Override protected void handleOnDestroy() { if(instance==this){instance=null;foregroundAlertsReady=false;}stopOperationalAudio();if(speech!=null){speech.shutdown();speech=null;} }
     @PluginMethod public void get(PluginCall call) {
         try { JSObject result=new JSObject();String value=vault.get(call.getString("key"));result.put("value",value==null?JSONObject.NULL:value);call.resolve(result); }
@@ -111,11 +331,22 @@ public class PedeHubSecurePlugin extends Plugin {
         catch(Exception e) { call.reject("Secure storage write failed"); }
     }
     @PluginMethod public void remove(PluginCall call) { try {vault.remove(call.getString("key"));call.resolve();}catch(Exception e){call.reject("Secure storage delete failed");} }
-    @PluginMethod public void clear(PluginCall call) { try {vault.clear();call.resolve();}catch(Exception e){call.reject("Secure storage clear failed");} }
+    @PluginMethod public void clear(PluginCall call) {
+        synchronized(DISPLAY_LOCK) {
+            pausedReleasedEventIds.clear();
+            pausedReleasedContextKey = "";
+        }
+        try {vault.clear();call.resolve();}catch(Exception e){call.reject("Secure storage clear failed");}
+    }
     @PluginMethod public void configureAlerts(PluginCall call) {
         synchronized(DISPLAY_LOCK) {
             try {
-                int revision=call.getInt("revision",0);if(revision<bindingRevision){call.resolve();return;}bindingRevision=revision;
+                int revision=call.getInt("revision",0);
+                if(revision<bindingRevision){
+                    JSObject stale=new JSObject();stale.put("releasedEventIds",new com.getcapacitor.JSArray());
+                    call.resolve(stale);return;
+                }
+                bindingRevision=revision;
                 boolean enabled=call.getBoolean("enabled",false);
                 if(!enabled) displayBlocked=true;
                 String context=call.getString("contextKey","");
@@ -123,9 +354,25 @@ public class PedeHubSecurePlugin extends Plugin {
                 boolean foregroundEnabled=enabled && call.getBoolean("foregroundEnabled",false);
                 JSONObject next=new JSONObject().put("contextKey",context).put("enabled",enabled).put("foregroundEnabled",foregroundEnabled);
                 vault.put("alert_binding",next.toString());
-                if(previous==null || !new JSONObject(previous).optString("contextKey").equals(context) || !enabled)
-                    { PedeHubMessagingService.cancelPendingVoice(); cancelOrderNotificationsOnly(); getActivity().runOnUiThread(this::stopOperationalAudio); }
-                foregroundAlertsReady=foregroundEnabled;displayBlocked=!enabled;call.resolve();
+                boolean switchedOrDisabled = previous==null || !new JSONObject(previous).optString("contextKey").equals(context) || !enabled;
+                if(switchedOrDisabled) {
+                    pausedReleasedEventIds.clear();
+                    pausedReleasedContextKey = "";
+                    PedeHubMessagingService.cancelPendingVoice();
+                    cancelOrderNotificationsOnly();
+                    getActivity().runOnUiThread(this::stopOperationalAudio);
+                }
+                foregroundAlertsReady=foregroundEnabled;displayBlocked=!enabled;
+                com.getcapacitor.JSArray releasedArr = new com.getcapacitor.JSArray();
+                if (!switchedOrDisabled && foregroundEnabled && MainActivity.resumed && !context.isEmpty() && context.equals(pausedReleasedContextKey)) {
+                    for (String releasedId : pausedReleasedEventIds) {
+                        releasedArr.put(releasedId);
+                    }
+                    pausedReleasedEventIds.clear();
+                }
+                JSObject res = new JSObject();
+                res.put("releasedEventIds", releasedArr);
+                call.resolve(res);
             }catch(Exception e){displayBlocked=true;foregroundAlertsReady=false;call.reject("Alert binding unavailable");}
         }
     }
@@ -133,6 +380,13 @@ public class PedeHubSecurePlugin extends Plugin {
         synchronized(DISPLAY_LOCK) {try {
             boolean claimed=claim(vault,call.getString("contextKey"),call.getString("eventId"));
             JSObject result=new JSObject();result.put("claimed",claimed);call.resolve(result);
+        }catch(Exception e){call.reject("Alert storage unavailable");}}
+    }
+    @PluginMethod public void releaseEventClaim(PluginCall call) {
+        synchronized(DISPLAY_LOCK) {try {
+            String ctx=call.getString("contextKey",""),ev=call.getString("eventId","");
+            if(!ctx.isEmpty() && !ev.isEmpty()) releaseClaim(vault,ctx,ev);
+            call.resolve();
         }catch(Exception e){call.reject("Alert storage unavailable");}}
     }
     static boolean claim(SecureVault vault,String context,String event) throws Exception {
