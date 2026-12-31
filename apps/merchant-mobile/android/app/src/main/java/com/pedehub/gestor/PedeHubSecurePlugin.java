@@ -129,10 +129,7 @@ public class PedeHubSecurePlugin extends Plugin {
     }
 
     private static int voiceRawResForEvent(String eventType) {
-        if ("order.created".equals(eventType)) return R.raw.merchant_audio_new_order;
-        if ("order.acceptance_delayed".equals(eventType)) return R.raw.merchant_audio_new_order_need_confirm;
-        if ("courier.arrived_at_store".equals(eventType)) return R.raw.merchant_audio_courier_arrived_online_payment;
-        return 0;
+        return PedeHubMessagingService.voiceRawResForEvent(eventType);
     }
 
     private void finishForegroundEntry(BackgroundVoiceQueue.Entry<ForegroundAlertRequest> entry) {

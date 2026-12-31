@@ -128,4 +128,12 @@ public class NotificationDisplayTest {
             assertEquals(expectedRes, reverse.get(ch));
         }
     }
+
+    @Test public void voiceRawResForEventUsesOriginalMp3AssetsConsistentlyInBackground() {
+        assertEquals(R.raw.merchant_audio_new_order, PedeHubMessagingService.voiceRawResForEvent("order.created"));
+        assertEquals(R.raw.merchant_audio_new_order_need_confirm, PedeHubMessagingService.voiceRawResForEvent("order.acceptance_delayed"));
+        assertEquals(R.raw.merchant_audio_courier_arrived_online_payment, PedeHubMessagingService.voiceRawResForEvent("courier.arrived_at_store"));
+        assertEquals(0, PedeHubMessagingService.voiceRawResForEvent("order.ready"));
+        assertEquals(0, PedeHubMessagingService.voiceRawResForEvent(null));
+    }
 }

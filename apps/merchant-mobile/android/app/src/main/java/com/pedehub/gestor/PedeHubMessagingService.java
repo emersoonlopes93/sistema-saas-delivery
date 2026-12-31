@@ -101,7 +101,8 @@ public class PedeHubMessagingService extends FirebaseMessagingService {
     static int voiceRawResForEvent(String eventType) {
         if ("order.created".equals(eventType)) return R.raw.merchant_audio_new_order;
         if ("order.acceptance_delayed".equals(eventType)) return R.raw.merchant_audio_new_order_need_confirm;
-        // Para courier.arrived_at_store usa TTS pt-BR fiel à origem (evita áudio estático que assume pagamento online).
+        // Fonte única com Gestor Web, PWA e Android foreground; limitação conhecida: o MP3 original menciona pagamento online.
+        if ("courier.arrived_at_store".equals(eventType)) return R.raw.merchant_audio_courier_arrived_online_payment;
         return 0;
     }
 

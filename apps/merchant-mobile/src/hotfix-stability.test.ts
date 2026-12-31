@@ -432,3 +432,37 @@ test("integrated foreground flow recovers unplayed queued/dropped/full alerts ac
   assert.deepEqual(cfgS2?.releasedEventIds ?? [], []);
   assert.equal(winS2.has("leak-1"), false);
 });
+
+test("voice MP3 assets are identical and routed uniformly across Web, PWA/mobile, Android foreground and background", () => {
+  const voiceMap = {
+    "order.created": "merchant_audio_new_order.mp3",
+    "order.acceptance_delayed": "merchant_audio_new_order_need_confirm.mp3",
+    "courier.arrived_at_store": "merchant_audio_courier_arrived_online_payment.mp3",
+  };
+  const webAlertsSrc = readFileSync(new URL("../../merchant-web/src/app/orders/order-alerts.ts", import.meta.url), "utf8");
+  const mobileAlertsSrc = readFileSync(new URL("./alerts.tsx", import.meta.url), "utf8");
+  const messagingSrc = readFileSync(
+    new URL("../android/app/src/main/java/com/pedehub/gestor/PedeHubMessagingService.java", import.meta.url),
+    "utf8",
+  );
+  const pluginSrc = readFileSync(
+    new URL("../android/app/src/main/java/com/pedehub/gestor/PedeHubSecurePlugin.java", import.meta.url),
+    "utf8",
+  );
+
+  for (const [eventType, file] of Object.entries(voiceMap)) {
+    const rawName = file.replace(/.mp3$/, "");
+    const mobileBuf = readFileSync(new URL(`../public/sounds/${file}`, import.meta.url));
+    const webBuf = readFileSync(new URL(`../../merchant-web/public/sounds/${file}`, import.meta.url));
+    const rawBuf = readFileSync(new URL(`../android/app/src/main/res/raw/${file}`, import.meta.url));
+    assert.equal(mobileBuf.equals(webBuf), true, `${file} differs between mobile and web`);
+    assert.equal(mobileBuf.equals(rawBuf), true, `${file} differs between mobile and android res/raw`);
+    assert.ok(webAlertsSrc.includes(`'${eventType}': '/sounds/${file}'`), `web missing ${eventType}`);
+    assert.ok(mobileAlertsSrc.includes(`"${eventType}": "/sounds/${file}"`), `mobile missing ${eventType}`);
+    assert.ok(
+      messagingSrc.includes(`if ("${eventType}".equals(eventType)) return R.raw.${rawName};`),
+      `Android background missing ${eventType}`,
+    );
+  }
+  assert.match(pluginSrc, /return PedeHubMessagingService.voiceRawResForEvent(eventType);/);
+});
