@@ -478,27 +478,48 @@ test("deriveNotificationPaymentCondition and processForegroundAlertFeed propagat
   const { AlertWindow, processForegroundAlertFeed } = await import("./alert-policy.ts");
   const { DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES } = await import("@saas/contracts");
 
-  // 1. Authoritative derivation matrix
+  // 1. Authoritative derivation matrix using REAL orders CHECK enums & Nine9foodAdapter output
+  // 99Food online paid (pay_channel 212/280/150): platform_online + paid + marketplace + 0 to collect
   assert.equal(
     deriveNotificationPaymentCondition({
       paymentStatus: "paid",
-      externalPaymentType: "online",
+      paymentMethod: "pix",
+      externalPaymentType: "platform_online",
       externalPaymentStatus: "paid",
+      collectionResponsibility: "marketplace",
+      amountToCollectCents: 0,
     }),
     "online_paid",
   );
+  // Contradictory: platform_online + amountToCollectCents > 0 -> unknown
   assert.equal(
     deriveNotificationPaymentCondition({
-      paymentStatus: "pending",
-      externalPaymentType: "online",
-      externalPaymentStatus: "unknown",
+      paymentStatus: "paid",
+      externalPaymentType: "platform_online",
+      externalPaymentStatus: "paid",
+      collectionResponsibility: "marketplace",
+      amountToCollectCents: 3500,
     }),
     "unknown",
   );
+  // Contradictory: platform_online + collectionResponsibility merchant -> unknown
+  assert.equal(
+    deriveNotificationPaymentCondition({
+      paymentStatus: "paid",
+      externalPaymentType: "platform_online",
+      externalPaymentStatus: "paid",
+      collectionResponsibility: "merchant",
+    }),
+    "unknown",
+  );
+  // 99Food store_cash / store_pos_card pending -> cod
   assert.equal(
     deriveNotificationPaymentCondition({
       paymentStatus: "pending",
-      externalPaymentType: "offline",
+      paymentMethod: "cash",
+      externalPaymentType: "store_cash",
+      externalPaymentStatus: "pending",
+      collectionResponsibility: "merchant",
       amountToCollectCents: 3500,
     }),
     "cod",
@@ -506,18 +527,71 @@ test("deriveNotificationPaymentCondition and processForegroundAlertFeed propagat
   assert.equal(
     deriveNotificationPaymentCondition({
       paymentStatus: "pending",
-      paymentMethod: "cash",
+      paymentMethod: "card",
+      externalPaymentType: "store_pos_card",
+      externalPaymentStatus: "pending",
+      collectionResponsibility: "merchant",
     }),
     "cod",
+  );
+  // Paid in-person (store_cash paid or manual paid without online gateway confirmation) -> NEVER online_paid
+  assert.equal(
+    deriveNotificationPaymentCondition({
+      paymentStatus: "paid",
+      paymentMethod: "cash",
+      externalPaymentType: "store_cash",
+      externalPaymentStatus: "paid",
+    }),
+    "unknown",
+  );
+  assert.equal(
+    deriveNotificationPaymentCondition({
+      paymentStatus: "paid",
+      paymentMethod: "pix",
+    }),
+    "unknown",
   );
   assert.equal(
     deriveNotificationPaymentCondition({
       paymentStatus: "paid",
     }),
+    "unknown",
+  );
+  // Canceled / refunded -> NEVER online_paid
+  assert.equal(
+    deriveNotificationPaymentCondition({
+      paymentStatus: "refunded",
+      externalPaymentType: "platform_online",
+      externalPaymentStatus: "paid",
+    }),
+    "unknown",
+  );
+  assert.equal(
+    deriveNotificationPaymentCondition({
+      paymentStatus: "canceled",
+      externalPaymentType: "platform_online",
+      externalPaymentStatus: "paid",
+    }),
+    "unknown",
+  );
+  // Own order pending cash -> cod
+  assert.equal(
+    deriveNotificationPaymentCondition({
+      paymentStatus: "pending",
+      paymentMethod: "cash",
+    }),
+    "cod",
+  );
+  // Own order with authoritative online gateway confirmation -> online_paid
+  assert.equal(
+    deriveNotificationPaymentCondition({
+      paymentStatus: "paid",
+      paymentMethod: "pix",
+      onlinePaymentConfirmed: true,
+    }),
     "online_paid",
   );
   assert.equal(deriveNotificationPaymentCondition({}), "unknown");
-
   // 2. Real transport through processForegroundAlertFeed -> nativeBridge & browser callback
   const baseTs = Date.now() - 1000;
   const makeItem = (id: string, paymentCondition: "online_paid" | "cod" | "unknown", offset: number) => ({

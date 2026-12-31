@@ -517,6 +517,8 @@ export function deriveNotificationPaymentCondition(input: {
   externalPaymentStatus?: string | null;
   collectionResponsibility?: string | null;
   amountToCollectCents?: number | null;
+  /** Somente verdadeiro quando há evidência autoritativa de gateway online confirmado (ex.: Pix gateway pago). */
+  onlinePaymentConfirmed?: boolean | null;
 }): NotificationPaymentCondition {
   const payStatus = String(input.paymentStatus ?? '').trim().toLowerCase();
   const extType = String(input.externalPaymentType ?? '').trim().toLowerCase();
@@ -524,28 +526,61 @@ export function deriveNotificationPaymentCondition(input: {
   const payMethod = String(input.paymentMethod ?? '').trim().toLowerCase();
   const collection = String(input.collectionResponsibility ?? '').trim().toLowerCase();
   const toCollect = input.amountToCollectCents;
+  const hasAmountToCollect = typeof toCollect === 'number' && Number.isFinite(toCollect) && toCollect > 0;
 
-  if (typeof toCollect === 'number' && Number.isFinite(toCollect) && toCollect > 0) {
+  // Estorno, cancelamento ou falha nunca autorizam anúncio de pagamento online.
+  if (payStatus === 'canceled' || payStatus === 'refunded' || payStatus === 'failed') {
+    return 'unknown';
+  }
+
+  // Pagamento online de marketplace: exige enum real do domínio (platform_online + paid) coerente e sem cobrança.
+  if (extType === 'platform_online') {
+    const hasContradiction =
+      hasAmountToCollect ||
+      collection === 'merchant' ||
+      collection === 'courier' ||
+      extStatus === 'pending' ||
+      payStatus === 'pending';
+    if (hasContradiction) return 'unknown';
+    if (extStatus === 'paid' && (payStatus === '' || payStatus === 'paid')) {
+      return 'online_paid';
+    }
+    return 'unknown';
+  }
+
+  // Cobrança presencial/manual em marketplace (store_cash / store_pos_card).
+  if (extType === 'store_cash' || extType === 'store_pos_card') {
+    if (payStatus === 'pending' || extStatus === 'pending' || hasAmountToCollect) {
+      return 'cod';
+    }
+    // Pago presencialmente ou estado ambíguo nunca autoriza áudio de pagamento online.
+    return 'unknown';
+  }
+
+  // Valor explícito a cobrar na entrega/retirada.
+  if (hasAmountToCollect) {
     return 'cod';
   }
-  if (extType === 'offline' || extType === 'cod' || extType === 'cash_on_delivery') {
-    return 'cod';
-  }
-  if (extStatus === 'cod' || extStatus === 'pay_on_delivery') {
-    return 'cod';
-  }
+
+  // Pedido próprio pendente em dinheiro/cartão/cobrança local.
   if (
     payStatus === 'pending' &&
     (payMethod === 'cash' || payMethod === 'card' || collection === 'courier' || collection === 'merchant')
   ) {
     return 'cod';
   }
-  if (extType === 'online' && extStatus === 'paid' && (payStatus === '' || payStatus === 'paid')) {
+
+  // Pedido próprio só é online_paid com evidência autoritativa de pagamento efetivamente online.
+  if (
+    input.onlinePaymentConfirmed === true &&
+    payStatus === 'paid' &&
+    extType === '' &&
+    collection !== 'merchant' &&
+    collection !== 'courier'
+  ) {
     return 'online_paid';
   }
-  if (payStatus === 'paid' && (extType === '' || extType === 'online') && (extStatus === '' || extStatus === 'paid')) {
-    return 'online_paid';
-  }
+
   return 'unknown';
 }
 
