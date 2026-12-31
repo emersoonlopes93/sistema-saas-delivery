@@ -11,7 +11,7 @@ export const Native = registerPlugin<{
     foregroundEnabled?: boolean;
     revision: number;
   }): Promise<{ releasedEventIds?: string[] } | void>;
-  playOperationalAlert(options: {contextKey:string; revision:number; sound:boolean; soundVolume:number; phrase:string; voiceVolume:number; eventType?:string; eventId?:string; preview?:boolean}): Promise<{ accepted?: boolean; status?: string } | void>;
+  playOperationalAlert(options: {contextKey:string; revision:number; sound:boolean; soundVolume:number; phrase:string; voiceVolume:number; eventType?:string; eventId?:string; preview?:boolean; paymentCondition?:string}): Promise<{ accepted?: boolean; status?: string } | void>;
   claimEvent(options: {
     contextKey: string;
     eventId: string;

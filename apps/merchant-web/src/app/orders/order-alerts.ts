@@ -973,7 +973,7 @@ type QueuedSpeechItem = {
   text: string;
   volume: number;
   eventType?: OperationalNotificationEventType;
-  fallbackEventType?: OperationalNotificationEventType;
+  fallbackEventType?: OperationalNotificationEventType;  paymentCondition?: string | null;
   resolve: (result: { spoke: boolean; fallbackPlayed: boolean }) => void;
 };
 
@@ -1517,7 +1517,7 @@ export class OrderAlertController {
     options?: {
       volume?: number;
       eventType?: OperationalNotificationEventType;
-      fallbackEventType?: OperationalNotificationEventType;
+      fallbackEventType?: OperationalNotificationEventType;  paymentCondition?: string | null;
     },
   ): Promise<{ spoke: boolean; fallbackPlayed: boolean }> {
     if (this.disposed || !text.trim()) {
@@ -1532,7 +1532,7 @@ export class OrderAlertController {
         text: text.trim(),
         volume: clampSoundVolume(options?.volume, this.operationalPrefs.voiceVolume),
         eventType: options?.eventType,
-        fallbackEventType: options?.fallbackEventType,
+        fallbackEventType: options?.fallbackEventType,        paymentCondition: options?.paymentCondition ?? null,
         resolve,
       });
       void this.drainSpeechQueue();
@@ -1546,7 +1546,7 @@ export class OrderAlertController {
       while (!this.disposed && this.speechQueue.length > 0) {
         const next = this.speechQueue.shift()!;
         let spoke = false;
-        const voiceAssetUrl = resolveAlertVoiceAsset(next.eventType, (next as { paymentCondition?: string | null }).paymentCondition);
+        const voiceAssetUrl = resolveAlertVoiceAsset(next.eventType, next.paymentCondition);
         if (voiceAssetUrl && typeof Audio !== 'undefined') {
           spoke = await playHtmlAudioAsset(
             voiceAssetUrl,
@@ -1898,7 +1898,7 @@ export class OrderAlertController {
         if (liveVoicePhrase && !this.disposed && this.playbackEpoch === capturedEpoch) {
           const speechRes = await this.enqueueVoiceAnnouncement(liveVoicePhrase, {
             eventType: notification.eventType,
-            fallbackEventType: !played && liveSoundAllowed ? notification.eventType : undefined,
+            fallbackEventType: !played && liveSoundAllowed ? notification.eventType : undefined,            paymentCondition: notification.paymentCondition ?? null,
           });
           spoke = speechRes.spoke;
           if (!played && speechRes.fallbackPlayed) {

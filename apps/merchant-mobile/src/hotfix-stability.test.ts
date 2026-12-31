@@ -472,3 +472,152 @@ test("voice MP3 assets are identical and routed uniformly across Web, PWA/mobile
   assert.ok(webAlertsSrc.includes("paymentCondition === 'online_paid'"));
   assert.ok(mobileAlertsSrc.includes('paymentCondition === "online_paid"'));
 });
+
+test("deriveNotificationPaymentCondition and processForegroundAlertFeed propagate paymentCondition end-to-end", async () => {
+  const { deriveNotificationPaymentCondition } = await import("@saas/contracts");
+  const { AlertWindow, processForegroundAlertFeed } = await import("./alert-policy.ts");
+  const { DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES } = await import("@saas/contracts");
+
+  // 1. Authoritative derivation matrix
+  assert.equal(
+    deriveNotificationPaymentCondition({
+      paymentStatus: "paid",
+      externalPaymentType: "online",
+      externalPaymentStatus: "paid",
+    }),
+    "online_paid",
+  );
+  assert.equal(
+    deriveNotificationPaymentCondition({
+      paymentStatus: "pending",
+      externalPaymentType: "online",
+      externalPaymentStatus: "unknown",
+    }),
+    "unknown",
+  );
+  assert.equal(
+    deriveNotificationPaymentCondition({
+      paymentStatus: "pending",
+      externalPaymentType: "offline",
+      amountToCollectCents: 3500,
+    }),
+    "cod",
+  );
+  assert.equal(
+    deriveNotificationPaymentCondition({
+      paymentStatus: "pending",
+      paymentMethod: "cash",
+    }),
+    "cod",
+  );
+  assert.equal(
+    deriveNotificationPaymentCondition({
+      paymentStatus: "paid",
+    }),
+    "online_paid",
+  );
+  assert.equal(deriveNotificationPaymentCondition({}), "unknown");
+
+  // 2. Real transport through processForegroundAlertFeed -> nativeBridge & browser callback
+  const baseTs = Date.now() - 1000;
+  const makeItem = (id: string, paymentCondition: "online_paid" | "cod" | "unknown", offset: number) => ({
+    id,
+    tenantId: "t1",
+    storeId: "s1",
+    eventType: "courier.arrived_at_store" as const,
+    origin: "99food" as const,
+    priority: "critical" as const,
+    orderId: `ord-${id}`,
+    orderNumber: 100 + offset,
+    connectionId: null,
+    provider: "99food",
+    title: "Entregador chegou",
+    message: "Pedido pronto",
+    targetPath: "/orders",
+    idempotencyKey: `idem-${id}`,
+    dedupeScopeKey: null,
+    operationalState: "active" as const,
+    requiresAcknowledgment: true,
+    acknowledgedAt: null,
+    acknowledgedByUserId: null,
+    resolvedAt: null,
+    resolvedReason: null,
+    isRead: false,
+    readAt: null,
+    paymentCondition,
+    metadataSanitized: { paymentCondition },
+    occurredAt: new Date(baseTs + offset).toISOString(),
+    expiresAt: null,
+    createdAt: new Date(baseTs + offset).toISOString(),
+    updatedAt: new Date(baseTs + offset).toISOString(),
+  });
+
+  const activeServerPrefs = {
+    ...DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES,
+    soundEnabled: true,
+    voiceEnabled: true,
+  };
+  const prefs = { alertsEnabled: true, consent: true, sound: true, vibration: false };
+
+  const nativeCalls: Array<{ eventType?: string; paymentCondition?: string }> = [];
+  await processForegroundAlertFeed({
+    contextKey: "u1:t1:s1",
+    capturedGeneration: 1,
+    getCurrentGeneration: () => 1,
+    isForeground: () => true,
+    browserTest: false,
+    prefs,
+    feedData: {
+      items: [
+        makeItem("ev-online", "online_paid", 2000),
+        makeItem("ev-cod", "cod", 2100),
+        makeItem("ev-unk", "unknown", 2200),
+      ],
+      preferences: activeServerPrefs,
+    },
+    windowState: new AlertWindow(baseTs),
+    nativeBridge: {
+      configureAlerts: async () => undefined,
+      claimEvent: async () => ({ claimed: true }),
+      playOperationalAlert: async (opts) => {
+        nativeCalls.push({ eventType: opts.eventType, paymentCondition: opts.paymentCondition });
+        return { accepted: true, status: "playing" };
+      },
+    },
+  });
+  assert.deepEqual(
+    nativeCalls.map((c) => c.paymentCondition),
+    ["unknown", "cod", "online_paid"],
+  );
+
+  const browserCalls: Array<{ eventType: string; paymentCondition?: string | null }> = [];
+  await processForegroundAlertFeed({
+    contextKey: "u1:t1:s1",
+    capturedGeneration: 1,
+    getCurrentGeneration: () => 1,
+    isForeground: () => true,
+    browserTest: true,
+    prefs,
+    feedData: {
+      items: [
+        makeItem("ev-b-online", "online_paid", 3000),
+        makeItem("ev-b-cod", "cod", 3100),
+        makeItem("ev-b-unk", "unknown", 3200),
+      ],
+      preferences: activeServerPrefs,
+    },
+    windowState: new AlertWindow(baseTs),
+    nativeBridge: {
+      configureAlerts: async () => undefined,
+      claimEvent: async () => ({ claimed: true }),
+      playOperationalAlert: async () => ({ accepted: true, status: "playing" }),
+    },
+    onBrowserPlay: (opts) => {
+      browserCalls.push({ eventType: opts.eventType, paymentCondition: opts.paymentCondition });
+    },
+  });
+  assert.deepEqual(
+    browserCalls.map((c) => c.paymentCondition),
+    ["unknown", "cod", "online_paid"],
+  );
+});

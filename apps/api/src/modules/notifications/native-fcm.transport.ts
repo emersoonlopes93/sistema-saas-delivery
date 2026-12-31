@@ -13,6 +13,7 @@ export type NativeMessage = {
   voice?: string;
   voiceVolume?: string;
   vibrate?: string;
+  paymentCondition?: string;
 };
 export type NativeSendResult = "sent" | "retry" | "invalid" | "failed";
 /** Fixed Google endpoints, strict TLS, no redirects, bounded requests, no provider body in logs. */

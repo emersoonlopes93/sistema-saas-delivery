@@ -494,6 +494,61 @@ export const reportCourierArrivedInputSchema = z
 
 export type ReportCourierArrivedInput = z.infer<typeof reportCourierArrivedInputSchema>;
 
+export type NotificationPaymentCondition = 'online_paid' | 'cod' | 'unknown';
+
+export function normalizeNotificationPaymentCondition(
+  raw: unknown,
+): NotificationPaymentCondition {
+  return raw === 'online_paid' || raw === 'cod' ? raw : 'unknown';
+}
+
+/**
+ * Deriva de forma autoritativa a condição de pagamento para roteamento de voz operacional.
+ * Nunca infere pagamento online por origem de marketplace ou método isolado:
+ * - online_paid: somente quando o pagamento está efetivamente confirmado/pago online.
+ * - cod: quando há cobrança na entrega/retirada confirmada (mount_to_collect_cents > 0,
+ *   ou pagamento pendente em dinheiro/cartão/offline).
+ * - unknown: qualquer estado ambíguo, parcial ou ausente.
+ */
+export function deriveNotificationPaymentCondition(input: {
+  paymentStatus?: string | null;
+  paymentMethod?: string | null;
+  externalPaymentType?: string | null;
+  externalPaymentStatus?: string | null;
+  collectionResponsibility?: string | null;
+  amountToCollectCents?: number | null;
+}): NotificationPaymentCondition {
+  const payStatus = String(input.paymentStatus ?? '').trim().toLowerCase();
+  const extType = String(input.externalPaymentType ?? '').trim().toLowerCase();
+  const extStatus = String(input.externalPaymentStatus ?? '').trim().toLowerCase();
+  const payMethod = String(input.paymentMethod ?? '').trim().toLowerCase();
+  const collection = String(input.collectionResponsibility ?? '').trim().toLowerCase();
+  const toCollect = input.amountToCollectCents;
+
+  if (typeof toCollect === 'number' && Number.isFinite(toCollect) && toCollect > 0) {
+    return 'cod';
+  }
+  if (extType === 'offline' || extType === 'cod' || extType === 'cash_on_delivery') {
+    return 'cod';
+  }
+  if (extStatus === 'cod' || extStatus === 'pay_on_delivery') {
+    return 'cod';
+  }
+  if (
+    payStatus === 'pending' &&
+    (payMethod === 'cash' || payMethod === 'card' || collection === 'courier' || collection === 'merchant')
+  ) {
+    return 'cod';
+  }
+  if (extType === 'online' && extStatus === 'paid' && (payStatus === '' || payStatus === 'paid')) {
+    return 'online_paid';
+  }
+  if (payStatus === 'paid' && (extType === '' || extType === 'online') && (extStatus === '' || extStatus === 'paid')) {
+    return 'online_paid';
+  }
+  return 'unknown';
+}
+
 export interface OperationalNotificationRecord {
   id: string;
   tenantId: string;
@@ -524,6 +579,7 @@ export interface OperationalNotificationRecord {
   resolvedReason: string | null;
   isRead: boolean;
   readAt: string | null;
+  paymentCondition?: NotificationPaymentCondition | null;
   metadataSanitized: Record<string, unknown> | null;
   occurredAt: string;
   expiresAt: string | null;

@@ -260,9 +260,9 @@ export function OperationalAlerts() {
       feedData: feed.data,
       windowState,
       nativeBridge: Native,
-      onBrowserPlay: ({ sound, soundVolume, phrase, voiceVolume, eventType }) => {
+      onBrowserPlay: ({ sound, soundVolume, phrase, voiceVolume, eventType, paymentCondition }) => {
         if (sound) testAlertSound(soundVolume, eventType);
-        if (phrase) testAlertVoice(phrase, voiceVolume, eventType);
+        if (phrase) testAlertVoice(phrase, voiceVolume, eventType, paymentCondition);
       },
       onVibrate: () => {
         if (browserTest) navigator.vibrate?.(180);
