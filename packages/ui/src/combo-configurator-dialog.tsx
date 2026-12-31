@@ -246,19 +246,31 @@ export function ComboConfiguratorDialog({
   );
 
   const summaryLines = React.useMemo(() => {
-    return slots
-      .map((s) => {
-        const it = itemLookup.get(`${s.groupId}:${s.itemId}`);
-        if (!it) return '';
-        const base = `${it.componentName}${it.variantName ? ` (${it.variantName})` : ''}`;
-        if (it.componentKind === 'pizza' && it.pizzaDetail) {
-          const flMap = new Map(it.pizzaDetail.size.flavors.map((f) => [f.id, f.name]));
-          const fls = (s.pizzaFlavorIds ?? []).map((id) => flMap.get(id) ?? '').filter(Boolean);
-          return fls.length ? `${base}: ${fls.join(' / ')}` : base;
+    const out: string[] = [];
+    for (const s of slots) {
+      const it = itemLookup.get(`${s.groupId}:${s.itemId}`);
+      if (!it) continue;
+      const base = `${it.componentName}${it.variantName ? ` (${it.variantName})` : ''}`;
+      if (it.componentKind === 'pizza' && it.pizzaDetail) {
+        const flMap = new Map(it.pizzaDetail.size.flavors.map((f) => [f.id, f.name]));
+        const fls = (s.pizzaFlavorIds ?? []).map((id) => flMap.get(id) ?? '').filter(Boolean);
+        out.push(fls.length ? `${base}: ${fls.join(' / ')}` : base);
+      } else {
+        out.push(base);
+      }
+      const mGroups = it.componentKind === 'pizza' && it.pizzaDetail ? it.pizzaDetail.size.modifierGroups : it.modifierGroups;
+      const optMap = new Map<string, string>();
+      for (const mg of mGroups) {
+        for (const opt of mg.options) optMap.set(opt.id, opt.name);
+      }
+      for (const [optId, q] of Object.entries(s.selected)) {
+        if (q > 0) {
+          const optName = optMap.get(optId);
+          if (optName) out.push(`  + ${q}× ${optName}`);
         }
-        return base;
-      })
-      .filter(Boolean);
+      }
+    }
+    return out;
   }, [slots, itemLookup]);
 
   const groupsSatisfied = React.useMemo(() => {
@@ -590,11 +602,14 @@ export function ComboConfiguratorDialog({
                         </div>
                       )}
 
-                      {modGroups.map((mg) => (
+                      {modGroups.map((mg) => {
+                        const mgCount = mg.options.reduce((sum, opt) => sum + (slot.selected[opt.id] ?? 0), 0);
+                        return (
                         <div key={mg.id} style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12 }}>
                           <strong>
-                            {mg.name}
-                            {mg.min > 0 ? ` (mín. ${mg.min})` : ''}
+                            {mg.name} · {mgCount} de até {mg.max}
+                            {mg.free > 0 ? ` (${mg.free} grátis)` : ''}
+                            {mg.min > 0 ? ` · mín. ${mg.min}` : ''}
                           </strong>
                           {mg.options.map((opt) => {
                             const q = slot.selected[opt.id] ?? 0;
@@ -625,7 +640,8 @@ export function ComboConfiguratorDialog({
                             );
                           })}
                         </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   );
                 })}

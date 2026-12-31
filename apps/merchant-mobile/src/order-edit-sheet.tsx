@@ -28,6 +28,7 @@ import {
   draftToEditLines,
   estimateDraftSubtotalCents,
   isDraftChanged,
+  isSameItemConfig,
   ORDER_EDIT_ERROR_MESSAGES,
   pizzaCompositionLines,
   removeDraftLine,
@@ -82,9 +83,10 @@ type PendingEditAttempt = {
   lastError: string;
 };
 
-function isUncertainEditError(err: unknown): boolean {
+function isUncertainEditError(err: unknown, isReconciling = false): boolean {
   const status = (err as { status?: number })?.status;
   if (typeof status !== "number" || status === 0) return true;
+  if (isReconciling && (status === 401 || status === 403)) return true;
   return status === 408 || status === 429 || status >= 500;
 }
 
@@ -114,11 +116,12 @@ function loadPendingAttempt(key: string): PendingEditAttempt | null {
   }
 }
 
-function savePendingAttempt(key: string, attempt: PendingEditAttempt): void {
+function savePendingAttempt(key: string, attempt: PendingEditAttempt): boolean {
   try {
     window.localStorage.setItem(key, JSON.stringify(attempt));
+    return true;
   } catch {
-    // Ignore storage quota errors.
+    return false;
   }
 }
 
@@ -154,8 +157,15 @@ function buildSourceItems(source: Order): OrderEditSourceItem[] {
     extras_cents: it.extras_cents ?? null,
     total_cents: it.total_cents ?? null,
     notes: it.notes ?? null,
+    combo_version: (it as { combo_version?: number | null }).combo_version ?? null,
+    pizza_version: (it as { pizza_version?: number | null }).pizza_version ?? null,
+    composition_snapshot: (it as { composition_snapshot?: unknown }).composition_snapshot ?? null,
     order_item_modifiers: (it.order_item_modifiers ?? []).map((m) => ({
-      option_name: m.modifier_name ?? m.option_name ?? "",
+      option_id: (m as { option_id?: string | null }).option_id ?? null,
+      group_id: (m as { group_id?: string | null }).group_id ?? null,
+      group_name: (m as { group_name?: string | null }).group_name ?? null,
+      option_name: m.option_name ?? m.modifier_name ?? "",
+      modifier_name: m.modifier_name ?? null,
       quantity: m.quantity ?? 1,
     })),
   }));
@@ -386,14 +396,22 @@ export function OrderEditSheet({ open, order, canPrint = false, onClose, onSaved
     existingLine?: OrderEditDraftLine,
   ) => {
     if (submitting) return;
+    if (mode.type === "replace" && existingLine && !existingLine.isNew && existingLine.reconfigurable === false) {
+      setSubmitError(
+        existingLine.reconfigureBlockedReason ??
+          "Não foi possível recuperar todas as opções originais deste item. Para alterar, substitua o produto explicitamente.",
+      );
+      return;
+    }
+    const seedItem = existingLine?.item ?? existingLine?.originalConfig ?? null;
     setSubmitError("");
     setPickerLoading(true);
     try {
       if (product.product_kind === "pizza") {
         const detail = await api<PizzaPublicDetail>(`/orders/edit-catalog/pizzas/${product.id}`);
         const initialPizza =
-          existingLine?.item && "itemKind" in existingLine.item && existingLine.item.itemKind === "pizza"
-            ? (existingLine.item.pizza as PizzaConfiguration)
+          seedItem && "itemKind" in seedItem && seedItem.itemKind === "pizza"
+            ? (seedItem.pizza as PizzaConfiguration)
             : undefined;
         setActivePizza({
           mode,
@@ -409,8 +427,8 @@ export function OrderEditSheet({ open, order, canPrint = false, onClose, onSaved
       if (product.product_kind === "combo") {
         const detail = await api<ComboConfiguratorDetail>(`/orders/edit-catalog/combos/${product.id}`);
         const initialPicks =
-          existingLine?.item && "itemKind" in existingLine.item && existingLine.item.itemKind === "combo"
-            ? (existingLine.item.combo.picks as ComboConfiguratorPick[])
+          seedItem && "itemKind" in seedItem && seedItem.itemKind === "combo"
+            ? (seedItem.combo.picks as ComboConfiguratorPick[])
             : undefined;
         setActiveCombo({
           mode,
@@ -448,12 +466,12 @@ export function OrderEditSheet({ open, order, canPrint = false, onClose, onSaved
       setSelectedVariantId(preferredVar);
       setModifierGroups(Array.isArray(mRes) ? mRes : mRes?.items ?? []);
       if (
-        existingLine?.item &&
-        (!("itemKind" in existingLine.item) || existingLine.item.itemKind === "simple" || existingLine.item.itemKind === undefined) &&
-        "selections" in existingLine.item
+        seedItem &&
+        (!("itemKind" in seedItem) || seedItem.itemKind === "simple" || seedItem.itemKind === undefined) &&
+        "selections" in seedItem
       ) {
         const initMods: Record<string, number> = {};
-        for (const s of existingLine.item.selections) initMods[s.optionId] = s.quantity;
+        for (const s of seedItem.selections) initMods[s.optionId] = s.quantity;
         setSelectedMods(initMods);
       }
     } catch (err) {
@@ -495,6 +513,8 @@ export function OrderEditSheet({ open, order, canPrint = false, onClose, onSaved
       notes: pickerNotes.trim() || null,
       unitTotalCents: variant.price_cents + extrasCents,
       modifiers: modLabels,
+      summaryLines: modLabels.map((l) => `+ ${l}`),
+      reconfigurable: true,
       item: {
         itemKind: "simple" as const,
         productId: selectedProduct.id,
@@ -516,10 +536,13 @@ export function OrderEditSheet({ open, order, canPrint = false, onClose, onSaved
   const matchedPreview =
     previewEntry && previewEntry.signature === currentSignature ? previewEntry.preview : null;
 
-  const executeEditRequest = async (attempt: PendingEditAttempt) => {
+  const executeEditRequest = async (attempt: PendingEditAttempt, isReconciling = false) => {
     if (!order || submitting) return;
     const storageKey = pendingStorageKey(tenantId, storeId, userId, order.id);
-    savePendingAttempt(storageKey, attempt);
+    if (!isReconciling && !savePendingAttempt(storageKey, attempt)) {
+      setSubmitError("Armazenamento local indisponível. Não foi possível iniciar a alteração com segurança.");
+      return;
+    }
     setSubmitting(true);
     setSubmitError("");
     try {
@@ -546,7 +569,7 @@ export function OrderEditSheet({ open, order, canPrint = false, onClose, onSaved
       await onSaved();
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Não foi possível salvar a alteração.";
-      if (isUncertainEditError(err)) {
+      if (isUncertainEditError(err, isReconciling)) {
         const updated = { ...attempt, lastError: msg };
         savePendingAttempt(storageKey, updated);
         setPendingAttempt(updated);
@@ -582,7 +605,7 @@ export function OrderEditSheet({ open, order, canPrint = false, onClose, onSaved
 
   const handleReconcilePendingAttempt = async () => {
     if (!pendingAttempt || submitting) return;
-    await executeEditRequest(pendingAttempt);
+    await executeEditRequest(pendingAttempt, true);
   };
 
   const handleReprint = async () => {
@@ -861,8 +884,17 @@ export function OrderEditSheet({ open, order, canPrint = false, onClose, onSaved
                     <div>
                       <strong style={{ fontSize: 13.5 }}>{line.productName}</strong>
                       {line.variantName && <span className="muted" style={{ fontSize: 12 }}> · {line.variantName}</span>}
-                      {line.modifiers.length > 0 && (
+                      {(line.summaryLines?.length ?? 0) > 0 ? (
+                        <div className="muted" style={{ fontSize: 11.5, display: "flex", flexDirection: "column", gap: 2 }}>
+                          {line.summaryLines!.map((sl, si) => (
+                            <span key={si} style={{ paddingLeft: sl.startsWith("  ") ? 10 : 0 }}>{sl.trim()}</span>
+                          ))}
+                        </div>
+                      ) : line.modifiers.length > 0 ? (
                         <div className="muted" style={{ fontSize: 11.5 }}>{line.modifiers.join(", ")}</div>
+                      ) : null}
+                      {!line.isNew && line.reconfigurable === false && line.reconfigureBlockedReason && (
+                        <div style={{ fontSize: 11.5, color: "#b45309" }}>{line.reconfigureBlockedReason}</div>
                       )}
                       <div className="muted" style={{ fontSize: 12 }}>
                         {money(line.unitTotalCents)} un. · <strong style={{ color: "var(--ink)" }}>{money(line.unitTotalCents * line.quantity)}</strong>
@@ -1021,6 +1053,8 @@ export function OrderEditSheet({ open, order, canPrint = false, onClose, onSaved
               notes: notes.trim() || null,
               unitTotalCents: priced.unitTotalCents,
               modifiers: [],
+              summaryLines: pizzaCompositionLines(priced),
+              reconfigurable: true,
               item: {
                 itemKind: "pizza" as const,
                 productId: activePizza.detail.id,
@@ -1032,7 +1066,13 @@ export function OrderEditSheet({ open, order, canPrint = false, onClose, onSaved
             };
             const mode = activePizza.mode;
             if (mode.type === "replace") {
-              setDraft((prev) => replaceDraftLine(prev, mode.key, payload));
+              setDraft((prev) => {
+                const cur = prev.find((l) => l.key === mode.key);
+                if (cur && !cur.isNew && isSameItemConfig(cur, payload.item, priced.variantId)) {
+                  return prev.map((l) => (l.key === mode.key ? { ...l, quantity, notes: payload.notes } : l));
+                }
+                return replaceDraftLine(prev, mode.key, payload);
+              });
             } else {
               setDraft((prev) => addDraftLine(prev, payload, `new-pz-${Date.now()}-${prev.length}`));
             }
@@ -1068,6 +1108,8 @@ export function OrderEditSheet({ open, order, canPrint = false, onClose, onSaved
               notes: notes.trim() || null,
               unitTotalCents: Number(priced.unitTotalCents),
               modifiers: summary,
+              summaryLines: summary,
+              reconfigurable: true,
               item: {
                 itemKind: "combo" as const,
                 productId: activeCombo.detail.id,
@@ -1078,7 +1120,13 @@ export function OrderEditSheet({ open, order, canPrint = false, onClose, onSaved
             };
             const mode = activeCombo.mode;
             if (mode.type === "replace") {
-              setDraft((prev) => replaceDraftLine(prev, mode.key, payload));
+              setDraft((prev) => {
+                const cur = prev.find((l) => l.key === mode.key);
+                if (cur && !cur.isNew && isSameItemConfig(cur, payload.item, variantId)) {
+                  return prev.map((l) => (l.key === mode.key ? { ...l, quantity, notes: payload.notes } : l));
+                }
+                return replaceDraftLine(prev, mode.key, payload);
+              });
             } else {
               setDraft((prev) => addDraftLine(prev, payload, `new-cb-${Date.now()}-${prev.length}`));
             }

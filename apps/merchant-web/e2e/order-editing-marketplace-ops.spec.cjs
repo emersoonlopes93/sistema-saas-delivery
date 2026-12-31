@@ -800,3 +800,165 @@ test('Gestor Web: recuperação idempotente após falha de conexão (502 pós-co
   expect(state.editCalls[1].idempotencyKey).toBe(state.editCalls[0].idempotencyKey);
   expect(committedRevisions).toBe(1);
 });
+
+test('Gestor Web: edição de Combo Casal persistido hidrata complementos grátis (2 de até 4), preserva keep no-op e permite adicionar mais 2', async ({ page }) => {
+  const state = await setupHarness(page);
+  const OI_CASAL = U(90);
+  const P_CASAL = U(91);
+  const V_CASAL = U(92);
+  const G_ACAI = U(93);
+  const I_ACAI = U(94);
+  const COMP_P = U(95);
+  const COMP_V = U(96);
+  const MG_COMP = U(97);
+  const OPT_LEITE = U(98);
+  const OPT_GRANOLA = U(99);
+  const OPT_MORANGO = U(100);
+  const OPT_PACOCA = U(101);
+
+  state.ownOrder.subtotal_cents = 3800;
+  state.ownOrder.total_cents = 3800;
+  state.ownOrder.order_items = [
+    {
+      id: OI_CASAL,
+      product_id: P_CASAL,
+      variant_id: V_CASAL,
+      item_kind: 'combo',
+      product_name: 'Combo Casal',
+      variant_name: '2 Açaís 400ml',
+      quantity: 1,
+      unit_price_cents: 3800,
+      extras_cents: 0,
+      total_cents: 3800,
+      combo_version: 1,
+      composition_snapshot: {
+        comboVersion: 1,
+        pricingMode: 'fixed_plus_surcharges',
+        savingsCents: 0,
+        components: [
+          {
+            groupId: G_ACAI,
+            groupName: 'Açaí',
+            itemId: I_ACAI,
+            componentKind: 'simple',
+            productId: COMP_P,
+            productName: 'Açaí 400ml',
+            variantId: COMP_V,
+            variantName: '400ml',
+            unitPriceCents: 3800,
+            surchargeCents: 0,
+            modifiersIncluded: false,
+            extrasCents: 0,
+            waivedCents: 0,
+            modifiers: [
+              { groupId: MG_COMP, groupName: 'Complementos', optionId: OPT_LEITE, optionName: 'Leite Condensado', quantity: 1, unitPriceCents: 0, chargedCents: 0 },
+              { groupId: MG_COMP, groupName: 'Complementos', optionId: OPT_GRANOLA, optionName: 'Granola', quantity: 1, unitPriceCents: 0, chargedCents: 0 },
+            ],
+          },
+        ],
+      },
+      order_item_modifiers: [],
+    },
+  ];
+
+  await page.route('**/api/orders/edit-catalog/combos/' + P_CASAL, (r) =>
+    r.fulfill({
+      json: {
+        id: P_CASAL,
+        name: 'Combo Casal',
+        comboVariantId: V_CASAL,
+        version: 1,
+        pricingMode: 'fixed_plus_surcharges',
+        minPriceCents: 3800,
+        groups: [
+          {
+            id: G_ACAI,
+            name: 'Açaí',
+            kind: 'fixed',
+            minQuantity: 1,
+            maxQuantity: 1,
+            position: 0,
+            items: [
+              {
+                id: I_ACAI,
+                componentKind: 'simple',
+                componentProductId: COMP_P,
+                componentVariantId: COMP_V,
+                componentName: 'Açaí 400ml',
+                variantName: '400ml',
+                quantity: 1,
+                surchargeCents: 0,
+                maxPicks: 1,
+                isDefault: true,
+                modifiersIncluded: false,
+                available: true,
+                unitPriceCents: 3800,
+                modifierGroups: [
+                  {
+                    id: MG_COMP,
+                    name: 'Complementos',
+                    min: 0,
+                    max: 4,
+                    free: 4,
+                    maxPerOption: 1,
+                    options: [
+                      { id: OPT_LEITE, name: 'Leite Condensado', priceCents: 0 },
+                      { id: OPT_GRANOLA, name: 'Granola', priceCents: 0 },
+                      { id: OPT_MORANGO, name: 'Morango', priceCents: 0 },
+                      { id: OPT_PACOCA, name: 'Paçoca', priceCents: 0 },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    }),
+  );
+  await page.route('**/api/orders/edit-catalog/combos/' + P_CASAL + '/quote', (r) =>
+    r.fulfill({
+      json: {
+        comboProductId: P_CASAL,
+        comboName: 'Combo Casal',
+        comboVariantId: V_CASAL,
+        comboVariantName: '2 Açaís 400ml',
+        baseCents: 3800,
+        extrasCents: 0,
+        unitTotalCents: 3800,
+      },
+    }),
+  );
+
+  await page.goto('/orders');
+  await page.getByTestId('order-card-218').click();
+  await page.getByTestId('order-edit-button').click();
+
+  const dialog = page.getByRole('dialog', { name: 'Editar pedido #218' });
+  await expect(dialog.getByText('+ 1× Leite Condensado')).toBeVisible();
+  await expect(dialog.getByText('+ 1× Granola')).toBeVisible();
+
+  // Abre Opções: os 2 complementos grátis originais DEVEM estar hidratados (2 de até 4)!
+  await dialog.getByRole('button', { name: 'Opções' }).click();
+  const comboDlg = page.getByRole('dialog', { name: /Configurar combo Combo Casal/ });
+  await expect(comboDlg.getByText('Complementos · 2 de até 4 (4 grátis)')).toBeVisible();
+
+  // Confirmar SEM alterar nada mantém a linha original como keep (Revisar alteração continua desabilitado!)
+  await comboDlg.getByRole('button', { name: 'Confirmar combo' }).click();
+  await expect(dialog.getByRole('button', { name: 'Revisar alteração' })).toBeDisabled();
+  expect(state.editCalls.length).toBe(0);
+
+  // Reabre Opções, adiciona Morango e Paçoca preservando Leite Condensado e Granola -> 4 de até 4!
+  await dialog.getByRole('button', { name: 'Opções' }).click();
+  await expect(comboDlg.getByText('Complementos · 2 de até 4 (4 grátis)')).toBeVisible();
+  const plusBtns = comboDlg.getByRole('button', { name: '+', exact: true });
+  await plusBtns.nth(2).click();
+  await plusBtns.nth(3).click();
+  await expect(comboDlg.getByText('Complementos · 4 de até 4 (4 grátis)')).toBeVisible();
+  await comboDlg.getByRole('button', { name: 'Confirmar combo' }).click();
+
+  await expect(dialog.getByText('+ 1× Leite Condensado')).toBeVisible();
+  await expect(dialog.getByText('+ 1× Granola')).toBeVisible();
+  await expect(dialog.getByText('+ 1× Morango')).toBeVisible();
+  await expect(dialog.getByText('+ 1× Paçoca')).toBeVisible();
+});

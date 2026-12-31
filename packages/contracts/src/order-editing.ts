@@ -1,3 +1,4 @@
+import { parseComboCompositionSnapshot } from './combos.js';
 import { z } from 'zod';
 import { checkoutItemInputSchema, orderOperationalStatusSchema } from './orders.js';
 
@@ -325,6 +326,15 @@ export interface OrderEditDraftLine {
   /** Total unitário (preço + complementos) conhecido para exibição provisória. */
   unitTotalCents: number;
   modifiers: string[];
+  /** Composição detalhada (sabores, componentes de combo e complementos grátis/pagos). */
+  summaryLines?: string[];
+  /** Indica se a configuração histórica do item pode ser reaberta com fidelidade (IDs preservados). */
+  reconfigurable?: boolean;
+  reconfigureBlockedReason?: string | null;
+  /** Configuração histórica hidratada a partir do pedido persistido (nunca gerada por nome). */
+  originalConfig?: z.infer<typeof checkoutItemInputSchema> | null;
+  originalVariantId?: string | null;
+  originalConfigSignature?: string | null;
   isNew: boolean;
   replacesOrderItemId?: string | null;
   /** Item de catálogo a enviar ao servidor quando `isNew`. */
@@ -343,7 +353,345 @@ export interface OrderEditSourceItem {
   extras_cents?: number | null;
   total_cents?: number | null;
   notes?: string | null;
-  order_item_modifiers?: { option_id?: string | null; option_name?: string | null; quantity?: number | null }[] | null;
+  combo_version?: number | null;
+  pizza_version?: number | null;
+  composition_snapshot?: unknown;
+  order_item_modifiers?: {
+    option_id?: string | null;
+    option_name?: string | null;
+    modifier_name?: string | null;
+    name?: string | null;
+    group_id?: string | null;
+    group_name?: string | null;
+    quantity?: number | null;
+  }[] | null;
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isValidUuid(v: unknown): v is string {
+  return typeof v === 'string' && UUID_RE.test(v);
+}
+
+function normalizeSelections(sels: Array<{ optionId: string; quantity: number }> | undefined): Array<{ optionId: string; quantity: number }> {
+  const agg = new Map<string, number>();
+  for (const s of sels ?? []) {
+    if (!s || !s.optionId || !Number.isFinite(s.quantity) || s.quantity <= 0) continue;
+    agg.set(s.optionId, (agg.get(s.optionId) ?? 0) + Math.trunc(s.quantity));
+  }
+  return Array.from(agg.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([optionId, quantity]) => ({ optionId, quantity }));
+}
+
+export function canonicalEditItemConfigSignature(
+  item: z.infer<typeof checkoutItemInputSchema> | null | undefined,
+  variantId?: string | null,
+): string | null {
+  if (!item) return null;
+  if ('itemKind' in item && item.itemKind === 'combo') {
+    const picks = item.combo.picks.map((p) => {
+      if (p.pizza) {
+        return {
+          groupId: p.groupId,
+          itemId: p.itemId,
+          pizza: {
+            sizeId: p.pizza.sizeId,
+            parts: p.pizza.parts,
+            flavorIds: [...p.pizza.flavorIds],
+            selections: normalizeSelections(p.pizza.selections),
+          },
+        };
+      }
+      return {
+        groupId: p.groupId,
+        itemId: p.itemId,
+        selections: normalizeSelections(p.selections),
+      };
+    });
+    return JSON.stringify({ kind: 'combo', productId: item.productId, variantId: variantId ?? item.variantId, picks });
+  }
+  if ('itemKind' in item && item.itemKind === 'pizza') {
+    return JSON.stringify({
+      kind: 'pizza',
+      productId: item.productId,
+      variantId: variantId ?? item.variantId,
+      sizeId: item.pizza.sizeId,
+      parts: item.pizza.parts,
+      flavorIds: [...item.pizza.flavorIds],
+      selections: normalizeSelections(item.pizza.selections),
+    });
+  }
+  return JSON.stringify({
+    kind: 'simple',
+    productId: item.productId,
+    variantId: variantId ?? item.variantId,
+    selections: normalizeSelections('selections' in item ? item.selections : []),
+  });
+}
+
+export function isSameItemConfig(
+  originalLine: OrderEditDraftLine,
+  nextItem: z.infer<typeof checkoutItemInputSchema>,
+  nextVariantId?: string | null,
+): boolean {
+  if (!originalLine.originalConfigSignature) return false;
+  const nextSig = canonicalEditItemConfigSignature(nextItem, nextVariantId ?? originalLine.variantId);
+  return nextSig !== null && nextSig === originalLine.originalConfigSignature;
+}
+
+export function extractOrderItemEditMetadata(item: OrderEditSourceItem): {
+  itemKind: 'simple' | 'combo' | 'pizza';
+  modifiers: string[];
+  summaryLines: string[];
+  reconfigurable: boolean;
+  reconfigureBlockedReason: string | null;
+  originalConfig: z.infer<typeof checkoutItemInputSchema> | null;
+  originalConfigSignature: string | null;
+} {
+  const kind: 'simple' | 'combo' | 'pizza' =
+    item.item_kind === 'combo' || item.item_kind === 'pizza' ? item.item_kind : 'simple';
+
+  const rawMods = item.order_item_modifiers ?? [];
+  const modLabels = rawMods
+    .map((m) => {
+      const name = (m.option_name ?? m.modifier_name ?? m.name ?? '').trim();
+      if (!name) return '';
+      const qty = Math.max(1, Number(m.quantity ?? 1));
+      return `${qty}× ${name}`;
+    })
+    .filter(Boolean);
+
+  if (kind === 'combo') {
+    const snap = parseComboCompositionSnapshot(item.composition_snapshot);
+    if (!snap || snap.components.length === 0) {
+      return {
+        itemKind: 'combo',
+        modifiers: modLabels,
+        summaryLines: modLabels,
+        reconfigurable: false,
+        reconfigureBlockedReason:
+          'A composição histórica deste combo não está disponível para edição direta. Para alterar, substitua o produto explicitamente.',
+        originalConfig: null,
+        originalConfigSignature: null,
+      };
+    }
+
+    const summaryLines: string[] = [];
+    const picks: Array<{
+      groupId: string;
+      itemId: string;
+      selections: Array<{ optionId: string; quantity: number }>;
+      pizza?: {
+        pizzaVersion: number;
+        sizeId: string;
+        parts: 1 | 2 | 3 | 4;
+        flavorIds: string[];
+        selections: Array<{ optionId: string; quantity: number }>;
+      };
+    }> = [];
+    let allIdsValid = isValidUuid(item.product_id) && isValidUuid(item.variant_id);
+
+    for (const comp of snap.components) {
+      const base = `${comp.productName}${comp.variantName ? ` (${comp.variantName})` : ''}`;
+      const compMods = comp.modifiers ?? [];
+      const compModLabels = compMods
+        .map((m) => `${Math.max(1, Number(m.quantity ?? 1))}× ${m.optionName}`)
+        .filter(Boolean);
+
+      if (comp.componentKind === 'pizza' && comp.pizza) {
+        const fls = (comp.pizza.flavors ?? []).map((f) => f.name).filter(Boolean);
+        summaryLines.push(fls.length ? `${base}: ${fls.join(' / ')}` : base);
+      } else {
+        summaryLines.push(base);
+      }
+      for (const lbl of compModLabels) {
+        summaryLines.push(`  + ${lbl}`);
+      }
+
+      if (!isValidUuid(comp.groupId) || !isValidUuid(comp.itemId)) {
+        allIdsValid = false;
+        continue;
+      }
+
+      const sels: Array<{ optionId: string; quantity: number }> = [];
+      for (const m of compMods) {
+        if (!isValidUuid(m.optionId)) {
+          allIdsValid = false;
+        } else {
+          sels.push({ optionId: m.optionId, quantity: Math.max(1, Math.trunc(Number(m.quantity ?? 1))) });
+        }
+      }
+
+      if (comp.componentKind === 'pizza' && comp.pizza) {
+        const pz = comp.pizza as unknown as Record<string, unknown>;
+        const pzFlavors = Array.isArray(pz.flavors) ? (pz.flavors as Array<Record<string, unknown>>) : [];
+        const flavorIds: string[] = [];
+        for (const f of pzFlavors) {
+          if (!isValidUuid(f.flavorId)) allIdsValid = false;
+          else flavorIds.push(f.flavorId);
+        }
+        const parts = Number(pz.parts ?? flavorIds.length) as 1 | 2 | 3 | 4;
+        const sizeId = typeof pz.sizeId === 'string' ? pz.sizeId : '';
+        const pzVer = Number(pz.pizzaVersion ?? 1);
+        if (!isValidUuid(sizeId) || ![1, 2, 3, 4].includes(parts) || flavorIds.length !== parts) {
+          allIdsValid = false;
+        } else {
+          picks.push({
+            groupId: comp.groupId,
+            itemId: comp.itemId,
+            selections: [],
+            pizza: { pizzaVersion: pzVer, sizeId, parts, flavorIds, selections: normalizeSelections(sels) },
+          });
+        }
+      } else {
+        picks.push({
+          groupId: comp.groupId,
+          itemId: comp.itemId,
+          selections: normalizeSelections(sels),
+        });
+      }
+    }
+
+    if (!allIdsValid || picks.length !== snap.components.length) {
+      return {
+        itemKind: 'combo',
+        modifiers: modLabels,
+        summaryLines,
+        reconfigurable: false,
+        reconfigureBlockedReason:
+          'Alguns IDs históricos deste combo não estão disponíveis. As escolhas originais estão exibidas abaixo; para alterar, substitua o produto explicitamente.',
+        originalConfig: null,
+        originalConfigSignature: null,
+      };
+    }
+
+    const config = {
+      itemKind: 'combo' as const,
+      productId: item.product_id!,
+      variantId: item.variant_id!,
+      quantity: item.quantity,
+      combo: {
+        comboVersion: Number(item.combo_version ?? snap.comboVersion),
+        picks,
+      },
+    } as z.infer<typeof checkoutItemInputSchema>;
+
+    return {
+      itemKind: 'combo',
+      modifiers: modLabels,
+      summaryLines,
+      reconfigurable: true,
+      reconfigureBlockedReason: null,
+      originalConfig: config,
+      originalConfigSignature: canonicalEditItemConfigSignature(config, item.variant_id),
+    };
+  }
+
+  if (kind === 'pizza') {
+    const raw = item.composition_snapshot && typeof item.composition_snapshot === 'object' && !Array.isArray(item.composition_snapshot)
+      ? (item.composition_snapshot as Record<string, unknown>)
+      : null;
+    const pzFlavors = raw && Array.isArray(raw.flavors) ? (raw.flavors as Array<Record<string, unknown>>) : [];
+    const summaryLines: string[] = [];
+    if (raw) {
+      const flNames = pzFlavors.map((f) => String(f.name ?? '')).filter(Boolean);
+      if (flNames.length) summaryLines.push(`Sabores: ${flNames.join(' / ')}`);
+    }
+    for (const lbl of modLabels) summaryLines.push(`+ ${lbl}`);
+
+    const sizeId = raw && typeof raw.sizeId === 'string' ? raw.sizeId : '';
+    const parts = raw ? (Number(raw.parts ?? pzFlavors.length) as 1 | 2 | 3 | 4) : 0;
+    const pzVer = Number(item.pizza_version ?? raw?.pizzaVersion ?? 1);
+    const flavorIds: string[] = [];
+    let validIds = isValidUuid(item.product_id) && isValidUuid(item.variant_id) && isValidUuid(sizeId) && [1, 2, 3, 4].includes(parts);
+    for (const f of pzFlavors) {
+      if (!isValidUuid(f.flavorId)) validIds = false;
+      else flavorIds.push(f.flavorId);
+    }
+    if (flavorIds.length !== parts) validIds = false;
+    const sels: Array<{ optionId: string; quantity: number }> = [];
+    for (const m of rawMods) {
+      if (!isValidUuid(m.option_id)) validIds = false;
+      else sels.push({ optionId: m.option_id, quantity: Math.max(1, Math.trunc(Number(m.quantity ?? 1))) });
+    }
+
+    if (!validIds) {
+      return {
+        itemKind: 'pizza',
+        modifiers: modLabels,
+        summaryLines,
+        reconfigurable: false,
+        reconfigureBlockedReason:
+          'Os sabores/adicionais históricos desta pizza não puderam ser recuperados por ID. Para alterar, substitua o produto explicitamente.',
+        originalConfig: null,
+        originalConfigSignature: null,
+      };
+    }
+
+    const config = {
+      itemKind: 'pizza' as const,
+      productId: item.product_id!,
+      variantId: item.variant_id!,
+      quantity: item.quantity,
+      pizza: {
+        pizzaVersion: pzVer,
+        sizeId,
+        parts: parts as 1 | 2 | 3 | 4,
+        flavorIds,
+        selections: normalizeSelections(sels),
+      },
+    } as z.infer<typeof checkoutItemInputSchema>;
+
+    return {
+      itemKind: 'pizza',
+      modifiers: modLabels,
+      summaryLines,
+      reconfigurable: true,
+      reconfigureBlockedReason: null,
+      originalConfig: config,
+      originalConfigSignature: canonicalEditItemConfigSignature(config, item.variant_id),
+    };
+  }
+
+  // simple
+  const sels: Array<{ optionId: string; quantity: number }> = [];
+  let validIds = isValidUuid(item.product_id) && isValidUuid(item.variant_id);
+  for (const m of rawMods) {
+    if (!isValidUuid(m.option_id)) validIds = false;
+    else sels.push({ optionId: m.option_id, quantity: Math.max(1, Math.trunc(Number(m.quantity ?? 1))) });
+  }
+
+  if (!validIds) {
+    return {
+      itemKind: 'simple',
+      modifiers: modLabels,
+      summaryLines: modLabels.map((l) => `+ ${l}`),
+      reconfigurable: false,
+      reconfigureBlockedReason:
+        'Alguns adicionais originais não possuem ID recuperável. Para alterar, substitua o produto explicitamente.',
+      originalConfig: null,
+      originalConfigSignature: null,
+    };
+  }
+
+  const config = {
+    itemKind: 'simple' as const,
+    productId: item.product_id!,
+    variantId: item.variant_id!,
+    quantity: item.quantity,
+    selections: normalizeSelections(sels),
+  } as z.infer<typeof checkoutItemInputSchema>;
+
+  return {
+    itemKind: 'simple',
+    modifiers: modLabels,
+    summaryLines: modLabels.map((l) => `+ ${l}`),
+    reconfigurable: true,
+    reconfigureBlockedReason: null,
+    originalConfig: config,
+    originalConfigSignature: canonicalEditItemConfigSignature(config, item.variant_id),
+  };
 }
 
 export function draftFromOrderItems(items: OrderEditSourceItem[]): OrderEditDraftLine[] {
@@ -352,18 +700,25 @@ export function draftFromOrderItems(items: OrderEditSourceItem[]): OrderEditDraf
       item.unit_price_cents != null
         ? Number(item.unit_price_cents) + Number(item.extras_cents ?? 0)
         : Math.round(Number(item.total_cents ?? 0) / Math.max(item.quantity, 1));
+    const meta = extractOrderItemEditMetadata(item);
     return {
       key: item.id,
       orderItemId: item.id,
       productId: item.product_id ?? null,
       variantId: item.variant_id ?? null,
-      itemKind: item.item_kind === 'combo' || item.item_kind === 'pizza' ? item.item_kind : 'simple',
+      itemKind: meta.itemKind,
       productName: item.product_name,
       variantName: item.variant_name ?? null,
       quantity: item.quantity,
       notes: item.notes ?? null,
       unitTotalCents: unit,
-      modifiers: (item.order_item_modifiers ?? []).map((m) => `${m.quantity && m.quantity > 1 ? `${m.quantity}x ` : ''}${m.option_name ?? ''}`.trim()).filter(Boolean),
+      modifiers: meta.modifiers,
+      summaryLines: meta.summaryLines,
+      reconfigurable: meta.reconfigurable,
+      reconfigureBlockedReason: meta.reconfigureBlockedReason,
+      originalConfig: meta.originalConfig,
+      originalVariantId: item.variant_id ?? null,
+      originalConfigSignature: meta.originalConfigSignature,
       isNew: false,
     };
   });

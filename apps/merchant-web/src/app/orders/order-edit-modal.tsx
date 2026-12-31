@@ -35,6 +35,7 @@ import {
   draftToEditLines,
   estimateDraftSubtotalCents,
   isDraftChanged,
+  isSameItemConfig,
   ORDER_EDIT_ERROR_MESSAGES,
   pizzaCompositionLines,
   removeDraftLine,
@@ -103,9 +104,10 @@ type PendingEditAttempt = {
   lastError: string;
 };
 
-function isUncertainEditError(err: unknown): boolean {
+function isUncertainEditError(err: unknown, isReconciling = false): boolean {
   const status = (err as { status?: number })?.status;
   if (typeof status !== 'number' || status === 0) return true;
+  if (isReconciling && (status === 401 || status === 403)) return true;
   return status === 408 || status === 429 || status >= 500;
 }
 
@@ -136,12 +138,13 @@ function loadPendingAttempt(key: string): PendingEditAttempt | null {
   }
 }
 
-function savePendingAttempt(key: string, attempt: PendingEditAttempt): void {
-  if (typeof window === 'undefined') return;
+function savePendingAttempt(key: string, attempt: PendingEditAttempt): boolean {
+  if (typeof window === 'undefined') return false;
   try {
     window.localStorage.setItem(key, JSON.stringify(attempt));
+    return true;
   } catch {
-    // Ignore storage quota errors safely; React state still guards the active modal.
+    return false;
   }
 }
 
@@ -180,8 +183,16 @@ function buildSourceItems(source: OrderRecord): OrderEditSourceItem[] {
       extras_cents: it.extras_cents ?? null,
       total_cents: it.total_cents ?? null,
       notes: it.notes ?? null,
+      combo_version: (it as { combo_version?: number | null }).combo_version ?? null,
+      pizza_version: (it as { pizza_version?: number | null }).pizza_version ?? null,
+      composition_snapshot: (it as { composition_snapshot?: unknown }).composition_snapshot ?? null,
       order_item_modifiers: (it.order_item_modifiers ?? []).map((m) => ({
-        option_name: m.modifier_name ?? m.name ?? '',
+        option_id: (m as { option_id?: string | null }).option_id ?? null,
+        group_id: (m as { group_id?: string | null }).group_id ?? null,
+        group_name: (m as { group_name?: string | null }).group_name ?? null,
+        option_name: (m as { option_name?: string | null }).option_name ?? m.modifier_name ?? m.name ?? '',
+        modifier_name: m.modifier_name ?? null,
+        name: m.name ?? null,
         quantity: m.quantity ?? 1,
       })),
     }));
@@ -438,6 +449,14 @@ export function OrderEditModal({
     existingLine?: OrderEditDraftLine,
   ) => {
     if (submitting) return;
+    if (mode.type === 'replace' && existingLine && !existingLine.isNew && existingLine.reconfigurable === false) {
+      setSubmitError(
+        existingLine.reconfigureBlockedReason ??
+          'Não foi possível recuperar todas as opções originais deste item. Para alterar, substitua o produto explicitamente.',
+      );
+      return;
+    }
+    const seedItem = existingLine?.item ?? existingLine?.originalConfig ?? null;
     setSubmitError('');
     setPickerLoadingDetails(true);
     try {
@@ -447,8 +466,8 @@ export function OrderEditModal({
           { tenantId, storeId },
         );
         const initialPizza =
-          existingLine?.item && 'itemKind' in existingLine.item && existingLine.item.itemKind === 'pizza'
-            ? (existingLine.item.pizza as PizzaConfiguration)
+          seedItem && 'itemKind' in seedItem && seedItem.itemKind === 'pizza'
+            ? (seedItem.pizza as PizzaConfiguration)
             : undefined;
         setActivePizza({
           mode,
@@ -468,8 +487,8 @@ export function OrderEditModal({
           { tenantId, storeId },
         );
         const initialPicks =
-          existingLine?.item && 'itemKind' in existingLine.item && existingLine.item.itemKind === 'combo'
-            ? (existingLine.item.combo.picks as ComboConfiguratorPick[])
+          seedItem && 'itemKind' in seedItem && seedItem.itemKind === 'combo'
+            ? (seedItem.combo.picks as ComboConfiguratorPick[])
             : undefined;
         setActiveCombo({
           mode,
@@ -514,12 +533,12 @@ export function OrderEditModal({
       setSelectedVariantId(preferredVar);
       setModifierGroups(mList);
       if (
-        existingLine?.item &&
-        (!('itemKind' in existingLine.item) || existingLine.item.itemKind === 'simple' || existingLine.item.itemKind === undefined) &&
-        'selections' in existingLine.item
+        seedItem &&
+        (!('itemKind' in seedItem) || seedItem.itemKind === 'simple' || seedItem.itemKind === undefined) &&
+        'selections' in seedItem
       ) {
         const initMods: Record<string, number> = {};
-        for (const s of existingLine.item.selections) initMods[s.optionId] = s.quantity;
+        for (const s of seedItem.selections) initMods[s.optionId] = s.quantity;
         setSelectedMods(initMods);
       }
     } catch (err) {
@@ -561,6 +580,8 @@ export function OrderEditModal({
       notes: pickerNotes.trim() || null,
       unitTotalCents: variant.price_cents + extrasCents,
       modifiers: modLabels,
+      summaryLines: modLabels.map((l) => `+ ${l}`),
+      reconfigurable: true,
       item: {
         itemKind: 'simple' as const,
         productId: selectedProduct.id,
@@ -571,7 +592,16 @@ export function OrderEditModal({
     };
 
     if (pickerMode.type === 'replace') {
-      setDraft((prev) => replaceDraftLine(prev, pickerMode.key, nextPayload));
+      const targetKey = pickerMode.key;
+      setDraft((prev) => {
+        const cur = prev.find((l) => l.key === targetKey);
+        if (cur && !cur.isNew && isSameItemConfig(cur, nextPayload.item, variant.id)) {
+          return prev.map((l) =>
+            l.key === targetKey ? { ...l, quantity: pickerQty, notes: nextPayload.notes } : l,
+          );
+        }
+        return replaceDraftLine(prev, targetKey, nextPayload);
+      });
     } else {
       setDraft((prev) => addDraftLine(prev, nextPayload, `new-${Date.now()}-${prev.length}`));
     }
@@ -583,11 +613,14 @@ export function OrderEditModal({
   const matchedPreview =
     previewEntry && previewEntry.signature === currentSignature ? previewEntry.preview : null;
 
-  const executeEditRequest = async (attempt: PendingEditAttempt) => {
+  const executeEditRequest = async (attempt: PendingEditAttempt, isReconciling = false) => {
     if (!order || submitting) return;
     const storageKey = pendingStorageKey(tenantId, storeId, userId, order.id);
-    // Persiste a tentativa ANTES do POST para sobreviver a fechamento, reabertura ou recarga da página.
-    savePendingAttempt(storageKey, attempt);
+    // Persiste a tentativa ANTES do POST; falha closed se armazenamento estiver indisponível.
+    if (!isReconciling && !savePendingAttempt(storageKey, attempt)) {
+      setSubmitError('Armazenamento local indisponível. Não foi possível iniciar a alteração com segurança.');
+      return;
+    }
     setSubmitting(true);
     setSubmitError('');
     try {
@@ -616,7 +649,7 @@ export function OrderEditModal({
       await onSaved(order.id);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Não foi possível salvar a alteração.';
-      if (isUncertainEditError(err)) {
+      if (isUncertainEditError(err, isReconciling)) {
         const updated = { ...attempt, lastError: msg };
         savePendingAttempt(storageKey, updated);
         setPendingAttempt(updated);
@@ -652,7 +685,7 @@ export function OrderEditModal({
 
   const handleReconcilePendingAttempt = async () => {
     if (!pendingAttempt || submitting) return;
-    await executeEditRequest(pendingAttempt);
+    await executeEditRequest(pendingAttempt, true);
   };
 
   const handleReprintEdit = async () => {
@@ -1072,8 +1105,17 @@ export function OrderEditModal({
                                   </Badge>
                                 )}
                               </div>
-                              {line.modifiers.length > 0 && (
+                              {(line.summaryLines?.length ?? 0) > 0 ? (
+                                <div className="space-y-0.5 text-xs text-muted-foreground">
+                                  {line.summaryLines!.map((sl, si) => (
+                                    <p key={si} className={sl.startsWith('  ') ? 'pl-2.5' : ''}>{sl.trim()}</p>
+                                  ))}
+                                </div>
+                              ) : line.modifiers.length > 0 ? (
                                 <p className="text-xs text-muted-foreground">{line.modifiers.join(', ')}</p>
+                              ) : null}
+                              {!line.isNew && line.reconfigurable === false && line.reconfigureBlockedReason && (
+                                <p className="text-[11px] text-amber-700 dark:text-amber-300">{line.reconfigureBlockedReason}</p>
                               )}
                               <p className="text-xs text-muted-foreground">
                                 {formatMoney(line.unitTotalCents)} un. ·{' '}
@@ -1283,6 +1325,8 @@ export function OrderEditModal({
               notes: notes.trim() || null,
               unitTotalCents: priced.unitTotalCents,
               modifiers: [],
+              summaryLines: pizzaCompositionLines(priced),
+              reconfigurable: true,
               item: {
                 itemKind: 'pizza' as const,
                 productId: activePizza.detail.id,
@@ -1294,7 +1338,15 @@ export function OrderEditModal({
             };
             const mode = activePizza.mode;
             if (mode.type === 'replace') {
-              setDraft((prev) => replaceDraftLine(prev, mode.key, payload));
+              setDraft((prev) => {
+                const cur = prev.find((l) => l.key === mode.key);
+                if (cur && !cur.isNew && isSameItemConfig(cur, payload.item, priced.variantId)) {
+                  return prev.map((l) =>
+                    l.key === mode.key ? { ...l, quantity, notes: payload.notes } : l,
+                  );
+                }
+                return replaceDraftLine(prev, mode.key, payload);
+              });
             } else {
               setDraft((prev) => addDraftLine(prev, payload, `new-pz-${Date.now()}-${prev.length}`));
             }
@@ -1332,6 +1384,8 @@ export function OrderEditModal({
               notes: notes.trim() || null,
               unitTotalCents: Number(priced.unitTotalCents),
               modifiers: summary,
+              summaryLines: summary,
+              reconfigurable: true,
               item: {
                 itemKind: 'combo' as const,
                 productId: activeCombo.detail.id,
@@ -1342,7 +1396,15 @@ export function OrderEditModal({
             };
             const mode = activeCombo.mode;
             if (mode.type === 'replace') {
-              setDraft((prev) => replaceDraftLine(prev, mode.key, payload));
+              setDraft((prev) => {
+                const cur = prev.find((l) => l.key === mode.key);
+                if (cur && !cur.isNew && isSameItemConfig(cur, payload.item, variantId)) {
+                  return prev.map((l) =>
+                    l.key === mode.key ? { ...l, quantity, notes: payload.notes } : l,
+                  );
+                }
+                return replaceDraftLine(prev, mode.key, payload);
+              });
             } else {
               setDraft((prev) => addDraftLine(prev, payload, `new-cb-${Date.now()}-${prev.length}`));
             }

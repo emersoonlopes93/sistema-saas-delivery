@@ -11,6 +11,7 @@ import {
   estimateDraftSubtotalCents,
   evaluateOrderEditability,
   isDraftChanged,
+  isSameItemConfig,
   normalizeExternalDisplayId,
   orderEditInputSchema,
   removeDraftLine,
@@ -180,4 +181,153 @@ test('computeDraftSignature e orderEditPreviewInputSchema amarram preview à ver
     true,
   );
   assert.equal(orderEditPreviewInputSchema.safeParse({ items: draftToEditLines(lineCoca) }).success, false);
+});
+test('draftFromOrderItems hidrata composição histórica de Combo Casal (complementos grátis), Pizza, Simples e bloqueia snapshot inválido', () => {
+  const id = (n: number) => `99999999-9999-4999-8999-${String(n).padStart(12, '0')}`;
+  const oiCombo = id(1), pCombo = id(2), vCombo = id(3), gId = id(4), iId = id(5), compP = id(6), compV = id(7), optLeite = id(8), optGranola = id(9), optMorango = id(10), mgId = id(11);
+  const oiSimpleOk = id(20), oiSimpleBad = id(21), pSimple = id(22), vSimple = id(23), optBacon = id(24);
+  const oiPizza = id(30), pPizza = id(31), vPizza = id(32), szPizza = id(33), flA = id(34), flB = id(35);
+
+  const lines = draftFromOrderItems([
+    {
+      id: oiCombo,
+      product_id: pCombo,
+      variant_id: vCombo,
+      item_kind: 'combo',
+      product_name: 'Combo Casal',
+      variant_name: '2 Açaís 400ml',
+      quantity: 1,
+      unit_price_cents: 3800,
+      extras_cents: 0,
+      total_cents: 3800,
+      combo_version: 2,
+      composition_snapshot: {
+        comboVersion: 2,
+        pricingMode: 'fixed_plus_surcharges',
+        savingsCents: 400,
+        components: [
+          {
+            groupId: gId,
+            groupName: 'Açaís',
+            itemId: iId,
+            componentKind: 'simple',
+            productId: compP,
+            productName: 'Açaí 400ml',
+            variantId: compV,
+            variantName: '400ml',
+            unitPriceCents: 2000,
+            surchargeCents: 0,
+            modifiersIncluded: false,
+            extrasCents: 0,
+            waivedCents: 0,
+            modifiers: [
+              { groupId: mgId, groupName: 'Complementos', optionId: optLeite, optionName: 'Leite Condensado', quantity: 1, unitPriceCents: 0, chargedCents: 0 },
+              { groupId: mgId, groupName: 'Complementos', optionId: optGranola, optionName: 'Granola', quantity: 1, unitPriceCents: 0, chargedCents: 0 },
+            ],
+          },
+        ],
+      },
+    },
+    {
+      id: oiSimpleOk,
+      product_id: pSimple,
+      variant_id: vSimple,
+      item_kind: 'simple',
+      product_name: 'X-Burger',
+      variant_name: 'Padrão',
+      quantity: 1,
+      unit_price_cents: 2200,
+      extras_cents: 400,
+      total_cents: 2600,
+      order_item_modifiers: [{ option_id: optBacon, option_name: 'Bacon', quantity: 2 }],
+    },
+    {
+      id: oiSimpleBad,
+      product_id: pSimple,
+      variant_id: vSimple,
+      item_kind: 'simple',
+      product_name: 'X-Burger Legado',
+      variant_name: 'Padrão',
+      quantity: 1,
+      unit_price_cents: 2200,
+      extras_cents: 400,
+      total_cents: 2600,
+      order_item_modifiers: [{ option_name: 'Bacon sem ID', quantity: 1 }],
+    },
+    {
+      id: oiPizza,
+      product_id: pPizza,
+      variant_id: vPizza,
+      item_kind: 'pizza',
+      product_name: 'Pizza Grande',
+      variant_name: '8 fatias',
+      quantity: 1,
+      unit_price_cents: 5200,
+      extras_cents: 0,
+      total_cents: 5200,
+      pizza_version: 1,
+      composition_snapshot: {
+        pizzaVersion: 1,
+        sizeId: szPizza,
+        parts: 2,
+        flavors: [
+          { flavorId: flA, name: 'Muçarela' },
+          { flavorId: flB, name: 'Calabresa' },
+        ],
+      },
+      order_item_modifiers: [],
+    },
+  ]);
+
+  const comboLine = lines[0]!;
+  assert.equal(comboLine.reconfigurable, true);
+  assert.deepEqual(comboLine.summaryLines, [
+    'Açaí 400ml (400ml)',
+    '  + 1× Leite Condensado',
+    '  + 1× Granola',
+  ]);
+  // Mesma seleção em ordem diferente = no-op (mantém keep!)
+  assert.equal(
+    isSameItemConfig(comboLine, {
+      itemKind: 'combo',
+      productId: pCombo,
+      variantId: vCombo,
+      quantity: 1,
+      combo: {
+        comboVersion: 2,
+        picks: [{ groupId: gId, itemId: iId, selections: [{ optionId: optGranola, quantity: 1 }, { optionId: optLeite, quantity: 1 }] }],
+      },
+    }),
+    true,
+  );
+  // Adição de mais um complemento = alteração real (substitui)
+  assert.equal(
+    isSameItemConfig(comboLine, {
+      itemKind: 'combo',
+      productId: pCombo,
+      variantId: vCombo,
+      quantity: 1,
+      combo: {
+        comboVersion: 2,
+        picks: [{ groupId: gId, itemId: iId, selections: [{ optionId: optLeite, quantity: 1 }, { optionId: optGranola, quantity: 1 }, { optionId: optMorango, quantity: 1 }] }],
+      },
+    }),
+    false,
+  );
+
+  // Simples com option_id hidrata; legado sem option_id bloqueia reconfiguração
+  assert.equal(lines[1]!.reconfigurable, true);
+  assert.equal(lines[2]!.reconfigurable, false);
+  assert.ok(lines[2]!.reconfigureBlockedReason);
+
+  // Pizza hidrata sabores + IDs
+  assert.equal(lines[3]!.reconfigurable, true);
+  assert.deepEqual(lines[3]!.summaryLines, ['Sabores: Muçarela / Calabresa']);
+
+  // Snapshot de combo inválido -> bloqueado sem zerar/defaultar
+  const badCombo = draftFromOrderItems([
+    { id: id(99), product_id: pCombo, variant_id: vCombo, item_kind: 'combo', product_name: 'Combo Corrompido', quantity: 1, total_cents: 1000, composition_snapshot: null },
+  ])[0]!;
+  assert.equal(badCombo.reconfigurable, false);
+  assert.equal(badCombo.originalConfig, null);
 });
