@@ -19,8 +19,20 @@ window.addEventListener("keydown", unlockSound);
 const MOBILE_VOICE_AUDIO_FILES: Record<string, string> = {
   "order.created": "/sounds/merchant_audio_new_order.mp3",
   "order.acceptance_delayed": "/sounds/merchant_audio_new_order_need_confirm.mp3",
-  "courier.arrived_at_store": "/sounds/merchant_audio_courier_arrived_online_payment.mp3",
 };
+
+export function resolveMobileVoiceAudioFile(
+  eventType: string,
+  paymentCondition?: string | null,
+): string | undefined {
+  if (eventType === "courier.arrived_at_store") {
+    // Nunca anuncia pagamento online sem confirmação autoritativa explícita.
+    return paymentCondition === "online_paid"
+      ? "/sounds/merchant_audio_courier_arrived_online_payment.mp3"
+      : undefined;
+  }
+  return MOBILE_VOICE_AUDIO_FILES[eventType];
+}
 
 const MAX_SOUND_DURATION_MS = 5000;
 const MAX_VOICE_DURATION_MS = 12000;
@@ -173,8 +185,9 @@ export function testAlertVoice(
   phrase = "Novo pedido recebido.",
   volume = 0.9,
   eventType = "order.created",
+  paymentCondition?: string | null,
 ) {
-  const voiceFile = MOBILE_VOICE_AUDIO_FILES[eventType];
+  const voiceFile = resolveMobileVoiceAudioFile(eventType, paymentCondition);
   if (!browserTest && voiceFile && typeof Audio !== "undefined") {
     void playAudioFile(voiceFile, volume, MAX_VOICE_DURATION_MS).then((ok) => {
       if (ok) return;

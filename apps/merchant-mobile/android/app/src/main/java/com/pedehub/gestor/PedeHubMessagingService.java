@@ -34,6 +34,7 @@ public class PedeHubMessagingService extends FirebaseMessagingService {
         final Context appContext;
         final String eventType;
         final String origin;
+        final String paymentCondition;
         final boolean afterTone;
         final float voiceVolume;
         final String installation;
@@ -45,6 +46,7 @@ public class PedeHubMessagingService extends FirebaseMessagingService {
             Context appContext,
             String eventType,
             String origin,
+            String paymentCondition,
             boolean afterTone,
             float voiceVolume,
             String installation,
@@ -55,6 +57,7 @@ public class PedeHubMessagingService extends FirebaseMessagingService {
             this.appContext = appContext;
             this.eventType = eventType;
             this.origin = origin;
+            this.paymentCondition = paymentCondition;
             this.afterTone = afterTone;
             this.voiceVolume = voiceVolume;
             this.installation = installation;
@@ -220,7 +223,7 @@ public class PedeHubMessagingService extends FirebaseMessagingService {
 
     private void startVoiceEntry(BackgroundVoiceQueue.Entry<VoiceRequest> entry) {
         final VoiceRequest req = entry.payload;
-        final int rawRes = voiceRawResForEvent(req.eventType);
+        final int rawRes = voiceRawResForEvent(req.eventType, req.paymentCondition);
         final String phrase = genericPhraseForEvent(req.eventType, req.origin);
         final long capturedEpoch = entry.contextEpoch;
         final float clampedVolume = Math.max(0f, Math.min(1f, req.voiceVolume));
@@ -369,6 +372,7 @@ public class PedeHubMessagingService extends FirebaseMessagingService {
         String eventId,
         String eventType,
         String origin,
+        String paymentCondition,
         boolean afterTone,
         float voiceVolume,
         String installation,
@@ -380,6 +384,7 @@ public class PedeHubMessagingService extends FirebaseMessagingService {
             getApplicationContext(),
             eventType,
             origin,
+            paymentCondition,
             afterTone,
             voiceVolume,
             installation,
@@ -501,6 +506,7 @@ public class PedeHubMessagingService extends FirebaseMessagingService {
                         event,
                         eventType,
                         origin,
+                        data.get("paymentCondition"),
                         sound,
                         clampVolume(data.get("voiceVolume")),
                         installation,

@@ -128,8 +128,8 @@ public class PedeHubSecurePlugin extends Plugin {
         return PedeHubMessagingService.toneRawResForEvent(eventType);
     }
 
-    private static int voiceRawResForEvent(String eventType) {
-        return PedeHubMessagingService.voiceRawResForEvent(eventType);
+    private static int voiceRawResForEvent(String eventType, String paymentCondition) {
+        return PedeHubMessagingService.voiceRawResForEvent(eventType, paymentCondition);
     }
 
     private void finishForegroundEntry(BackgroundVoiceQueue.Entry<ForegroundAlertRequest> entry) {
@@ -280,7 +280,8 @@ public class PedeHubSecurePlugin extends Plugin {
                     }
                     String eventType=call.getString("eventType","");
                     if(preview && !phrase.isEmpty() && eventType.isEmpty()) eventType="order.created";
-                    int voiceRawRes=phrase.isEmpty()?0:voiceRawResForEvent(eventType);
+                    String paymentCondition=call.getString("paymentCondition");
+                    int voiceRawRes=phrase.isEmpty()?0:voiceRawResForEvent(eventType,paymentCondition);
                     if(preview && !phrase.isEmpty() && voiceRawRes==0 && !speechReady){call.reject("Voice unavailable");return;}
                     String queueKey=preview ? ("preview:" + UUID.randomUUID()) : (!rawEventId.isEmpty() ? rawEventId : UUID.randomUUID().toString());
                     ForegroundAlertRequest req = new ForegroundAlertRequest(

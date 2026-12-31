@@ -458,12 +458,17 @@ test("voice MP3 assets are identical and routed uniformly across Web, PWA/mobile
     const rawBuf = readFileSync(new URL(`../android/app/src/main/res/raw/${file}`, import.meta.url));
     assert.equal(mobileBuf.equals(webBuf), true, `${file} differs between mobile and web`);
     assert.equal(mobileBuf.equals(rawBuf), true, `${file} differs between mobile and android res/raw`);
-    assert.ok(webAlertsSrc.includes(`'${eventType}': '/sounds/${file}'`), `web missing ${eventType}`);
-    assert.ok(mobileAlertsSrc.includes(`"${eventType}": "/sounds/${file}"`), `mobile missing ${eventType}`);
+    assert.ok(webAlertsSrc.includes(`/sounds/${file}`), `web missing ${file}`);
+    assert.ok(mobileAlertsSrc.includes(`/sounds/${file}`), `mobile missing ${file}`);
     assert.ok(
       messagingSrc.includes(`R.raw.${rawName}`),
       `Android background missing ${eventType}`,
     );
   }
-  assert.ok(pluginSrc.includes("return PedeHubMessagingService.voiceRawResForEvent(eventType);"));
+  assert.ok(messagingSrc.includes("voiceRawResForEvent(req.eventType, req.paymentCondition)"));
+  assert.ok(messagingSrc.includes('data.get("paymentCondition")'));
+  assert.ok(pluginSrc.includes("return PedeHubMessagingService.voiceRawResForEvent(eventType, paymentCondition);"));
+  assert.ok(pluginSrc.includes('call.getString("paymentCondition")'));
+  assert.ok(webAlertsSrc.includes("paymentCondition === 'online_paid'"));
+  assert.ok(mobileAlertsSrc.includes('paymentCondition === "online_paid"'));
 });

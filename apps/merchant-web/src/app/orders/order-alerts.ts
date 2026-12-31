@@ -984,8 +984,21 @@ const ALERT_SOUND_ASSETS: Partial<Record<OperationalNotificationEventType, strin
 const ALERT_VOICE_ASSETS: Partial<Record<OperationalNotificationEventType, string>> = {
   'order.created': '/sounds/merchant_audio_new_order.mp3',
   'order.acceptance_delayed': '/sounds/merchant_audio_new_order_need_confirm.mp3',
-  'courier.arrived_at_store': '/sounds/merchant_audio_courier_arrived_online_payment.mp3',
 };
+
+export function resolveAlertVoiceAsset(
+  eventType: OperationalNotificationEventType | undefined,
+  paymentCondition?: string | null,
+): string | undefined {
+  if (!eventType) return undefined;
+  if (eventType === 'courier.arrived_at_store') {
+    // Nunca anuncia pagamento online sem confirmação autoritativa explícita.
+    return paymentCondition === 'online_paid'
+      ? '/sounds/merchant_audio_courier_arrived_online_payment.mp3'
+      : undefined;
+  }
+  return ALERT_VOICE_ASSETS[eventType];
+}
 
 const SOUND_ASSET_MAX_DURATION_MS = 5_000;
 
@@ -1533,7 +1546,7 @@ export class OrderAlertController {
       while (!this.disposed && this.speechQueue.length > 0) {
         const next = this.speechQueue.shift()!;
         let spoke = false;
-        const voiceAssetUrl = next.eventType ? ALERT_VOICE_ASSETS[next.eventType] : undefined;
+        const voiceAssetUrl = resolveAlertVoiceAsset(next.eventType, (next as { paymentCondition?: string | null }).paymentCondition);
         if (voiceAssetUrl && typeof Audio !== 'undefined') {
           spoke = await playHtmlAudioAsset(
             voiceAssetUrl,
