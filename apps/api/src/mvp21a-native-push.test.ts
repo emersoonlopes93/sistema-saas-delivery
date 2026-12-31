@@ -255,11 +255,13 @@ test("native worker simulated provider: PII-free payload, final revocation gate,
       "generation",
       "installationId",
       "origin",
+      "paymentCondition",
       "sound",
       "vibrate",
       "voice",
       "voiceVolume",
     ]);
+    assert.ok(["online_paid", "cod", "unknown"].includes(payload.paymentCondition ?? ""));
     assert.ok(!JSON.stringify(payload).includes("PRIVATE"));
     return result as any;
   };
