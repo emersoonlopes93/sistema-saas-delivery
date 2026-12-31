@@ -25,6 +25,13 @@ const PROD_COMBO = U(40);
 const VAR_COMBO = U(41);
 const COMBO_GRP = U(42);
 const COMBO_ITEM_COCA = U(43);
+const OPT_LEITE = U(61);
+const OPT_GRANOLA = U(62);
+const OPT_MORANGO = U(63);
+const OPT_PACOCA = U(64);
+const MOD_GRP_CASAL = U(65);
+let modifiers404Hit = false;
+let comboScenario = false;
 const PROD_PIZZA = U(50);
 const VAR_PIZZA = U(51);
 const PIZZA_SIZE = U(52);
@@ -320,7 +327,23 @@ async function main() {
                     modifiersIncluded: true,
                     available: true,
                     unitPriceCents: 1300,
-                    modifierGroups: [],
+                    modifierGroups: [
+                      {
+                        id: MOD_GRP_CASAL,
+                        name: 'Complementos Grátis',
+                        minQuantity: 0,
+                        maxQuantity: 4,
+                        freeQuantity: 4,
+                        maxPerOption: 1,
+                        position: 0,
+                        options: [
+                          { id: OPT_LEITE, name: 'Leite Condensado', priceCents: 0, available: true },
+                          { id: OPT_GRANOLA, name: 'Granola', priceCents: 0, available: true },
+                          { id: OPT_MORANGO, name: 'Morango', priceCents: 0, available: true },
+                          { id: OPT_PACOCA, name: 'Paçoca', priceCents: 0, available: true },
+                        ],
+                      },
+                    ],
                   },
                 ],
               },
@@ -410,7 +433,20 @@ async function main() {
         });
       }
       if (p.startsWith('/catalog/products/') && p.endsWith('/modifiers')) {
-        return route.fulfill({ json: [] });
+        modifiers404Hit = true;
+        return route.fulfill({ status: 404, json: { message: 'Rota /modifiers não existe na API real; use /complements' } });
+      }
+      if (p.startsWith('/catalog/products/') && p.endsWith('/complements')) {
+        const prodId = p.split('/')[3];
+        return route.fulfill({
+          json: {
+            productId: prodId,
+            productKind: 'simple',
+            scope: 'global_tenant',
+            scopeNotice: '',
+            groups: [],
+          },
+        });
       }
       if (p === '/catalog/products') {
         return route.fulfill({
@@ -497,7 +533,7 @@ async function main() {
       if (p === `/orders/${ORD_OWN}/edit` && req.method() === 'POST') {
         const body = req.postDataJSON();
         editCalls.push(body);
-        if (editCalls.length === 1) {
+        if (!comboScenario && editCalls.length === 1) {
           // Simula commit real no servidor seguido de perda de resposta (502)!
           ownOrder.commercial_version += 1;
           ownOrder.subtotal_cents = body.expectedTotalCents;
@@ -507,8 +543,10 @@ async function main() {
             json: { message: 'Falha de conexão após o envio' },
           });
         }
-        assert.equal(body.idempotencyKey, editCalls[0].idempotencyKey, 'retry deve reutilizar a mesma idempotencyKey');
-        assert.equal(body.expectedVersion, editCalls[0].expectedVersion, 'retry deve manter expectedVersion congelado');
+        if (!comboScenario) {
+          assert.equal(body.idempotencyKey, editCalls[0].idempotencyKey, 'retry deve reutilizar a mesma idempotencyKey');
+          assert.equal(body.expectedVersion, editCalls[0].expectedVersion, 'retry deve manter expectedVersion congelado');
+        }
         return route.fulfill({
           json: {
             orderId: ORD_OWN,
@@ -661,6 +699,79 @@ async function main() {
     await editDialog.getByText(/Comanda de alteração enviada/).waitFor();
     assert.equal(reprintCalls.length, 1);
     assert.equal(errors.length, 0, `Page errors: ${errors.join('; ')}`);
+
+    assert.equal(modifiers404Hit, false, 'Mobile editor must never call nonexistent /modifiers route');
+
+    // Cenário adicional: Combo Casal persistido (2 de até 4 grátis -> 4/4) validando os 4 IDs reais
+    ownOrder.commercial_version = 3;
+    ownOrder.subtotal_cents = 2400;
+    ownOrder.total_cents = 2400;
+    ownOrder.order_items = [
+      {
+        id: ITEM_GUARANA,
+        product_id: PROD_COMBO,
+        variant_id: VAR_COMBO,
+        item_kind: 'combo',
+        product_name: 'Combo Família',
+        variant_name: 'Combo',
+        quantity: 1,
+        unit_price_cents: 2400,
+        extras_cents: 0,
+        total_cents: 2400,
+        combo_version: 1,
+        composition_snapshot: {
+          comboVersion: 1,
+          pricingMode: 'fixed_plus_surcharges',
+          savingsCents: 0,
+          components: [
+            {
+              groupId: COMBO_GRP,
+              groupName: 'Bebida do Combo',
+              itemId: COMBO_ITEM_COCA,
+              componentKind: 'simple',
+              productId: PROD_COCA,
+              productName: 'Coca-Cola 2 L',
+              variantId: VAR_COCA,
+              variantName: '2 L',
+              unitPriceCents: 2400,
+              surchargeCents: 0,
+              modifiersIncluded: true,
+              extrasCents: 0,
+              waivedCents: 0,
+              modifiers: [
+                { optionId: OPT_LEITE, optionName: 'Leite Condensado', groupId: MOD_GRP_CASAL, groupName: 'Complementos Grátis', quantity: 1, unitPriceCents: 0, totalCents: 0 },
+                { optionId: OPT_GRANOLA, optionName: 'Granola', groupId: MOD_GRP_CASAL, groupName: 'Complementos Grátis', quantity: 1, unitPriceCents: 0, totalCents: 0 },
+              ],
+            },
+          ],
+        },
+        order_item_modifiers: [],
+      },
+    ];
+    comboScenario = true;
+    editCalls.length = 0;
+    await editDialog.getByRole('button', { name: 'Fechar' }).click();
+    await editDialog.waitFor({ state: 'detached' });
+    await page.goto(`${origin}/#/orders`);
+    await page.waitForTimeout(300);
+    await page.goto(`${origin}/#/orders/${ORD_OWN}`);
+    await page.getByRole('button', { name: /Editar pedido/i }).click();
+    await editDialog.getByText(/Combo Família/).first().waitFor();
+    await editDialog.getByRole('button', { name: 'Opções' }).first().click();
+    const comboCasalDlg = page.getByRole('dialog', { name: /Configurar combo Combo Família/ });
+    await comboCasalDlg.waitFor();
+    const casalPlus = comboCasalDlg.getByRole('button', { name: '+', exact: true });
+    await casalPlus.nth(2).click();
+    await casalPlus.nth(3).click();
+    await comboCasalDlg.getByRole('button', { name: 'Confirmar combo' }).click();
+    await editDialog.getByPlaceholder('Motivo da alteração (obrigatório)').fill('Completar 4 complementos no Combo Casal');
+    await page.waitForTimeout(450);
+    await editDialog.getByRole('button', { name: 'Revisar alteração' }).click();
+    await editDialog.getByRole('button', { name: 'Confirmar alteração' }).click();
+    await editDialog.getByText(/Pedido alterado \(Revisão #1\)/).waitFor();
+    assert.equal(editCalls.length, 1);
+    const comboSentIds = editCalls[0].items[0].item.combo.picks[0].selections.map((s) => s.optionId).sort();
+    assert.deepEqual(comboSentIds, [OPT_LEITE, OPT_GRANOLA, OPT_MORANGO, OPT_PACOCA].sort());
 
     console.log('order-editing-mobile-e2e: OK');
   } finally {

@@ -64,12 +64,18 @@ interface ModifierOption {
   id: string;
   name: string;
   price_cents: number;
+  active?: boolean;
 }
 interface ModifierGroup {
   id: string;
   name: string;
   required?: boolean;
+  active?: boolean;
+  link_active?: boolean;
+  min_quantity?: number;
   max_quantity?: number;
+  free_quantity?: number;
+  max_per_option?: number;
   options?: ModifierOption[];
 }
 
@@ -487,13 +493,22 @@ export function OrderEditSheet({ open, order, canPrint = false, onClose, onSaved
 
       const [vRes, mRes] = await Promise.all([
         api<{ items?: CatalogVariant[] } | CatalogVariant[]>(`/catalog/products/${product.id}/variants?limit=100`),
-        api<{ items?: ModifierGroup[] } | ModifierGroup[]>(`/catalog/products/${product.id}/modifiers`).catch(() => []),
+        api<{ groups?: ModifierGroup[] }>(`/catalog/products/${product.id}/complements`),
       ]);
+      if (!mRes || !Array.isArray(mRes.groups)) {
+        throw new Error("Não foi possível carregar os complementos deste produto.");
+      }
       const vList = (Array.isArray(vRes) ? vRes : vRes?.items ?? []).filter(
         (v) => v.active !== false && v.availability?.available !== false,
       );
       setVariants(vList);
-      const mList = Array.isArray(mRes) ? mRes : mRes?.items ?? [];
+      const mList = mRes.groups
+        .filter((g) => g.active !== false && g.link_active !== false)
+        .map((g) => ({
+          ...g,
+          options: (g.options ?? []).filter((o) => o.active !== false),
+        }))
+        .filter((g) => (g.options?.length ?? 0) > 0);
       if (mode.type === "replace" && existingLine && !existingLine.isNew) {
         const origVarOk = Boolean(existingLine.variantId && vList.some((v) => v.id === existingLine.variantId));
         const optSet = new Set(mList.flatMap((g) => (g.options ?? []).map((o) => o.id)));
@@ -513,7 +528,7 @@ export function OrderEditSheet({ open, order, canPrint = false, onClose, onSaved
           ? existingLine.variantId
           : vList[0]?.id ?? "";
       setSelectedVariantId(preferredVar);
-      setModifierGroups(Array.isArray(mRes) ? mRes : mRes?.items ?? []);
+      setModifierGroups(mList);
       if (
         seedItem &&
         (!("itemKind" in seedItem) || seedItem.itemKind === "simple" || seedItem.itemKind === undefined) &&
@@ -524,6 +539,8 @@ export function OrderEditSheet({ open, order, canPrint = false, onClose, onSaved
         setSelectedMods(initMods);
       }
     } catch (err) {
+      setPickerMode(null);
+      setSelectedProduct(null);
       setSubmitError(err instanceof Error ? err.message : "Não foi possível abrir opções do item.");
     } finally {
       setPickerLoading(false);
@@ -531,6 +548,19 @@ export function OrderEditSheet({ open, order, canPrint = false, onClose, onSaved
   };
   const handleConfirmSimplePicker = () => {
     if (!pickerMode || !selectedProduct || !selectedVariantId || submitting) return;
+    for (const g of modifierGroups) {
+      const minQ = g.min_quantity ?? (g.required ? 1 : 0);
+      const maxQ = g.max_quantity ?? 10;
+      const picked = (g.options ?? []).reduce((sum, o) => sum + (selectedMods[o.id] ?? 0), 0);
+      if (picked < minQ) {
+        setSubmitError(`Selecione pelo menos ${minQ} opção(ões) em "${g.name}".`);
+        return;
+      }
+      if (picked > maxQ) {
+        setSubmitError(`Selecione no máximo ${maxQ} opção(ões) em "${g.name}".`);
+        return;
+      }
+    }
     const variant = variants.find((v) => v.id === selectedVariantId);
     if (!variant) return;
     const selections = Object.entries(selectedMods)
@@ -868,24 +898,50 @@ export function OrderEditSheet({ open, order, canPrint = false, onClose, onSaved
                           </option>
                         ))}
                       </select>
-                      {modifierGroups.map((g) => (
-                        <div key={g.id} className="section-card" style={{ padding: 10 }}>
-                          <strong style={{ fontSize: 12.5 }}>{g.name}</strong>
-                          {(g.options ?? []).map((opt) => {
-                            const q = selectedMods[opt.id] ?? 0;
-                            return (
-                              <div key={opt.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 6, fontSize: 12.5 }}>
-                                <span>{opt.name}{opt.price_cents > 0 ? ` (+${money(opt.price_cents)})` : ""}</span>
-                                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                                  <button type="button" className="compact-btn" onClick={() => setSelectedMods((p) => ({ ...p, [opt.id]: Math.max(0, (p[opt.id] ?? 0) - 1) }))}>-</button>
-                                  <span>{q}</span>
-                                  <button type="button" className="compact-btn" onClick={() => setSelectedMods((p) => ({ ...p, [opt.id]: Math.min(g.max_quantity ?? 10, (p[opt.id] ?? 0) + 1) }))}>+</button>
+                      {modifierGroups.map((g) => {
+                        const groupTotal = (g.options ?? []).reduce((s, o) => s + (selectedMods[o.id] ?? 0), 0);
+                        const maxTotal = g.max_quantity ?? 10;
+                        const maxPerOpt = g.max_per_option ?? maxTotal;
+                        const minTotal = g.min_quantity ?? (g.required ? 1 : 0);
+                        const freeQty = g.free_quantity ?? 0;
+                        return (
+                          <div key={g.id} className="section-card" style={{ padding: 10 }}>
+                            <strong style={{ fontSize: 12.5 }}>
+                              {g.name}
+                              {minTotal > 0 ? ` (mín. ${minTotal})` : ""}
+                              {maxTotal > 0 ? ` · até ${maxTotal}` : ""}
+                              {freeQty > 0 ? ` · ${freeQty} grátis` : ""}
+                            </strong>
+                            {(g.options ?? []).map((opt) => {
+                              const q = selectedMods[opt.id] ?? 0;
+                              const canInc = groupTotal < maxTotal && q < maxPerOpt;
+                              return (
+                                <div key={opt.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 6, fontSize: 12.5 }}>
+                                  <span>{opt.name}{opt.price_cents > 0 ? ` (+${money(opt.price_cents)})` : ""}</span>
+                                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                                    <button type="button" className="compact-btn" aria-label={`Remover ${opt.name}`} onClick={() => setSelectedMods((p) => ({ ...p, [opt.id]: Math.max(0, (p[opt.id] ?? 0) - 1) }))}>-</button>
+                                    <span>{q}</span>
+                                    <button
+                                      type="button"
+                                      className="compact-btn"
+                                      aria-label={`Adicionar ${opt.name}`}
+                                      disabled={!canInc}
+                                      onClick={() =>
+                                        setSelectedMods((p) => {
+                                          const curTotal = (g.options ?? []).reduce((s, o) => s + (p[o.id] ?? 0), 0);
+                                          const curQty = p[opt.id] ?? 0;
+                                          if (curTotal >= maxTotal || curQty >= maxPerOpt) return p;
+                                          return { ...p, [opt.id]: curQty + 1 };
+                                        })
+                                      }
+                                    >+</button>
+                                  </div>
                                 </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      ))}
+                              );
+                            })}
+                          </div>
+                        );
+                      })}
                       <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
                         <span style={{ fontSize: 13 }}>Qtd:</span>
                         <button type="button" className="compact-btn" onClick={() => setPickerQty((q) => Math.max(1, q - 1))}><Minus size={14} /></button>

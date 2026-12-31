@@ -71,14 +71,19 @@ interface ModifierOption {
   id: string;
   name: string;
   price_cents: number;
+  active?: boolean;
 }
 
 interface ModifierGroup {
   id: string;
   name: string;
   required?: boolean;
+  active?: boolean;
+  link_active?: boolean;
   min_quantity?: number;
   max_quantity?: number;
+  free_quantity?: number;
+  max_per_option?: number;
   options?: ModifierOption[];
 }
 
@@ -550,15 +555,24 @@ export function OrderEditModal({
           `/catalog/products/${product.id}/variants?limit=100`,
           { tenantId, storeId },
         ),
-        apiClient<{ items?: ModifierGroup[] } | ModifierGroup[]>(
-          `/catalog/products/${product.id}/modifiers`,
+        apiClient<{ groups?: ModifierGroup[] }>(
+          `/catalog/products/${product.id}/complements`,
           { tenantId, storeId },
-        ).catch(() => []),
+        ),
       ]);
+      if (!modRes || !Array.isArray(modRes.groups)) {
+        throw new Error('Não foi possível carregar os complementos deste produto.');
+      }
       const vList = (Array.isArray(varRes) ? varRes : varRes?.items ?? []).filter(
         (v) => v.active !== false && v.availability?.available !== false,
       );
-      const mList = Array.isArray(modRes) ? modRes : modRes?.items ?? [];
+      const mList = modRes.groups
+        .filter((g) => g.active !== false && g.link_active !== false)
+        .map((g) => ({
+          ...g,
+          options: (g.options ?? []).filter((o) => o.active !== false),
+        }))
+        .filter((g) => (g.options?.length ?? 0) > 0);
       setVariants(vList);
       if (mode.type === 'replace' && existingLine && !existingLine.isNew) {
         const origVarOk = Boolean(existingLine.variantId && vList.some((v) => v.id === existingLine.variantId));
@@ -590,6 +604,8 @@ export function OrderEditModal({
         setSelectedMods(initMods);
       }
     } catch (err) {
+      setPickerMode(null);
+      setSelectedProduct(null);
       setSubmitError(err instanceof Error ? err.message : 'Não foi possível abrir as opções deste produto.');
     } finally {
       setPickerLoadingDetails(false);
@@ -597,6 +613,19 @@ export function OrderEditModal({
   };
   const handleConfirmSimplePicker = () => {
     if (!pickerMode || !selectedProduct || !selectedVariantId || submitting) return;
+    for (const g of modifierGroups) {
+      const minQ = g.min_quantity ?? (g.required ? 1 : 0);
+      const maxQ = g.max_quantity ?? 10;
+      const picked = (g.options ?? []).reduce((sum, o) => sum + (selectedMods[o.id] ?? 0), 0);
+      if (picked < minQ) {
+        setSubmitError(`Selecione pelo menos ${minQ} opção(ões) em "${g.name}".`);
+        return;
+      }
+      if (picked > maxQ) {
+        setSubmitError(`Selecione no máximo ${maxQ} opção(ões) em "${g.name}".`);
+        return;
+      }
+    }
     const variant = variants.find((v) => v.id === selectedVariantId);
     if (!variant) return;
     const selections = Object.entries(selectedMods)
@@ -1021,54 +1050,69 @@ export function OrderEditModal({
                           </select>
                         </div>
 
-                        {modifierGroups.map((group) => (
-                          <div key={group.id} className="space-y-1.5">
-                            <Label>
-                              {group.name}
-                              {group.required ? ' (Obrigatório)' : ''}
-                            </Label>
-                            <div className="space-y-1.5 rounded-lg border border-border bg-background p-2.5">
-                              {(group.options ?? []).map((opt) => {
-                                const qty = selectedMods[opt.id] ?? 0;
-                                return (
-                                  <div key={opt.id} className="flex items-center justify-between gap-2 text-xs">
-                                    <span>
-                                      {opt.name}
-                                      {opt.price_cents > 0 ? ` (+${formatMoney(opt.price_cents)})` : ''}
-                                    </span>
-                                    <div className="flex items-center gap-1.5">
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          setSelectedMods((prev) => ({
-                                            ...prev,
-                                            [opt.id]: Math.max(0, (prev[opt.id] ?? 0) - 1),
-                                          }))
-                                        }
-                                        className="grid h-6 w-6 place-items-center rounded border border-border hover:bg-muted"
-                                      >
-                                        <Minus className="h-3 w-3" />
-                                      </button>
-                                      <span className="w-5 text-center font-semibold">{qty}</span>
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          setSelectedMods((prev) => ({
-                                            ...prev,
-                                            [opt.id]: Math.min(group.max_quantity ?? 10, (prev[opt.id] ?? 0) + 1),
-                                          }))
-                                        }
-                                        className="grid h-6 w-6 place-items-center rounded border border-border hover:bg-muted"
-                                      >
-                                        <Plus className="h-3 w-3" />
-                                      </button>
+                        {modifierGroups.map((group) => {
+                          const groupTotal = (group.options ?? []).reduce((sum, o) => sum + (selectedMods[o.id] ?? 0), 0);
+                          const maxTotal = group.max_quantity ?? 10;
+                          const maxPerOpt = group.max_per_option ?? maxTotal;
+                          const minTotal = group.min_quantity ?? (group.required ? 1 : 0);
+                          const freeQty = group.free_quantity ?? 0;
+                          return (
+                            <div key={group.id} className="space-y-1.5">
+                              <Label>
+                                {group.name}
+                                {minTotal > 0 ? ` (mín. ${minTotal})` : ''}
+                                {maxTotal > 0 ? ` · até ${maxTotal}` : ''}
+                                {freeQty > 0 ? ` · ${freeQty} grátis` : ''}
+                              </Label>
+                              <div className="space-y-1.5 rounded-lg border border-border bg-background p-2.5">
+                                {(group.options ?? []).map((opt) => {
+                                  const qty = selectedMods[opt.id] ?? 0;
+                                  const canInc = groupTotal < maxTotal && qty < maxPerOpt;
+                                  return (
+                                    <div key={opt.id} className="flex items-center justify-between gap-2 text-xs">
+                                      <span>
+                                        {opt.name}
+                                        {opt.price_cents > 0 ? ` (+${formatMoney(opt.price_cents)})` : ''}
+                                      </span>
+                                      <div className="flex items-center gap-1.5">
+                                        <button
+                                          type="button"
+                                          aria-label={`Remover ${opt.name}`}
+                                          onClick={() =>
+                                            setSelectedMods((prev) => ({
+                                              ...prev,
+                                              [opt.id]: Math.max(0, (prev[opt.id] ?? 0) - 1),
+                                            }))
+                                          }
+                                          className="grid h-6 w-6 place-items-center rounded border border-border hover:bg-muted"
+                                        >
+                                          <Minus className="h-3 w-3" />
+                                        </button>
+                                        <span className="w-5 text-center font-semibold">{qty}</span>
+                                        <button
+                                          type="button"
+                                          aria-label={`Adicionar ${opt.name}`}
+                                          disabled={!canInc}
+                                          onClick={() =>
+                                            setSelectedMods((prev) => {
+                                              const curTotal = (group.options ?? []).reduce((s, o) => s + (prev[o.id] ?? 0), 0);
+                                              const curQty = prev[opt.id] ?? 0;
+                                              if (curTotal >= maxTotal || curQty >= maxPerOpt) return prev;
+                                              return { ...prev, [opt.id]: curQty + 1 };
+                                            })
+                                          }
+                                          className="grid h-6 w-6 place-items-center rounded border border-border hover:bg-muted disabled:opacity-40"
+                                        >
+                                          <Plus className="h-3 w-3" />
+                                        </button>
+                                      </div>
                                     </div>
-                                  </div>
-                                );
-                              })}
+                                  );
+                                })}
+                              </div>
                             </div>
-                          </div>
-                        ))}
+                          );
+                        })}
 
                         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                           <div className="space-y-1">

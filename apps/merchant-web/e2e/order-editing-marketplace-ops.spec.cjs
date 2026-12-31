@@ -365,7 +365,19 @@ async function setupHarness(page) {
       });
     }
     if (p.startsWith('/catalog/products/') && p.endsWith('/modifiers')) {
-      return route.fulfill({ json: [] });
+      return route.fulfill({ status: 404, json: { message: 'Rota /modifiers não existe na API real; use /complements' } });
+    }
+    if (p.startsWith('/catalog/products/') && p.endsWith('/complements')) {
+      const prodId = p.split('/')[3];
+      return route.fulfill({
+        json: {
+          productId: prodId,
+          productKind: 'simple',
+          scope: 'global_tenant',
+          scopeNotice: '',
+          groups: [],
+        },
+      });
     }
     if (p === '/catalog/products' && req.method() === 'GET') {
       return route.fulfill({
@@ -1001,4 +1013,91 @@ test('Gestor Web: storage indisponível bloqueia POST (zero envio) e variante re
   await dialog.getByRole('button', { name: 'Confirmar alteração' }).click();
   await expect(dialog.getByText(/Armazenamento local indisponível/)).toBeVisible();
   expect(state.editCalls.length).toBe(0);
+});
+
+test('Gestor Web: produto simples com complementos usa rota real /complements, preserva IDs originais e bloqueia erro 500 sem POST', async ({ page }) => {
+  const state = await setupHarness(page);
+  const GRP_SIMPLES = '77777777-7777-4777-8777-000000000101';
+  const OPT_GELO = '77777777-7777-4777-8777-000000000201';
+  const OPT_LIMAO = '77777777-7777-4777-8777-000000000202';
+  state.ownOrder.subtotal_cents = 1200;
+  state.ownOrder.total_cents = 1200;
+  state.ownOrder.order_items = [
+    {
+      id: ITEM_GUARANA,
+      product_id: PROD_GUARANA,
+      variant_id: VAR_GUARANA,
+      item_kind: 'simple',
+      product_name: 'Guaraná 2 L',
+      variant_name: '2 L',
+      quantity: 1,
+      unit_price_cents: 1000,
+      extras_cents: 200,
+      total_cents: 1200,
+      order_item_modifiers: [
+        { option_id: OPT_GELO, option_name: 'Gelo', group_id: GRP_SIMPLES, group_name: 'Extras', quantity: 1, price_cents: 0 },
+      ],
+    },
+  ];
+  let failComplements = false;
+  let modifiers404Hit = false;
+  await page.route('**/api/catalog/products/' + PROD_GUARANA + '/modifiers', (r) => {
+    modifiers404Hit = true;
+    return r.fulfill({ status: 404, json: { message: 'Not found' } });
+  });
+  await page.route('**/api/catalog/products/' + PROD_GUARANA + '/complements', (r) => {
+    if (failComplements) {
+      return r.fulfill({ status: 500, json: { message: 'Falha ao consultar complementos' } });
+    }
+    return r.fulfill({
+      json: {
+        productId: PROD_GUARANA,
+        productKind: 'simple',
+        scope: 'global_tenant',
+        scopeNotice: '',
+        groups: [
+          {
+            id: GRP_SIMPLES,
+            name: 'Extras',
+            active: true,
+            link_active: true,
+            min_quantity: 0,
+            max_quantity: 2,
+            free_quantity: 1,
+            max_per_option: 1,
+            options: [
+              { id: OPT_GELO, name: 'Gelo', price_cents: 0, active: true },
+              { id: OPT_LIMAO, name: 'Limão', price_cents: 200, active: true },
+            ],
+          },
+        ],
+      },
+    });
+  });
+
+  await page.goto('/orders');
+  await page.getByTestId('order-card-218').click();
+  await page.getByTestId('order-edit-button').click();
+  const dialog = page.getByRole('dialog', { name: 'Editar pedido #218' });
+
+  // Falha 500 em /complements -> bloqueia abertura de Opções sem tratar como lista vazia e sem POST
+  failComplements = true;
+  await dialog.getByRole('button', { name: 'Opções' }).click();
+  await expect(dialog.getByText(/Falha ao consultar complementos/)).toBeVisible();
+  expect(state.editCalls.length).toBe(0);
+
+  // Sucesso em /complements -> hidrata Gelo original, permite adicionar Limão pago e envia ambos IDs reais
+  failComplements = false;
+  await dialog.getByRole('button', { name: 'Opções' }).click();
+  await expect(dialog.getByText('Extras · até 2 · 1 grátis')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Adicionar Limão' }).click();
+  await dialog.getByRole('button', { name: 'Confirmar alteração' }).click();
+  await dialog.locator('#order-edit-reason').fill('Adicionar limão mantendo gelo');
+  await dialog.getByRole('button', { name: 'Revisar alteração' }).click();
+  await dialog.getByRole('button', { name: 'Confirmar alteração' }).click();
+  await expect(dialog.getByText(/Revisão #1/)).toBeVisible();
+  expect(modifiers404Hit).toBe(false);
+  expect(state.editCalls.length).toBe(1);
+  const sentIds = state.editCalls[0].items[0].item.selections.map((s) => s.optionId).sort();
+  expect(sentIds).toEqual([OPT_GELO, OPT_LIMAO].sort());
 });
