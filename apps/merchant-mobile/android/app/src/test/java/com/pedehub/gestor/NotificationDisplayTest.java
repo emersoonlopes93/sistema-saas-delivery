@@ -129,10 +129,13 @@ public class NotificationDisplayTest {
         }
     }
 
-    @Test public void voiceRawResForEventUsesOriginalMp3AssetsConsistentlyInBackground() {
+    @Test public void voiceRawResForEventRespectsAuthoritativePaymentCondition() {
         assertEquals(R.raw.merchant_audio_new_order, PedeHubMessagingService.voiceRawResForEvent("order.created"));
         assertEquals(R.raw.merchant_audio_new_order_need_confirm, PedeHubMessagingService.voiceRawResForEvent("order.acceptance_delayed"));
-        assertEquals(R.raw.merchant_audio_courier_arrived_online_payment, PedeHubMessagingService.voiceRawResForEvent("courier.arrived_at_store"));
+        assertEquals(R.raw.merchant_audio_courier_arrived_online_payment, PedeHubMessagingService.voiceRawResForEvent("courier.arrived_at_store", "online_paid"));
+        assertEquals(0, PedeHubMessagingService.voiceRawResForEvent("courier.arrived_at_store", "cod"));
+        assertEquals(0, PedeHubMessagingService.voiceRawResForEvent("courier.arrived_at_store", "unknown"));
+        assertEquals(0, PedeHubMessagingService.voiceRawResForEvent("courier.arrived_at_store"));
         assertEquals(0, PedeHubMessagingService.voiceRawResForEvent("order.ready"));
         assertEquals(0, PedeHubMessagingService.voiceRawResForEvent(null));
     }

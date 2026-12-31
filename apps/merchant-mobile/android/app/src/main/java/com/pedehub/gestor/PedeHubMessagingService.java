@@ -99,10 +99,18 @@ public class PedeHubMessagingService extends FirebaseMessagingService {
     }
 
     static int voiceRawResForEvent(String eventType) {
+        return voiceRawResForEvent(eventType, null);
+    }
+
+    static int voiceRawResForEvent(String eventType, String paymentCondition) {
         if ("order.created".equals(eventType)) return R.raw.merchant_audio_new_order;
         if ("order.acceptance_delayed".equals(eventType)) return R.raw.merchant_audio_new_order_need_confirm;
-        // Fonte única com Gestor Web, PWA e Android foreground; limitação conhecida: o MP3 original menciona pagamento online.
-        if ("courier.arrived_at_store".equals(eventType)) return R.raw.merchant_audio_courier_arrived_online_payment;
+        // Só reproduz o MP3 dedicado de pagamento online quando houver confirmação autoritativa (nunca infere por origem).
+        if ("courier.arrived_at_store".equals(eventType)) {
+            return "online_paid".equals(paymentCondition)
+                ? R.raw.merchant_audio_courier_arrived_online_payment
+                : 0;
+        }
         return 0;
     }
 

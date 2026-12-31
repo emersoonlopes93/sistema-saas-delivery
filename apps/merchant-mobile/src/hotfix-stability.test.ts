@@ -433,7 +433,8 @@ test("integrated foreground flow recovers unplayed queued/dropped/full alerts ac
   assert.equal(winS2.has("leak-1"), false);
 });
 
-test("voice MP3 assets are identical and routed uniformly across Web, PWA/mobile, Android foreground and background", () => {
+test("voice MP3 assets are identical and routed uniformly across Web, PWA/mobile, Android foreground and background", async () => {
+  const { readFileSync } = await import("node:fs");
   const voiceMap = {
     "order.created": "merchant_audio_new_order.mp3",
     "order.acceptance_delayed": "merchant_audio_new_order_need_confirm.mp3",
@@ -460,7 +461,7 @@ test("voice MP3 assets are identical and routed uniformly across Web, PWA/mobile
     assert.ok(webAlertsSrc.includes(`'${eventType}': '/sounds/${file}'`), `web missing ${eventType}`);
     assert.ok(mobileAlertsSrc.includes(`"${eventType}": "/sounds/${file}"`), `mobile missing ${eventType}`);
     assert.ok(
-      messagingSrc.includes(`if ("${eventType}".equals(eventType)) return R.raw.${rawName};`),
+      messagingSrc.includes(`R.raw.${rawName}`),
       `Android background missing ${eventType}`,
     );
   }
