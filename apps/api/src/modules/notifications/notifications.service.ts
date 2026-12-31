@@ -9,6 +9,8 @@ import {
 } from '@nestjs/common';
 import {
   DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES,
+  deriveNotificationPaymentCondition,
+  normalizeNotificationPaymentCondition,
   listNotificationsQuerySchema,
   updateStoreOperationalAlertSettingsSchema,
   updateUserOperationalAlertPreferencesSchema,
@@ -236,6 +238,7 @@ export class NotificationsService {
       acknowledgedByUserId: row.acknowledged_by_user_id ? String(row.acknowledged_by_user_id) : null,
       resolvedAt: row.resolved_at ? String(row.resolved_at) : null,
       resolvedReason: row.resolved_reason ? String(row.resolved_reason) : null,
+      paymentCondition: normalizeNotificationPaymentCondition(row.metadata_sanitized?.paymentCondition),
       isRead: Boolean(readAt),
       readAt: readAt ?? null,
       metadataSanitized:
@@ -778,7 +781,7 @@ export class NotificationsService {
 
       const { data: order, error: orderErr } = await this.db
         .from('orders')
-        .select('id,tenant_id,store_id,order_number,source,external_provider,fulfillment_type,delivery_ownership,operational_status,created_at')
+        .select('id,tenant_id,store_id,order_number,source,external_provider,fulfillment_type,delivery_ownership,operational_status,payment_status,payment_method,external_payment_type,external_payment_status,collection_responsibility,amount_to_collect_cents,created_at')
         .eq('tenant_id', params.tenantId)
         .eq('store_id', params.storeId)
         .eq('id', extOrder.order_id)
@@ -866,6 +869,14 @@ export class NotificationsService {
           externalDisplayId: extOrder.external_display_id ?? null,
           deliveryStatusCode: params.deliveryStatusCode ?? '130',
           deliveryOwnership: 'marketplace',
+          paymentCondition: deriveNotificationPaymentCondition({
+            paymentStatus: order.payment_status as string | null | undefined,
+            paymentMethod: order.payment_method as string | null | undefined,
+            externalPaymentType: order.external_payment_type as string | null | undefined,
+            externalPaymentStatus: order.external_payment_status as string | null | undefined,
+            collectionResponsibility: order.collection_responsibility as string | null | undefined,
+            amountToCollectCents: typeof order.amount_to_collect_cents === 'number' ? order.amount_to_collect_cents : null,
+          }),
         },
       });
 
@@ -1353,6 +1364,7 @@ export class NotificationsService {
     deliveryOwnership: string | null;
     operationalStatus: string;
     driverId?: string | null;
+    paymentCondition?: 'online_paid' | 'cod' | 'unknown';
   }): Promise<{ emitted: boolean; reason?: string; notificationId?: string | null }> {
     try {
       if (params.deliveryOwnership !== 'merchant') {
@@ -1360,6 +1372,26 @@ export class NotificationsService {
       }
       if (!ACTIVE_COURIER_WAITING_STATUSES.has(params.operationalStatus)) {
         return { emitted: false, reason: 'order_status_not_waiting_pickup' };
+      }
+      let ownPaymentCondition = params.paymentCondition ?? null;
+      if (!ownPaymentCondition) {
+        const { data: orderPay } = await this.db
+          .from('orders')
+          .select('payment_status,payment_method,external_payment_type,external_payment_status,collection_responsibility,amount_to_collect_cents')
+          .eq('tenant_id', params.tenantId)
+          .eq('store_id', params.storeId)
+          .eq('id', params.orderId)
+          .maybeSingle();
+        ownPaymentCondition = orderPay
+          ? deriveNotificationPaymentCondition({
+              paymentStatus: orderPay.payment_status as string | null | undefined,
+              paymentMethod: orderPay.payment_method as string | null | undefined,
+              externalPaymentType: orderPay.external_payment_type as string | null | undefined,
+              externalPaymentStatus: orderPay.external_payment_status as string | null | undefined,
+              collectionResponsibility: orderPay.collection_responsibility as string | null | undefined,
+              amountToCollectCents: typeof orderPay.amount_to_collect_cents === 'number' ? orderPay.amount_to_collect_cents : null,
+            })
+          : 'unknown';
       }
       const emitted = await this.emitNotification({
         tenantId: params.tenantId,
@@ -1379,6 +1411,7 @@ export class NotificationsService {
         metadataSanitized: {
           deliveryOwnership: 'merchant',
           assignedDriverId: params.driverId ?? null,
+          paymentCondition: normalizeNotificationPaymentCondition(ownPaymentCondition),
         },
       });
       return {

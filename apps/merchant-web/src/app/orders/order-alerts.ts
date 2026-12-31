@@ -973,7 +973,7 @@ type QueuedSpeechItem = {
   text: string;
   volume: number;
   eventType?: OperationalNotificationEventType;
-  fallbackEventType?: OperationalNotificationEventType;
+  fallbackEventType?: OperationalNotificationEventType;  paymentCondition?: string | null;
   resolve: (result: { spoke: boolean; fallbackPlayed: boolean }) => void;
 };
 
@@ -984,8 +984,21 @@ const ALERT_SOUND_ASSETS: Partial<Record<OperationalNotificationEventType, strin
 const ALERT_VOICE_ASSETS: Partial<Record<OperationalNotificationEventType, string>> = {
   'order.created': '/sounds/merchant_audio_new_order.mp3',
   'order.acceptance_delayed': '/sounds/merchant_audio_new_order_need_confirm.mp3',
-  'courier.arrived_at_store': '/sounds/merchant_audio_courier_arrived_online_payment.mp3',
 };
+
+export function resolveAlertVoiceAsset(
+  eventType: OperationalNotificationEventType | undefined,
+  paymentCondition?: string | null,
+): string | undefined {
+  if (!eventType) return undefined;
+  if (eventType === 'courier.arrived_at_store') {
+    // Nunca anuncia pagamento online sem confirmação autoritativa explícita.
+    return paymentCondition === 'online_paid'
+      ? '/sounds/merchant_audio_courier_arrived_online_payment.mp3'
+      : undefined;
+  }
+  return ALERT_VOICE_ASSETS[eventType];
+}
 
 const SOUND_ASSET_MAX_DURATION_MS = 5_000;
 
@@ -1504,7 +1517,7 @@ export class OrderAlertController {
     options?: {
       volume?: number;
       eventType?: OperationalNotificationEventType;
-      fallbackEventType?: OperationalNotificationEventType;
+      fallbackEventType?: OperationalNotificationEventType;  paymentCondition?: string | null;
     },
   ): Promise<{ spoke: boolean; fallbackPlayed: boolean }> {
     if (this.disposed || !text.trim()) {
@@ -1519,7 +1532,7 @@ export class OrderAlertController {
         text: text.trim(),
         volume: clampSoundVolume(options?.volume, this.operationalPrefs.voiceVolume),
         eventType: options?.eventType,
-        fallbackEventType: options?.fallbackEventType,
+        fallbackEventType: options?.fallbackEventType,        paymentCondition: options?.paymentCondition ?? null,
         resolve,
       });
       void this.drainSpeechQueue();
@@ -1533,7 +1546,7 @@ export class OrderAlertController {
       while (!this.disposed && this.speechQueue.length > 0) {
         const next = this.speechQueue.shift()!;
         let spoke = false;
-        const voiceAssetUrl = next.eventType ? ALERT_VOICE_ASSETS[next.eventType] : undefined;
+        const voiceAssetUrl = resolveAlertVoiceAsset(next.eventType, next.paymentCondition);
         if (voiceAssetUrl && typeof Audio !== 'undefined') {
           spoke = await playHtmlAudioAsset(
             voiceAssetUrl,
@@ -1885,7 +1898,7 @@ export class OrderAlertController {
         if (liveVoicePhrase && !this.disposed && this.playbackEpoch === capturedEpoch) {
           const speechRes = await this.enqueueVoiceAnnouncement(liveVoicePhrase, {
             eventType: notification.eventType,
-            fallbackEventType: !played && liveSoundAllowed ? notification.eventType : undefined,
+            fallbackEventType: !played && liveSoundAllowed ? notification.eventType : undefined,            paymentCondition: notification.paymentCondition ?? null,
           });
           spoke = speechRes.spoke;
           if (!played && speechRes.fallbackPlayed) {

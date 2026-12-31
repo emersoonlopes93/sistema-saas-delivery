@@ -13,6 +13,7 @@ import {
   MERCHANT_NATIVE_PUSH_CATEGORIES,
   nativeInstallationSchema,
   registerNativeDeviceSchema,
+  normalizeNotificationPaymentCondition,
   resolveEventAlertBehavior,
   type OperationalNotificationEventType,
   type RoleCode,
@@ -353,6 +354,7 @@ export class NativePushService implements OnModuleInit, OnModuleDestroy {
           voice: voice ? "1" : "0",
           voiceVolume: voiceVolume.toFixed(2),
           vibrate: d.vibration ? "1" : "0",
+          paymentCondition: normalizeNotificationPaymentCondition(n.metadata_sanitized?.paymentCondition),
         },
         bearer,
       );

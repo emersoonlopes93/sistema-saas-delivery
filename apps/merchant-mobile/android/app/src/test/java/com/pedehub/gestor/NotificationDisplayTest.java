@@ -128,4 +128,15 @@ public class NotificationDisplayTest {
             assertEquals(expectedRes, reverse.get(ch));
         }
     }
+
+    @Test public void voiceResourceNameRespectsAuthoritativePaymentCondition() {
+        assertEquals("merchant_audio_new_order", NotificationDisplay.resolveVoiceResourceNameForEvent("order.created"));
+        assertEquals("merchant_audio_new_order_need_confirm", NotificationDisplay.resolveVoiceResourceNameForEvent("order.acceptance_delayed"));
+        assertEquals("merchant_audio_courier_arrived_online_payment", NotificationDisplay.resolveVoiceResourceNameForEvent("courier.arrived_at_store", "online_paid"));
+        assertEquals(null, NotificationDisplay.resolveVoiceResourceNameForEvent("courier.arrived_at_store", "cod"));
+        assertEquals(null, NotificationDisplay.resolveVoiceResourceNameForEvent("courier.arrived_at_store", "unknown"));
+        assertEquals(null, NotificationDisplay.resolveVoiceResourceNameForEvent("courier.arrived_at_store"));
+        assertEquals(null, NotificationDisplay.resolveVoiceResourceNameForEvent("order.ready"));
+        assertEquals(null, NotificationDisplay.resolveVoiceResourceNameForEvent(null));
+    }
 }

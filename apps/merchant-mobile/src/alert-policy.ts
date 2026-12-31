@@ -60,6 +60,7 @@ export type ForegroundAlertNativeBridge = {
     voiceVolume: number;
     eventType?: string;
     eventId?: string;
+    paymentCondition?: string;
   }) => Promise<{ accepted?: boolean; status?: string } | void>;
 };
 
@@ -79,6 +80,7 @@ export async function processForegroundAlertFeed(params: {
     phrase: string | null;
     voiceVolume: number;
     eventType: OperationalNotificationRecord["eventType"];
+    paymentCondition?: string | null;
   }) => void;
   onVibrate?: () => void;
 }): Promise<void> {
@@ -152,6 +154,7 @@ export async function processForegroundAlertFeed(params: {
         phrase,
         voiceVolume: serverPrefs.voiceVolume,
         eventType: n.eventType,
+        paymentCondition: n.paymentCondition ?? null,
       });
     } else if (sound || phrase) {
       const playRes = await params.nativeBridge
@@ -164,6 +167,7 @@ export async function processForegroundAlertFeed(params: {
           voiceVolume: serverPrefs.voiceVolume,
           eventType: n.eventType,
           eventId: n.id,
+          paymentCondition: n.paymentCondition ?? "unknown",
         })
         .catch(() => ({ accepted: false, status: "dropped" }));
       if (

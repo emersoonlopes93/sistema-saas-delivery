@@ -182,7 +182,8 @@ test("native worker simulated provider: PII-free payload, final revocation gate,
   process.env.NATIVE_PUSH_ENCRYPTION_KEY = "a".repeat(64);
   process.env.NATIVE_PUSH_ENABLED = "true";
   process.env.NATIVE_PUSH_WORKER_ENABLED = "true";
-  let entitled = true,
+  let expectedPaymentCondition = "unknown",
+    entitled = true,
     ready = true,
     result = "sent",
     sent = 0;
@@ -255,11 +256,13 @@ test("native worker simulated provider: PII-free payload, final revocation gate,
       "generation",
       "installationId",
       "origin",
+      "paymentCondition",
       "sound",
       "vibrate",
       "voice",
       "voiceVolume",
     ]);
+    assert.equal(payload.paymentCondition, expectedPaymentCondition);
     assert.ok(!JSON.stringify(payload).includes("PRIVATE"));
     return result as any;
   };
@@ -274,6 +277,14 @@ test("native worker simulated provider: PII-free payload, final revocation gate,
     await (service as any).deliver(q);
     assert.equal(sent, 1);
     assert.equal(finishes.at(-1).p_status, "sent");
+    // Verify authoritative online_paid propagates exact value into FCM payload
+    (n as any).metadata_sanitized = { paymentCondition: "online_paid" };
+    expectedPaymentCondition = "online_paid";
+    await (service as any).deliver(q);
+    assert.equal(sent, 2);
+    (n as any).metadata_sanitized = null;
+    expectedPaymentCondition = "unknown";
+    sent = 1;
     ready = false;
     await (service as any).deliver(q);
     assert.equal(sent, 1);

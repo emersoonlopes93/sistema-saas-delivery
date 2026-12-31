@@ -432,3 +432,266 @@ test("integrated foreground flow recovers unplayed queued/dropped/full alerts ac
   assert.deepEqual(cfgS2?.releasedEventIds ?? [], []);
   assert.equal(winS2.has("leak-1"), false);
 });
+
+test("voice MP3 assets are identical and routed uniformly across Web, PWA/mobile, Android foreground and background", async () => {
+  const { readFileSync } = await import("node:fs");
+  const voiceMap = {
+    "order.created": "merchant_audio_new_order.mp3",
+    "order.acceptance_delayed": "merchant_audio_new_order_need_confirm.mp3",
+    "courier.arrived_at_store": "merchant_audio_courier_arrived_online_payment.mp3",
+  };
+  const webAlertsSrc = readFileSync(new URL("../../merchant-web/src/app/orders/order-alerts.ts", import.meta.url), "utf8");
+  const mobileAlertsSrc = readFileSync(new URL("./alerts.tsx", import.meta.url), "utf8");
+  const messagingSrc = readFileSync(
+    new URL("../android/app/src/main/java/com/pedehub/gestor/PedeHubMessagingService.java", import.meta.url),
+    "utf8",
+  );
+  const pluginSrc = readFileSync(
+    new URL("../android/app/src/main/java/com/pedehub/gestor/PedeHubSecurePlugin.java", import.meta.url),
+    "utf8",
+  );
+
+  for (const [eventType, file] of Object.entries(voiceMap)) {
+    const rawName = file.slice(0, -4);
+    const mobileBuf = readFileSync(new URL(`../public/sounds/${file}`, import.meta.url));
+    const webBuf = readFileSync(new URL(`../../merchant-web/public/sounds/${file}`, import.meta.url));
+    const rawBuf = readFileSync(new URL(`../android/app/src/main/res/raw/${file}`, import.meta.url));
+    assert.equal(mobileBuf.equals(webBuf), true, `${file} differs between mobile and web`);
+    assert.equal(mobileBuf.equals(rawBuf), true, `${file} differs between mobile and android res/raw`);
+    assert.ok(webAlertsSrc.includes(`/sounds/${file}`), `web missing ${file}`);
+    assert.ok(mobileAlertsSrc.includes(`/sounds/${file}`), `mobile missing ${file}`);
+    assert.ok(
+      messagingSrc.includes(`R.raw.${rawName}`),
+      `Android background missing ${eventType}`,
+    );
+  }
+  assert.ok(messagingSrc.includes("voiceRawResForEvent(req.eventType, req.paymentCondition)"));
+  assert.ok(messagingSrc.includes('data.get("paymentCondition")'));
+  assert.ok(pluginSrc.includes("return PedeHubMessagingService.voiceRawResForEvent(eventType, paymentCondition);"));
+  assert.ok(pluginSrc.includes('call.getString("paymentCondition")'));
+  assert.ok(webAlertsSrc.includes("paymentCondition === 'online_paid'"));
+  assert.ok(mobileAlertsSrc.includes('paymentCondition === "online_paid"'));
+});
+
+test("deriveNotificationPaymentCondition and processForegroundAlertFeed propagate paymentCondition end-to-end", async () => {
+  const { deriveNotificationPaymentCondition } = await import("@saas/contracts");
+  const { AlertWindow, processForegroundAlertFeed } = await import("./alert-policy.ts");
+  const { DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES } = await import("@saas/contracts");
+
+  // 1. Authoritative derivation matrix using REAL orders CHECK enums & Nine9foodAdapter output
+  // 99Food online paid (pay_channel 212/280/150): platform_online + paid + marketplace + 0 to collect
+  assert.equal(
+    deriveNotificationPaymentCondition({
+      paymentStatus: "paid",
+      paymentMethod: "pix",
+      externalPaymentType: "platform_online",
+      externalPaymentStatus: "paid",
+      collectionResponsibility: "marketplace",
+      amountToCollectCents: 0,
+    }),
+    "online_paid",
+  );
+  // Contradictory: platform_online + amountToCollectCents > 0 -> unknown
+  assert.equal(
+    deriveNotificationPaymentCondition({
+      paymentStatus: "paid",
+      externalPaymentType: "platform_online",
+      externalPaymentStatus: "paid",
+      collectionResponsibility: "marketplace",
+      amountToCollectCents: 3500,
+    }),
+    "unknown",
+  );
+  // Contradictory: platform_online + collectionResponsibility merchant -> unknown
+  assert.equal(
+    deriveNotificationPaymentCondition({
+      paymentStatus: "paid",
+      externalPaymentType: "platform_online",
+      externalPaymentStatus: "paid",
+      collectionResponsibility: "merchant",
+    }),
+    "unknown",
+  );
+  // 99Food store_cash / store_pos_card pending -> cod
+  assert.equal(
+    deriveNotificationPaymentCondition({
+      paymentStatus: "pending",
+      paymentMethod: "cash",
+      externalPaymentType: "store_cash",
+      externalPaymentStatus: "pending",
+      collectionResponsibility: "merchant",
+      amountToCollectCents: 3500,
+    }),
+    "cod",
+  );
+  assert.equal(
+    deriveNotificationPaymentCondition({
+      paymentStatus: "pending",
+      paymentMethod: "card",
+      externalPaymentType: "store_pos_card",
+      externalPaymentStatus: "pending",
+      collectionResponsibility: "merchant",
+    }),
+    "cod",
+  );
+  // Paid in-person (store_cash paid or manual paid without online gateway confirmation) -> NEVER online_paid
+  assert.equal(
+    deriveNotificationPaymentCondition({
+      paymentStatus: "paid",
+      paymentMethod: "cash",
+      externalPaymentType: "store_cash",
+      externalPaymentStatus: "paid",
+    }),
+    "unknown",
+  );
+  assert.equal(
+    deriveNotificationPaymentCondition({
+      paymentStatus: "paid",
+      paymentMethod: "pix",
+    }),
+    "unknown",
+  );
+  assert.equal(
+    deriveNotificationPaymentCondition({
+      paymentStatus: "paid",
+    }),
+    "unknown",
+  );
+  // Canceled / refunded -> NEVER online_paid
+  assert.equal(
+    deriveNotificationPaymentCondition({
+      paymentStatus: "refunded",
+      externalPaymentType: "platform_online",
+      externalPaymentStatus: "paid",
+    }),
+    "unknown",
+  );
+  assert.equal(
+    deriveNotificationPaymentCondition({
+      paymentStatus: "canceled",
+      externalPaymentType: "platform_online",
+      externalPaymentStatus: "paid",
+    }),
+    "unknown",
+  );
+  // Own order pending cash -> cod
+  assert.equal(
+    deriveNotificationPaymentCondition({
+      paymentStatus: "pending",
+      paymentMethod: "cash",
+    }),
+    "cod",
+  );
+  // Own order with authoritative online gateway confirmation -> online_paid
+  assert.equal(
+    deriveNotificationPaymentCondition({
+      paymentStatus: "paid",
+      paymentMethod: "pix",
+      onlinePaymentConfirmed: true,
+    }),
+    "online_paid",
+  );
+  assert.equal(deriveNotificationPaymentCondition({}), "unknown");
+  // 2. Real transport through processForegroundAlertFeed -> nativeBridge & browser callback
+  const baseTs = Date.now() - 1000;
+  const makeItem = (id: string, paymentCondition: "online_paid" | "cod" | "unknown", offset: number) => ({
+    id,
+    tenantId: "t1",
+    storeId: "s1",
+    eventType: "courier.arrived_at_store" as const,
+    origin: "99food" as const,
+    priority: "critical" as const,
+    orderId: `ord-${id}`,
+    orderNumber: 100 + offset,
+    connectionId: null,
+    provider: "99food",
+    title: "Entregador chegou",
+    message: "Pedido pronto",
+    targetPath: "/orders",
+    idempotencyKey: `idem-${id}`,
+    dedupeScopeKey: null,
+    operationalState: "active" as const,
+    requiresAcknowledgment: true,
+    acknowledgedAt: null,
+    acknowledgedByUserId: null,
+    resolvedAt: null,
+    resolvedReason: null,
+    isRead: false,
+    readAt: null,
+    paymentCondition,
+    metadataSanitized: { paymentCondition },
+    occurredAt: new Date(baseTs + offset).toISOString(),
+    expiresAt: null,
+    createdAt: new Date(baseTs + offset).toISOString(),
+    updatedAt: new Date(baseTs + offset).toISOString(),
+  });
+
+  const activeServerPrefs = {
+    ...DEFAULT_USER_OPERATIONAL_ALERT_PREFERENCES,
+    soundEnabled: true,
+    voiceEnabled: true,
+  };
+  const prefs = { alertsEnabled: true, consent: true, sound: true, vibration: false };
+
+  const nativeCalls: Array<{ eventType?: string; paymentCondition?: string }> = [];
+  await processForegroundAlertFeed({
+    contextKey: "u1:t1:s1",
+    capturedGeneration: 1,
+    getCurrentGeneration: () => 1,
+    isForeground: () => true,
+    browserTest: false,
+    prefs,
+    feedData: {
+      items: [
+        makeItem("ev-online", "online_paid", 2000),
+        makeItem("ev-cod", "cod", 2100),
+        makeItem("ev-unk", "unknown", 2200),
+      ],
+      preferences: activeServerPrefs,
+    },
+    windowState: new AlertWindow(baseTs),
+    nativeBridge: {
+      configureAlerts: async () => undefined,
+      claimEvent: async () => ({ claimed: true }),
+      playOperationalAlert: async (opts) => {
+        nativeCalls.push({ eventType: opts.eventType, paymentCondition: opts.paymentCondition });
+        return { accepted: true, status: "playing" };
+      },
+    },
+  });
+  assert.deepEqual(
+    nativeCalls.map((c) => c.paymentCondition),
+    ["unknown", "cod", "online_paid"],
+  );
+
+  const browserCalls: Array<{ eventType: string; paymentCondition?: string | null }> = [];
+  await processForegroundAlertFeed({
+    contextKey: "u1:t1:s1",
+    capturedGeneration: 1,
+    getCurrentGeneration: () => 1,
+    isForeground: () => true,
+    browserTest: true,
+    prefs,
+    feedData: {
+      items: [
+        makeItem("ev-b-online", "online_paid", 3000),
+        makeItem("ev-b-cod", "cod", 3100),
+        makeItem("ev-b-unk", "unknown", 3200),
+      ],
+      preferences: activeServerPrefs,
+    },
+    windowState: new AlertWindow(baseTs),
+    nativeBridge: {
+      configureAlerts: async () => undefined,
+      claimEvent: async () => ({ claimed: true }),
+      playOperationalAlert: async () => ({ accepted: true, status: "playing" }),
+    },
+    onBrowserPlay: (opts) => {
+      browserCalls.push({ eventType: opts.eventType, paymentCondition: opts.paymentCondition });
+    },
+  });
+  assert.deepEqual(
+    browserCalls.map((c) => c.paymentCondition),
+    ["unknown", "cod", "online_paid"],
+  );
+});

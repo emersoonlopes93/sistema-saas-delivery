@@ -34,6 +34,7 @@ public class PedeHubMessagingService extends FirebaseMessagingService {
         final Context appContext;
         final String eventType;
         final String origin;
+        final String paymentCondition;
         final boolean afterTone;
         final float voiceVolume;
         final String installation;
@@ -45,6 +46,7 @@ public class PedeHubMessagingService extends FirebaseMessagingService {
             Context appContext,
             String eventType,
             String origin,
+            String paymentCondition,
             boolean afterTone,
             float voiceVolume,
             String installation,
@@ -55,6 +57,7 @@ public class PedeHubMessagingService extends FirebaseMessagingService {
             this.appContext = appContext;
             this.eventType = eventType;
             this.origin = origin;
+            this.paymentCondition = paymentCondition;
             this.afterTone = afterTone;
             this.voiceVolume = voiceVolume;
             this.installation = installation;
@@ -99,10 +102,18 @@ public class PedeHubMessagingService extends FirebaseMessagingService {
     }
 
     static int voiceRawResForEvent(String eventType) {
-        if ("order.created".equals(eventType)) return R.raw.merchant_audio_new_order;
-        if ("order.acceptance_delayed".equals(eventType)) return R.raw.merchant_audio_new_order_need_confirm;
-        // Para courier.arrived_at_store usa TTS pt-BR fiel à origem (evita áudio estático que assume pagamento online).
-        return 0;
+        return voiceRawResForEvent(eventType, null);
+    }
+
+    static int voiceRawResForEvent(String eventType, String paymentCondition) {
+        String name = NotificationDisplay.resolveVoiceResourceNameForEvent(eventType, paymentCondition);
+        if (name == null) return 0;
+        switch (name) {
+            case "merchant_audio_new_order": return R.raw.merchant_audio_new_order;
+            case "merchant_audio_new_order_need_confirm": return R.raw.merchant_audio_new_order_need_confirm;
+            case "merchant_audio_courier_arrived_online_payment": return R.raw.merchant_audio_courier_arrived_online_payment;
+            default: return 0;
+        }
     }
 
     static String genericTitleForEvent(String eventType) {
@@ -212,7 +223,7 @@ public class PedeHubMessagingService extends FirebaseMessagingService {
 
     private void startVoiceEntry(BackgroundVoiceQueue.Entry<VoiceRequest> entry) {
         final VoiceRequest req = entry.payload;
-        final int rawRes = voiceRawResForEvent(req.eventType);
+        final int rawRes = voiceRawResForEvent(req.eventType, req.paymentCondition);
         final String phrase = genericPhraseForEvent(req.eventType, req.origin);
         final long capturedEpoch = entry.contextEpoch;
         final float clampedVolume = Math.max(0f, Math.min(1f, req.voiceVolume));
@@ -361,6 +372,7 @@ public class PedeHubMessagingService extends FirebaseMessagingService {
         String eventId,
         String eventType,
         String origin,
+        String paymentCondition,
         boolean afterTone,
         float voiceVolume,
         String installation,
@@ -372,6 +384,7 @@ public class PedeHubMessagingService extends FirebaseMessagingService {
             getApplicationContext(),
             eventType,
             origin,
+            paymentCondition,
             afterTone,
             voiceVolume,
             installation,
@@ -493,6 +506,7 @@ public class PedeHubMessagingService extends FirebaseMessagingService {
                         event,
                         eventType,
                         origin,
+                        data.get("paymentCondition"),
                         sound,
                         clampVolume(data.get("voiceVolume")),
                         installation,
