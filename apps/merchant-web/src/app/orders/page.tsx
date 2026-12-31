@@ -1213,6 +1213,7 @@ export default function OrdersPage() {
           liveOrder={editingOrder ? items.find((o) => o.id === editingOrder.id) ?? null : null}
           tenantId={tenantId}
           storeId={storeId}
+          userId={userId}
           canPrint={can(Permissions.PRINTING_PRINT)}
           onClose={() => setEditingOrder(null)}
           onSaved={async () => {

@@ -42,6 +42,7 @@ import {
   type PizzaSnapshot,
 } from "@saas/contracts";
 import { api } from "./client";
+import { useSession } from "./session";
 import type { Order } from "./order-types";
 import { Button, Message, money } from "./ui/kit";
 
@@ -87,6 +88,48 @@ function isUncertainEditError(err: unknown): boolean {
   return status === 408 || status === 429 || status >= 500;
 }
 
+function pendingStorageKey(tenantId: string, storeId: string, userId: string, orderId: string): string {
+  return `pedehub:order-edit-pending:${tenantId}:${storeId}:${userId || "anon"}:${orderId}`;
+}
+
+function loadPendingAttempt(key: string): PendingEditAttempt | null {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as PendingEditAttempt;
+    if (
+      !parsed ||
+      typeof parsed.idempotencyKey !== "string" ||
+      typeof parsed.expectedVersion !== "number" ||
+      typeof parsed.expectedStatus !== "string" ||
+      typeof parsed.expectedTotalCents !== "number" ||
+      typeof parsed.reason !== "string" ||
+      !Array.isArray(parsed.items)
+    ) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function savePendingAttempt(key: string, attempt: PendingEditAttempt): void {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(attempt));
+  } catch {
+    // Ignore storage quota errors.
+  }
+}
+
+function clearPendingAttempt(key: string): void {
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // Ignore storage removal errors.
+  }
+}
+
 function makeUuid(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
     return crypto.randomUUID();
@@ -127,6 +170,10 @@ interface Props {
 }
 
 export function OrderEditSheet({ open, order, canPrint = false, onClose, onSaved }: Props) {
+  const { scope, session } = useSession();
+  const tenantId = scope?.tenantId ?? "";
+  const storeId = scope?.storeId ?? "";
+  const userId = session?.user?.id ?? "";
   const [openedSnapshot, setOpenedSnapshot] = useState<{
     id: string;
     version: number;
@@ -200,11 +247,12 @@ export function OrderEditSheet({ open, order, canPrint = false, onClose, onSaved
     });
     setOriginalDraft(initial);
     setDraft(initial);
-    setReason("");
     setPreviewEntry(null);
     setPreviewError("");
     setSubmitError("");
-    setPendingAttempt(null);
+    const restored = tenantId && storeId ? loadPendingAttempt(pendingStorageKey(tenantId, storeId, userId, source.id)) : null;
+    setPendingAttempt(restored);
+    setReason(restored ? restored.reason : "");
     setSavedResult(null);
     setReprintFeedback("");
     setConfirmStep(false);
@@ -212,7 +260,7 @@ export function OrderEditSheet({ open, order, canPrint = false, onClose, onSaved
     setSelectedProduct(null);
     setActivePizza(null);
     setActiveCombo(null);
-  }, []);
+  }, [tenantId, storeId, userId]);
 
   useEffect(() => {
     if (!open || !order) {
@@ -470,6 +518,8 @@ export function OrderEditSheet({ open, order, canPrint = false, onClose, onSaved
 
   const executeEditRequest = async (attempt: PendingEditAttempt) => {
     if (!order || submitting) return;
+    const storageKey = pendingStorageKey(tenantId, storeId, userId, order.id);
+    savePendingAttempt(storageKey, attempt);
     setSubmitting(true);
     setSubmitError("");
     try {
@@ -490,15 +540,19 @@ export function OrderEditSheet({ open, order, canPrint = false, onClose, onSaved
           items: attempt.items,
         },
       });
+      clearPendingAttempt(storageKey);
       setPendingAttempt(null);
       setSavedResult(res);
       await onSaved();
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Não foi possível salvar a alteração.";
       if (isUncertainEditError(err)) {
-        setPendingAttempt({ ...attempt, lastError: msg });
+        const updated = { ...attempt, lastError: msg };
+        savePendingAttempt(storageKey, updated);
+        setPendingAttempt(updated);
         setSubmitError("");
       } else {
+        clearPendingAttempt(storageKey);
         setPendingAttempt(null);
         setSubmitError(msg);
       }
@@ -587,7 +641,7 @@ export function OrderEditSheet({ open, order, canPrint = false, onClose, onSaved
           justifyContent: "center",
         }}
         onClick={(e) => {
-          if (e.target === e.currentTarget && !controlsLocked) onClose();
+          if (e.target === e.currentTarget && !submitting && !reloadingOrder) onClose();
         }}
       >
         <section
@@ -631,7 +685,7 @@ export function OrderEditSheet({ open, order, canPrint = false, onClose, onSaved
               >
                 <span>
                   <AlertTriangle size={14} /> <strong>Resultado incerto:</strong> não foi possível confirmar se a alteração foi aplicada.{" "}
-                  {pendingAttempt.lastError || "Falha de conexão durante o envio."}
+                  {pendingAttempt.lastError || "Falha de conexão durante o envio."} Esta tentativa está salva mesmo se você fechar ou recarregar.
                 </span>
                 <button
                   type="button"

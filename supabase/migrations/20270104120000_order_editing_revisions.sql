@@ -363,31 +363,220 @@ RETURNS trigger
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = ''
-AS $$
+AS $
+DECLARE
+  v_reconcile_mismatch boolean := false;
 BEGIN
   IF current_setting('pedehub.skip_item_provenance_trigger', true) = 'true' THEN
     RETURN NEW;
   END IF;
-  IF NEW.status = 'consumed' THEN
+  IF NEW.status <> 'consumed' THEN
+    RETURN NEW;
+  END IF;
+
+  -- Calcula demanda racional exata (sem arredondamento prematuro por item) e concilia contra NEW.snapshot_json
+  -- usando distribuição determinística de restos (Largest Remainder Method: rem_frac DESC, order_item_id ASC).
+  WITH items AS (
+    SELECT oi.*
+    FROM public.order_items oi
+    WHERE oi.tenant_id = NEW.tenant_id AND oi.order_id = NEW.order_id
+  ),
+  raw_demands AS (
+    SELECT oi.id AS order_item_id, ri.ingredient_id, SUM(oi.quantity::numeric * ri.quantity_milli) AS exact_milli
+    FROM items oi
+    JOIN public.inventory_recipes r ON r.tenant_id = NEW.tenant_id AND r.target_type = 'variant' AND r.variant_id = oi.variant_id
+    JOIN public.inventory_expanded_recipe_items(NEW.tenant_id, NEW.store_id) ri ON ri.recipe_id = r.id
+    WHERE oi.item_kind IN ('simple', 'pizza') AND oi.variant_id IS NOT NULL
+    GROUP BY oi.id, ri.ingredient_id
+    UNION ALL
+    SELECT oi.id AS order_item_id, ri.ingredient_id, SUM(oi.quantity::numeric * COALESCE(oim.quantity, 1)::numeric * ri.quantity_milli) AS exact_milli
+    FROM items oi
+    JOIN public.order_item_modifiers oim ON oim.order_item_id = oi.id AND oim.tenant_id = NEW.tenant_id
+    JOIN public.inventory_recipes r ON r.tenant_id = NEW.tenant_id AND r.target_type = 'modifier_option' AND r.modifier_option_id = oim.option_id
+    JOIN public.inventory_expanded_recipe_items(NEW.tenant_id, NEW.store_id) ri ON ri.recipe_id = r.id
+    WHERE oi.item_kind IN ('simple', 'pizza') AND oim.option_id IS NOT NULL
+    GROUP BY oi.id, ri.ingredient_id
+    UNION ALL
+    SELECT oi.id AS order_item_id, ri.ingredient_id, SUM(oi.quantity::numeric * ri.quantity_milli) AS exact_milli
+    FROM items oi
+    CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(COALESCE(oi.composition_snapshot->'components', '[]'::jsonb)) AS comp
+    JOIN public.inventory_recipes r ON r.tenant_id = NEW.tenant_id AND r.target_type = 'variant'
+      AND public.mvp17_is_uuid(comp.value->>'variantId') AND r.variant_id = (comp.value->>'variantId')::uuid
+    JOIN public.inventory_expanded_recipe_items(NEW.tenant_id, NEW.store_id) ri ON ri.recipe_id = r.id
+    WHERE oi.item_kind = 'combo'
+    GROUP BY oi.id, ri.ingredient_id
+    UNION ALL
+    SELECT oi.id AS order_item_id, ri.ingredient_id, SUM(oi.quantity::numeric * COALESCE((m.value->>'quantity')::numeric, 1) * ri.quantity_milli) AS exact_milli
+    FROM items oi
+    CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(COALESCE(oi.composition_snapshot->'components', '[]'::jsonb)) AS comp
+    CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(COALESCE(comp.value->'modifiers', '[]'::jsonb)) AS m
+    JOIN public.inventory_recipes r ON r.tenant_id = NEW.tenant_id AND r.target_type = 'modifier_option'
+      AND public.mvp17_is_uuid(m.value->>'optionId') AND r.modifier_option_id = (m.value->>'optionId')::uuid
+    JOIN public.inventory_expanded_recipe_items(NEW.tenant_id, NEW.store_id) ri ON ri.recipe_id = r.id
+    WHERE oi.item_kind = 'combo'
+    GROUP BY oi.id, ri.ingredient_id
+    UNION ALL
+    SELECT oi.id AS order_item_id, ri.ingredient_id,
+      SUM(oi.quantity::numeric * ri.quantity_milli * (flavor.value->>'numerator')::numeric * (12.0 / (flavor.value->>'denominator')::numeric)) / 12.0 AS exact_milli
+    FROM items oi
+    CROSS JOIN LATERAL jsonb_array_elements(oi.composition_snapshot->'flavors') flavor
+    JOIN public.inventory_recipes r ON r.tenant_id = NEW.tenant_id AND r.target_type = 'variant'
+      AND r.variant_id = (flavor.value->>'recipeVariantId')::uuid
+    JOIN public.inventory_expanded_recipe_items(NEW.tenant_id, NEW.store_id) ri ON ri.recipe_id = r.id
+    WHERE oi.item_kind = 'pizza'
+    GROUP BY oi.id, ri.ingredient_id
+  ),
+  per_item_exact AS (
+    SELECT rd.order_item_id, rd.ingredient_id, SUM(rd.exact_milli) AS exact_milli
+    FROM raw_demands rd
+    GROUP BY rd.order_item_id, rd.ingredient_id
+    HAVING SUM(rd.exact_milli) > 0
+  ),
+  calc_sum AS (
+    SELECT pie.ingredient_id,
+           ROUND(SUM(pie.exact_milli))::bigint AS rounded_sum
+    FROM per_item_exact pie
+    GROUP BY pie.ingredient_id
+    HAVING ROUND(SUM(pie.exact_milli)) > 0
+  ),
+  snap_sum AS (
+    SELECT (e->>'ingredientId')::uuid AS ingredient_id,
+           (e->>'quantityMilli')::bigint AS target_milli
+    FROM jsonb_array_elements(COALESCE(NEW.snapshot_json, '[]'::jsonb)) e
+  )
+  SELECT EXISTS (
+    SELECT 1 FROM calc_sum c FULL JOIN snap_sum s USING (ingredient_id)
+    WHERE COALESCE(c.rounded_sum, 0) <> COALESCE(s.target_milli, 0)
+  ) INTO v_reconcile_mismatch;
+
+  IF v_reconcile_mismatch THEN
+    -- Se não for possível provar a conservação exata contra o snapshot baixado, marca como 'unknown'
+    -- para bloquear devolução/alteração insegura sem jamais fabricar histórico.
     INSERT INTO public.order_item_inventory_consumptions (
       tenant_id, store_id, order_id, order_item_id, quantity, consumed_quantity, provenance_status, requirements_json
     )
-    SELECT
-      NEW.tenant_id,
-      NEW.store_id,
-      NEW.order_id,
-      oi.id,
-      oi.quantity,
-      oi.quantity,
-      'recorded',
-      public.order_single_item_inventory_requirements(NEW.tenant_id, NEW.store_id, oi.id, oi.quantity)
+    SELECT NEW.tenant_id, NEW.store_id, NEW.order_id, oi.id, oi.quantity, 0, 'unknown', '[]'::jsonb
     FROM public.order_items oi
     WHERE oi.tenant_id = NEW.tenant_id AND oi.order_id = NEW.order_id
     ON CONFLICT (tenant_id, order_id, order_item_id) DO NOTHING;
+    RETURN NEW;
   END IF;
+
+  WITH items AS (
+    SELECT oi.*
+    FROM public.order_items oi
+    WHERE oi.tenant_id = NEW.tenant_id AND oi.order_id = NEW.order_id
+  ),
+  raw_demands AS (
+    SELECT oi.id AS order_item_id, ri.ingredient_id, SUM(oi.quantity::numeric * ri.quantity_milli) AS exact_milli
+    FROM items oi
+    JOIN public.inventory_recipes r ON r.tenant_id = NEW.tenant_id AND r.target_type = 'variant' AND r.variant_id = oi.variant_id
+    JOIN public.inventory_expanded_recipe_items(NEW.tenant_id, NEW.store_id) ri ON ri.recipe_id = r.id
+    WHERE oi.item_kind IN ('simple', 'pizza') AND oi.variant_id IS NOT NULL
+    GROUP BY oi.id, ri.ingredient_id
+    UNION ALL
+    SELECT oi.id AS order_item_id, ri.ingredient_id, SUM(oi.quantity::numeric * COALESCE(oim.quantity, 1)::numeric * ri.quantity_milli) AS exact_milli
+    FROM items oi
+    JOIN public.order_item_modifiers oim ON oim.order_item_id = oi.id AND oim.tenant_id = NEW.tenant_id
+    JOIN public.inventory_recipes r ON r.tenant_id = NEW.tenant_id AND r.target_type = 'modifier_option' AND r.modifier_option_id = oim.option_id
+    JOIN public.inventory_expanded_recipe_items(NEW.tenant_id, NEW.store_id) ri ON ri.recipe_id = r.id
+    WHERE oi.item_kind IN ('simple', 'pizza') AND oim.option_id IS NOT NULL
+    GROUP BY oi.id, ri.ingredient_id
+    UNION ALL
+    SELECT oi.id AS order_item_id, ri.ingredient_id, SUM(oi.quantity::numeric * ri.quantity_milli) AS exact_milli
+    FROM items oi
+    CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(COALESCE(oi.composition_snapshot->'components', '[]'::jsonb)) AS comp
+    JOIN public.inventory_recipes r ON r.tenant_id = NEW.tenant_id AND r.target_type = 'variant'
+      AND public.mvp17_is_uuid(comp.value->>'variantId') AND r.variant_id = (comp.value->>'variantId')::uuid
+    JOIN public.inventory_expanded_recipe_items(NEW.tenant_id, NEW.store_id) ri ON ri.recipe_id = r.id
+    WHERE oi.item_kind = 'combo'
+    GROUP BY oi.id, ri.ingredient_id
+    UNION ALL
+    SELECT oi.id AS order_item_id, ri.ingredient_id, SUM(oi.quantity::numeric * COALESCE((m.value->>'quantity')::numeric, 1) * ri.quantity_milli) AS exact_milli
+    FROM items oi
+    CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(COALESCE(oi.composition_snapshot->'components', '[]'::jsonb)) AS comp
+    CROSS JOIN LATERAL pg_catalog.jsonb_array_elements(COALESCE(comp.value->'modifiers', '[]'::jsonb)) AS m
+    JOIN public.inventory_recipes r ON r.tenant_id = NEW.tenant_id AND r.target_type = 'modifier_option'
+      AND public.mvp17_is_uuid(m.value->>'optionId') AND r.modifier_option_id = (m.value->>'optionId')::uuid
+    JOIN public.inventory_expanded_recipe_items(NEW.tenant_id, NEW.store_id) ri ON ri.recipe_id = r.id
+    WHERE oi.item_kind = 'combo'
+    GROUP BY oi.id, ri.ingredient_id
+    UNION ALL
+    SELECT oi.id AS order_item_id, ri.ingredient_id,
+      SUM(oi.quantity::numeric * ri.quantity_milli * (flavor.value->>'numerator')::numeric * (12.0 / (flavor.value->>'denominator')::numeric)) / 12.0 AS exact_milli
+    FROM items oi
+    CROSS JOIN LATERAL jsonb_array_elements(oi.composition_snapshot->'flavors') flavor
+    JOIN public.inventory_recipes r ON r.tenant_id = NEW.tenant_id AND r.target_type = 'variant'
+      AND r.variant_id = (flavor.value->>'recipeVariantId')::uuid
+    JOIN public.inventory_expanded_recipe_items(NEW.tenant_id, NEW.store_id) ri ON ri.recipe_id = r.id
+    WHERE oi.item_kind = 'pizza'
+    GROUP BY oi.id, ri.ingredient_id
+  ),
+  per_item_exact AS (
+    SELECT rd.order_item_id,
+           rd.ingredient_id,
+           SUM(rd.exact_milli) AS exact_milli,
+           FLOOR(SUM(rd.exact_milli))::bigint AS floor_milli,
+           SUM(rd.exact_milli) - FLOOR(SUM(rd.exact_milli)) AS rem_frac
+    FROM raw_demands rd
+    GROUP BY rd.order_item_id, rd.ingredient_id
+    HAVING SUM(rd.exact_milli) > 0
+  ),
+  snap_sum AS (
+    SELECT (e->>'ingredientId')::uuid AS ingredient_id,
+           (e->>'quantityMilli')::bigint AS target_milli
+    FROM jsonb_array_elements(COALESCE(NEW.snapshot_json, '[]'::jsonb)) e
+  ),
+  ranked AS (
+    SELECT pie.order_item_id,
+           pie.ingredient_id,
+           pie.floor_milli,
+           COALESCE(ss.target_milli, 0) - SUM(pie.floor_milli) OVER (PARTITION BY pie.ingredient_id) AS residual,
+           ROW_NUMBER() OVER (PARTITION BY pie.ingredient_id ORDER BY pie.rem_frac DESC, pie.order_item_id ASC) AS rn
+    FROM per_item_exact pie
+    JOIN snap_sum ss ON ss.ingredient_id = pie.ingredient_id
+  ),
+  allocated AS (
+    SELECT r.order_item_id,
+           r.ingredient_id,
+           ing.name AS ingredient_name,
+           ing.unit AS ingredient_unit,
+           (r.floor_milli + CASE WHEN r.rn <= GREATEST(r.residual, 0) THEN 1 ELSE 0 END)::bigint AS alloc_milli
+    FROM ranked r
+    JOIN public.inventory_ingredients ing ON ing.id = r.ingredient_id AND ing.tenant_id = NEW.tenant_id
+    WHERE (r.floor_milli + CASE WHEN r.rn <= GREATEST(r.residual, 0) THEN 1 ELSE 0 END) > 0
+  ),
+  per_item_json AS (
+    SELECT a.order_item_id,
+           jsonb_agg(jsonb_build_object(
+             'ingredientId', a.ingredient_id,
+             'ingredientName', a.ingredient_name,
+             'unit', a.ingredient_unit,
+             'quantityMilli', a.alloc_milli
+           ) ORDER BY a.ingredient_id) AS reqs
+    FROM allocated a
+    GROUP BY a.order_item_id
+  )
+  INSERT INTO public.order_item_inventory_consumptions (
+    tenant_id, store_id, order_id, order_item_id, quantity, consumed_quantity, provenance_status, requirements_json
+  )
+  SELECT
+    NEW.tenant_id,
+    NEW.store_id,
+    NEW.order_id,
+    oi.id,
+    oi.quantity,
+    CASE WHEN pij.reqs IS NULL THEN 0 ELSE oi.quantity END,
+    CASE WHEN pij.reqs IS NULL THEN 'none' ELSE 'recorded' END,
+    COALESCE(pij.reqs, '[]'::jsonb)
+  FROM public.order_items oi
+  LEFT JOIN per_item_json pij ON pij.order_item_id = oi.id
+  WHERE oi.tenant_id = NEW.tenant_id AND oi.order_id = NEW.order_id
+  ON CONFLICT (tenant_id, order_id, order_item_id) DO NOTHING;
+
   RETURN NEW;
 END;
-$$;
+$;
 REVOKE ALL ON FUNCTION public.capture_order_item_inventory_provenance() FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.capture_order_item_inventory_provenance() TO service_role;
 

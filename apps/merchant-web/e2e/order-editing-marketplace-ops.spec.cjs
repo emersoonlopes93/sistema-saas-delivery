@@ -779,7 +779,21 @@ test('Gestor Web: recuperação idempotente após falha de conexão (502 pós-co
   await expect(dialog.getByTestId('order-edit-uncertain-banner')).toBeVisible();
   await expect(dialog.locator('#order-edit-reason')).toBeDisabled();
 
-  // Reconciliação idempotente envia a MESMA chave epayload congelados -> sucesso replayed:true
+  // Fechar (Cancelar) e reabrir NÃO descarta a tentativa incerta!
+  await dialog.getByRole('button', { name: 'Cancelar' }).click();
+  await expect(dialog).toHaveCount(0);
+  await page.getByTestId('order-card-218').click();
+  await page.getByTestId('order-edit-button').click();
+  await expect(dialog.getByTestId('order-edit-uncertain-banner')).toBeVisible();
+
+  // Recarregar a página inteira (reload) e reabrir também preserva a mesma chave/payload!
+  await page.reload();
+  await page.getByTestId('order-card-218').click();
+  await page.getByTestId('order-edit-button').click();
+  await expect(dialog.getByTestId('order-edit-uncertain-banner')).toBeVisible();
+  await expect(dialog.locator('#order-edit-reason')).toBeDisabled();
+
+  // Reconciliação idempotente envia a MESMA chave e payload congelados -> sucesso replayed:true
   await dialog.getByRole('button', { name: 'Confirmar status da alteração' }).click();
   await expect(dialog.getByText(/Revisão #1.*já aplicada anteriormente/)).toBeVisible();
   expect(state.editCalls.length).toBe(2);

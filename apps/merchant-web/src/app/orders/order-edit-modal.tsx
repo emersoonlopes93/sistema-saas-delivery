@@ -87,6 +87,7 @@ interface OrderEditModalProps {
   liveOrder?: OrderRecord | null;
   tenantId: string;
   storeId: string;
+  userId?: string;
   canPrint?: boolean;
   onClose: () => void;
   onSaved: (orderId: string) => Promise<void> | void;
@@ -106,6 +107,51 @@ function isUncertainEditError(err: unknown): boolean {
   const status = (err as { status?: number })?.status;
   if (typeof status !== 'number' || status === 0) return true;
   return status === 408 || status === 429 || status >= 500;
+}
+
+function pendingStorageKey(tenantId: string, storeId: string, userId: string, orderId: string): string {
+  return `pedehub:order-edit-pending:${tenantId}:${storeId}:${userId || 'anon'}:${orderId}`;
+}
+
+function loadPendingAttempt(key: string): PendingEditAttempt | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as PendingEditAttempt;
+    if (
+      !parsed ||
+      typeof parsed.idempotencyKey !== 'string' ||
+      typeof parsed.expectedVersion !== 'number' ||
+      typeof parsed.expectedStatus !== 'string' ||
+      typeof parsed.expectedTotalCents !== 'number' ||
+      typeof parsed.reason !== 'string' ||
+      !Array.isArray(parsed.items)
+    ) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function savePendingAttempt(key: string, attempt: PendingEditAttempt): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(key, JSON.stringify(attempt));
+  } catch {
+    // Ignore storage quota errors safely; React state still guards the active modal.
+  }
+}
+
+function clearPendingAttempt(key: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // Ignore storage removal errors.
+  }
 }
 
 function makeUuid(): string {
@@ -146,6 +192,7 @@ export function OrderEditModal({
   liveOrder = null,
   tenantId,
   storeId,
+  userId = '',
   canPrint = false,
   onClose,
   onSaved,
@@ -230,11 +277,12 @@ export function OrderEditModal({
     });
     setOriginalDraft(initial);
     setDraft(initial);
-    setReason('');
     setPreviewEntry(null);
     setPreviewError('');
     setSubmitError('');
-    setPendingAttempt(null);
+    const restored = tenantId && storeId ? loadPendingAttempt(pendingStorageKey(tenantId, storeId, userId, source.id)) : null;
+    setPendingAttempt(restored);
+    setReason(restored ? restored.reason : '');
     setSavedResult(null);
     setReprintFeedback('');
     setConfirmStep(false);
@@ -242,7 +290,7 @@ export function OrderEditModal({
     setSelectedProduct(null);
     setActivePizza(null);
     setActiveCombo(null);
-  }, []);
+  }, [tenantId, storeId, userId]);
 
   React.useEffect(() => {
     if (!order) {
@@ -272,6 +320,15 @@ export function OrderEditModal({
   React.useEffect(() => {
     setConfirmStep(false);
   }, [currentSignature, reason]);
+
+  React.useEffect(() => {
+    if (!order) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !submitting && !reloadingOrder) onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [order, submitting, reloadingOrder, onClose]);
 
   const externalConflict = React.useMemo(() => {
     if (!openedSnapshot) return false;
@@ -528,6 +585,9 @@ export function OrderEditModal({
 
   const executeEditRequest = async (attempt: PendingEditAttempt) => {
     if (!order || submitting) return;
+    const storageKey = pendingStorageKey(tenantId, storeId, userId, order.id);
+    // Persiste a tentativa ANTES do POST para sobreviver a fechamento, reabertura ou recarga da página.
+    savePendingAttempt(storageKey, attempt);
     setSubmitting(true);
     setSubmitError('');
     try {
@@ -550,15 +610,19 @@ export function OrderEditModal({
           items: attempt.items,
         }),
       });
+      clearPendingAttempt(storageKey);
       setPendingAttempt(null);
       setSavedResult(res);
       await onSaved(order.id);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Não foi possível salvar a alteração.';
       if (isUncertainEditError(err)) {
-        setPendingAttempt({ ...attempt, lastError: msg });
+        const updated = { ...attempt, lastError: msg };
+        savePendingAttempt(storageKey, updated);
+        setPendingAttempt(updated);
         setSubmitError('');
       } else {
+        clearPendingAttempt(storageKey);
         setPendingAttempt(null);
         setSubmitError(msg);
       }
@@ -647,7 +711,7 @@ export function OrderEditModal({
         className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 p-0 backdrop-blur-sm sm:items-center sm:p-4"
         role="presentation"
         onMouseDown={(e) => {
-          if (e.target === e.currentTarget && !controlsLocked) onClose();
+          if (e.target === e.currentTarget && !submitting && !reloadingOrder) onClose();
         }}
       >
         <section
@@ -670,7 +734,7 @@ export function OrderEditModal({
             </div>
             <button
               type="button"
-              disabled={controlsLocked}
+              disabled={submitting || reloadingOrder}
               onClick={onClose}
               aria-label="Fechar editor"
               className="rounded-lg p-2 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
@@ -693,7 +757,7 @@ export function OrderEditModal({
                       Resultado incerto: não foi possível confirmar se a alteração foi aplicada.
                     </p>
                     <p className="text-muted-foreground">
-                      {pendingAttempt.lastError || 'Falha de conexão durante o envio.'} Verifique o status da mesma alteração antes de editar novamente.
+                      {pendingAttempt.lastError || 'Falha de conexão durante o envio.'} Esta tentativa está salva e será mantida mesmo se você fechar ou recarregar.
                     </p>
                   </div>
                 </div>

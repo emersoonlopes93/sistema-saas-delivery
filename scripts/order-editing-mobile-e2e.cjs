@@ -639,6 +639,12 @@ async function main() {
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
     await page.waitForTimeout(800);
     await editDialog.getByTestId('order-edit-uncertain-banner').waitFor();
+    // Fechar e reabrir NÃO descarta a tentativa incerta!
+    await editDialog.getByRole('button', { name: 'Fechar' }).click();
+    await editDialog.waitFor({ state: 'detached' });
+    await page.getByRole('button', { name: /Editar pedido/i }).click();
+    await editDialog.getByTestId('order-edit-uncertain-banner').waitFor();
+
     await editDialog.getByRole('button', { name: 'Confirmar status da alteração' }).click();
 
     await editDialog.getByText(/Pedido alterado \(Revisão #1\) · já aplicada/).waitFor();

@@ -562,15 +562,82 @@ const keep = (item, quantity = item.quantity, extra = {}) => ({ kind: 'keep', or
     sql(`UPDATE public.inventory_recipe_items SET ingredient_id=${q(ING.guarana)} WHERE recipe_id=${q(REC.guarana)};
          UPDATE public.inventory_recipe_items SET ingredient_id=${q(ING.coca)} WHERE recipe_id=${q(REC.coca)};`);
 
-    // 10d. P0 residual — Invariante de arredondamento fracionário na redução de pizza 1/2 (150g * 2 = 300g -> 1/2 = 150g).
-    const oFrac = makeOrder({ status: 'accepted', qty: 3 });
-    const fracG0 = balance(ING.guarana);
-    edit(oFrac, { list: [keep(items(oFrac)[0], 2)], total: 2000, reason: 'Redução fracionária 3->2' }).run();
-    edit(oFrac, { list: [keep(items(oFrac)[0], 1)], total: 1000, reason: 'Redução fracionária 2->1' }).run();
-    const fracRem = JSON.parse(sql(`SELECT to_jsonb(p) FROM public.order_item_inventory_consumptions p WHERE order_id=${q(oFrac)}`));
-    const fracSnap = JSON.parse(sql(`SELECT to_jsonb(c) FROM public.order_inventory_consumptions c WHERE order_id=${q(oFrac)}`));
-    assert.equal(Number(fracRem.requirements_json[0].quantityMilli), Number(fracSnap.snapshot_json[0].quantityMilli), 'soma ativa = proveniência');
-    assert.equal(balance(ING.guarana), fracG0 + 2000, 'devolução exata sem deriva');
+    // 10d. P0 residual — Conservação exata da baixa fracionada de pizzas reais (receitas não divisíveis 1001/2 e 1000/3):
+    //      (a) Duas linhas 1/2 pizza com ficha 1001 milli (baixa = 1001; alocação = 501 + 500 = 1001).
+    const [ingOdd, recFlavOdd, pzOddVar, pzOddSize, flavOddA, flavOddB, flavOddProd, flavOddVarId] = Array.from({ length: 8 }, randomUUID);
+    sql(`INSERT INTO public.inventory_ingredients(id,tenant_id,name,unit,unit_family,unit_cost_cents) VALUES(${q(ingOdd)},${q(T)},'Truffa Odd','g','mass',1000);
+         INSERT INTO public.inventory_store_balances(tenant_id,store_id,ingredient_id,current_qty_milli,known_cost_qty_milli,known_value_cents) VALUES(${q(T)},${q(S)},${q(ingOdd)},10000,10000,10000);
+         INSERT INTO public.catalog_pizza_flavors(id,tenant_id,name) VALUES(${q(flavOddA)},${q(T)},'Truffa'),(${q(flavOddB)},${q(T)},'Simples');
+         INSERT INTO public.catalog_products(id,tenant_id,category_id,name,status) VALUES(${q(flavOddProd)},${q(T)},${q(CAT)},'Ficha Truffa','draft');
+         INSERT INTO public.catalog_variants(id,tenant_id,product_id,name,price_cents,active) VALUES(${q(flavOddVarId)},${q(T)},${q(flavOddProd)},'Sabor Odd',0,true);
+         INSERT INTO public.inventory_recipes(id,tenant_id,target_type,variant_id) VALUES(${q(recFlavOdd)},${q(T)},'variant',${q(flavOddVarId)});
+         INSERT INTO public.inventory_recipe_items(tenant_id,recipe_id,ingredient_id,quantity_milli,unit) VALUES(${q(T)},${q(recFlavOdd)},${q(ingOdd)},1001,'g');`);
+    const pzOddCreated = JSON.parse(sql(`SELECT public.pizza_create_draft(${q(T)},${q(CAT)},'Pizza Fracionada Odd',NULL,${q(ACTOR)})`));
+    const PZ_ODD_ID = pzOddCreated.productId;
+    sql(`INSERT INTO public.catalog_variants(id,tenant_id,product_id,name,price_cents,active) VALUES(${q(pzOddVar)},${q(T)},${q(PZ_ODD_ID)},'Grande',0,true);`);
+    const pzOddDef = {
+      sizes: [{
+        id: pzOddSize, variantId: pzOddVar, name: 'Grande', divisions: [1, 2, 3], modifierProductId: null,
+        flavors: [
+          { flavorId: flavOddA, priceCents: 6000, recipeVariantId: flavOddVarId },
+          { flavorId: flavOddB, priceCents: 4000 },
+        ],
+      }],
+    };
+    sql(`SELECT public.pizza_save_definition(${q(T)},${q(PZ_ODD_ID)},0,${json(pzOddDef)},${q(ACTOR)},true);
+         INSERT INTO public.catalog_pizza_stores(tenant_id,store_id,product_id,available,pricing_policy) VALUES(${q(T)},${q(S)},${q(PZ_ODD_ID)},true,'proportional');`);
+
+    const oFrac2 = randomUUID();
+    const frac2Snap = (num, den, flavs) => ({
+      productId: PZ_ODD_ID, productName: 'Pizza Fracionada Odd', sizeId: pzOddSize, sizeName: 'Grande',
+      parts: den, pizzaVersion: 1,
+      flavors: flavs.map((f) => ({ flavorId: f.id, name: f.name, numerator: num, denominator: den, recipeVariantId: f.rec ?? null })),
+    });
+    const oddBefore = balance(ingOdd);
+    sql(`INSERT INTO public.orders(id,tenant_id,store_id,customer_id,order_number,idempotency_key,request_hash,source,fulfillment_type,customer_name,customer_phone,subtotal_cents,total_cents,payment_method,payment_status,operational_status)
+         VALUES(${q(oFrac2)},${q(T)},${q(S)},${q(customerId)},9910,${q(randomUUID())},${q(hash().slice(0, 64))},'storefront','pickup','Cliente Frac2','11999990010',10000,10000,'pix','pending','pending');
+         INSERT INTO public.order_items(tenant_id,order_id,product_id,product_name,variant_id,variant_name,quantity,unit_price_cents,extras_cents,total_cents,item_kind,composition_snapshot,pizza_version,checkout_line_index)
+         VALUES
+           (${q(T)},${q(oFrac2)},${q(PZ_ODD_ID)},'Pizza Fracionada Odd',${q(pzOddVar)},'Grande',1,5000,0,5000,'pizza',${json(frac2Snap(1, 2, [{ id: flavOddA, name: 'Truffa', rec: flavOddVarId }, { id: flavOddB, name: 'Simples' }]))},1,0),
+           (${q(T)},${q(oFrac2)},${q(PZ_ODD_ID)},'Pizza Fracionada Odd',${q(pzOddVar)},'Grande',1,5000,0,5000,'pizza',${json(frac2Snap(1, 2, [{ id: flavOddA, name: 'Truffa', rec: flavOddVarId }, { id: flavOddB, name: 'Simples' }]))},1,1);
+         INSERT INTO public.payment_records(tenant_id,order_id,method,status,amount_cents) VALUES(${q(T)},${q(oFrac2)},'pix','pending',10000);`);
+    advance(oFrac2, 'accepted', S);
+    assert.equal(balance(ingOdd), oddBefore - 1001, 'baixa original exata de 2x(1001/2) = 1001');
+    const prov2 = JSON.parse(sql(`SELECT jsonb_agg((e->>'quantityMilli')::bigint ORDER BY oiic.order_item_id) FROM public.order_item_inventory_consumptions oiic, LATERAL jsonb_array_elements(oiic.requirements_json) e WHERE oiic.order_id=${q(oFrac2)}`));
+    assert.equal(prov2.reduce((a, b) => a + Number(b), 0), 1001, 'alocação determinística conserva 1001 exato');
+    assert.deepEqual(prov2.map(Number).sort((a, b) => a - b), [500, 501]);
+    // Remove linha 1 mantendo linha 2: invariante preserva soma ativa = proveniência restante; depois remove linha 2 -> saldo volta exato!
+    edit(oFrac2, { list: [keep(items(oFrac2)[1], 1)], total: 5000, reason: 'Remover primeira pizza 1/2' }).run();
+    const afterRem1 = JSON.parse(sql(`SELECT to_jsonb(c) FROM public.order_inventory_consumptions c WHERE order_id=${q(oFrac2)}`));
+    const provRem1 = JSON.parse(sql(`SELECT to_jsonb(p) FROM public.order_item_inventory_consumptions p WHERE order_id=${q(oFrac2)}`));
+    assert.equal(Number(afterRem1.snapshot_json[0].quantityMilli), Number(provRem1.requirements_json[0].quantityMilli), 'ativo === proveniência após remoção 1');
+    // Adiciona Guaraná e remove segunda pizza -> saldo de ingOdd volta EXATAMENTE ao inicial (0 fantasma)!
+    edit(oFrac2, { list: [newSimple(P.guarana, V.guarana, 'Guaraná 2 L', '2 L', 1000, 1)], total: 1000, reason: 'Remover segunda pizza 1/2' }).run();
+    assert.equal(balance(ingOdd), oddBefore, 'saldo volta exatamente ao inicial sem fantasma (2x 1/2 de 1001)');
+
+    //      (b) Três linhas 1/3 pizza com ficha 1000 milli (baixa = 1000; alocação = 334 + 333 + 333 = 1000).
+    sql(`UPDATE public.inventory_recipe_items SET quantity_milli=1000 WHERE recipe_id=${q(recFlavOdd)};`);
+    const oFrac3 = randomUUID();
+    const thirdBefore = balance(ingOdd);
+    const snap3 = frac2Snap(1, 3, [{ id: flavOddA, name: 'Truffa', rec: flavOddVarId }, { id: flavOddB, name: 'Simples' }, { id: flavOddB, name: 'Simples' }]);
+    sql(`INSERT INTO public.orders(id,tenant_id,store_id,customer_id,order_number,idempotency_key,request_hash,source,fulfillment_type,customer_name,customer_phone,subtotal_cents,total_cents,payment_method,payment_status,operational_status)
+         VALUES(${q(oFrac3)},${q(T)},${q(S)},${q(customerId)},9911,${q(randomUUID())},${q(hash().slice(0, 64))},'storefront','pickup','Cliente Frac3','11999990011',15000,15000,'pix','pending','pending');
+         INSERT INTO public.order_items(tenant_id,order_id,product_id,product_name,variant_id,variant_name,quantity,unit_price_cents,extras_cents,total_cents,item_kind,composition_snapshot,pizza_version,checkout_line_index)
+         VALUES
+           (${q(T)},${q(oFrac3)},${q(PZ_ODD_ID)},'Pizza Fracionada Odd',${q(pzOddVar)},'Grande',1,5000,0,5000,'pizza',${json(snap3)},1,0),
+           (${q(T)},${q(oFrac3)},${q(PZ_ODD_ID)},'Pizza Fracionada Odd',${q(pzOddVar)},'Grande',1,5000,0,5000,'pizza',${json(snap3)},1,1),
+           (${q(T)},${q(oFrac3)},${q(PZ_ODD_ID)},'Pizza Fracionada Odd',${q(pzOddVar)},'Grande',1,5000,0,5000,'pizza',${json(snap3)},1,2);
+         INSERT INTO public.payment_records(tenant_id,order_id,method,status,amount_cents) VALUES(${q(T)},${q(oFrac3)},'pix','pending',15000);`);
+    advance(oFrac3, 'accepted', S);
+    assert.equal(balance(ingOdd), thirdBefore - 1000, 'baixa original exata de 3x(1000/3) = 1000');
+    const prov3 = JSON.parse(sql(`SELECT jsonb_agg((e->>'quantityMilli')::bigint ORDER BY oiic.order_item_id) FROM public.order_item_inventory_consumptions oiic, LATERAL jsonb_array_elements(oiic.requirements_json) e WHERE oiic.order_id=${q(oFrac3)}`));
+    assert.equal(prov3.reduce((a, b) => a + Number(b), 0), 1000, 'alocação determinística conserva 1000 exato');
+    assert.deepEqual(prov3.map(Number).sort((a, b) => a - b), [333, 333, 334]);
+    // Remove sequencialmente 2 linhas e depois substitui a última -> saldo volta EXATAMENTE ao inicial!
+    edit(oFrac3, { list: [keep(items(oFrac3)[1], 1), keep(items(oFrac3)[2], 1)], total: 10000, reason: 'Remover 1/3' }).run();
+    edit(oFrac3, { list: [keep(items(oFrac3)[1], 1)], total: 5000, reason: 'Remover 2/3' }).run();
+    edit(oFrac3, { list: [newSimple(P.guarana, V.guarana, 'Guaraná 2 L', '2 L', 1000, 1)], total: 1000, reason: 'Remover 3/3' }).run();
+    assert.equal(balance(ingOdd), thirdBefore, 'saldo volta exatamente ao inicial sem fantasma (3x 1/3 de 1000)');
 
     // 11. Segurança ACL/RLS das novas tabelas e funções (anon/authenticated bloqueados).
     assert.equal(
