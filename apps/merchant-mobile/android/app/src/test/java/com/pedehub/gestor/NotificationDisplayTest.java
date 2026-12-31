@@ -129,14 +129,14 @@ public class NotificationDisplayTest {
         }
     }
 
-    @Test public void voiceRawResForEventRespectsAuthoritativePaymentCondition() {
-        assertEquals(R.raw.merchant_audio_new_order, PedeHubMessagingService.voiceRawResForEvent("order.created"));
-        assertEquals(R.raw.merchant_audio_new_order_need_confirm, PedeHubMessagingService.voiceRawResForEvent("order.acceptance_delayed"));
-        assertEquals(R.raw.merchant_audio_courier_arrived_online_payment, PedeHubMessagingService.voiceRawResForEvent("courier.arrived_at_store", "online_paid"));
-        assertEquals(0, PedeHubMessagingService.voiceRawResForEvent("courier.arrived_at_store", "cod"));
-        assertEquals(0, PedeHubMessagingService.voiceRawResForEvent("courier.arrived_at_store", "unknown"));
-        assertEquals(0, PedeHubMessagingService.voiceRawResForEvent("courier.arrived_at_store"));
-        assertEquals(0, PedeHubMessagingService.voiceRawResForEvent("order.ready"));
-        assertEquals(0, PedeHubMessagingService.voiceRawResForEvent(null));
+    @Test public void voiceResourceNameRespectsAuthoritativePaymentCondition() {
+        assertEquals("merchant_audio_new_order", NotificationDisplay.resolveVoiceResourceNameForEvent("order.created"));
+        assertEquals("merchant_audio_new_order_need_confirm", NotificationDisplay.resolveVoiceResourceNameForEvent("order.acceptance_delayed"));
+        assertEquals("merchant_audio_courier_arrived_online_payment", NotificationDisplay.resolveVoiceResourceNameForEvent("courier.arrived_at_store", "online_paid"));
+        assertEquals(null, NotificationDisplay.resolveVoiceResourceNameForEvent("courier.arrived_at_store", "cod"));
+        assertEquals(null, NotificationDisplay.resolveVoiceResourceNameForEvent("courier.arrived_at_store", "unknown"));
+        assertEquals(null, NotificationDisplay.resolveVoiceResourceNameForEvent("courier.arrived_at_store"));
+        assertEquals(null, NotificationDisplay.resolveVoiceResourceNameForEvent("order.ready"));
+        assertEquals(null, NotificationDisplay.resolveVoiceResourceNameForEvent(null));
     }
 }

@@ -452,7 +452,7 @@ test("voice MP3 assets are identical and routed uniformly across Web, PWA/mobile
   );
 
   for (const [eventType, file] of Object.entries(voiceMap)) {
-    const rawName = file.replace(/.mp3$/, "");
+    const rawName = file.slice(0, -4);
     const mobileBuf = readFileSync(new URL(`../public/sounds/${file}`, import.meta.url));
     const webBuf = readFileSync(new URL(`../../merchant-web/public/sounds/${file}`, import.meta.url));
     const rawBuf = readFileSync(new URL(`../android/app/src/main/res/raw/${file}`, import.meta.url));
@@ -465,5 +465,5 @@ test("voice MP3 assets are identical and routed uniformly across Web, PWA/mobile
       `Android background missing ${eventType}`,
     );
   }
-  assert.match(pluginSrc, /return PedeHubMessagingService.voiceRawResForEvent(eventType);/);
+  assert.ok(pluginSrc.includes("return PedeHubMessagingService.voiceRawResForEvent(eventType);"));
 });

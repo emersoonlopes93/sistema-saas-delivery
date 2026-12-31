@@ -103,15 +103,14 @@ public class PedeHubMessagingService extends FirebaseMessagingService {
     }
 
     static int voiceRawResForEvent(String eventType, String paymentCondition) {
-        if ("order.created".equals(eventType)) return R.raw.merchant_audio_new_order;
-        if ("order.acceptance_delayed".equals(eventType)) return R.raw.merchant_audio_new_order_need_confirm;
-        // Só reproduz o MP3 dedicado de pagamento online quando houver confirmação autoritativa (nunca infere por origem).
-        if ("courier.arrived_at_store".equals(eventType)) {
-            return "online_paid".equals(paymentCondition)
-                ? R.raw.merchant_audio_courier_arrived_online_payment
-                : 0;
+        String name = NotificationDisplay.resolveVoiceResourceNameForEvent(eventType, paymentCondition);
+        if (name == null) return 0;
+        switch (name) {
+            case "merchant_audio_new_order": return R.raw.merchant_audio_new_order;
+            case "merchant_audio_new_order_need_confirm": return R.raw.merchant_audio_new_order_need_confirm;
+            case "merchant_audio_courier_arrived_online_payment": return R.raw.merchant_audio_courier_arrived_online_payment;
+            default: return 0;
         }
-        return 0;
     }
 
     static String genericTitleForEvent(String eventType) {

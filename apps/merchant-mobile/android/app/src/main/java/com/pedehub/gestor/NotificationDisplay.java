@@ -116,4 +116,20 @@ final class NotificationDisplay {
         if (legacyExists && !legacyShouldVibrate) return false;
         return defaultVibrate;
     }
+
+    static String resolveVoiceResourceNameForEvent(String eventType) {
+        return resolveVoiceResourceNameForEvent(eventType, null);
+    }
+
+    static String resolveVoiceResourceNameForEvent(String eventType, String paymentCondition) {
+        if ("order.created".equals(eventType)) return "merchant_audio_new_order";
+        if ("order.acceptance_delayed".equals(eventType)) return "merchant_audio_new_order_need_confirm";
+        // Só reproduz o MP3 dedicado de pagamento online quando houver confirmação autoritativa (nunca infere por origem).
+        if ("courier.arrived_at_store".equals(eventType)) {
+            return "online_paid".equals(paymentCondition)
+                ? "merchant_audio_courier_arrived_online_payment"
+                : null;
+        }
+        return null;
+    }
 }
