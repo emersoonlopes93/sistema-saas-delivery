@@ -1045,6 +1045,50 @@ test('Gestor Web: produto simples com complementos usa rota real /complements, p
     modifiers404Hit = true;
     return r.fulfill({ status: 404, json: { message: 'Not found' } });
   });
+  let priceCalls = 0;
+  await page.route('**/api/catalog/products/' + PROD_GUARANA + '/price', (r) => {
+    priceCalls += 1;
+    const body = r.request().postDataJSON();
+    // Mesma regra de catalog-pricing.ts: cota grátis (1) aplicada ao menor preço primeiro!
+    const unitPrices = (body.selections || []).flatMap((s) =>
+      Array.from({ length: s.quantity }, () => 200),
+    );
+    unitPrices.sort((a, b) => a - b);
+    const extrasCents = unitPrices.slice(1).reduce((acc, v) => acc + v, 0);
+    return r.fulfill({ json: { currency: 'BRL', baseCents: 1000, extrasCents, totalCents: 1000 + extrasCents } });
+  });
+  await page.route('**/api/orders/' + ORD_OWN + '/edit/preview', (r) => {
+    const body = r.request().postDataJSON();
+    const it = (body.items || [])[0];
+    let unit = 1000;
+    if (it && it.kind !== 'keep' && it.item && Array.isArray(it.item.selections)) {
+      const prices = it.item.selections.flatMap((s) => Array.from({ length: s.quantity }, () => 200)).sort((a, b) => a - b);
+      unit = 1000 + prices.slice(1).reduce((a, v) => a + v, 0);
+    } else if (it && it.kind === 'keep') {
+      unit = 1200;
+    }
+    return r.fulfill({
+      json: {
+        orderId: ORD_OWN,
+        orderNumber: 218,
+        currentVersion: 1,
+        currentStatus: 'pending',
+        paymentStatus: 'pending',
+        previousSubtotalCents: 1200,
+        previousDeliveryFeeCents: 0,
+        previousDiscountCents: 0,
+        previousTotalCents: 1200,
+        newSubtotalCents: unit,
+        newDeliveryFeeCents: 0,
+        newDiscountCents: 0,
+        newTotalCents: unit,
+        differenceCents: unit - 1200,
+        lines: [],
+        blockers: [],
+        warnings: [],
+      },
+    });
+  });
   await page.route('**/api/catalog/products/' + PROD_GUARANA + '/complements', (r) => {
     if (failComplements) {
       return r.fulfill({ status: 500, json: { message: 'Falha ao consultar complementos' } });
@@ -1066,7 +1110,7 @@ test('Gestor Web: produto simples com complementos usa rota real /complements, p
             free_quantity: 1,
             max_per_option: 1,
             options: [
-              { id: OPT_GELO, name: 'Gelo', price_cents: 0, active: true },
+              { id: OPT_GELO, name: 'Gelo', price_cents: 200, active: true },
               { id: OPT_LIMAO, name: 'Limão', price_cents: 200, active: true },
             ],
           },
@@ -1092,12 +1136,16 @@ test('Gestor Web: produto simples com complementos usa rota real /complements, p
   await expect(dialog.getByText('Extras · até 2 · 1 grátis')).toBeVisible();
   await dialog.getByRole('button', { name: 'Adicionar Limão' }).click();
   await dialog.getByRole('button', { name: 'Confirmar alteração' }).click();
+  await expect(dialog.getByText(/R\$\s*12,00 un\./)).toBeVisible();
   await dialog.locator('#order-edit-reason').fill('Adicionar limão mantendo gelo');
   await dialog.getByRole('button', { name: 'Revisar alteração' }).click();
   await dialog.getByRole('button', { name: 'Confirmar alteração' }).click();
   await expect(dialog.getByText(/Revisão #1/)).toBeVisible();
   expect(modifiers404Hit).toBe(false);
+  expect(priceCalls).toBeGreaterThan(0);
   expect(state.editCalls.length).toBe(1);
   const sentIds = state.editCalls[0].items[0].item.selections.map((s) => s.optionId).sort();
   expect(sentIds).toEqual([OPT_GELO, OPT_LIMAO].sort());
+  // Gelo R$2 coberto pela cota grátis + Limão R$2 pago => R$12,00 (não R$14,00 nominal!)
+  expect(state.editCalls[0].expectedTotalCents).toBe(1200);
 });

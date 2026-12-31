@@ -611,7 +611,7 @@ export function OrderEditModal({
       setPickerLoadingDetails(false);
     }
   };
-  const handleConfirmSimplePicker = () => {
+  const handleConfirmSimplePicker = async () => {
     if (!pickerMode || !selectedProduct || !selectedVariantId || submitting) return;
     for (const g of modifierGroups) {
       const minQ = g.min_quantity ?? (g.required ? 1 : 0);
@@ -635,10 +635,32 @@ export function OrderEditModal({
     for (const g of modifierGroups) {
       for (const o of g.options ?? []) optionMap.set(o.id, o);
     }
-    const extrasCents = selections.reduce(
-      (sum, sel) => sum + (optionMap.get(sel.optionId)?.price_cents ?? 0) * sel.quantity,
-      0,
-    );
+    let authoritativeUnitTotal = variant.price_cents;
+    if (selections.length > 0) {
+      setPickerLoadingDetails(true);
+      try {
+        const quoted = await apiClient<{ baseCents: number; extrasCents: number; totalCents: number }>(
+          `/catalog/products/${selectedProduct.id}/price`,
+          {
+            method: 'POST',
+            tenantId,
+            storeId,
+            body: JSON.stringify({ variantId: variant.id, selections }),
+          },
+        );
+        if (!quoted || typeof quoted.totalCents !== 'number' || !Number.isFinite(quoted.totalCents)) {
+          throw new Error('Não foi possível calcular o preço autoritativo deste produto.');
+        }
+        authoritativeUnitTotal = quoted.totalCents;
+      } catch (err) {
+        setSubmitError(err instanceof Error ? err.message : 'Não foi possível calcular o preço deste produto.');
+        setPickerLoadingDetails(false);
+        return;
+      } finally {
+        setPickerLoadingDetails(false);
+      }
+    }
+    const extrasCents = Math.max(0, authoritativeUnitTotal - variant.price_cents);
     const modLabels = selections
       .map((sel) => {
         const opt = optionMap.get(sel.optionId);
@@ -655,7 +677,7 @@ export function OrderEditModal({
       variantName: variant.name,
       quantity: pickerQty,
       notes: pickerNotes.trim() || null,
-      unitTotalCents: variant.price_cents + extrasCents,
+      unitTotalCents: authoritativeUnitTotal,
       modifiers: modLabels,
       summaryLines: modLabels.map((l) => `+ ${l}`),
       reconfigurable: true,
@@ -1143,7 +1165,7 @@ export function OrderEditModal({
                           <Button type="button" variant="outline" onClick={() => setSelectedProduct(null)}>
                             Cancelar
                           </Button>
-                          <Button type="button" disabled={!selectedVariantId} onClick={handleConfirmSimplePicker}>
+                          <Button type="button" disabled={!selectedVariantId} onClick={() => void handleConfirmSimplePicker()}>
                             {pickerMode.type === 'replace' ? 'Confirmar alteração' : 'Adicionar ao pedido'}
                           </Button>
                         </div>
@@ -1310,16 +1332,34 @@ export function OrderEditModal({
                   <div className="flex items-center justify-between text-sm font-semibold">
                     <span>Novo total</span>
                     <span className="flex items-center gap-1.5">
-                      {(previewLoading || !matchedPreview) && draft.length > 0 && (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />
+                      {!matchedPreview && draft.length > 0 ? (
+                        <>
+                          <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />
+                          <span className="text-xs font-normal text-muted-foreground">Calculando...</span>
+                        </>
+                      ) : (
+                        formatMoney(newTotalCents)
                       )}
-                      {formatMoney(newTotalCents)}
                     </span>
                   </div>
                   <div className="flex items-center justify-between border-t border-border/70 pt-2 text-sm font-bold">
-                    <span>{diffCents > 0 ? 'Diferença a cobrar' : diffCents < 0 ? 'Diferença a devolver' : 'Diferença'}</span>
-                    <span className={diffCents > 0 ? 'text-amber-700 dark:text-amber-300' : diffCents < 0 ? 'text-emerald-700 dark:text-emerald-300' : 'text-muted-foreground'}>
-                      {diffCents > 0 ? `+${formatMoney(diffCents)}` : diffCents < 0 ? `-${formatMoney(Math.abs(diffCents))}` : formatMoney(0)}
+                    <span>
+                      {!matchedPreview && draft.length > 0
+                        ? 'Diferença'
+                        : diffCents > 0
+                          ? 'Diferença a cobrar'
+                          : diffCents < 0
+                            ? 'Diferença a devolver'
+                            : 'Diferença'}
+                    </span>
+                    <span className={!matchedPreview && draft.length > 0 ? 'text-xs font-normal text-muted-foreground' : diffCents > 0 ? 'text-amber-700 dark:text-amber-300' : diffCents < 0 ? 'text-emerald-700 dark:text-emerald-300' : 'text-muted-foreground'}>
+                      {!matchedPreview && draft.length > 0
+                        ? 'Aguardando cotação'
+                        : diffCents > 0
+                          ? `+${formatMoney(diffCents)}`
+                          : diffCents < 0
+                            ? `-${formatMoney(Math.abs(diffCents))}`
+                            : formatMoney(0)}
                     </span>
                   </div>
                 </div>

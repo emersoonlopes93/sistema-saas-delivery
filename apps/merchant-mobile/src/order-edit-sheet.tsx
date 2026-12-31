@@ -546,7 +546,7 @@ export function OrderEditSheet({ open, order, canPrint = false, onClose, onSaved
       setPickerLoading(false);
     }
   };
-  const handleConfirmSimplePicker = () => {
+  const handleConfirmSimplePicker = async () => {
     if (!pickerMode || !selectedProduct || !selectedVariantId || submitting) return;
     for (const g of modifierGroups) {
       const minQ = g.min_quantity ?? (g.required ? 1 : 0);
@@ -570,10 +570,29 @@ export function OrderEditSheet({ open, order, canPrint = false, onClose, onSaved
     for (const g of modifierGroups) {
       for (const o of g.options ?? []) optMap.set(o.id, o);
     }
-    const extrasCents = selections.reduce(
-      (sum, sel) => sum + (optMap.get(sel.optionId)?.price_cents ?? 0) * sel.quantity,
-      0,
-    );
+    let authoritativeUnitTotal = variant.price_cents;
+    if (selections.length > 0) {
+      setPickerLoading(true);
+      try {
+        const quoted = await api<{ baseCents: number; extrasCents: number; totalCents: number }>(
+          `/catalog/products/${selectedProduct.id}/price`,
+          {
+            method: "POST",
+            body: { variantId: variant.id, selections },
+          },
+        );
+        if (!quoted || typeof quoted.totalCents !== "number" || !Number.isFinite(quoted.totalCents)) {
+          throw new Error("Não foi possível calcular o preço autoritativo deste produto.");
+        }
+        authoritativeUnitTotal = quoted.totalCents;
+      } catch (err) {
+        setSubmitError(err instanceof Error ? err.message : "Não foi possível calcular o preço deste produto.");
+        setPickerLoading(false);
+        return;
+      } finally {
+        setPickerLoading(false);
+      }
+    }
     const modLabels = selections
       .map((sel) => {
         const opt = optMap.get(sel.optionId);
@@ -590,7 +609,7 @@ export function OrderEditSheet({ open, order, canPrint = false, onClose, onSaved
       variantName: variant.name,
       quantity: pickerQty,
       notes: pickerNotes.trim() || null,
-      unitTotalCents: variant.price_cents + extrasCents,
+      unitTotalCents: authoritativeUnitTotal,
       modifiers: modLabels,
       summaryLines: modLabels.map((l) => `+ ${l}`),
       reconfigurable: true,
@@ -957,7 +976,7 @@ export function OrderEditSheet({ open, order, canPrint = false, onClose, onSaved
                       />
                       <div style={{ display: "flex", gap: 8 }}>
                         <Button type="button" variant="outline" onClick={() => setSelectedProduct(null)}>Trocar</Button>
-                        <Button type="button" disabled={!selectedVariantId} onClick={handleConfirmSimplePicker}>
+                        <Button type="button" disabled={!selectedVariantId} onClick={() => void handleConfirmSimplePicker()}>
                           {pickerMode.type === "replace" ? "Confirmar alteração" : "Adicionar"}
                         </Button>
                       </div>
@@ -1087,11 +1106,11 @@ export function OrderEditSheet({ open, order, canPrint = false, onClose, onSaved
                 </div>
                 <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 700 }}>
                   <span>Novo total</span>
-                  <span>{previewLoading || !matchedPreview ? <Loader2 size={14} className="spin" /> : money(newTotal)}</span>
+                  <span>{!matchedPreview && draft.length > 0 ? <Loader2 size={14} className="spin" /> : money(newTotal)}</span>
                 </div>
                 <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 700, borderTop: "1px solid var(--line)", paddingTop: 6 }}>
-                  <span>{diff > 0 ? "Diferença a cobrar" : diff < 0 ? "Diferença a devolver" : "Diferença"}</span>
-                  <span>{diff > 0 ? `+${money(diff)}` : diff < 0 ? `-${money(Math.abs(diff))}` : money(0)}</span>
+                  <span>{!matchedPreview && draft.length > 0 ? "Diferença" : diff > 0 ? "Diferença a cobrar" : diff < 0 ? "Diferença a devolver" : "Diferença"}</span>
+                  <span>{!matchedPreview && draft.length > 0 ? "Aguardando cotação" : diff > 0 ? `+${money(diff)}` : diff < 0 ? `-${money(Math.abs(diff))}` : money(0)}</span>
                 </div>
               </div>
 
