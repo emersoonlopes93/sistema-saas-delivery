@@ -469,6 +469,20 @@ export function OrderEditModal({
           seedItem && 'itemKind' in seedItem && seedItem.itemKind === 'pizza'
             ? (seedItem.pizza as PizzaConfiguration)
             : undefined;
+        if (mode.type === 'replace' && existingLine && !existingLine.isNew && initialPizza) {
+          const sz = detail.sizes.find((s) => s.id === initialPizza.sizeId);
+          const flSet = new Set((sz?.flavors ?? []).map((f) => f.id));
+          const optSet = new Set((sz?.modifierGroups ?? []).flatMap((g) => g.options.map((o) => o.id)));
+          const ok =
+            Boolean(sz) &&
+            sz!.divisions.includes(initialPizza.parts) &&
+            initialPizza.flavorIds.every((fid) => flSet.has(fid)) &&
+            initialPizza.selections.every((sel) => optSet.has(sel.optionId));
+          if (!ok) {
+            setSubmitError('O tamanho, sabor ou adicional original desta pizza mudou no catálogo atual. Para alterar, use Substituir produto.');
+            return;
+          }
+        }
         setActivePizza({
           mode,
           detail,
@@ -490,6 +504,26 @@ export function OrderEditModal({
           seedItem && 'itemKind' in seedItem && seedItem.itemKind === 'combo'
             ? (seedItem.combo.picks as ComboConfiguratorPick[])
             : undefined;
+        if (mode.type === 'replace' && existingLine && !existingLine.isNew && initialPicks) {
+          const ok = initialPicks.every((p) => {
+            const grp = detail.groups.find((g) => g.id === p.groupId);
+            const it = grp?.items.find((x) => x.id === p.itemId);
+            if (!it || it.available === false) return false;
+            if (p.pizza) {
+              const pz = it.pizzaDetail;
+              if (!pz || pz.size.id !== p.pizza.sizeId || !pz.size.divisions.includes(p.pizza.parts)) return false;
+              const flSet = new Set(pz.size.flavors.map((f) => f.id));
+              const optSet = new Set(pz.size.modifierGroups.flatMap((mg) => mg.options.map((o) => o.id)));
+              return p.pizza.flavorIds.every((fid) => flSet.has(fid)) && p.pizza.selections.every((sel) => optSet.has(sel.optionId));
+            }
+            const optSet = new Set(it.modifierGroups.flatMap((mg) => mg.options.map((o) => o.id)));
+            return p.selections.every((sel) => optSet.has(sel.optionId));
+          });
+          if (!ok) {
+            setSubmitError('A composição original deste combo mudou no catálogo atual. Para alterar, use Substituir produto.');
+            return;
+          }
+        }
         setActiveCombo({
           mode,
           detail,
@@ -526,6 +560,20 @@ export function OrderEditModal({
       );
       const mList = Array.isArray(modRes) ? modRes : modRes?.items ?? [];
       setVariants(vList);
+      if (mode.type === 'replace' && existingLine && !existingLine.isNew) {
+        const origVarOk = Boolean(existingLine.variantId && vList.some((v) => v.id === existingLine.variantId));
+        const optSet = new Set(mList.flatMap((g) => (g.options ?? []).map((o) => o.id)));
+        const origSels = seedItem && (!('itemKind' in seedItem) || seedItem.itemKind === 'simple' || seedItem.itemKind === undefined) && 'selections' in seedItem
+          ? seedItem.selections
+          : [];
+        const origModsOk = origSels.every((s) => optSet.has(s.optionId));
+        if (!origVarOk || !origModsOk) {
+          setPickerMode(null);
+          setSelectedProduct(null);
+          setSubmitError('O tamanho ou adicional original deste produto não está mais disponível no catálogo atual. Para alterar, use Substituir produto.');
+          return;
+        }
+      }
       const preferredVar =
         existingLine?.variantId && vList.some((v) => v.id === existingLine.variantId)
           ? existingLine.variantId

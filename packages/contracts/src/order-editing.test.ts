@@ -331,3 +331,48 @@ test('draftFromOrderItems hidrata composição histórica de Combo Casal (comple
   assert.equal(badCombo.reconfigurable, false);
   assert.equal(badCombo.originalConfig, null);
 });
+
+test('draftFromOrderItems expande frações reduzidas de pizza (2/3+1/3 e 1/1 em 2 partes) e bloqueia fração inválida', () => {
+  const id = (n: number) => `aaaaaaaa-aaaa-4aaa-8aaa-${String(n).padStart(12, '0')}`;
+  const oi3 = id(1), oi2 = id(2), oiBad = id(3), pPz = id(4), vPz = id(5), sz = id(6), flA = id(7), flB = id(8);
+
+  const lines = draftFromOrderItems([
+    {
+      id: oi3, product_id: pPz, variant_id: vPz, item_kind: 'pizza', product_name: 'Pizza 3 partes', quantity: 1, total_cents: 6000, pizza_version: 1,
+      composition_snapshot: {
+        pizzaVersion: 1, sizeId: sz, parts: 3,
+        flavors: [
+          { flavorId: flA, name: 'Frango', numerator: 2, denominator: 3 },
+          { flavorId: flB, name: 'Calabresa', numerator: 1, denominator: 3 },
+        ],
+      },
+    },
+    {
+      id: oi2, product_id: pPz, variant_id: vPz, item_kind: 'pizza', product_name: 'Pizza 2 metades iguais', quantity: 1, total_cents: 5000, pizza_version: 1,
+      composition_snapshot: {
+        pizzaVersion: 1, sizeId: sz, parts: 2,
+        flavors: [{ flavorId: flA, name: 'Muçarela', numerator: 1, denominator: 1 }],
+      },
+    },
+    {
+      id: oiBad, product_id: pPz, variant_id: vPz, item_kind: 'pizza', product_name: 'Pizza inválida', quantity: 1, total_cents: 5000, pizza_version: 1,
+      composition_snapshot: {
+        pizzaVersion: 1, sizeId: sz, parts: 3,
+        flavors: [{ flavorId: flA, name: 'Muçarela', numerator: 1, denominator: 4 }],
+      },
+    },
+  ]);
+
+  assert.equal(lines[0]!.reconfigurable, true);
+  assert.deepEqual(
+    lines[0]!.originalConfig && 'pizza' in lines[0]!.originalConfig ? lines[0]!.originalConfig.pizza.flavorIds : [],
+    [flA, flA, flB],
+  );
+  assert.deepEqual(lines[0]!.summaryLines, ['Sabores: 2/3 Frango / 1/3 Calabresa']);
+  assert.equal(lines[1]!.reconfigurable, true);
+  assert.deepEqual(
+    lines[1]!.originalConfig && 'pizza' in lines[1]!.originalConfig ? lines[1]!.originalConfig.pizza.flavorIds : [],
+    [flA, flA],
+  );
+  assert.equal(lines[2]!.reconfigurable, false);
+});

@@ -961,4 +961,44 @@ test('Gestor Web: edição de Combo Casal persistido hidrata complementos gráti
   await expect(dialog.getByText('+ 1× Granola')).toBeVisible();
   await expect(dialog.getByText('+ 1× Morango')).toBeVisible();
   await expect(dialog.getByText('+ 1× Paçoca')).toBeVisible();
+
+  await dialog.locator('#order-edit-reason').fill('Completar 4 complementos grátis');
+  await dialog.getByRole('button', { name: 'Revisar alteração' }).click();
+  await dialog.getByRole('button', { name: 'Confirmar alteração' }).click();
+  await expect(dialog.getByText(/Revisão #1/)).toBeVisible();
+  expect(state.editCalls.length).toBe(1);
+  const sentOpts = state.editCalls[0].items[0].item.combo.picks[0].selections.map((s) => s.optionId).sort();
+  expect(sentOpts).toEqual([OPT_LEITE, OPT_GRANOLA, OPT_MORANGO, OPT_PACOCA].sort());
+});
+
+test('Gestor Web: storage indisponível bloqueia POST (zero envio) e variante removida bloqueia Opções sem fallback', async ({ page }) => {
+  const state = await setupHarness(page);
+  // Variante original removida do catálogo ativo -> Opções NÃO deve cair para outra variante!
+  await page.route('**/api/catalog/products/' + PROD_GUARANA + '/variants**', (r) =>
+    r.fulfill({ json: [{ id: VAR_COCA, name: 'Outro tamanho', price_cents: 1500, active: true, availability: { available: true } }] }),
+  );
+  await page.goto('/orders');
+  await page.getByTestId('order-card-218').click();
+  await page.getByTestId('order-edit-button').click();
+  const dialog = page.getByRole('dialog', { name: 'Editar pedido #218' });
+  await dialog.getByRole('button', { name: 'Opções' }).click();
+  await expect(dialog.getByText(/não está mais disponível no catálogo atual/)).toBeVisible();
+  expect(state.editCalls.length).toBe(0);
+
+  // Storage bloqueado ao tentar salvar -> zero POST enviado!
+  await page.evaluate(() => {
+    const orig = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (k, v) {
+      if (String(k).startsWith('pedehub:order-edit-pending:')) throw new DOMException('QuotaExceededError');
+      return orig.call(this, k, v);
+    };
+  });
+  await dialog.getByRole('button', { name: 'Substituir' }).click();
+  await dialog.getByRole('button', { name: /Coca-Cola 2 L/ }).click();
+  await dialog.getByRole('button', { name: 'Confirmar alteração' }).click();
+  await dialog.locator('#order-edit-reason').fill('Teste storage bloqueado');
+  await dialog.getByRole('button', { name: 'Revisar alteração' }).click();
+  await dialog.getByRole('button', { name: 'Confirmar alteração' }).click();
+  await expect(dialog.getByText(/Armazenamento local indisponível/)).toBeVisible();
+  expect(state.editCalls.length).toBe(0);
 });

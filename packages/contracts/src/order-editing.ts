@@ -373,6 +373,52 @@ function isValidUuid(v: unknown): v is string {
   return typeof v === 'string' && UUID_RE.test(v);
 }
 
+function expandPizzaFlavorSlots(
+  rawPizza: Record<string, unknown>,
+): { valid: true; parts: 1 | 2 | 3 | 4; sizeId: string; pizzaVersion: number; flavorIds: string[]; label: string } | { valid: false } {
+  const sizeId = typeof rawPizza.sizeId === 'string' ? rawPizza.sizeId : '';
+  const partsNum = Number(rawPizza.parts ?? 0);
+  if (!isValidUuid(sizeId) || ![1, 2, 3, 4].includes(partsNum)) return { valid: false };
+  const parts = partsNum as 1 | 2 | 3 | 4;
+  const pzFlavors = Array.isArray(rawPizza.flavors) ? (rawPizza.flavors as Array<Record<string, unknown>>) : [];
+  if (pzFlavors.length === 0) return { valid: false };
+
+  const flavorIds: string[] = [];
+  const labelParts: string[] = [];
+  let sumSlots = 0;
+
+  for (const f of pzFlavors) {
+    if (!f || !isValidUuid(f.flavorId)) return { valid: false };
+    const hasFrac = f.numerator != null || f.denominator != null;
+    const num = hasFrac ? Number(f.numerator) : 1;
+    const den = hasFrac ? Number(f.denominator) : parts;
+    if (!Number.isInteger(num) || !Number.isInteger(den) || num < 1 || den < 1 || num > den) {
+      return { valid: false };
+    }
+    const scaled = parts * num;
+    if (scaled % den !== 0) return { valid: false };
+    const slots = scaled / den;
+    if (slots < 1 || slots > parts) return { valid: false };
+    sumSlots += slots;
+    for (let i = 0; i < slots; i += 1) flavorIds.push(f.flavorId);
+    const fname = String(f.name ?? '').trim();
+    if (fname) {
+      labelParts.push(den === 1 && parts > 1 ? `${parts}/${parts} ${fname}` : hasFrac && (den !== parts || pzFlavors.length < parts) ? `${num}/${den} ${fname}` : fname);
+    }
+  }
+
+  if (sumSlots !== parts || flavorIds.length !== parts) return { valid: false };
+  const pizzaVersion = Number(rawPizza.pizzaVersion ?? 1);
+  return {
+    valid: true,
+    parts,
+    sizeId,
+    pizzaVersion: Number.isInteger(pizzaVersion) && pizzaVersion >= 1 ? pizzaVersion : 1,
+    flavorIds,
+    label: labelParts.join(' / '),
+  };
+}
+
 function normalizeSelections(sels: Array<{ optionId: string; quantity: number }> | undefined): Array<{ optionId: string; quantity: number }> {
   const agg = new Map<string, number>();
   for (const s of sels ?? []) {
@@ -524,24 +570,22 @@ export function extractOrderItemEditMetadata(item: OrderEditSourceItem): {
       }
 
       if (comp.componentKind === 'pizza' && comp.pizza) {
-        const pz = comp.pizza as unknown as Record<string, unknown>;
-        const pzFlavors = Array.isArray(pz.flavors) ? (pz.flavors as Array<Record<string, unknown>>) : [];
-        const flavorIds: string[] = [];
-        for (const f of pzFlavors) {
-          if (!isValidUuid(f.flavorId)) allIdsValid = false;
-          else flavorIds.push(f.flavorId);
-        }
-        const parts = Number(pz.parts ?? flavorIds.length) as 1 | 2 | 3 | 4;
-        const sizeId = typeof pz.sizeId === 'string' ? pz.sizeId : '';
-        const pzVer = Number(pz.pizzaVersion ?? 1);
-        if (!isValidUuid(sizeId) || ![1, 2, 3, 4].includes(parts) || flavorIds.length !== parts) {
+        const expanded = expandPizzaFlavorSlots(comp.pizza as unknown as Record<string, unknown>);
+        if (!expanded.valid) {
           allIdsValid = false;
         } else {
+          if (expanded.label) summaryLines[summaryLines.length - compModLabels.length - 1] = `${base}: ${expanded.label}`;
           picks.push({
             groupId: comp.groupId,
             itemId: comp.itemId,
             selections: [],
-            pizza: { pizzaVersion: pzVer, sizeId, parts, flavorIds, selections: normalizeSelections(sels) },
+            pizza: {
+              pizzaVersion: expanded.pizzaVersion,
+              sizeId: expanded.sizeId,
+              parts: expanded.parts,
+              flavorIds: expanded.flavorIds,
+              selections: normalizeSelections(sels),
+            },
           });
         }
       } else {
@@ -600,23 +644,15 @@ export function extractOrderItemEditMetadata(item: OrderEditSourceItem): {
     }
     for (const lbl of modLabels) summaryLines.push(`+ ${lbl}`);
 
-    const sizeId = raw && typeof raw.sizeId === 'string' ? raw.sizeId : '';
-    const parts = raw ? (Number(raw.parts ?? pzFlavors.length) as 1 | 2 | 3 | 4) : 0;
-    const pzVer = Number(item.pizza_version ?? raw?.pizzaVersion ?? 1);
-    const flavorIds: string[] = [];
-    let validIds = isValidUuid(item.product_id) && isValidUuid(item.variant_id) && isValidUuid(sizeId) && [1, 2, 3, 4].includes(parts);
-    for (const f of pzFlavors) {
-      if (!isValidUuid(f.flavorId)) validIds = false;
-      else flavorIds.push(f.flavorId);
-    }
-    if (flavorIds.length !== parts) validIds = false;
+    const expanded = raw ? expandPizzaFlavorSlots(raw) : { valid: false as const };
+    let validIds = expanded.valid && isValidUuid(item.product_id) && isValidUuid(item.variant_id);
     const sels: Array<{ optionId: string; quantity: number }> = [];
     for (const m of rawMods) {
       if (!isValidUuid(m.option_id)) validIds = false;
       else sels.push({ optionId: m.option_id, quantity: Math.max(1, Math.trunc(Number(m.quantity ?? 1))) });
     }
 
-    if (!validIds) {
+    if (!validIds || !expanded.valid) {
       return {
         itemKind: 'pizza',
         modifiers: modLabels,
@@ -629,16 +665,19 @@ export function extractOrderItemEditMetadata(item: OrderEditSourceItem): {
       };
     }
 
+    if (expanded.label) summaryLines[0] = `Sabores: ${expanded.label}`;
+    const pzVer = Number(item.pizza_version ?? expanded.pizzaVersion);
+
     const config = {
       itemKind: 'pizza' as const,
       productId: item.product_id!,
       variantId: item.variant_id!,
       quantity: item.quantity,
       pizza: {
-        pizzaVersion: pzVer,
-        sizeId,
-        parts: parts as 1 | 2 | 3 | 4,
-        flavorIds,
+        pizzaVersion: Number.isInteger(pzVer) && pzVer >= 1 ? pzVer : expanded.pizzaVersion,
+        sizeId: expanded.sizeId,
+        parts: expanded.parts,
+        flavorIds: expanded.flavorIds,
         selections: normalizeSelections(sels),
       },
     } as z.infer<typeof checkoutItemInputSchema>;
