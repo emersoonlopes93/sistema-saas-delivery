@@ -27,9 +27,9 @@ function extractDirectCoordinates(obj: unknown): { longitude: number; latitude: 
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
   const r = obj as Record<string, unknown>;
   const lat = parseFiniteNumber(r.latitude ?? r.lat);
-  const lng = parseFiniteNumber(r.longitude ?? r.lng);
+  const lng = parseFiniteNumber(r.longitude ?? r.lng ?? r.lon);
   if (lat === null || lng === null) return null;
-  if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return null;
+  if (lat < -90 || lat > 90 || lng < -180 || lng > 180 || (lat === 0 && lng === 0)) return null;
   return { longitude: lng, latitude: lat };
 }
 
@@ -86,6 +86,8 @@ export function fromDatabaseArea(row: any) {
 @Injectable()
 export class DeliveryAreasService {
   private readonly storeOriginCache = new Map<string, { addressHash: string; expiresAt: number; value: StoreOriginResult }>();
+
+  private readonly storeOriginInFlight = new Map<string, Promise<StoreOriginResult>>();
 
   constructor(
     private readonly supabase: SupabaseService,
@@ -184,7 +186,7 @@ export class DeliveryAreasService {
     const parsed=deliveryCoverageDecisionSchema.safeParse(data);if(!parsed.success)throw new ServiceUnavailableException('Resposta de cobertura inválida.');return parsed.data;
   }
 
-  async getStoreOrigin(scope: Scope): Promise<StoreOriginResult> {
+  async getStoreOrigin(scope: Pick<Scope, 'tenantId' | 'storeId'>): Promise<StoreOriginResult> {
     const { data: store, error } = await this.db
       .from('stores')
       .select('name, address, settings')
@@ -261,59 +263,67 @@ export class DeliveryAreasService {
       };
     }
 
-    let resolution = null;
-    if (street && number && cleanCep.length === 8 && city) {
-      const exact = await this.geocoding.resolveAddress(
-        {
-          street,
-          number,
-          neighborhood: neighborhood || 'Centro',
-          city,
-          ...(state ? { state } : {}),
-          zipCode: cleanCep,
-        },
-        { tenantId: scope.tenantId, storeId: scope.storeId },
-      );
-      if (exact.status === 'resolved' || exact.status === 'unavailable') {
-        resolution = exact;
+    // Radar polls every few seconds. Share concurrent lookups of the same
+    // address, bound memory, and briefly cache misses/outages as well as hits.
+    const flightKey = `${cacheKey}:${addressHash}`;
+    const pending = this.storeOriginInFlight.get(flightKey);
+    if (pending) return { ...await pending, storeName, addressLabel };
+    const unavailable: StoreOriginResult = {
+      status: 'unavailable', storeName, addressLabel, coordinates: null,
+      source: 'geocoding', precision: null,
+    };
+    if (this.storeOriginInFlight.size >= 500) return unavailable;
+    const geocoding = this.geocoding;
+    const lookup = (async (): Promise<StoreOriginResult> => {
+      try {
+        let resolution = null;
+        if (street && number && cleanCep.length === 8 && city) {
+          const exact = await geocoding.resolveAddress(
+            {
+              street, number, neighborhood: neighborhood || 'Centro', city,
+              ...(state ? { state } : {}), zipCode: cleanCep,
+            },
+            { tenantId: scope.tenantId, storeId: scope.storeId },
+          );
+          if (exact.status === 'resolved' || exact.status === 'unavailable') resolution = exact;
+        }
+        if (!resolution && geocoding.resolveApproximateLocation) {
+          resolution = await geocoding.resolveApproximateLocation(
+            { street, number, neighborhood, city, state, zipCode },
+            { tenantId: scope.tenantId, storeId: scope.storeId },
+          );
+        }
+        const coordinates = resolution?.status === 'resolved'
+          ? extractDirectCoordinates(resolution.coordinates) : null;
+        if (resolution?.status === 'resolved' && coordinates) {
+          return {
+            status: 'resolved', storeName, addressLabel, coordinates,
+            source: 'geocoding', precision: resolution.precision,
+          };
+        }
+        return {
+          ...unavailable,
+          status: resolution?.status === 'unavailable' ? 'unavailable' : 'not_found',
+        };
+      } catch {
+        return unavailable;
       }
-    }
-
-    if (!resolution && this.geocoding.resolveApproximateLocation) {
-      resolution = await this.geocoding.resolveApproximateLocation(
-        { street, number, neighborhood, city, state, zipCode },
-        { tenantId: scope.tenantId, storeId: scope.storeId },
-      );
-    }
-
-    if (resolution?.status === 'resolved') {
-      const result: StoreOriginResult = {
-        status: 'resolved',
-        storeName,
-        addressLabel,
-        coordinates: resolution.coordinates,
-        source: 'geocoding',
-        precision: resolution.precision,
-      };
+    })();
+    this.storeOriginInFlight.set(flightKey, lookup);
+    try {
+      const result = await lookup;
       if (this.storeOriginCache.size >= 500) {
         const oldest = this.storeOriginCache.keys().next().value;
         if (oldest) this.storeOriginCache.delete(oldest);
       }
       this.storeOriginCache.set(cacheKey, {
         addressHash,
-        expiresAt: Date.now() + 900_000,
+        expiresAt: Date.now() + (result.status === 'resolved' ? 900_000 : 60_000),
         value: result,
       });
       return result;
+    } finally {
+      this.storeOriginInFlight.delete(flightKey);
     }
-
-    return {
-      status: resolution?.status === 'unavailable' ? 'unavailable' : 'not_found',
-      storeName,
-      addressLabel,
-      coordinates: null,
-      source: 'geocoding',
-      precision: null,
-    };
   }
 }

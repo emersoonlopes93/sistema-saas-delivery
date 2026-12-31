@@ -20,6 +20,7 @@ import { DriverAppController, FleetController } from './modules/deliveries/drive
 import { DriverManagementController } from './modules/deliveries/driver-management.controller.js';
 import { DriverManagementService } from './modules/deliveries/driver-management.service.js';
 import { DriverAppService } from './modules/deliveries/driver-app.service.js';
+import { DeliveryAreasService } from './modules/delivery-areas/delivery-areas.service.js';
 import { FleetService } from './modules/deliveries/fleet.service.js';
 import { DeliveryRoutingProvider } from './modules/deliveries/routing.provider.js';
 
@@ -390,6 +391,7 @@ test('MVP-20 FleetService: rejeita lote offline sem justificativa, detalha erros
   const fleet = new FleetService(
     { getAdminClient: () => db } as any,
     { listAuthorizedDrivers: async () => [] } as any,
+    {} as DeliveryAreasService,
     { emitDriverDeliveryNotificationSafe: async (p: any) => notified.push(p) } as any,
   );
 
@@ -873,7 +875,7 @@ test('MVP-20C fleet route verifies scope, active destination, assignment version
   const chain:any={select:()=>chain,eq:(k:string,v:unknown)=>{filters.push([k,v]);return chain},maybeSingle:async()=>({data:order,error:null})};
   let called=0;
   const route={available:true,quality:'road',geometry:[],provider:'test',distanceMeters:100,durationSeconds:60};
-  const fleet=new FleetService({getAdminClient:()=>({from:()=>chain})} as any,{} as any,undefined,{getRoadRoute:async()=>{called++;return route}} as any);
+  const fleet=new FleetService({getAdminClient:()=>({from:()=>chain})} as any,{} as any,{} as DeliveryAreasService,undefined,{getRoadRoute:async()=>{called++;return route}} as any);
   const driver:any={userId:DRIVER_ID,location:{latitude:-24.11,longitude:-46.62,stale:false,orderId:ORDER_1}};
   fleet.overview=async()=>({drivers:[driver],runs:[{orderId:ORDER_1,driverId:DRIVER_ID,isCurrentStop:true,assignmentVersion:2}],serverTime:new Date().toISOString(),rejections:[],etaAvailable:false} as any);
   assert.equal((await fleet.route(T1,S1,DRIVER_ID)).available,true);
@@ -891,7 +893,9 @@ test('MVP-20C fleet response returns scoped store coordinates even without any t
   const db={from:(table:string)=>{
     const q:any={select:()=>q,eq:(k:string,v:unknown)=>{(scopes[table]??=[]).push([k,v]);return q},neq:()=>q,in:()=>q,order:()=>q,limit:()=>q,gt:()=>q,gte:()=>q,maybeSingle:async()=>({data:rows[table],error:null}),then:(resolve:any)=>resolve({data:rows[table],error:null})};return q;
   }};
-  const fleet=new FleetService({getAdminClient:()=>db} as any,{listAuthorizedDrivers:async()=>[]} as any);
+  const supabase={getAdminClient:()=>db} as any;
+  const areas=new DeliveryAreasService(supabase);
+  const fleet=new FleetService(supabase,{listAuthorizedDrivers:async()=>[]} as any,areas);
   const response=await fleet.overview(T1,S1);
   assert.deepEqual(response.storeOrigin,{latitude:-24.1,longitude:-46.61,storeName:'Loja',source:'store_address'});
   assert.deepEqual(scopes.stores,[['tenant_id',T1],['id',S1]]);
@@ -899,4 +903,51 @@ test('MVP-20C fleet response returns scoped store coordinates even without any t
   rows.stores={name:'Loja',address:{latitude:null,longitude:null}};
   rows.delivery_areas=[{center:'SRID=4326;POINT(-46.62 -24.12)'}];
   assert.equal((await fleet.overview(T1,S1)).storeOrigin?.source,'delivery_area');
+  rows.stores={name:'Loja',address:{latitude:0,longitude:0},settings:{lat:-24.2,lon:-46.7}};
+  assert.deepEqual((await fleet.overview(T1,S1)).storeOrigin,{latitude:-24.2,longitude:-46.7,storeName:'Loja',source:'store_address'});
+});
+
+test('Radar resolves a text-only store address, isolates scope, and keeps the fleet available during provider outages', async()=>{
+  const scopes:Array<[string,unknown,unknown]> = [];
+  const rows:Record<string,any> = {
+    [T1+':'+S1]: {name:'Loja',address:{street:'Rua Teste',number:'100',neighborhood:'Centro',city:'Cidade',state:'SP',zipCode:'12345-678'},settings:null},
+    [T1+':outro']: {name:'Outra loja',address:{city:'Outra cidade'},settings:null},
+  };
+  let areaCenter:string|null = null;
+  const db = {from:(table:string)=>{
+    const filters:Record<string,unknown>={};
+    const q:any={select:()=>q,eq:(k:string,v:unknown)=>{filters[k]=v;return q},neq:()=>q,in:()=>q,order:()=>q,limit:()=>q,gt:()=>q,gte:()=>q,
+      maybeSingle:async()=>{scopes.push([table,filters.tenant_id,filters.id]);return {data:rows[`${filters.tenant_id}:${filters.id}`]??null,error:null}},
+      then:(resolve:any)=>resolve({data:table==='delivery_areas'&&areaCenter?[{center:areaCenter}]:[],error:null})};return q;
+  }};
+  let calls=0;
+  const supabase={getAdminClient:()=>db} as any;
+  const areas=new DeliveryAreasService(supabase,{
+    isAvailable:()=>true,
+    resolveAddress:async(_address,scope)=>{
+      assert.deepEqual(scope,{tenantId:T1,storeId:S1});
+      calls++;
+      return {status:'resolved',coordinates:{latitude:-24.02,longitude:-46.51},provider:'geoapify',precision:'rooftop',confidence:1,normalizedAddress:{}};
+    },
+    resolveApproximateLocation:async()=>{calls++;throw new Error('provider offline');},
+  });
+  const fleet=new FleetService(supabase,{listAuthorizedDrivers:async()=>[]} as any,areas);
+  const expected={latitude:-24.02,longitude:-46.51,storeName:'Loja',source:'geocoding'};
+  const responses=await Promise.all([fleet.overview(T1,S1),fleet.overview(T1,S1)]);
+  assert.deepEqual(responses.map(r=>r.storeOrigin),[expected,expected]);
+  assert.equal(calls,1);
+  assert.deepEqual((await fleet.overview(T1,S1)).storeOrigin,expected);
+  assert.equal(calls,1);
+  assert.equal((await fleet.overview('outro-tenant',S1)).storeOrigin,null);
+  assert.equal(calls,1);
+  const offline=await fleet.overview(T1,'outro');
+  assert.equal(offline.storeOrigin,null);
+  assert.deepEqual(offline.drivers,[]);
+  assert.equal(calls,2);
+  areaCenter='SRID=4326;POINT(-47.2 -24.3)';
+  assert.deepEqual((await fleet.overview(T1,'outro')).storeOrigin,{latitude:-24.3,longitude:-47.2,storeName:'Outra loja',source:'delivery_area'});
+  assert.equal(calls,2);
+  rows[T1+':'+S1].address.number='101';
+  assert.deepEqual((await fleet.overview(T1,S1)).storeOrigin,expected);
+  assert.equal(calls,3);
 });

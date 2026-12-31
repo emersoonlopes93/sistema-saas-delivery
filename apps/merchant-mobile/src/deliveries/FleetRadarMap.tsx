@@ -11,6 +11,7 @@ import {
   type FleetStoreOrigin,
 } from "@saas/contracts";
 import { FilterChip } from "../ui/kit";
+import { resolveApprovedMapStyle } from "./map-config";
 
 export function resolveMerchantMapStyle(): {
   styleUrl: string | null;
@@ -19,12 +20,7 @@ export function resolveMerchantMapStyle(): {
   const env =
     (import.meta as unknown as { env?: Record<string, string | undefined> })
       .env ?? {};
-  const approved = env.VITE_DELIVERY_MAP_PROVIDER_APPROVED === "true";
-  const styleUrl = env.VITE_DELIVERY_MAP_STYLE_URL?.trim() || "";
-  return {
-    providerApproved: approved,
-    styleUrl: approved && styleUrl.startsWith("https://") ? styleUrl : null,
-  };
+  return resolveApprovedMapStyle(env);
 }
 
 type Point = [number, number];
@@ -118,7 +114,9 @@ export function FleetRadarMap({
       title:
         storeOrigin.source === "delivery_area"
           ? "Referência aproximada da área de entrega"
-          : storeOrigin.storeName,
+          : storeOrigin.source === "geocoding"
+            ? "Localização estimada pelo endereço da loja"
+            : storeOrigin.storeName,
       color: "#16815E",
     });
   }
@@ -435,7 +433,7 @@ export function FleetRadarMap({
             {error ||
               (!style
                 ? "A lista operacional de entregas e entregadores permanece disponível abaixo."
-                : "Configure o endereço da loja para exibir o ponto de origem no mapa.")}
+                : "Não foi possível localizar o endereço da loja no mapa. Verifique o endereço em configurações ou tente novamente mais tarde.")}
           </span>
         </div>
       ) : null}
@@ -452,6 +450,12 @@ export function FleetRadarMap({
       {storeOrigin?.source === "delivery_area" && (
         <small className="muted">
           Marcador da loja aproximado: referência da área de entrega configurada.
+        </small>
+      )}
+
+      {storeOrigin?.source === "geocoding" && (
+        <small className="muted">
+          Marcador da loja estimado a partir do endereço cadastrado.
         </small>
       )}
 

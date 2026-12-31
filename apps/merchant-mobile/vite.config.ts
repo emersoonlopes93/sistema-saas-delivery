@@ -1,9 +1,12 @@
 import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react";
 import { resolve } from "node:path";
+import { extendMapCsp, resolveApprovedMapStyle } from "./src/deliveries/map-config";
 export default defineConfig(({ command, mode }) => {
   const env = loadEnv(mode, process.cwd(), "VITE_");
+  const mapConfig = resolveApprovedMapStyle(env);
   if (command === "build") {
+    if (!mapConfig.styleUrl) console.warn("[PedeHub] Radar sem mapa-base: reveja VITE_DELIVERY_MAP_PROVIDER_APPROVED e VITE_DELIVERY_MAP_STYLE_URL antes de gerar o APK.");
     if (env.VITE_MOBILE_BROWSER_TEST === "true")
       throw new Error("Browser test storage is forbidden in packaged builds.");
     for (const name of ["VITE_API_URL", "VITE_SUPABASE_URL", "VITE_MERCHANT_WEB_URL"])
@@ -35,9 +38,9 @@ export default defineConfig(({ command, mode }) => {
           const supabaseOrigin = new URL(
             env.VITE_SUPABASE_URL || "https://supabase-dev.kigula.dpdns.org",
           ).origin;
-          return html
+          return extendMapCsp(html
             .replaceAll("https://api2.kigula.dpdns.org", apiOrigin)
-            .replaceAll("https://supabase-dev.kigula.dpdns.org", supabaseOrigin);
+            .replaceAll("https://supabase-dev.kigula.dpdns.org", supabaseOrigin), mapConfig.origin);
         },
         generateBundle() {
           this.emitFile({
@@ -47,6 +50,7 @@ export default defineConfig(({ command, mode }) => {
               environment: env.VITE_APP_ENV || "dev",
               configured: Boolean(env.VITE_SUPABASE_PUBLISHABLE_KEY),
               browserTest: false,
+              deliveryMapConfigured: Boolean(mapConfig.styleUrl),
             }),
           });
         },

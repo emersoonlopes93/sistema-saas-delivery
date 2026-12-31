@@ -524,7 +524,7 @@ export interface FleetStoreOrigin {
   storeName: string;
   latitude: number;
   longitude: number;
-  source: 'store_address' | 'delivery_area';
+  source: 'store_address' | 'delivery_area' | 'geocoding';
 }
 
 export interface FleetOverviewResponse {
