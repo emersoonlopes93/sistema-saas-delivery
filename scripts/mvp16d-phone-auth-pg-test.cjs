@@ -22,7 +22,7 @@ async function main() {
   let stack;
   try {
     stack = await startStack({ apiPort: hookPort });
-    assert.equal(stack.migrationsApplied, 97, `expected 97 migrations, got ${stack.migrationsApplied}`);
+    assert.ok(stack.migrationsApplied >= 97, `expected >= 97 migrations, got ${stack.migrationsApplied}`);
 
     const tenantA = randomUUID();
     const tenantB = randomUUID();

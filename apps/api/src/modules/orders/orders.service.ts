@@ -1,7 +1,7 @@
 import { issueDeviceCheckoutTicket, exchangeDeviceTicket, readDeviceProfile } from './device-profile.js';
 import { whatsappCheckoutAvailable } from '../transactional-whatsapp/activation.js';
 import { normalizeBrazilianWhatsappPhone } from '../transactional-whatsapp/policy.js';
-import { normalizeBrazilianMobileDigits, pizzaHistoricalDescription } from '@saas/contracts';
+import { classifyOrderSearchTerm, normalizeBrazilianMobileDigits, pizzaHistoricalDescription } from '@saas/contracts';
 import {
   BadRequestException,
   ConflictException,
@@ -1121,7 +1121,7 @@ export class OrdersService {
   async listAdmin(tenantId: string, storeId: string, input: { limit: number; offset: number; status?: string; fulfillment?: string; search?: string; activeOnly?: boolean; source?: OrderSourceFilter; beforeCreatedAt?: string; beforeId?: string; canViewFinance?: boolean }) {
     const canViewFinance = input.canViewFinance === true;
     const baseColumns =
-      'id,order_number,source,external_provider,external_order_id,external_display_id,external_payment_type,external_payment_status,collection_responsibility,customer_paid_cents,amount_to_collect_cents,has_unmapped_items,customer_name,customer_phone,fulfillment_type,delivery_zone_name,delivery_ownership,delivery_ownership_source,delivery_ownership_evidence,total_cents,payment_method,payment_status,operational_status,assigned_driver_id,assigned_at,assignment_version,created_at,updated_at,order_items(id,quantity,product_name,variant_name,product_id,variant_id,external_item_id,is_unmapped,item_kind,combo_version,composition_snapshot)';
+      'id,order_number,commercial_version,source,external_provider,external_order_id,external_display_id,external_payment_type,external_payment_status,collection_responsibility,customer_paid_cents,amount_to_collect_cents,has_unmapped_items,customer_name,customer_phone,fulfillment_type,delivery_zone_name,delivery_ownership,delivery_ownership_source,delivery_ownership_evidence,total_cents,payment_method,payment_status,operational_status,assigned_driver_id,assigned_at,assignment_version,created_at,updated_at,order_items(id,quantity,product_name,variant_name,product_id,variant_id,external_item_id,is_unmapped,item_kind,combo_version,composition_snapshot)';
     const financeColumns =
       ',financial_reconciliation_status,platform_fee_cents,platform_net_cents,service_fee_cents,platform_commission_cents,platform_logistics_cost_cents,payment_processing_fee_cents,platform_adjustments_cents,merchant_item_discount_cents,platform_item_discount_cents,merchant_delivery_subsidy_cents,platform_delivery_subsidy_cents,store_charged_delivery_price_cents,expected_payout_cents,demonstrated_payout_cents,confirmed_payout_cents,merchant_funded_discount_cents,platform_funded_discount_cents,financial_provenance,settlement_batch_ref,settled_at';
     let query = this.db
@@ -1135,20 +1135,38 @@ export class OrdersService {
     if (input.activeOnly) query = query.in('operational_status', ['pending', 'accepted', 'preparing', 'ready', 'dispatched']);
     if (input.status) query = query.eq('operational_status', input.status);
     if (input.fulfillment) query = query.eq('fulfillment_type', input.fulfillment);
+    const orGroups: string[] = [];
     const cursor = input.beforeCreatedAt && input.beforeId
       ? `created_at.lt.${input.beforeCreatedAt},and(created_at.eq.${input.beforeCreatedAt},id.lt.${input.beforeId})`
       : undefined;
     if (input.source) {
       const expr = buildOrderSourceExpression(input.source);
-      if ('or' in expr) query = query.or(cursor ? `and(or(${expr.or}),or(${cursor}))` : expr.or);
-      else { query = query.eq(expr.column, expr.value); if (cursor) query = query.or(cursor); }
-    } else if (cursor) {
-      query = query.or(cursor);
+      if ('or' in expr) orGroups.push(expr.or);
+      else query = query.eq(expr.column, expr.value);
     }
-    const normalizedSearch = input.search?.trim();
-    const numericSearch = normalizedSearch?.replace(/^#/, '');
-    if (numericSearch && /^\d+$/.test(numericSearch)) query = query.eq('order_number', Number(numericSearch));
-    else if (normalizedSearch) query = query.ilike('customer_name', `%${normalizedSearch.replace(/[%_]/g, '')}%`);
+    if (cursor) orGroups.push(cursor);
+    const classified = input.search ? classifyOrderSearchTerm(input.search) : null;
+    if (classified?.kind === 'number') {
+      const parts: string[] = [];
+      if (classified.digits) {
+        const asInt = Number(classified.digits);
+        if (Number.isSafeInteger(asInt) && asInt > 0 && asInt <= 2_147_483_647) {
+          parts.push(`order_number.eq.${asInt}`);
+        }
+      }
+      if (classified.external) {
+        parts.push(`external_display_id.eq.${classified.external}`);
+        parts.push(`external_display_id.ilike.%${classified.external}%`);
+      }
+      if (parts.length > 0) orGroups.push(parts.join(','));
+    } else if (classified?.kind === 'text') {
+      const safe = classified.text.replace(/[%_,()]/g, '').trim();
+      if (safe) {
+        orGroups.push(`customer_name.ilike.%${safe}%,external_display_id.ilike.%${safe}%`);
+      }
+    }
+    if (orGroups.length === 1) query = query.or(orGroups[0]!);
+    else if (orGroups.length > 1) query = query.or(`and(${orGroups.map((g) => `or(${g})`).join(',')})`);
     const { data, error, count } = await query.order('created_at', { ascending: false }).order('id', { ascending: false }).range(input.offset, input.offset + input.limit - 1);
     if (error) throw new InternalServerErrorException('Não foi possível listar pedidos');
     const rows = data ?? [];

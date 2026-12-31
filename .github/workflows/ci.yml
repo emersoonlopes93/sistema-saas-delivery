@@ -226,6 +226,10 @@ jobs:
         if: needs.classify.outputs.run_merchant_mobile == 'true' || needs.classify.outputs.full_ci == 'true'
         run: node scripts/mvp21a-mobile-e2e.cjs
 
+      - name: Verify mobile order editing (combos, pizzas, concurrency) and marketplace ops in browser
+        if: needs.classify.outputs.run_merchant_mobile == 'true' || needs.classify.outputs.full_ci == 'true'
+        run: node scripts/order-editing-mobile-e2e.cjs
+
       - name: Upload synthetic navigation measurements
         if: always() && (needs.classify.outputs.run_merchant_web == 'true' || needs.classify.outputs.full_ci == 'true')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -340,6 +344,9 @@ jobs:
         if: needs.classify.outputs.run_pg == 'true' || needs.classify.outputs.full_ci == 'true'
         run: node scripts/mvp27a1-employee-team-pg-test.cjs
 
+      - name: Verify order editing, historical inventory/CMV and Pix concurrency on PostgreSQL 17.11
+        if: needs.classify.outputs.run_pg == 'true' || needs.classify.outputs.full_ci == 'true'
+        run: node scripts/order-editing-pg-test.cjs
       - name: Verify MVP-16F signup, onboarding and SaaS Admin leads in browser
         if: needs.classify.outputs.run_merchant_web == 'true' || needs.classify.outputs.run_platform_admin == 'true' || needs.classify.outputs.full_ci == 'true'
         run: node scripts/mvp16f-browser-e2e.cjs
@@ -437,6 +444,12 @@ jobs:
           name: mvp17-6-catalog-diagnostics
           path: /tmp/mvp17-6-catalog-diagnostics
           if-no-files-found: ignore
+
+      - name: Verify merchant-web order editing (combos, pizzas, concurrency) and marketplace ops
+        if: needs.classify.outputs.run_merchant_web == 'true' || needs.classify.outputs.full_ci == 'true'
+        run: |
+          rm -rf apps/merchant-web/.next
+          pnpm exec playwright test --config=playwright.order-editing.config.cjs
 
   print-agent-windows:
     needs: classify

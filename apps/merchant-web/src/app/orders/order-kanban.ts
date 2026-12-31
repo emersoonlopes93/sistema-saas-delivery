@@ -32,6 +32,8 @@ export type OrderItemSummary = {
   quantity: number;
   product_name: string;
   variant_name?: string;
+  unit_price_cents?: number;
+  extras_cents?: number;
   total_cents?: number;
   notes?: string | null;
   order_item_modifiers?: OrderModifierItem[];
@@ -62,6 +64,8 @@ export type OrderAddress = {
 export type OrderRecord = {
   id: string;
   order_number: number;
+  commercial_version?: number | null;
+  coupon_id?: string | null;
   source?: 'storefront' | 'pos' | '99food' | 'ifood';
   external_provider?: string | null;
   external_order_id?: string | null;

@@ -8,6 +8,7 @@ import {
   getMarketplaceProviderLabel,
   isDeliveryOwnershipUnknown,
   isMarketplacePlatformDelivery,
+  resolveOrderDisplayNumber,
   type OrderOperationalStatus,
 } from '@saas/contracts';
 import {
@@ -68,6 +69,7 @@ export function OrderCard({
   const unknownDelivery = isDeliveryOwnershipUnknown(order);
   const providerOrigin = order.external_provider ?? (order.source === '99food' || order.source === 'ifood' ? order.source : null);
   const providerLabel = getMarketplaceProviderLabel(providerOrigin);
+  const displayNum = resolveOrderDisplayNumber(order);
   const assignedDriverLabel =
     order.assigned_driver?.full_name || order.assigned_driver?.email || null;
   const canDrag =
@@ -147,16 +149,22 @@ export function OrderCard({
       <CardContent className="space-y-3 p-4">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
-            <b className="text-sm font-semibold text-foreground">#{order.order_number}</b>
-            {providerLabel && (
-              <Badge
-                variant="default"
-                data-testid={`order-source-${providerOrigin}-${order.order_number}`}
-                title={order.external_display_id ? `Pedido ${providerLabel} #${order.external_display_id}` : `Pedido ${providerLabel}`}
-                className="shrink-0 whitespace-nowrap bg-amber-400 px-2 py-0.5 text-[11px] font-bold text-slate-950 hover:bg-amber-400"
-              >
-                {providerLabel}{order.external_display_id ? ` · ${order.external_display_id}` : ''}
-              </Badge>
+            {displayNum.isMarketplace ? (
+              <>
+                <Badge
+                  variant="default"
+                  data-testid={`order-source-${providerOrigin}-${order.order_number}`}
+                  title={displayNum.primary}
+                  className="shrink-0 whitespace-nowrap bg-amber-400 px-2 py-0.5 text-[11px] font-bold text-slate-950 hover:bg-amber-400"
+                >
+                  {displayNum.primary}
+                </Badge>
+                {displayNum.secondary && (
+                  <span className="text-xs font-medium text-muted-foreground">{displayNum.secondary}</span>
+                )}
+              </>
+            ) : (
+              <b className="text-sm font-semibold text-foreground">{displayNum.primary}</b>
             )}
             {pendingCatalogLabel && (
               <Badge

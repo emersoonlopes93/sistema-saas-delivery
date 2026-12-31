@@ -11,16 +11,18 @@ import { PaymentsModule } from '../payments/payments.module.js';
 import { PrintingModule } from '../printing/printing.module.js';
 import { createDefaultGeocodingProvider, GEOCODING_PROVIDER } from './geocoding.provider.js';
 import { OrdersController, PublicOrderTrackingController, PublicOrdersController } from './orders.controller.js';
+import { OrderEditingService } from './order-editing.service.js';
 import { OrdersService } from './orders.service.js';
 @Module({
   imports: [CatalogModule, ConversionModule, EntitlementsModule, MarketingModule, IntegrationsModule, NotificationsModule, PrintingModule, PaymentsModule],
   controllers: [OrdersController, PublicOrdersController, PublicOrderTrackingController, TransactionalWhatsappController, PublicWhatsappController],
   providers: [
     OrdersService,
+    OrderEditingService,
     TransactionalWhatsappService,
     WhatsappOutboxWorker,
     { provide: GEOCODING_PROVIDER, useFactory: () => createDefaultGeocodingProvider() },
   ],
-  exports: [OrdersService],
+  exports: [OrdersService, OrderEditingService],
 })
 export class OrdersModule {}
