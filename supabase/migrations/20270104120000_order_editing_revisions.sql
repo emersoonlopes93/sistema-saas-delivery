@@ -363,7 +363,7 @@ RETURNS trigger
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = ''
-AS $
+AS $$
 DECLARE
   v_reconcile_mismatch boolean := false;
 BEGIN
@@ -576,7 +576,7 @@ BEGIN
 
   RETURN NEW;
 END;
-$;
+$$;
 REVOKE ALL ON FUNCTION public.capture_order_item_inventory_provenance() FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.capture_order_item_inventory_provenance() TO service_role;
 
