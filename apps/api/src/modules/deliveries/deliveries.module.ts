@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { DeliveryAreasModule } from '../delivery-areas/delivery-areas.module.js';
 import { IntegrationsModule } from '../integrations/integrations.module.js';
 import { NotificationsModule } from '../notifications/notifications.module.js';
 import { TeamModule } from '../team/team.module.js';
@@ -12,7 +13,7 @@ import { DeliveryRoutingProvider } from './routing.provider.js';
 import { DeliveriesService } from './deliveries.service.js';
 
 @Module({
-  imports: [IntegrationsModule, NotificationsModule, TeamModule],
+  imports: [IntegrationsModule, NotificationsModule, TeamModule, DeliveryAreasModule],
   controllers: [DeliveriesController, DriverAppController, FleetController, DriverManagementController],
   providers: [
     DeliveriesService,

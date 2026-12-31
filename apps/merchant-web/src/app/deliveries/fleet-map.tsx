@@ -46,7 +46,7 @@ export function FleetMap({ drivers, runs, ordersById, storeOrigin, loadRoute }: 
   const driver=validDrivers.find(d=>d.userId===selected);
   const current=runs.find(r=>r.driverId===selected&&r.isCurrentStop);
   const points:MarkerPoint[]=[];
-  if(origin && storeOrigin) points.push({id:'store',point:origin,text:'🏪 '+storeOrigin.storeName,title:storeOrigin.source==='delivery_area'?'Referência aproximada da área de entrega':storeOrigin.storeName,color:'#334155'});
+  if(origin && storeOrigin) points.push({id:'store',point:origin,text:'🏪 '+storeOrigin.storeName,title:storeOrigin.source==='delivery_area'?'Referência aproximada da área de entrega':storeOrigin.source==='geocoding'?'Localização estimada pelo endereço da loja':storeOrigin.storeName,color:'#334155'});
   for(const d of visibleDrivers) {
     const loc=d.location!;
     const point=coords(loc as unknown as Record<string,unknown>);
@@ -137,9 +137,10 @@ export function FleetMap({ drivers, runs, ordersById, storeOrigin, loadRoute }: 
       {ready&&origin&&<button type="button" onClick={()=>map.current?.flyTo({center:origin,zoom:14})}>Centralizar na loja</button>}
       {ready&&<button type="button" onClick={fitAll}>Ver toda a frota</button>}
     </div>
-    {!style||!havePoint||error?<div role="status" data-testid="fleet-map-fallback">{error||(!style?'Mapa aguardando provedor aprovado.':'Nenhuma localização disponível. Configure o endereço da loja.')}</div>:null}
+    {!style||!havePoint||error?<div role="status" data-testid="fleet-map-fallback">{error||(!style?'Mapa aguardando provedor aprovado.':'Não foi possível localizar o endereço da loja no mapa. Verifique o endereço em configurações ou tente novamente mais tarde.')}</div>:null}
     {style&&havePoint&&<div ref={element} aria-label="Mapa operacional da frota" style={{height:400,borderRadius:12,overflow:'hidden',display:error?'none':'block'}}/>}
     {storeOrigin?.source==='delivery_area'&&<p style={{fontSize:12}}>Marcador da loja aproximado: referência da área de entrega.</p>}
+    {storeOrigin?.source==='geocoding'&&<p style={{fontSize:12}}>Marcador da loja estimado a partir do endereço cadastrado.</p>}
     <div style={{display:'flex',flexWrap:'wrap',gap:10,fontSize:12}}>🏪 Loja · 🏍 Entregador · ⌂ Cliente · Laranja: sinal atrasado</div>
     <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>{drivers.map(d=><button key={d.userId} type="button" aria-pressed={selected===d.userId} style={{padding:8,borderRadius:8,border:'1px solid #94a3b8'}} onClick={()=>setSelected(d.userId)}>{d.fullName} · {DRIVER_PRESENCE_LABELS[d.presence]}{!validDrivers.some(v=>v.userId===d.userId)?' · Sem posição recente':''}</button>)}</div>
     {selected&&<div role="status" style={{border:'1px solid #94a3b8',padding:12,borderRadius:12,display:'grid',gap:6}}><strong>{drivers.find(d=>d.userId===selected)?.fullName??'Entregador'}</strong>

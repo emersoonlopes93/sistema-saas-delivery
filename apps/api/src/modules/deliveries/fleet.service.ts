@@ -27,6 +27,7 @@ import {
 } from '@saas/contracts';
 import { SupabaseService } from '../../core/supabase/supabase.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
+import { DeliveryAreasService } from '../delivery-areas/delivery-areas.service.js';
 import { DeliveriesService } from './deliveries.service.js';
 import { DeliveryRoutingProvider, extractLatLngFromObject, parseEwktPoint } from './routing.provider.js';
 
@@ -50,6 +51,7 @@ export class FleetService {
   constructor(
     private readonly supabaseService: SupabaseService,
     private readonly deliveries: DeliveriesService,
+    private readonly deliveryAreas: DeliveryAreasService,
     @Optional() private readonly notifications?: NotificationsService,
     @Optional() private readonly routing?: DeliveryRoutingProvider,
   ) {}
@@ -87,15 +89,33 @@ export class FleetService {
   }
 
   private async storeOrigin(tenantId: string, storeId: string): Promise<FleetStoreOrigin | null> {
-    const [store, areas] = await Promise.all([
-      this.db.from('stores').select('name,address').eq('tenant_id', tenantId).eq('id', storeId).maybeSingle(),
-      this.db.from('delivery_areas').select('center::text').eq('tenant_id', tenantId).eq('store_id', storeId).eq('active', true).limit(10),
-    ]);
-    if (!store.data || store.error) return null;
-    const actual = extractLatLngFromObject(store.data.address);
-    const approximate = (areas.data ?? []).map((a: any) => parseEwktPoint(a.center)).find(Boolean);
-    const point = actual ?? approximate;
-    return point ? { ...point, storeName: String(store.data.name), source: actual ? 'store_address' : 'delivery_area' } : null;
+    // Resolve the configured store address through the same scoped, cached
+    // service used by delivery-area settings. Never use customer/device GPS
+    // as the store origin or modify the store's saved address.
+    try {
+      const origin = await this.deliveryAreas.getStoreOrigin({ tenantId, storeId });
+      if (origin.status === 'resolved' && origin.coordinates && origin.storeName) {
+        const point = extractLatLngFromObject(origin.coordinates);
+        if (point) return {
+          ...point,
+          storeName: origin.storeName,
+          source: origin.source === 'geocoding' ? 'geocoding' : 'store_address',
+        };
+      }
+      if (!origin.storeName) return null;
+      const areas = await this.db.from('delivery_areas').select('center::text')
+        .eq('tenant_id', tenantId).eq('store_id', storeId).eq('active', true).limit(10);
+      const point = (areas.data ?? [])
+        .map((a: any) => parseEwktPoint(a.center))
+        .find(p => p && (p.latitude !== 0 || p.longitude !== 0));
+      return !areas.error && point
+        ? { ...point, storeName: origin.storeName, source: 'delivery_area' }
+        : null;
+    } catch {
+      // The map origin is ancillary; a failed lookup must not take down
+      // the fleet, GPS feed, or the operational list.
+      return null;
+    }
   }
 
   async route(tenantId: string, storeId: string, driverId: string): Promise<DeliveryRouteSnapshot> {
