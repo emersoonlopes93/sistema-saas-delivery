@@ -660,7 +660,6 @@ export function OrderEditModal({
         setPickerLoadingDetails(false);
       }
     }
-    const extrasCents = Math.max(0, authoritativeUnitTotal - variant.price_cents);
     const modLabels = selections
       .map((sel) => {
         const opt = optionMap.get(sel.optionId);
