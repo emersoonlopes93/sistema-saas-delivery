@@ -589,17 +589,17 @@ const keep = (item, quantity = item.quantity, extra = {}) => ({ kind: 'keep', or
 
     const oFrac2 = randomUUID();
     const frac2Snap = (num, den, flavs) => ({
-      productId: PZ_ODD_ID, productName: 'Pizza Fracionada Odd', sizeId: pzOddSize, sizeName: 'Grande',
+      pizzaProductId: PZ_ODD_ID, variantId: pzOddVar, productName: 'Pizza Fracionada Odd', sizeId: pzOddSize, sizeName: 'Grande',
       parts: den, pizzaVersion: 1,
       flavors: flavs.map((f) => ({ flavorId: f.id, name: f.name, numerator: num, denominator: den, recipeVariantId: f.rec ?? null })),
     });
     const oddBefore = balance(ingOdd);
     sql(`INSERT INTO public.orders(id,tenant_id,store_id,customer_id,order_number,idempotency_key,request_hash,source,fulfillment_type,customer_name,customer_phone,subtotal_cents,total_cents,payment_method,payment_status,operational_status)
          VALUES(${q(oFrac2)},${q(T)},${q(S)},${q(customerId)},9910,${q(randomUUID())},${q(hash().slice(0, 64))},'storefront','pickup','Cliente Frac2','11999990010',10000,10000,'pix','pending','pending');
-         INSERT INTO public.order_items(tenant_id,order_id,product_id,product_name,variant_id,variant_name,quantity,unit_price_cents,extras_cents,total_cents,item_kind,composition_snapshot,pizza_version,checkout_line_index)
+         INSERT INTO public.order_items(tenant_id,order_id,product_id,product_name,variant_id,variant_name,quantity,unit_price_cents,extras_cents,total_cents,item_kind,composition_snapshot,composition_hash,pizza_version,checkout_line_index)
          VALUES
-           (${q(T)},${q(oFrac2)},${q(PZ_ODD_ID)},'Pizza Fracionada Odd',${q(pzOddVar)},'Grande',1,5000,0,5000,'pizza',${json(frac2Snap(1, 2, [{ id: flavOddA, name: 'Truffa', rec: flavOddVarId }, { id: flavOddB, name: 'Simples' }]))},1,0),
-           (${q(T)},${q(oFrac2)},${q(PZ_ODD_ID)},'Pizza Fracionada Odd',${q(pzOddVar)},'Grande',1,5000,0,5000,'pizza',${json(frac2Snap(1, 2, [{ id: flavOddA, name: 'Truffa', rec: flavOddVarId }, { id: flavOddB, name: 'Simples' }]))},1,1);
+           (${q(T)},${q(oFrac2)},${q(PZ_ODD_ID)},'Pizza Fracionada Odd',${q(pzOddVar)},'Grande',1,5000,0,5000,'pizza',${json(frac2Snap(1, 2, [{ id: flavOddA, name: 'Truffa', rec: flavOddVarId }, { id: flavOddB, name: 'Simples' }]))},${q(hash().slice(0, 64))},1,0),
+           (${q(T)},${q(oFrac2)},${q(PZ_ODD_ID)},'Pizza Fracionada Odd',${q(pzOddVar)},'Grande',1,5000,0,5000,'pizza',${json(frac2Snap(1, 2, [{ id: flavOddA, name: 'Truffa', rec: flavOddVarId }, { id: flavOddB, name: 'Simples' }]))},${q(hash().slice(0, 64))},1,1);
          INSERT INTO public.payment_records(tenant_id,order_id,method,status,amount_cents) VALUES(${q(T)},${q(oFrac2)},'pix','pending',10000);`);
     advance(oFrac2, 'accepted', S);
     assert.equal(balance(ingOdd), oddBefore - 1001, 'baixa original exata de 2x(1001/2) = 1001');
@@ -622,11 +622,11 @@ const keep = (item, quantity = item.quantity, extra = {}) => ({ kind: 'keep', or
     const snap3 = frac2Snap(1, 3, [{ id: flavOddA, name: 'Truffa', rec: flavOddVarId }, { id: flavOddB, name: 'Simples' }, { id: flavOddB, name: 'Simples' }]);
     sql(`INSERT INTO public.orders(id,tenant_id,store_id,customer_id,order_number,idempotency_key,request_hash,source,fulfillment_type,customer_name,customer_phone,subtotal_cents,total_cents,payment_method,payment_status,operational_status)
          VALUES(${q(oFrac3)},${q(T)},${q(S)},${q(customerId)},9911,${q(randomUUID())},${q(hash().slice(0, 64))},'storefront','pickup','Cliente Frac3','11999990011',15000,15000,'pix','pending','pending');
-         INSERT INTO public.order_items(tenant_id,order_id,product_id,product_name,variant_id,variant_name,quantity,unit_price_cents,extras_cents,total_cents,item_kind,composition_snapshot,pizza_version,checkout_line_index)
+         INSERT INTO public.order_items(tenant_id,order_id,product_id,product_name,variant_id,variant_name,quantity,unit_price_cents,extras_cents,total_cents,item_kind,composition_snapshot,composition_hash,pizza_version,checkout_line_index)
          VALUES
-           (${q(T)},${q(oFrac3)},${q(PZ_ODD_ID)},'Pizza Fracionada Odd',${q(pzOddVar)},'Grande',1,5000,0,5000,'pizza',${json(snap3)},1,0),
-           (${q(T)},${q(oFrac3)},${q(PZ_ODD_ID)},'Pizza Fracionada Odd',${q(pzOddVar)},'Grande',1,5000,0,5000,'pizza',${json(snap3)},1,1),
-           (${q(T)},${q(oFrac3)},${q(PZ_ODD_ID)},'Pizza Fracionada Odd',${q(pzOddVar)},'Grande',1,5000,0,5000,'pizza',${json(snap3)},1,2);
+           (${q(T)},${q(oFrac3)},${q(PZ_ODD_ID)},'Pizza Fracionada Odd',${q(pzOddVar)},'Grande',1,5000,0,5000,'pizza',${json(snap3)},${q(hash().slice(0, 64))},1,0),
+           (${q(T)},${q(oFrac3)},${q(PZ_ODD_ID)},'Pizza Fracionada Odd',${q(pzOddVar)},'Grande',1,5000,0,5000,'pizza',${json(snap3)},${q(hash().slice(0, 64))},1,1),
+           (${q(T)},${q(oFrac3)},${q(PZ_ODD_ID)},'Pizza Fracionada Odd',${q(pzOddVar)},'Grande',1,5000,0,5000,'pizza',${json(snap3)},${q(hash().slice(0, 64))},1,2);
          INSERT INTO public.payment_records(tenant_id,order_id,method,status,amount_cents) VALUES(${q(T)},${q(oFrac3)},'pix','pending',15000);`);
     advance(oFrac3, 'accepted', S);
     assert.equal(balance(ingOdd), thirdBefore - 1000, 'baixa original exata de 3x(1000/3) = 1000');
